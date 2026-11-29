@@ -13866,7 +13866,92 @@
     "urdf_sha256": "ab936bfb412f9d94e54563107078d6862349975ee8235e5590f235b3664e6d51"
    }
   ],
-  "cuda_118_spherical_eepose_g": [
+  "cuda_118_selective_spill_re": [
+   {
+    "codegen": {
+     "DEBUG_MODE": false,
+     "MUJOCO_OUTPUT": false,
+     "USE_JOINT_DYNAMICS": false,
+     "file_namespace": "grid",
+     "friction_model": "sign",
+     "friction_width": [
+      0.03,
+      0.03,
+      0.03,
+      0.03,
+      0.03,
+      0.03,
+      0.03
+     ],
+     "gen_print_mat": false,
+     "launch_config_profile": "host",
+     "launch_config_robot": false,
+     "runtime_joint_dynamics": false,
+     "t_bytes": 4
+    },
+    "content_sha256": "044d4ffff16d3ed698759a51585b47429f719105e89f2b27e5ed9d16625499ca",
+    "env": {
+     "GRID_CODEGEN_PROFILE": null,
+     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
+     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
+     "GRID_ENABLE_MUJOCO_KERNELS": "0"
+    },
+    "floating": false,
+    "kind": "direct",
+    "kwargs": {
+     "algorithm_list": [
+      "inverse_dynamics_gradient",
+      "forward_dynamics_gradient"
+     ]
+    },
+    "opaque": {},
+    "robot": "iiwa14",
+    "urdf_sha256": "94a986da7077a211ea9a869cf25a61ed414b975ec59f564359f12b09e016ba34"
+   },
+   {
+    "codegen": {
+     "DEBUG_MODE": false,
+     "MUJOCO_OUTPUT": false,
+     "USE_JOINT_DYNAMICS": false,
+     "file_namespace": "grid",
+     "friction_model": "sign",
+     "friction_width": [
+      0.03,
+      0.03,
+      0.03,
+      0.03,
+      0.03,
+      0.03,
+      0.03,
+      0.03
+     ],
+     "gen_print_mat": false,
+     "launch_config_profile": "host",
+     "launch_config_robot": false,
+     "runtime_joint_dynamics": false,
+     "t_bytes": 4
+    },
+    "content_sha256": "3ba60facdc7118c34738db39cb0c1333ea191f390892080588cfdba09458b7ba",
+    "env": {
+     "GRID_CODEGEN_PROFILE": null,
+     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
+     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
+     "GRID_ENABLE_MUJOCO_KERNELS": "0"
+    },
+    "floating": false,
+    "kind": "direct",
+    "kwargs": {
+     "algorithm_list": [
+      "inverse_dynamics_gradient",
+      "forward_dynamics_gradient"
+     ]
+    },
+    "opaque": {},
+    "robot": "fr3",
+    "urdf_sha256": "d0d99c0ca801b853ee099248c7b31138a186ffcf244c2c8ddac6189a9634ad13"
+   }
+  ],
+  "cuda_119_spherical_eepose_g": [
    {
     "codegen": {
      "DEBUG_MODE": false,
@@ -13941,356 +14026,6 @@
       "end_effector_pose",
       "end_effector_pose_gradient",
       "end_effector_pose_hessian"
-     ],
-     "include_homogenous_transforms": true
-    },
-    "opaque": {},
-    "robot": "mixed_spherical_arm",
-    "urdf_sha256": null
-   }
-  ],
-  "cuda_119_spherical_equivale": [
-   {
-    "codegen": {
-     "DEBUG_MODE": false,
-     "MUJOCO_OUTPUT": false,
-     "USE_JOINT_DYNAMICS": false,
-     "file_namespace": "grid",
-     "friction_model": "sign",
-     "friction_width": [
-      0.03,
-      0.03,
-      0.03,
-      0.03
-     ],
-     "gen_print_mat": true,
-     "launch_config_profile": "host",
-     "launch_config_robot": false,
-     "runtime_joint_dynamics": false,
-     "t_bytes": 4
-    },
-    "content_sha256": "c4748ec3d87d71e088d655b8def1ee67210081bceab30fad422df6b0b4911fde",
-    "env": {
-     "GRID_CODEGEN_PROFILE": null,
-     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
-     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
-     "GRID_ENABLE_MUJOCO_KERNELS": "0"
-    },
-    "floating": false,
-    "kind": "direct",
-    "kwargs": {
-     "algorithm_list": [
-      "inverse_dynamics",
-      "crba",
-      "minv",
-      "forward_dynamics",
-      "aba"
-     ],
-     "include_homogenous_transforms": true
-    },
-    "opaque": {},
-    "robot": "spherical_arm",
-    "urdf_sha256": null
-   },
-   {
-    "codegen": {
-     "DEBUG_MODE": false,
-     "MUJOCO_OUTPUT": false,
-     "USE_JOINT_DYNAMICS": false,
-     "file_namespace": "grid",
-     "friction_model": "sign",
-     "friction_width": [
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03
-     ],
-     "gen_print_mat": true,
-     "launch_config_profile": "host",
-     "launch_config_robot": false,
-     "runtime_joint_dynamics": false,
-     "t_bytes": 4
-    },
-    "content_sha256": "b6dd974636441f9eba646d0e621b03cfbb36d85dca51afecad40de41aae173c1",
-    "env": {
-     "GRID_CODEGEN_PROFILE": null,
-     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
-     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
-     "GRID_ENABLE_MUJOCO_KERNELS": "0"
-    },
-    "floating": false,
-    "kind": "direct",
-    "kwargs": {
-     "algorithm_list": [
-      "inverse_dynamics",
-      "crba",
-      "minv",
-      "forward_dynamics",
-      "aba"
-     ],
-     "include_homogenous_transforms": true
-    },
-    "opaque": {},
-    "robot": "mixed_spherical_arm",
-    "urdf_sha256": null
-   },
-   {
-    "codegen": {
-     "DEBUG_MODE": false,
-     "MUJOCO_OUTPUT": false,
-     "USE_JOINT_DYNAMICS": false,
-     "file_namespace": "grid",
-     "friction_model": "sign",
-     "friction_width": [
-      0.03,
-      0.03,
-      0.03,
-      0.03
-     ],
-     "gen_print_mat": true,
-     "launch_config_profile": "host",
-     "launch_config_robot": false,
-     "runtime_joint_dynamics": false,
-     "t_bytes": 4
-    },
-    "content_sha256": "2166d4b8b420a0d756120e02d25d43376710871bee9e8880dbd747c95b551023",
-    "env": {
-     "GRID_CODEGEN_PROFILE": null,
-     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
-     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
-     "GRID_ENABLE_MUJOCO_KERNELS": "0"
-    },
-    "floating": false,
-    "kind": "direct",
-    "kwargs": {
-     "algorithm_list": [
-      "inverse_dynamics",
-      "crba",
-      "minv",
-      "forward_dynamics",
-      "inverse_dynamics_gradient",
-      "forward_dynamics_gradient",
-      "aba",
-      "fdsva_so"
-     ],
-     "include_homogenous_transforms": true
-    },
-    "opaque": {},
-    "robot": "spherical_arm",
-    "urdf_sha256": null
-   },
-   {
-    "codegen": {
-     "DEBUG_MODE": false,
-     "MUJOCO_OUTPUT": false,
-     "USE_JOINT_DYNAMICS": false,
-     "file_namespace": "grid",
-     "friction_model": "sign",
-     "friction_width": [
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03
-     ],
-     "gen_print_mat": true,
-     "launch_config_profile": "host",
-     "launch_config_robot": false,
-     "runtime_joint_dynamics": false,
-     "t_bytes": 4
-    },
-    "content_sha256": "80c287007d8f81f89384856dc295294b63140c4a8b321962a2b55e1ff2fe91e9",
-    "env": {
-     "GRID_CODEGEN_PROFILE": null,
-     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
-     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
-     "GRID_ENABLE_MUJOCO_KERNELS": "0"
-    },
-    "floating": false,
-    "kind": "direct",
-    "kwargs": {
-     "algorithm_list": [
-      "inverse_dynamics",
-      "crba",
-      "minv",
-      "forward_dynamics",
-      "inverse_dynamics_gradient",
-      "forward_dynamics_gradient",
-      "aba",
-      "fdsva_so"
-     ],
-     "include_homogenous_transforms": true
-    },
-    "opaque": {},
-    "robot": "mixed_spherical_arm",
-    "urdf_sha256": null
-   },
-   {
-    "codegen": {
-     "DEBUG_MODE": false,
-     "MUJOCO_OUTPUT": false,
-     "USE_JOINT_DYNAMICS": false,
-     "file_namespace": "grid",
-     "friction_model": "sign",
-     "friction_width": [
-      0.03,
-      0.03,
-      0.03,
-      0.03
-     ],
-     "gen_print_mat": true,
-     "launch_config_profile": "host",
-     "launch_config_robot": false,
-     "runtime_joint_dynamics": false,
-     "t_bytes": 4
-    },
-    "content_sha256": "db82ad2001d962c6d27cd4c555308abfcb3c88015217e19076cafb9c179c0618",
-    "env": {
-     "GRID_CODEGEN_PROFILE": null,
-     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
-     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
-     "GRID_ENABLE_MUJOCO_KERNELS": "0"
-    },
-    "floating": false,
-    "kind": "direct",
-    "kwargs": {
-     "algorithm_list": [
-      "inverse_dynamics_gradient",
-      "inverse_dynamics",
-      "crba",
-      "minv",
-      "forward_dynamics"
-     ],
-     "include_homogenous_transforms": true
-    },
-    "opaque": {},
-    "robot": "spherical_arm",
-    "urdf_sha256": null
-   },
-   {
-    "codegen": {
-     "DEBUG_MODE": false,
-     "MUJOCO_OUTPUT": false,
-     "USE_JOINT_DYNAMICS": false,
-     "file_namespace": "grid",
-     "friction_model": "sign",
-     "friction_width": [
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03
-     ],
-     "gen_print_mat": true,
-     "launch_config_profile": "host",
-     "launch_config_robot": false,
-     "runtime_joint_dynamics": false,
-     "t_bytes": 4
-    },
-    "content_sha256": "5eb77417eb30d8189e247095b46484fe8c7e2ba6bf7b7394d31c14c95c9b5c13",
-    "env": {
-     "GRID_CODEGEN_PROFILE": null,
-     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
-     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
-     "GRID_ENABLE_MUJOCO_KERNELS": "0"
-    },
-    "floating": false,
-    "kind": "direct",
-    "kwargs": {
-     "algorithm_list": [
-      "inverse_dynamics_gradient",
-      "inverse_dynamics",
-      "crba",
-      "minv",
-      "forward_dynamics"
-     ],
-     "include_homogenous_transforms": true
-    },
-    "opaque": {},
-    "robot": "mixed_spherical_arm",
-    "urdf_sha256": null
-   },
-   {
-    "codegen": {
-     "DEBUG_MODE": false,
-     "MUJOCO_OUTPUT": false,
-     "USE_JOINT_DYNAMICS": false,
-     "file_namespace": "grid",
-     "friction_model": "sign",
-     "friction_width": [
-      0.03,
-      0.03,
-      0.03,
-      0.03
-     ],
-     "gen_print_mat": true,
-     "launch_config_profile": "host",
-     "launch_config_robot": false,
-     "runtime_joint_dynamics": false,
-     "t_bytes": 4
-    },
-    "content_sha256": "ab5292b33a11f47498235e20d41a6c13895eb398e3c6faa5548470f3697a07f3",
-    "env": {
-     "GRID_CODEGEN_PROFILE": null,
-     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
-     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
-     "GRID_ENABLE_MUJOCO_KERNELS": "0"
-    },
-    "floating": false,
-    "kind": "direct",
-    "kwargs": {
-     "algorithm_list": [
-      "forward_dynamics_gradient",
-      "inverse_dynamics_gradient",
-      "inverse_dynamics",
-      "crba",
-      "minv",
-      "forward_dynamics"
-     ],
-     "include_homogenous_transforms": true
-    },
-    "opaque": {},
-    "robot": "spherical_arm",
-    "urdf_sha256": null
-   },
-   {
-    "codegen": {
-     "DEBUG_MODE": false,
-     "MUJOCO_OUTPUT": false,
-     "USE_JOINT_DYNAMICS": false,
-     "file_namespace": "grid",
-     "friction_model": "sign",
-     "friction_width": [
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03
-     ],
-     "gen_print_mat": true,
-     "launch_config_profile": "host",
-     "launch_config_robot": false,
-     "runtime_joint_dynamics": false,
-     "t_bytes": 4
-    },
-    "content_sha256": "3d676e7bdbdc74be418df438dd48120f30bee7576d00f7d2de9387cd14090d57",
-    "env": {
-     "GRID_CODEGEN_PROFILE": null,
-     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
-     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
-     "GRID_ENABLE_MUJOCO_KERNELS": "0"
-    },
-    "floating": false,
-    "kind": "direct",
-    "kwargs": {
-     "algorithm_list": [
-      "forward_dynamics_gradient",
-      "inverse_dynamics_gradient",
-      "inverse_dynamics",
-      "crba",
-      "minv",
-      "forward_dynamics"
      ],
      "include_homogenous_transforms": true
     },
@@ -33949,7 +33684,357 @@
     "urdf_sha256": null
    }
   ],
-  "cuda_120_spherical_fdsva_so": [
+  "cuda_120_spherical_equivale": [
+   {
+    "codegen": {
+     "DEBUG_MODE": false,
+     "MUJOCO_OUTPUT": false,
+     "USE_JOINT_DYNAMICS": false,
+     "file_namespace": "grid",
+     "friction_model": "sign",
+     "friction_width": [
+      0.03,
+      0.03,
+      0.03,
+      0.03
+     ],
+     "gen_print_mat": true,
+     "launch_config_profile": "host",
+     "launch_config_robot": false,
+     "runtime_joint_dynamics": false,
+     "t_bytes": 4
+    },
+    "content_sha256": "c4748ec3d87d71e088d655b8def1ee67210081bceab30fad422df6b0b4911fde",
+    "env": {
+     "GRID_CODEGEN_PROFILE": null,
+     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
+     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
+     "GRID_ENABLE_MUJOCO_KERNELS": "0"
+    },
+    "floating": false,
+    "kind": "direct",
+    "kwargs": {
+     "algorithm_list": [
+      "inverse_dynamics",
+      "crba",
+      "minv",
+      "forward_dynamics",
+      "aba"
+     ],
+     "include_homogenous_transforms": true
+    },
+    "opaque": {},
+    "robot": "spherical_arm",
+    "urdf_sha256": null
+   },
+   {
+    "codegen": {
+     "DEBUG_MODE": false,
+     "MUJOCO_OUTPUT": false,
+     "USE_JOINT_DYNAMICS": false,
+     "file_namespace": "grid",
+     "friction_model": "sign",
+     "friction_width": [
+      0.03,
+      0.03,
+      0.03,
+      0.03,
+      0.03
+     ],
+     "gen_print_mat": true,
+     "launch_config_profile": "host",
+     "launch_config_robot": false,
+     "runtime_joint_dynamics": false,
+     "t_bytes": 4
+    },
+    "content_sha256": "b6dd974636441f9eba646d0e621b03cfbb36d85dca51afecad40de41aae173c1",
+    "env": {
+     "GRID_CODEGEN_PROFILE": null,
+     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
+     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
+     "GRID_ENABLE_MUJOCO_KERNELS": "0"
+    },
+    "floating": false,
+    "kind": "direct",
+    "kwargs": {
+     "algorithm_list": [
+      "inverse_dynamics",
+      "crba",
+      "minv",
+      "forward_dynamics",
+      "aba"
+     ],
+     "include_homogenous_transforms": true
+    },
+    "opaque": {},
+    "robot": "mixed_spherical_arm",
+    "urdf_sha256": null
+   },
+   {
+    "codegen": {
+     "DEBUG_MODE": false,
+     "MUJOCO_OUTPUT": false,
+     "USE_JOINT_DYNAMICS": false,
+     "file_namespace": "grid",
+     "friction_model": "sign",
+     "friction_width": [
+      0.03,
+      0.03,
+      0.03,
+      0.03
+     ],
+     "gen_print_mat": true,
+     "launch_config_profile": "host",
+     "launch_config_robot": false,
+     "runtime_joint_dynamics": false,
+     "t_bytes": 4
+    },
+    "content_sha256": "2166d4b8b420a0d756120e02d25d43376710871bee9e8880dbd747c95b551023",
+    "env": {
+     "GRID_CODEGEN_PROFILE": null,
+     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
+     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
+     "GRID_ENABLE_MUJOCO_KERNELS": "0"
+    },
+    "floating": false,
+    "kind": "direct",
+    "kwargs": {
+     "algorithm_list": [
+      "inverse_dynamics",
+      "crba",
+      "minv",
+      "forward_dynamics",
+      "inverse_dynamics_gradient",
+      "forward_dynamics_gradient",
+      "aba",
+      "fdsva_so"
+     ],
+     "include_homogenous_transforms": true
+    },
+    "opaque": {},
+    "robot": "spherical_arm",
+    "urdf_sha256": null
+   },
+   {
+    "codegen": {
+     "DEBUG_MODE": false,
+     "MUJOCO_OUTPUT": false,
+     "USE_JOINT_DYNAMICS": false,
+     "file_namespace": "grid",
+     "friction_model": "sign",
+     "friction_width": [
+      0.03,
+      0.03,
+      0.03,
+      0.03,
+      0.03
+     ],
+     "gen_print_mat": true,
+     "launch_config_profile": "host",
+     "launch_config_robot": false,
+     "runtime_joint_dynamics": false,
+     "t_bytes": 4
+    },
+    "content_sha256": "80c287007d8f81f89384856dc295294b63140c4a8b321962a2b55e1ff2fe91e9",
+    "env": {
+     "GRID_CODEGEN_PROFILE": null,
+     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
+     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
+     "GRID_ENABLE_MUJOCO_KERNELS": "0"
+    },
+    "floating": false,
+    "kind": "direct",
+    "kwargs": {
+     "algorithm_list": [
+      "inverse_dynamics",
+      "crba",
+      "minv",
+      "forward_dynamics",
+      "inverse_dynamics_gradient",
+      "forward_dynamics_gradient",
+      "aba",
+      "fdsva_so"
+     ],
+     "include_homogenous_transforms": true
+    },
+    "opaque": {},
+    "robot": "mixed_spherical_arm",
+    "urdf_sha256": null
+   },
+   {
+    "codegen": {
+     "DEBUG_MODE": false,
+     "MUJOCO_OUTPUT": false,
+     "USE_JOINT_DYNAMICS": false,
+     "file_namespace": "grid",
+     "friction_model": "sign",
+     "friction_width": [
+      0.03,
+      0.03,
+      0.03,
+      0.03
+     ],
+     "gen_print_mat": true,
+     "launch_config_profile": "host",
+     "launch_config_robot": false,
+     "runtime_joint_dynamics": false,
+     "t_bytes": 4
+    },
+    "content_sha256": "db82ad2001d962c6d27cd4c555308abfcb3c88015217e19076cafb9c179c0618",
+    "env": {
+     "GRID_CODEGEN_PROFILE": null,
+     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
+     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
+     "GRID_ENABLE_MUJOCO_KERNELS": "0"
+    },
+    "floating": false,
+    "kind": "direct",
+    "kwargs": {
+     "algorithm_list": [
+      "inverse_dynamics_gradient",
+      "inverse_dynamics",
+      "crba",
+      "minv",
+      "forward_dynamics"
+     ],
+     "include_homogenous_transforms": true
+    },
+    "opaque": {},
+    "robot": "spherical_arm",
+    "urdf_sha256": null
+   },
+   {
+    "codegen": {
+     "DEBUG_MODE": false,
+     "MUJOCO_OUTPUT": false,
+     "USE_JOINT_DYNAMICS": false,
+     "file_namespace": "grid",
+     "friction_model": "sign",
+     "friction_width": [
+      0.03,
+      0.03,
+      0.03,
+      0.03,
+      0.03
+     ],
+     "gen_print_mat": true,
+     "launch_config_profile": "host",
+     "launch_config_robot": false,
+     "runtime_joint_dynamics": false,
+     "t_bytes": 4
+    },
+    "content_sha256": "5eb77417eb30d8189e247095b46484fe8c7e2ba6bf7b7394d31c14c95c9b5c13",
+    "env": {
+     "GRID_CODEGEN_PROFILE": null,
+     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
+     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
+     "GRID_ENABLE_MUJOCO_KERNELS": "0"
+    },
+    "floating": false,
+    "kind": "direct",
+    "kwargs": {
+     "algorithm_list": [
+      "inverse_dynamics_gradient",
+      "inverse_dynamics",
+      "crba",
+      "minv",
+      "forward_dynamics"
+     ],
+     "include_homogenous_transforms": true
+    },
+    "opaque": {},
+    "robot": "mixed_spherical_arm",
+    "urdf_sha256": null
+   },
+   {
+    "codegen": {
+     "DEBUG_MODE": false,
+     "MUJOCO_OUTPUT": false,
+     "USE_JOINT_DYNAMICS": false,
+     "file_namespace": "grid",
+     "friction_model": "sign",
+     "friction_width": [
+      0.03,
+      0.03,
+      0.03,
+      0.03
+     ],
+     "gen_print_mat": true,
+     "launch_config_profile": "host",
+     "launch_config_robot": false,
+     "runtime_joint_dynamics": false,
+     "t_bytes": 4
+    },
+    "content_sha256": "ab5292b33a11f47498235e20d41a6c13895eb398e3c6faa5548470f3697a07f3",
+    "env": {
+     "GRID_CODEGEN_PROFILE": null,
+     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
+     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
+     "GRID_ENABLE_MUJOCO_KERNELS": "0"
+    },
+    "floating": false,
+    "kind": "direct",
+    "kwargs": {
+     "algorithm_list": [
+      "forward_dynamics_gradient",
+      "inverse_dynamics_gradient",
+      "inverse_dynamics",
+      "crba",
+      "minv",
+      "forward_dynamics"
+     ],
+     "include_homogenous_transforms": true
+    },
+    "opaque": {},
+    "robot": "spherical_arm",
+    "urdf_sha256": null
+   },
+   {
+    "codegen": {
+     "DEBUG_MODE": false,
+     "MUJOCO_OUTPUT": false,
+     "USE_JOINT_DYNAMICS": false,
+     "file_namespace": "grid",
+     "friction_model": "sign",
+     "friction_width": [
+      0.03,
+      0.03,
+      0.03,
+      0.03,
+      0.03
+     ],
+     "gen_print_mat": true,
+     "launch_config_profile": "host",
+     "launch_config_robot": false,
+     "runtime_joint_dynamics": false,
+     "t_bytes": 4
+    },
+    "content_sha256": "3d676e7bdbdc74be418df438dd48120f30bee7576d00f7d2de9387cd14090d57",
+    "env": {
+     "GRID_CODEGEN_PROFILE": null,
+     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
+     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
+     "GRID_ENABLE_MUJOCO_KERNELS": "0"
+    },
+    "floating": false,
+    "kind": "direct",
+    "kwargs": {
+     "algorithm_list": [
+      "forward_dynamics_gradient",
+      "inverse_dynamics_gradient",
+      "inverse_dynamics",
+      "crba",
+      "minv",
+      "forward_dynamics"
+     ],
+     "include_homogenous_transforms": true
+    },
+    "opaque": {},
+    "robot": "mixed_spherical_arm",
+    "urdf_sha256": null
+   }
+  ],
+  "cuda_121_spherical_fdsva_so": [
    {
     "codegen": {
      "DEBUG_MODE": false,
@@ -34105,7 +34190,7 @@
     "urdf_sha256": null
    }
   ],
-  "cuda_121_spherical_integrat": [
+  "cuda_122_spherical_integrat": [
    {
     "codegen": {
      "DEBUG_MODE": false,
@@ -34184,7 +34269,7 @@
     "urdf_sha256": null
    }
   ],
-  "cuda_122_spherical_integrat": [
+  "cuda_123_spherical_integrat": [
    {
     "codegen": {
      "DEBUG_MODE": false,
@@ -34267,7 +34352,7 @@
     "urdf_sha256": null
    }
   ],
-  "cuda_123_spherical_kinemati": [
+  "cuda_124_spherical_kinemati": [
    {
     "codegen": {
      "DEBUG_MODE": false,
@@ -34348,7 +34433,7 @@
     "urdf_sha256": null
    }
   ],
-  "cuda_124_spherical_plant_he": [
+  "cuda_125_spherical_plant_he": [
    {
     "codegen": {
      "DEBUG_MODE": false,
@@ -34512,7 +34597,7 @@
     "urdf_sha256": null
    }
   ],
-  "cuda_125_spherical_so_equiv": [
+  "cuda_126_spherical_so_equiv": [
    {
     "codegen": {
      "DEBUG_MODE": false,
@@ -34591,7 +34676,7 @@
     "urdf_sha256": null
    }
   ],
-  "cuda_126_transform_scratch": [
+  "cuda_127_transform_scratch": [
    {
     "codegen": {
      "DEBUG_MODE": false,
@@ -34737,7 +34822,7 @@
     "urdf_sha256": "d0d99c0ca801b853ee099248c7b31138a186ffcf244c2c8ddac6189a9634ad13"
    }
   ],
-  "cuda_127_vendor_glass_alias": [
+  "cuda_128_vendor_glass_alias": [
    {
     "codegen": {
      "DEBUG_MODE": false,
@@ -34782,7 +34867,7 @@
     "urdf_sha256": "94a986da7077a211ea9a869cf25a61ed414b975ec59f564359f12b09e016ba34"
    }
   ],
-  "cuda_128_workspace_slots": [
+  "cuda_129_workspace_slots": [
    {
     "codegen": {
      "DEBUG_MODE": false,
@@ -34878,148 +34963,6 @@
     },
     "opaque": {},
     "robot": "go2_description",
-    "urdf_sha256": null
-   }
-  ],
-  "cuda_129_zero_dof_surfaces": [
-   {
-    "codegen": {
-     "DEBUG_MODE": false,
-     "MUJOCO_OUTPUT": false,
-     "USE_JOINT_DYNAMICS": false,
-     "file_namespace": "grid",
-     "friction_model": "sign",
-     "friction_width": [],
-     "gen_print_mat": false,
-     "launch_config_profile": "host",
-     "launch_config_robot": false,
-     "runtime_joint_dynamics": false,
-     "t_bytes": 4
-    },
-    "content_sha256": "e16d597de82120519723b4ff1653e4b51d5ec9696fead01612a5716ae696ff9e",
-    "env": {
-     "GRID_CODEGEN_PROFILE": null,
-     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
-     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
-     "GRID_ENABLE_MUJOCO_KERNELS": "0"
-    },
-    "floating": false,
-    "kind": "direct",
-    "kwargs": {
-     "algorithm_list": [
-      "end_effector_pose_hessian"
-     ],
-     "emit_plant": false,
-     "enable_mujoco_kernels": false
-    },
-    "opaque": {},
-    "robot": "constant",
-    "urdf_sha256": null
-   },
-   {
-    "codegen": {
-     "DEBUG_MODE": false,
-     "MUJOCO_OUTPUT": false,
-     "USE_JOINT_DYNAMICS": false,
-     "file_namespace": "grid",
-     "friction_model": "sign",
-     "friction_width": [
-      0.03
-     ],
-     "gen_print_mat": false,
-     "launch_config_profile": "host",
-     "launch_config_robot": false,
-     "runtime_joint_dynamics": false,
-     "t_bytes": 4
-    },
-    "content_sha256": "086e5408dc6e41322cada4b9532e425f6989332516b306f6ae02beb0630dae23",
-    "env": {
-     "GRID_CODEGEN_PROFILE": null,
-     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
-     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
-     "GRID_ENABLE_MUJOCO_KERNELS": "0"
-    },
-    "floating": false,
-    "kind": "direct",
-    "kwargs": {
-     "algorithm_list": [
-      "end_effector_pose_hessian"
-     ],
-     "emit_plant": false,
-     "enable_mujoco_kernels": false
-    },
-    "opaque": {},
-    "robot": "constant",
-    "urdf_sha256": null
-   },
-   {
-    "codegen": {
-     "DEBUG_MODE": false,
-     "MUJOCO_OUTPUT": false,
-     "USE_JOINT_DYNAMICS": false,
-     "file_namespace": "grid",
-     "friction_model": "sign",
-     "friction_width": [],
-     "gen_print_mat": false,
-     "launch_config_profile": "host",
-     "launch_config_robot": false,
-     "runtime_joint_dynamics": false,
-     "t_bytes": 4
-    },
-    "content_sha256": "16ce62ac455216466a685e497e169801a5b5cfa16a01e53fc13c0d1e6231988c",
-    "env": {
-     "GRID_CODEGEN_PROFILE": null,
-     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
-     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
-     "GRID_ENABLE_MUJOCO_KERNELS": "0"
-    },
-    "floating": false,
-    "kind": "direct",
-    "kwargs": {
-     "algorithm_list": [
-      "integrator_gradient"
-     ],
-     "emit_plant": true,
-     "enable_mujoco_kernels": false
-    },
-    "opaque": {},
-    "robot": "constant",
-    "urdf_sha256": null
-   },
-   {
-    "codegen": {
-     "DEBUG_MODE": false,
-     "MUJOCO_OUTPUT": false,
-     "USE_JOINT_DYNAMICS": false,
-     "file_namespace": "grid",
-     "friction_model": "sign",
-     "friction_width": [
-      0.03
-     ],
-     "gen_print_mat": false,
-     "launch_config_profile": "host",
-     "launch_config_robot": false,
-     "runtime_joint_dynamics": false,
-     "t_bytes": 4
-    },
-    "content_sha256": "c803b496df68623c4c6c914c27a79a54424e9e83473be6e5b6f449433fe29b29",
-    "env": {
-     "GRID_CODEGEN_PROFILE": null,
-     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
-     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
-     "GRID_ENABLE_MUJOCO_KERNELS": "0"
-    },
-    "floating": false,
-    "kind": "direct",
-    "kwargs": {
-     "algorithm_list": [
-      "integrator_gradient"
-     ],
-     "emit_plant": true,
-     "enable_mujoco_kernels": false
-    },
-    "opaque": {},
-    "robot": "constant",
     "urdf_sha256": null
    }
   ],
@@ -35525,7 +35468,7 @@
     "urdf_sha256": "94a986da7077a211ea9a869cf25a61ed414b975ec59f564359f12b09e016ba34"
    }
   ],
-  "cuda_130_smem_poison": [
+  "cuda_130_zero_dof_surfaces": [
    {
     "codegen": {
      "DEBUG_MODE": false,
@@ -35533,22 +35476,14 @@
      "USE_JOINT_DYNAMICS": false,
      "file_namespace": "grid",
      "friction_model": "sign",
-     "friction_width": [
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03
-     ],
-     "gen_print_mat": true,
+     "friction_width": [],
+     "gen_print_mat": false,
      "launch_config_profile": "host",
      "launch_config_robot": false,
      "runtime_joint_dynamics": false,
      "t_bytes": 4
     },
-    "content_sha256": "718c180ffdb0289aa3bc8d5ce2bf84682904366e8b17d15dabb7ff0b5230ecf1",
+    "content_sha256": "e16d597de82120519723b4ff1653e4b51d5ec9696fead01612a5716ae696ff9e",
     "env": {
      "GRID_CODEGEN_PROFILE": null,
      "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
@@ -35559,19 +35494,123 @@
     "kind": "direct",
     "kwargs": {
      "algorithm_list": [
-      "aba",
-      "crba",
-      "end_effector_pose",
-      "forward_dynamics",
-      "inverse_dynamics",
-      "minv"
+      "end_effector_pose_hessian"
      ],
-     "include_homogenous_transforms": true
+     "emit_plant": false,
+     "enable_mujoco_kernels": false
     },
     "opaque": {},
-    "robot": "iiwa14",
-    "urdf_sha256": "94a986da7077a211ea9a869cf25a61ed414b975ec59f564359f12b09e016ba34"
+    "robot": "constant",
+    "urdf_sha256": null
    },
+   {
+    "codegen": {
+     "DEBUG_MODE": false,
+     "MUJOCO_OUTPUT": false,
+     "USE_JOINT_DYNAMICS": false,
+     "file_namespace": "grid",
+     "friction_model": "sign",
+     "friction_width": [
+      0.03
+     ],
+     "gen_print_mat": false,
+     "launch_config_profile": "host",
+     "launch_config_robot": false,
+     "runtime_joint_dynamics": false,
+     "t_bytes": 4
+    },
+    "content_sha256": "086e5408dc6e41322cada4b9532e425f6989332516b306f6ae02beb0630dae23",
+    "env": {
+     "GRID_CODEGEN_PROFILE": null,
+     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
+     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
+     "GRID_ENABLE_MUJOCO_KERNELS": "0"
+    },
+    "floating": false,
+    "kind": "direct",
+    "kwargs": {
+     "algorithm_list": [
+      "end_effector_pose_hessian"
+     ],
+     "emit_plant": false,
+     "enable_mujoco_kernels": false
+    },
+    "opaque": {},
+    "robot": "constant",
+    "urdf_sha256": null
+   },
+   {
+    "codegen": {
+     "DEBUG_MODE": false,
+     "MUJOCO_OUTPUT": false,
+     "USE_JOINT_DYNAMICS": false,
+     "file_namespace": "grid",
+     "friction_model": "sign",
+     "friction_width": [],
+     "gen_print_mat": false,
+     "launch_config_profile": "host",
+     "launch_config_robot": false,
+     "runtime_joint_dynamics": false,
+     "t_bytes": 4
+    },
+    "content_sha256": "16ce62ac455216466a685e497e169801a5b5cfa16a01e53fc13c0d1e6231988c",
+    "env": {
+     "GRID_CODEGEN_PROFILE": null,
+     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
+     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
+     "GRID_ENABLE_MUJOCO_KERNELS": "0"
+    },
+    "floating": false,
+    "kind": "direct",
+    "kwargs": {
+     "algorithm_list": [
+      "integrator_gradient"
+     ],
+     "emit_plant": true,
+     "enable_mujoco_kernels": false
+    },
+    "opaque": {},
+    "robot": "constant",
+    "urdf_sha256": null
+   },
+   {
+    "codegen": {
+     "DEBUG_MODE": false,
+     "MUJOCO_OUTPUT": false,
+     "USE_JOINT_DYNAMICS": false,
+     "file_namespace": "grid",
+     "friction_model": "sign",
+     "friction_width": [
+      0.03
+     ],
+     "gen_print_mat": false,
+     "launch_config_profile": "host",
+     "launch_config_robot": false,
+     "runtime_joint_dynamics": false,
+     "t_bytes": 4
+    },
+    "content_sha256": "c803b496df68623c4c6c914c27a79a54424e9e83473be6e5b6f449433fe29b29",
+    "env": {
+     "GRID_CODEGEN_PROFILE": null,
+     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
+     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
+     "GRID_ENABLE_MUJOCO_KERNELS": "0"
+    },
+    "floating": false,
+    "kind": "direct",
+    "kwargs": {
+     "algorithm_list": [
+      "integrator_gradient"
+     ],
+     "emit_plant": true,
+     "enable_mujoco_kernels": false
+    },
+    "opaque": {},
+    "robot": "constant",
+    "urdf_sha256": null
+   }
+  ],
+  "cuda_131_smem_poison": [
    {
     "algorithm_list": [
      "aba",
@@ -56111,58 +56150,6 @@
   ],
   "cuda_64_floating_values_eq": [
    {
-    "codegen": {
-     "DEBUG_MODE": false,
-     "MUJOCO_OUTPUT": false,
-     "USE_JOINT_DYNAMICS": false,
-     "file_namespace": "grid",
-     "friction_model": "sign",
-     "friction_width": [
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03
-     ],
-     "gen_print_mat": true,
-     "launch_config_profile": "host",
-     "launch_config_robot": false,
-     "runtime_joint_dynamics": false,
-     "t_bytes": 4
-    },
-    "content_sha256": "9583cb7d0e2f0eb499332814bbed14ed28898952ca46cfa9976a497b3650b3dd",
-    "env": {
-     "GRID_CODEGEN_PROFILE": null,
-     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
-     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
-     "GRID_ENABLE_MUJOCO_KERNELS": "0"
-    },
-    "floating": true,
-    "kind": "direct",
-    "kwargs": {
-     "algorithm_list": [
-      "inverse_dynamics",
-      "minv",
-      "forward_dynamics",
-      "aba",
-      "crba",
-      "end_effector_pose"
-     ],
-     "include_homogenous_transforms": true
-    },
-    "opaque": {},
-    "robot": "iiwa14",
-    "urdf_sha256": "94a986da7077a211ea9a869cf25a61ed414b975ec59f564359f12b09e016ba34"
-   },
-   {
     "algorithm_list": [
      "aba",
      "crba",
@@ -56184,63 +56171,6 @@
     "robot": "iiwa14"
    },
    {
-    "codegen": {
-     "DEBUG_MODE": false,
-     "MUJOCO_OUTPUT": false,
-     "USE_JOINT_DYNAMICS": false,
-     "file_namespace": "grid",
-     "friction_model": "sign",
-     "friction_width": [
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03
-     ],
-     "gen_print_mat": true,
-     "launch_config_profile": "host",
-     "launch_config_robot": false,
-     "runtime_joint_dynamics": false,
-     "t_bytes": 4
-    },
-    "content_sha256": "a5bb8ccefb2b4fc1065deda47d1919bb9c67c887806006a65394059fc2e5c62d",
-    "env": {
-     "GRID_CODEGEN_PROFILE": null,
-     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
-     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
-     "GRID_ENABLE_MUJOCO_KERNELS": "0"
-    },
-    "floating": true,
-    "kind": "direct",
-    "kwargs": {
-     "algorithm_list": [
-      "inverse_dynamics",
-      "minv",
-      "forward_dynamics",
-      "aba",
-      "crba",
-      "end_effector_pose"
-     ],
-     "include_homogenous_transforms": true
-    },
-    "opaque": {},
-    "robot": "go2_description",
-    "urdf_sha256": null
-   },
-   {
     "algorithm_list": [
      "aba",
      "crba",
@@ -56260,80 +56190,6 @@
     "header_key": "0942120b83f113f9172a644296000b7aeb55bb55c8d4fffb9c3d4cea2ce74a15",
     "kind": "flagship",
     "robot": "go2"
-   },
-   {
-    "codegen": {
-     "DEBUG_MODE": false,
-     "MUJOCO_OUTPUT": false,
-     "USE_JOINT_DYNAMICS": false,
-     "file_namespace": "grid",
-     "friction_model": "sign",
-     "friction_width": [
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03
-     ],
-     "gen_print_mat": true,
-     "launch_config_profile": "host",
-     "launch_config_robot": false,
-     "runtime_joint_dynamics": false,
-     "t_bytes": 4
-    },
-    "content_sha256": "30a2c09c07e9e0eaba053b9f4de2c97f4984827fa81548f03d86fc4e3a9647c0",
-    "env": {
-     "GRID_CODEGEN_PROFILE": null,
-     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
-     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
-     "GRID_ENABLE_MUJOCO_KERNELS": "0"
-    },
-    "floating": true,
-    "kind": "direct",
-    "kwargs": {
-     "algorithm_list": [
-      "inverse_dynamics",
-      "minv",
-      "forward_dynamics",
-      "aba",
-      "crba",
-      "end_effector_pose"
-     ],
-     "include_homogenous_transforms": true
-    },
-    "opaque": {},
-    "robot": "g1_29dof",
-    "urdf_sha256": null
    },
    {
     "algorithm_list": [
@@ -56385,58 +56241,6 @@
     "robot": "fr3"
    },
    {
-    "codegen": {
-     "DEBUG_MODE": false,
-     "MUJOCO_OUTPUT": false,
-     "USE_JOINT_DYNAMICS": false,
-     "file_namespace": "grid",
-     "friction_model": "sign",
-     "friction_width": [
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03
-     ],
-     "gen_print_mat": true,
-     "launch_config_profile": "host",
-     "launch_config_robot": false,
-     "runtime_joint_dynamics": false,
-     "t_bytes": 4
-    },
-    "content_sha256": "4033d7deefbb734e532e1cc7d030c6ff8f38f9b7d33208767b19f0cb665f268c",
-    "env": {
-     "GRID_CODEGEN_PROFILE": null,
-     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
-     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
-     "GRID_ENABLE_MUJOCO_KERNELS": "0"
-    },
-    "floating": true,
-    "kind": "direct",
-    "kwargs": {
-     "algorithm_list": [
-      "inverse_dynamics",
-      "minv",
-      "forward_dynamics",
-      "aba",
-      "crba",
-      "end_effector_pose"
-     ],
-     "include_homogenous_transforms": true
-    },
-    "opaque": {},
-    "robot": "Rizon4",
-    "urdf_sha256": null
-   },
-   {
     "algorithm_list": [
      "aba",
      "crba",
@@ -56456,58 +56260,6 @@
     "header_key": "f147fdd0634b58b9af2f402ad44f598c720e5915129d10d7b96b10e4b5a1711f",
     "kind": "flagship",
     "robot": "rizon4"
-   },
-   {
-    "codegen": {
-     "DEBUG_MODE": false,
-     "MUJOCO_OUTPUT": false,
-     "USE_JOINT_DYNAMICS": false,
-     "file_namespace": "grid",
-     "friction_model": "sign",
-     "friction_width": [
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03
-     ],
-     "gen_print_mat": true,
-     "launch_config_profile": "host",
-     "launch_config_robot": false,
-     "runtime_joint_dynamics": false,
-     "t_bytes": 4
-    },
-    "content_sha256": "8d645ee051431e5417a5ce07427efb7fb6f7104ad2d1a36fe35932f4e778761a",
-    "env": {
-     "GRID_CODEGEN_PROFILE": null,
-     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
-     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
-     "GRID_ENABLE_MUJOCO_KERNELS": "0"
-    },
-    "floating": true,
-    "kind": "direct",
-    "kwargs": {
-     "algorithm_list": [
-      "inverse_dynamics",
-      "minv",
-      "forward_dynamics",
-      "aba",
-      "crba",
-      "end_effector_pose"
-     ],
-     "include_homogenous_transforms": true
-    },
-    "opaque": {},
-    "robot": "gen3",
-    "urdf_sha256": "0e7c89432f9800ac863ad20da6c0cb4e211d0e2cd4faea1b88aa7570d55c7bf2"
    },
    {
     "algorithm_list": [
@@ -56531,65 +56283,6 @@
     "robot": "gen3"
    },
    {
-    "codegen": {
-     "DEBUG_MODE": false,
-     "MUJOCO_OUTPUT": false,
-     "USE_JOINT_DYNAMICS": false,
-     "file_namespace": "grid",
-     "friction_model": "sign",
-     "friction_width": [
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03
-     ],
-     "gen_print_mat": true,
-     "launch_config_profile": "host",
-     "launch_config_robot": false,
-     "runtime_joint_dynamics": false,
-     "t_bytes": 4
-    },
-    "content_sha256": "60e4c34c9ec30b428929d34dfe8afb26ee7c445dc160af40a1992c5883932da4",
-    "env": {
-     "GRID_CODEGEN_PROFILE": null,
-     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
-     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
-     "GRID_ENABLE_MUJOCO_KERNELS": "0"
-    },
-    "floating": true,
-    "kind": "direct",
-    "kwargs": {
-     "algorithm_list": [
-      "inverse_dynamics",
-      "minv",
-      "forward_dynamics",
-      "aba",
-      "crba",
-      "end_effector_pose"
-     ],
-     "include_homogenous_transforms": true
-    },
-    "opaque": {},
-    "robot": "fetch",
-    "urdf_sha256": "8a6ce15ab48152c68aec6f28d49871317a4b9836ff818c2dbc61313be0ebbaa6"
-   },
-   {
     "algorithm_list": [
      "aba",
      "crba",
@@ -56609,66 +56302,6 @@
     "header_key": "7893464aeb6f34043fc5611e0615c1ad1a1a69f75936b170990c6403e699d66a",
     "kind": "flagship",
     "robot": "fetch"
-   },
-   {
-    "codegen": {
-     "DEBUG_MODE": false,
-     "MUJOCO_OUTPUT": false,
-     "USE_JOINT_DYNAMICS": false,
-     "file_namespace": "grid",
-     "friction_model": "sign",
-     "friction_width": [
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03
-     ],
-     "gen_print_mat": true,
-     "launch_config_profile": "host",
-     "launch_config_robot": false,
-     "runtime_joint_dynamics": false,
-     "t_bytes": 4
-    },
-    "content_sha256": "9a54241bac7472b0a29bf5659e334bb912e66fecfb2101f32c93f14efcd90a09",
-    "env": {
-     "GRID_CODEGEN_PROFILE": null,
-     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
-     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
-     "GRID_ENABLE_MUJOCO_KERNELS": "0"
-    },
-    "floating": true,
-    "kind": "direct",
-    "kwargs": {
-     "algorithm_list": [
-      "inverse_dynamics",
-      "minv",
-      "forward_dynamics",
-      "aba",
-      "crba",
-      "end_effector_pose"
-     ],
-     "include_homogenous_transforms": true
-    },
-    "opaque": {},
-    "robot": "baxter",
-    "urdf_sha256": "ab936bfb412f9d94e54563107078d6862349975ee8235e5590f235b3664e6d51"
    },
    {
     "algorithm_list": [
@@ -61482,44 +61115,6 @@
       0.03,
       0.03
      ],
-     "gen_print_mat": true,
-     "launch_config_profile": "host",
-     "launch_config_robot": false,
-     "runtime_joint_dynamics": false,
-     "t_bytes": 4
-    },
-    "content_sha256": "b9a5280135f1de0d4b81fdc66fcf2d2d61b44e25be4ae386ec4c90566fc7257e",
-    "env": {
-     "GRID_CODEGEN_PROFILE": null,
-     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
-     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
-     "GRID_ENABLE_MUJOCO_KERNELS": "0"
-    },
-    "floating": false,
-    "kind": "direct",
-    "kwargs": {
-     "include_homogenous_transforms": true
-    },
-    "opaque": {},
-    "robot": "iiwa14",
-    "urdf_sha256": "94a986da7077a211ea9a869cf25a61ed414b975ec59f564359f12b09e016ba34"
-   },
-   {
-    "codegen": {
-     "DEBUG_MODE": false,
-     "MUJOCO_OUTPUT": false,
-     "USE_JOINT_DYNAMICS": false,
-     "file_namespace": "grid",
-     "friction_model": "sign",
-     "friction_width": [
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03
-     ],
      "gen_print_mat": false,
      "launch_config_profile": "host",
      "launch_config_robot": false,
@@ -61548,55 +61143,6 @@
    }
   ],
   "cuda_94_kinematics_thread_": [
-   {
-    "codegen": {
-     "DEBUG_MODE": false,
-     "MUJOCO_OUTPUT": false,
-     "USE_JOINT_DYNAMICS": false,
-     "file_namespace": "grid",
-     "friction_model": "sign",
-     "friction_width": [
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03,
-      0.03
-     ],
-     "gen_print_mat": true,
-     "launch_config_profile": "host",
-     "launch_config_robot": false,
-     "runtime_joint_dynamics": false,
-     "t_bytes": 4
-    },
-    "content_sha256": "2f7676c2ff7443316d280eac17a27939e16ba1daa68440c6727577c1ffcee753",
-    "env": {
-     "GRID_CODEGEN_PROFILE": null,
-     "GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES": null,
-     "GRID_CUDA_TARGET_SHARED_MEM_BYTES": null,
-     "GRID_ENABLE_MUJOCO_KERNELS": "0"
-    },
-    "floating": true,
-    "kind": "direct",
-    "kwargs": {
-     "include_homogenous_transforms": true
-    },
-    "opaque": {},
-    "robot": "go2_description",
-    "urdf_sha256": null
-   },
    {
     "codegen": {
      "DEBUG_MODE": false,

@@ -10,7 +10,7 @@ Rigid Body Dynamics with Analytical Gradients*. That implementation is preserved
 in the archival [robot-acceleration/GRiD](https://github.com/robot-acceleration/GRiD)
 repository. Everything below describes the packaged A2R-Lab releases.
 
-## [0.7.3] — 2026-11-27
+## [0.7.3] — 2026-11-28
 
 Output changes from 0.7.2: for a floating root and for a root joined to the
 world through prismatic joints only (a planar root, a translation root, a robot
