@@ -15,6 +15,7 @@ import pytest
 
 from grid_codegen import GRiDCodeGenerator
 from grid_codegen.env_knobs import generation_env
+from grid_codegen.nvcc_flags import CXX_STANDARD_FLAG, kernel_flags
 from RBDReference.tests import MANIFEST_PATH
 from RBDReference.tests.model_sources import (
     iter_robot_cases,
@@ -502,7 +503,7 @@ def _linalg_backend_compile_flags(arch: str) -> tuple[str, list[str], str]:
     function keeps the (cxx_standard, flags, note) tuple shape so callers
     don't need updating."""
     del arch  # unused; sm/arch is handled by the outer compile harness
-    return "-std=c++17", ["-DGRID_CUDA_LINALG_BACKEND=GRID_LINALG_GLASS"], "glass"
+    return CXX_STANDARD_FLAG, ["-DGRID_CUDA_LINALG_BACKEND=GRID_LINALG_GLASS"], "glass"
 
 
 def _parse_const_ints(header_path: Path) -> dict[str, int]:
@@ -784,7 +785,12 @@ def _compile_runner(
     nvcc_version = _nvcc_version_text()
     _cache_verbose(config, "nvcc version: " + nvcc_version.splitlines()[-1])
     cxx_standard, linalg_flags, linalg_backend_note = _linalg_backend_compile_flags(arch)
-    compile_flags = [cxx_standard, "-O0", *linalg_flags]
+    # The shared list (grid_codegen/nvcc_flags.py): the runner is compiled the way
+    # the Python wrapper compiles a robot library. It is part of the runner key
+    # below, so a GRID_NVCC_FP_FLAGS override builds its own executable.
+    shared_flags = kernel_flags()
+    assert shared_flags[0] == cxx_standard
+    compile_flags = [*shared_flags, *linalg_flags]
     l2_persisting = os.environ.get("GRID_CUDA_ENABLE_L2_PERSISTING")
     l2_define = int(l2_persisting) if l2_persisting is not None else 0
     enable_floating_eepose_hessian = int(
@@ -869,8 +875,7 @@ def _compile_runner(
 
         cmd = [
             nvcc,
-            cxx_standard,
-            "-O0",
+            *shared_flags,
             *defines,
             *linalg_flags,
             "-gencode",
@@ -1010,6 +1015,42 @@ def _run_runner(executable: Path, sample_input: str, compile_cmd: list[str], num
             f"stderr:\n{result.stderr}"
         )
     return result.stdout
+
+
+def _run_samples(executable: Path, compile_cmd: list[str], stdins: list[str], num_threads: int | None = None,
+                 env: dict | None = None, config=None) -> list[dict]:
+    """The parsed runner output of each input, from one process.
+
+    The runner reads samples until its input ends and prints NEXT_SAMPLE between
+    them, so a case creates one CUDA context per thread count, not one per sample."""
+    stdout = _run_runner(executable, "".join(stdins), compile_cmd, num_threads=num_threads,
+                         env=env, config=config)
+    blocks = stdout.split("NEXT_SAMPLE\n")
+    assert len(blocks) == len(stdins), (
+        f"the runner answered {len(blocks)} of {len(stdins)} samples")
+    return [_parse_runner_output(block) for block in blocks]
+
+
+def _assert_order_independent(executable: Path, compile_cmd: list[str], stdins: list[str], outputs: list[dict],
+                              num_threads: int | None = None, env: dict | None = None, config=None) -> None:
+    """A sample's reply must not depend on the samples the process ran before it.
+
+    A batched launch keeps one process, one CUDA context and the runner's
+    buffers for all samples. This reruns the first and the last sample as
+    last, first, last. Every named block must have the same parsed numeric
+    values as the original reply. Matching NaNs and signed zeros compare equal."""
+    if len(stdins) < 2:
+        return
+    order = (len(stdins) - 1, 0, len(stdins) - 1)
+    replies = _run_samples(executable, compile_cmd, [stdins[i] for i in order],
+                           num_threads=num_threads, env=env, config=config)
+    for position, (index, reply) in enumerate(zip(order, replies)):
+        assert reply.keys() == outputs[index].keys(), (
+            f"sample {index} at position {position}: blocks differ from its batched reply")
+        for name, block in reply.items():
+            assert np.array_equal(block, outputs[index][name], equal_nan=True), (
+                f"sample {index} at position {position} of the reordered launch: {name} differs "
+                f"from the batched launch")
 
 
 def _thread_counts() -> tuple[int, ...]:
@@ -1800,6 +1841,16 @@ def _run_flagship_split_cell(spec, base_mode, cell, num_threads, tmp_path, reque
     )
 
 
+def _assert_poison_launches(cuda, run_tokens):
+    # A dynamics gradient emits both q and qd from one algorithm launch.
+    expected = len(run_tokens) if run_tokens else sum(
+        any(name in cuda for name in cell.compare_algorithms) for cell in FLAGSHIP_SPLIT_CELLS
+    )
+    assert expected > 0, "no algorithm launch to check under GRID_POISON_SMEM"
+    np.testing.assert_array_equal(cuda["poison_launches"], [[expected]],
+                                  err_msg="unexpected number of shared-memory poison launches")
+
+
 def _run_cuda_equivalence_case(
     spec,
     base_mode,
@@ -2001,6 +2052,9 @@ def _run_cuda_equivalence_case(
             rtol=0.0,
             atol=1e-7,
         )
+
+        if os.environ.get("GRID_POISON_SMEM") is not None:
+            _assert_poison_launches(cuda, run_tokens)
 
         if "minv" in cuda:
             cuda["minv"] = _normalize_cuda_minv(cuda["minv"])

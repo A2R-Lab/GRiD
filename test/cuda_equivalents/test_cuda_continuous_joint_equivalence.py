@@ -24,6 +24,7 @@ matching the RBDReference adapter's inverse_dynamics default -9.81 -- both sides
 convention, the pairing every CUDA dynamics equivalence test relies on.
 """
 
+from grid_codegen.nvcc_flags import kernel_flags
 import contextlib
 import os
 import shutil
@@ -34,6 +35,7 @@ import numpy as np
 import pytest
 
 from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import (
     _detect_cuda_arch,
     _parse_runner_output,
@@ -140,7 +142,7 @@ def _compile_runner(build_dir, floating=False):
     arch = _detect_cuda_arch()
     exe = build_dir / "cuda_continuous_joint_runner.exe"
     cmd = [
-        nvcc, "-std=c++17", "-O0",
+        nvcc, *kernel_flags(),
         f"-DGRID_CUDA_FLOATING_BASE={1 if floating else 0}",
         # gen3 exercises id / crba / ee_pose only; skip the gradient and
         # ee-pose-gradient runner sections so we don't need the heavy gradient /
@@ -153,7 +155,7 @@ def _compile_runner(build_dir, floating=False):
         "-gencode", f"arch=compute_{arch},code=compute_{arch}",
         "-o", str(exe), str(runner_copy),
     ]
-    result = subprocess.run(cmd, cwd=build_dir, capture_output=True, text=True)
+    result = cached_nvcc_run(cmd, cwd=build_dir, capture_output=True, text=True)
     if result.returncode != 0:
         pytest.fail(
             "CUDA continuous-joint runner compilation failed.\n"

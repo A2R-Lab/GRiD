@@ -15,6 +15,7 @@ GRID_CUDA_NEWTON_ROBOTS.
 
 from __future__ import annotations
 
+from grid_codegen.nvcc_flags import kernel_flags
 import contextlib
 import os
 import shutil
@@ -24,6 +25,7 @@ from pathlib import Path
 import pytest
 
 from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 from RBDReference.tests.model_sources import resolve_robot_spec, iter_robot_cases
 from RBDReference.tests import MANIFEST_PATH
@@ -68,11 +70,11 @@ def _compile_runner(build_dir):
     arch = _detect_cuda_arch()
     executable = build_dir / "cuda_ee_newton_hessian_runner.exe"
     cmd = [
-        nvcc, "-std=c++17", "-O2",
+        nvcc, *kernel_flags(),
         "-gencode", f"arch=compute_{arch},code=sm_{arch}",
         "-I", str(build_dir), "-o", str(executable), str(runner_copy),
     ]
-    result = subprocess.run(cmd, cwd=build_dir, capture_output=True, text=True)
+    result = cached_nvcc_run(cmd, cwd=build_dir, capture_output=True, text=True)
     if result.returncode != 0:
         pytest.fail(
             "cuda_ee_newton_hessian_runner compilation failed.\n"

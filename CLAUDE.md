@@ -125,12 +125,24 @@ launches first — conservative default + margin + MemAvailable floor). Direct
 driver invocations retain the historical overlap profile by default; a shard only waits for its own compile
 jobs, so the pool is the sole writer of a cache key until that shard starts (the
 unlocked cache writers are never raced; a mimic robot's cells share one header and
-fold into one serial job). `GRID_SPLIT_COMPILE_JOBS` sizes the pool (default 5;
+fold into one serial job). A wrapper module's robots reach the pool from the
+driver's `WARM_MANIFEST` or from the build requests recorded on the module's last clean
+shard (`test/build_ledger.py`, stored in `test/.split_suite/wrapper_builds.json`), and a
+native test that compiles its own program does it through `cached_nvcc_run`
+(`test/cuda_equivalents/command_cache.py`), never a bare `subprocess.run([nvcc, ...])`.
+`GRID_SPLIT_COMPILE_JOBS` sizes the pool (default 5;
 `0` = legacy serial inline warm). The tracked primary receipt launcher selects
 the conservative serial profile by default. Its opt-in `--resource-profile
 bounded-overlap` uses one shared memory-admission authority for two pool builds
 and one whole shard, including inline compilation, with two compiler units per
-build. Require a cold pilot before choosing it for a release. Pressure drains
+build. With that profile only, `--compile-slots N`, `--build-jobs N` and
+`--memory-cap GIB` change the slots, the units per build and a ceiling on held
+allowances (`GRID_SPLIT_MEMORY_CAP_GIB`; it lowers the budget, never raises it);
+resume must repeat them. `--print-resources` reports cores, memory, budget and
+both profiles' settings without compiling. An experimental third profile,
+`adaptive`, charges measured per-class peaks, scales the reserve and the build
+width to the machine and waits under memory pressure (`RELEASING.md`). Require a cold pilot before choosing
+bounded overlap, or any wider setting, for a release. Pressure drains
 owned work, never peers. Resume preserves the profile; serial fallback starts
 a fresh full run without carried outcomes. See `RELEASING.md` for admission,
 pause/resume and fallback provenance.

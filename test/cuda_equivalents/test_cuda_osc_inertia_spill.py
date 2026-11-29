@@ -24,6 +24,7 @@ GRID_CUDA_OSC_SPILL_ROBOTS="g1:floating,iiwa14:fixed".
 
 from __future__ import annotations
 
+from grid_codegen.nvcc_flags import kernel_flags
 import contextlib
 import os
 import re
@@ -38,6 +39,7 @@ from grid_codegen import GRiDCodeGenerator
 from RBDReference.tests import MANIFEST_PATH
 from RBDReference.tests.model_sources import iter_robot_cases, resolve_robot_spec
 from RBDReference.equivalents.reference_backend import build_project_adapter
+from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch, _build_cuda_samples
 from test.cuda_equivalents.test_cuda_frame_jacobian import (
     check_osc_inertia,
@@ -100,9 +102,9 @@ def _compile(build_dir, arch):
     shutil.copyfile(_RUNNER, build_dir / "runner.cu")
     glass = Path(__file__).resolve().parents[2] / "external" / "GLASS" / "include"
     exe = build_dir / "runner.exe"
-    cmd = [nvcc, "-std=c++17", "-O0", "-gencode", f"arch=compute_{arch},code=sm_{arch}",
+    cmd = [nvcc, *kernel_flags(), "-gencode", f"arch=compute_{arch},code=sm_{arch}",
            f"-I{glass}", f"-I{build_dir}", "-o", str(exe), str(build_dir / "runner.cu")]
-    res = subprocess.run(cmd, cwd=build_dir, capture_output=True, text=True)
+    res = cached_nvcc_run(cmd, cwd=build_dir, capture_output=True, text=True)
     if res.returncode != 0:
         pytest.fail(f"osc_inertia spill runner compile failed.\n{' '.join(cmd)}\n{res.stderr[-3000:]}")
     return exe

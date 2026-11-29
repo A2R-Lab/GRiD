@@ -1,4 +1,6 @@
 """Independent parameter finite differences and native/backend ownership."""
+from grid_codegen.nvcc_flags import kernel_flags
+from test.cuda_equivalents.command_cache import cached_nvcc_run
 import contextlib
 import io
 from pathlib import Path
@@ -115,12 +117,12 @@ def test_native_collectives(case, tmp_path):
     source = root / "test/cuda_equivalents/cuda_armature_identification_runner.cu"
     binary = tmp_path / "native_identification"
     arch = "sm_%d%d" % torch.cuda.get_device_capability()
-    cmd = ["nvcc", "-std=c++17", "-O3", "-arch="+arch, "-I"+str(Path(h._so_path).parent),
+    cmd = ["nvcc", *kernel_flags(), "-arch="+arch, "-I"+str(Path(h._so_path).parent),
            "-I"+str(root/"external/GLASS"), "-I"+str(root/"external/GLASS/src"),
            str(source), "-o", str(binary)]
     if h.dtype == "float64":
         cmd.append("-DTEST_DOUBLE")
-    built = subprocess.run(cmd, text=True, capture_output=True, timeout=180)
+    built = cached_nvcc_run(cmd, text=True, capture_output=True, timeout=180)
     assert built.returncode == 0, built.stdout+built.stderr
     for k in range(len(q)):
         data = " ".join(map(str,np.concatenate([q[k],v[k],u[k],acc[k],fe[k]])))

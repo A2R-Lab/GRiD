@@ -20,6 +20,7 @@ G10 config_free(..., check_self = false) skips the self-pair ranges; the referen
     environment clearance alone.
 """
 from __future__ import annotations
+from grid_codegen.nvcc_flags import kernel_flags
 import re
 import shutil
 import subprocess
@@ -29,6 +30,7 @@ from pathlib import Path
 import pytest
 
 from grid_codegen.algorithms._collision import build_self_cc_ranges
+from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 from test.cuda_equivalents.test_cuda_collision_config_free import _robot, _gen_header
 
@@ -75,9 +77,9 @@ def _compile(build_dir):
     shutil.copyfile(RUNNER_SOURCE, runner_copy)
     arch = _detect_cuda_arch()
     exe = build_dir / (RUNNER_SOURCE.stem + ".exe")
-    cmd = [nvcc, "-std=c++17", "-O2", "-gencode", f"arch=compute_{arch},code=sm_{arch}",
+    cmd = [nvcc, *kernel_flags(), "-gencode", f"arch=compute_{arch},code=sm_{arch}",
            "-I", str(build_dir), "-I", str(COLLISION_INCLUDE), "-o", str(exe), str(runner_copy)]
-    result = subprocess.run(cmd, cwd=build_dir, capture_output=True, text=True)
+    result = cached_nvcc_run(cmd, cwd=build_dir, capture_output=True, text=True)
     if result.returncode != 0:
         pytest.fail(f"{RUNNER_SOURCE.name} compile FAILED.\ncmd: {' '.join(cmd)}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}")
     return exe

@@ -13,6 +13,7 @@ this gate covers the generated data tables + the extractor->config_free wiring.
 """
 from __future__ import annotations
 
+from grid_codegen.nvcc_flags import kernel_flags
 import contextlib
 import os
 import shutil
@@ -24,6 +25,7 @@ import pytest
 
 from grid_codegen import GRiDCodeGenerator
 from grid_codegen.algorithms._collision import build_self_cc_ranges
+from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 from RBDReference.tests.model_sources import resolve_robot_spec, iter_robot_cases
 from RBDReference.tests import MANIFEST_PATH
@@ -95,9 +97,9 @@ def _compile_and_run(build_dir, runner_source, extra_args=None):
     shutil.copyfile(runner_source, runner_copy)
     arch = _detect_cuda_arch()
     exe = build_dir / (runner_source.stem + ".exe")
-    cmd = [nvcc, "-std=c++17", "-O2", "-gencode", f"arch=compute_{arch},code=sm_{arch}",
+    cmd = [nvcc, *kernel_flags(), "-gencode", f"arch=compute_{arch},code=sm_{arch}",
            "-I", str(build_dir), "-I", str(COLLISION_INCLUDE), "-o", str(exe), str(runner_copy)]
-    result = subprocess.run(cmd, cwd=build_dir, capture_output=True, text=True)
+    result = cached_nvcc_run(cmd, cwd=build_dir, capture_output=True, text=True)
     if result.returncode != 0:
         pytest.fail(f"{runner_source.name} compile FAILED.\ncmd: {' '.join(cmd)}\n"
                     f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}")

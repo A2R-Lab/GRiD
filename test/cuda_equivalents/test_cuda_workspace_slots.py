@@ -18,6 +18,7 @@ the grid, or workspace state leaks between a block's grid-stride timesteps.
 
 from __future__ import annotations
 
+from grid_codegen.nvcc_flags import kernel_flags
 import contextlib
 import os
 import shutil
@@ -27,6 +28,7 @@ from pathlib import Path
 import pytest
 
 from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 from RBDReference.tests import MANIFEST_PATH
 from RBDReference.tests.model_sources import iter_robot_cases, resolve_robot_spec
@@ -82,12 +84,12 @@ def _compile_runner(build_dir):
     executable = build_dir / "cuda_workspace_slots.exe"
     glass_inc = Path(__file__).resolve().parents[2] / "external" / "GLASS" / "include"
     cmd = [
-        nvcc, "-std=c++17", "-O0",
+        nvcc, *kernel_flags(),
         "-gencode", f"arch=compute_{arch},code=sm_{arch}",
         f"-DGRID_BATCH={_BATCH}",
         f"-I{glass_inc}", "-o", str(executable), str(runner_copy),
     ] + [f"-D{d}" for d in _GATE_DEFINES]
-    result = subprocess.run(cmd, cwd=build_dir, capture_output=True, text=True)
+    result = cached_nvcc_run(cmd, cwd=build_dir, capture_output=True, text=True)
     if result.returncode != 0:
         pytest.fail(
             "CUDA workspace-slots runner compilation failed.\n"

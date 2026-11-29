@@ -62,8 +62,10 @@ Generate one self-contained `grid.cuh` and `#include` it in your own kernels. Th
 ```shell
 pip install grid-rbd
 grid-generate robot.urdf -o grid.cuh        # -f floating base, --algorithm-list to trim
-nvcc -arch=sm_90 -std=c++17 my_kernel.cu    # the header vendors its GLASS linear algebra
+nvcc -arch=sm_90 $(python -m grid_codegen.nvcc_flags) my_kernel.cu   # the header vendors its GLASS linear algebra
 ```
+`python -m grid_codegen.nvcc_flags` (or `grid-generate --print-nvcc-flags`) prints the flags the Python
+wrapper and the tests compile with: `-std=c++17 -O3 -ftz=true -prec-div=false -prec-sqrt=false -fmad=true`.
 See [Generate CUDA for a robot](https://a2r-lab.org/GRiD/docs/user_guide/tutorials/codegen.html) and
 [`examples/cuda/`](https://github.com/A2R-Lab/GRiD/tree/main/examples/cuda).
 Deep tutorial: [fuse dynamics into your own kernel](https://a2r-lab.org/GRiD/docs/user_guide/tutorials/fused_cuda_control_step.html)
@@ -142,20 +144,11 @@ MIT; see [LICENSE](https://github.com/A2R-Lab/GRiD/blob/main/LICENSE).
       <td align="center" valign="top" width="20%"><a href="https://github.com/plancherb1"><img src="https://avatars.githubusercontent.com/plancherb1?size=100" width="100px" height="100px" alt="Brian Plancher"/><br /><sub><b>Brian Plancher</b></sub></a><br /></td>
       <td align="center" valign="top" width="20%"><a href="https://github.com/Z4KH"><img src="https://avatars.githubusercontent.com/Z4KH?size=100" width="100px" height="100px" alt="Zachary Pestrikov"/><br /><sub><b>Zachary Pestrikov</b></sub></a><br /></td>
       <td align="center" valign="top" width="20%"><a href="https://github.com/kawotwi"><img src="https://avatars.githubusercontent.com/kawotwi?size=100" width="100px" height="100px" alt="Kwamena A"/><br /><sub><b>Kwamena A</b></sub></a><br /></td>
-      <td align="center" valign="top" width="20%"><a href="https://github.com/A2R-Lab/GRiD/graphs/contributors"><img src="https://www.gravatar.com/avatar/b619b0ff13333ce2a22bb110eda8f7a9?d=identicon&s=100&size=100" width="100px" height="100px" alt="Danelle Tuchman"/><br /><sub><b>Danelle Tuchman</b></sub></a><br /></td>
       <td align="center" valign="top" width="20%"><a href="https://github.com/anncli"><img src="https://avatars.githubusercontent.com/anncli?size=100" width="100px" height="100px" alt="Ann Li"/><br /><sub><b>Ann Li</b></sub></a><br /></td>
-    </tr>
-    <tr>
-      <td align="center" valign="top" width="20%"><a href="https://github.com/the-eater"><img src="https://avatars.githubusercontent.com/the-eater?size=100" width="100px" height="100px" alt="="/><br /><sub><b>=</b></sub></a><br /></td>
-      <td align="center" valign="top" width="20%"><a href="https://github.com/EmreAdabag"><img src="https://avatars.githubusercontent.com/EmreAdabag?size=100" width="100px" height="100px" alt="EmreAdabag"/><br /><sub><b>EmreAdabag</b></sub></a><br /></td>
       <td align="center" valign="top" width="20%"><a href="https://github.com/caelyasutake"><img src="https://avatars.githubusercontent.com/caelyasutake?size=100" width="100px" height="100px" alt="Cael Yasutake"/><br /><sub><b>Cael Yasutake</b></sub></a><br /></td>
-      <td align="center" valign="top" width="20%"><a href="https://github.com/naren-loganathan"><img src="https://avatars.githubusercontent.com/naren-loganathan?size=100" width="100px" height="100px" alt="Naren Loganathan"/><br /><sub><b>Naren Loganathan</b></sub></a><br /></td>
-      <td align="center" valign="top" width="20%"><a href="https://github.com/emilyburnett2003"><img src="https://avatars.githubusercontent.com/emilyburnett2003?size=100" width="100px" height="100px" alt="emilyburnett2003"/><br /><sub><b>emilyburnett2003</b></sub></a><br /></td>
     </tr>
     <tr>
       <td align="center" valign="top" width="20%"><a href="https://github.com/pruyontrarakk"><img src="https://avatars.githubusercontent.com/pruyontrarakk?size=100" width="100px" height="100px" alt="pruyontrarakk"/><br /><sub><b>pruyontrarakk</b></sub></a><br /></td>
-      <td align="center" valign="top" width="20%"><a href="https://github.com/A2R-Lab/GRiD/graphs/contributors"><img src="https://www.gravatar.com/avatar/b6a2a74133224e85e9714e282a1576df?d=identicon&s=100&size=100" width="100px" height="100px" alt="Kimiya Shahamat"/><br /><sub><b>Kimiya Shahamat</b></sub></a><br /></td>
-      <td align="center" valign="top" width="20%"><a href="https://github.com/A2R-Lab/GRiD/graphs/contributors"><img src="https://www.gravatar.com/avatar/b6a2a74133224e85e9714e282a1576df?d=identicon&s=100&size=100" width="100px" height="100px" alt="Kimiya Shahamat"/><br /><sub><b>Kimiya Shahamat</b></sub></a><br /></td>
     </tr>
   </tbody>
 </table>

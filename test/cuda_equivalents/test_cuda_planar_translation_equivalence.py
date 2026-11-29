@@ -12,6 +12,7 @@ against pinocchio's native JointModelPlanar / JointModelTranslation in
 This closes the CUDA gap for the decomposition: it proves the dummy-link chain
 emits and runs correctly through the full GRiD kernel pipeline.
 """
+from grid_codegen.nvcc_flags import kernel_flags
 import contextlib
 import os
 import shutil
@@ -25,6 +26,7 @@ from URDFParser import URDFParser
 from RBDReference import RBDReference
 from RBDReference.equivalents.reference_backend import ProjectModelAdapter
 from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import (
     _detect_cuda_arch,
     _parse_runner_output,
@@ -63,7 +65,7 @@ def _compile_runner(build_dir):
     arch = _detect_cuda_arch()
     exe = build_dir / "cuda_planar_translation_runner.exe"
     cmd = [
-        nvcc, "-std=c++17", "-O0",
+        nvcc, *kernel_flags(),
         "-DGRID_CUDA_FLOATING_BASE=0",
         "-DGRID_RUNNER_SKIP_GRADIENTS=1",
         "-DGRID_CUDA_LINALG_BACKEND=GRID_LINALG_GLASS",
@@ -74,7 +76,7 @@ def _compile_runner(build_dir):
         "-gencode", f"arch=compute_{arch},code=compute_{arch}",
         "-o", str(exe), str(runner_copy),
     ]
-    result = subprocess.run(cmd, cwd=build_dir, capture_output=True, text=True)
+    result = cached_nvcc_run(cmd, cwd=build_dir, capture_output=True, text=True)
     if result.returncode != 0:
         pytest.fail(
             "CUDA planar/translation runner compilation failed.\n"

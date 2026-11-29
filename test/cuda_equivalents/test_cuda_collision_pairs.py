@@ -17,6 +17,7 @@ See cuda_collision_pairs_runner.cu.
 """
 from __future__ import annotations
 
+from grid_codegen.nvcc_flags import kernel_flags
 import contextlib
 import os
 import shutil
@@ -28,6 +29,7 @@ import pytest
 
 from grid_codegen import GRiDCodeGenerator
 from grid_codegen.algorithms._collision import collision_spec_from_urdf
+from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -65,10 +67,10 @@ def test_collision_distance_pairs_fd(tmp_path):
     shutil.copyfile(RUNNER_SOURCE, runner_copy)
     arch = _detect_cuda_arch()
     exe = build_dir / "cuda_collision_pairs_runner.exe"
-    cmd = [nvcc, "-std=c++17", "-O2", "-gencode", f"arch=compute_{arch},code=sm_{arch}",
+    cmd = [nvcc, *kernel_flags(), "-gencode", f"arch=compute_{arch},code=sm_{arch}",
            "-I", str(build_dir), "-I", str(COLLISION_INCLUDE), "-I", str(REPO_ROOT),
            "-o", str(exe), str(runner_copy)]
-    build = subprocess.run(cmd, capture_output=True, text=True)
+    build = cached_nvcc_run(cmd, capture_output=True, text=True)
     assert build.returncode == 0, f"nvcc build failed:\n{build.stderr}"
 
     for step in ("1e-4", "3e-4"):

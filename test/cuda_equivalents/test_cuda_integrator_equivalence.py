@@ -16,6 +16,7 @@ to override the integration timesteps (default 0.001,0.01,0.1).
 
 from __future__ import annotations
 
+from grid_codegen.nvcc_flags import kernel_flags
 import contextlib
 import dataclasses
 import os
@@ -32,6 +33,8 @@ from test.cuda_equivalents.cuda_harness import (
     _detect_cuda_arch,
     _parse_runner_output,
     _run_runner,
+    _assert_order_independent,
+    _run_samples,
     _sample_to_stdin,
     _thread_counts,
 )
@@ -227,7 +230,7 @@ def _generate_header(project_model, build_dir: Path) -> Path:
 def _compile_runner(build_dir: Path, tier: str | None = None, *, inspect_only=False):
     arch = _detect_cuda_arch()
     glass_inc = Path(__file__).resolve().parents[2] / "external" / "GLASS" / "include"
-    flags = ["-std=c++17", "-O0", "-gencode", f"arch=compute_{arch},code=sm_{arch}"]
+    flags = [*kernel_flags(), "-gencode", f"arch=compute_{arch},code=sm_{arch}"]
     # Tier override so the suite exercises the LITE/MINIMAL SPILL path (the
     # integrator gradient's FD-grad inner s_temp / s_D_qdd_stage band routes to
     # d_workspace / d_temp_spill) in addition to PERF. The math is tier-independent,
@@ -257,11 +260,6 @@ def _build_case(project_model, tmp_path, label, tier=None, *, inspect_only=False
 def _sample_stdin_with_dt(sample, dt: float) -> str:
     base = _sample_to_stdin(sample)
     return base + f" {dt}\n"
-
-
-def _run_sample(executable, compile_cmd, sample, dt: float, num_threads=None):
-    stdout = _run_runner(executable, _sample_stdin_with_dt(sample, dt), compile_cmd, num_threads=num_threads)
-    return _parse_runner_output(stdout)
 
 
 def _assert_close_scaled(actual, expected, rtol, atol, err_msg, norm_rtol=None):
@@ -356,20 +354,37 @@ def test_cuda_integrator_matches_python_reference(tmp_path, robot_id, base_mode,
     # Sweep block thread counts (one warp + multi-warp + a session-random count)
     # to catch thread-count-dependent races; the kernel is compiled once and the
     # thread count is passed to the runner via argv.
+    # The reference does not depend on the block thread count, and for a
+    # humanoid its gradient costs more than the kernel launch. Compute each
+    # expected value once and compare every thread count against it.
+    expected_values, expected_gradients = {}, {}
+
+    def reference(cache, compute, sample, dt, integrator_type):
+        key = (sample.name, dt, integrator_type)
+        if key not in cache:
+            # The third vector of each sample is the control torque u (see _torque_driven).
+            cache[key] = compute(sample.q, sample.qd, sample.qdd, dt, integrator_type=integrator_type)
+        return cache[key]
+
+    assert len({sample.name for sample in samples}) == len(samples), "sample names must be distinct"
+    cases = [(dt, sample) for dt in dts for sample in samples]
+    stdins = [_sample_stdin_with_dt(sample, dt) for dt, sample in cases]
     for num_threads in _thread_counts():
-      for dt in dts:
-        for sample in samples:
-            # The third vector of each sample is the control torque u (see
-            # _torque_driven).
-            actual = _run_sample(executable, compile_cmd, sample, dt, num_threads=num_threads)
-            u = sample.qdd
+        outputs = _run_samples(executable, compile_cmd, stdins, num_threads=num_threads)
+        _assert_order_independent(executable, compile_cmd, stdins, outputs, num_threads=num_threads)
+        for (dt, sample), actual in zip(cases, outputs):
+            # The runner must answer the sample it was sent, in order.
+            np.testing.assert_allclose(
+                np.asarray(actual["input_q"], dtype=np.float64).reshape(-1),
+                np.asarray(sample.q, dtype=np.float32), rtol=0.0, atol=1e-5,
+                err_msg=f"runner output is not for sample {sample.name}")
+            assert abs(float(actual["input_dt"][0, 0]) - dt) <= 1e-6 * max(1.0, abs(dt))
             for prefix, integrator_type, has_gradient, fixed_base_only in _INTEGRATORS:
                 # Retain the per-row scope flag for future restricted schemes.
                 if fixed_base_only and base_mode != "fixed":
                     continue
-                expected_x_kp1 = project_model.integrator(
-                    sample.q, sample.qd, u, dt, integrator_type=integrator_type,
-                )
+                expected_x_kp1 = reference(
+                    expected_values, project_model.integrator, sample, dt, integrator_type)
                 x_kp1_block = np.asarray(actual[prefix + "_x_kp1"], dtype=np.float64).reshape(-1)
                 assert x_kp1_block.shape == (nq + nv,), (
                     f"{prefix} x_kp1 shape {x_kp1_block.shape} (expected {(nq + nv,)})"
@@ -382,9 +397,8 @@ def test_cuda_integrator_matches_python_reference(tmp_path, robot_id, base_mode,
                 if not has_gradient:
                     continue
 
-                expected_dAB = project_model.integrator_gradient(
-                    sample.q, sample.qd, u, dt, integrator_type=integrator_type,
-                )
+                expected_dAB = reference(
+                    expected_gradients, project_model.integrator_gradient, sample, dt, integrator_type)
                 dAB_block = np.asarray(actual[prefix + "_dAB"], dtype=np.float64)
                 x_kp1_with_block = np.asarray(actual[prefix + "_x_kp1_with_dAB"], dtype=np.float64).reshape(-1)
                 dAB_with_block = np.asarray(actual[prefix + "_dAB_with_x_kp1"], dtype=np.float64)
@@ -458,11 +472,18 @@ def test_cuda_integrator_fext_matches_python_reference(tmp_path, monkeypatch):
     rtol = 5e-4
     atol = 5e-4
 
-    for dt in dts:
-        for sample in samples:
+    cases = [(dt, sample) for dt in dts for sample in samples]
+    stdins = [_sample_stdin_with_dt(sample, dt) + f_ext_str for dt, sample in cases]
+    outputs = _run_samples(executable, compile_cmd, stdins)
+    _assert_order_independent(executable, compile_cmd, stdins, outputs)
+    for (dt, sample), actual in zip(cases, outputs):
             u = sample.qdd  # the control torque (see _torque_driven)
-            stdin = _sample_stdin_with_dt(sample, dt) + f_ext_str
-            actual = _parse_runner_output(_run_runner(executable, stdin, compile_cmd))
+            # The runner must answer the sample it was sent, in order.
+            np.testing.assert_allclose(
+                np.asarray(actual["input_q"], dtype=np.float64).reshape(-1),
+                np.asarray(sample.q, dtype=np.float32), rtol=0.0, atol=1e-5,
+                err_msg=f"runner output is not for sample {sample.name}")
+            assert abs(float(actual["input_dt"][0, 0]) - dt) <= 1e-6 * max(1.0, abs(dt))
             # The runner must have actually received the f_ext we fed it.
             echoed = np.asarray(actual["input_f_ext"], dtype=np.float64).reshape(-1)
             np.testing.assert_allclose(

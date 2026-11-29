@@ -27,6 +27,7 @@ Narrow with GRID_CUDA_FD_DU_SPILL_ROBOTS="iiwa14:fixed,go2:floating".
 
 from __future__ import annotations
 
+from grid_codegen.nvcc_flags import kernel_flags
 import contextlib
 import os
 import re
@@ -41,6 +42,7 @@ from grid_codegen import GRiDCodeGenerator
 from RBDReference.tests import MANIFEST_PATH
 from RBDReference.tests.model_sources import iter_robot_cases, resolve_robot_spec
 from RBDReference.equivalents.reference_backend import build_project_adapter
+from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 
 # fd_du needs these (+ its id/minv/fd composition); crba/aba/end_effector_pose are
@@ -115,33 +117,42 @@ def _compile(build_dir, arch, floating):
     # section, whose NUM_JOINTS^2 framing over-reads the 2*NV*NV-written h_df_du
     # (nq>nv) into unwritten allocation tail — nondeterministic garbage in the
     # "qd" block whenever the fresh allocation isn't zero.
-    cmd = [nvcc, "-std=c++17", "-O0", "-gencode", f"arch=compute_{arch},code=sm_{arch}",
+    cmd = [nvcc, *kernel_flags(), "-gencode", f"arch=compute_{arch},code=sm_{arch}",
            f"-DGRID_CUDA_FLOATING_BASE={1 if floating else 0}",
            "-DGRID_RUNNER_SKIP_GRADIENTS=0", "-DGRID_RUNNER_SKIP_EEPOSE_GRADIENTS=1",
            f"-I{glass}", f"-I{build_dir}", "-o", str(exe), str(build_dir / "runner.cu")]
-    res = subprocess.run(cmd, cwd=build_dir, capture_output=True, text=True)
+    res = cached_nvcc_run(cmd, cwd=build_dir, capture_output=True, text=True)
     if res.returncode != 0:
         pytest.fail(f"fd_du spill runner compile failed.\n{' '.join(cmd)}\n{res.stderr[-3000:]}")
     return exe
 
 
 def _run(exe, q, qd, u, nthreads):
-    stdin = ("\n".join(" ".join(f"{x:.9g}" for x in v) for v in (q, qd, u))
-             + "\n" + ("0 " * max(6 * len(q), 400)) + "\n")
+    # Exactly one sample: the runner reads samples until its input ends, so
+    # anything after u is taken as the start of another sample.
+    stdin = "\n".join(" ".join(f"{x:.9g}" for x in v) for v in (q, qd, u)) + "\n"
     # The runner takes the block thread count as argv[1] (an explicit count is
     # launched as requested). Until 2026-10-15 this passed a GRID_NTHREADS variable
     # the runner never read, so the thread sweep below ran every build at the
     # default 32 threads.
     res = subprocess.run([str(exe), str(nthreads)], input=stdin, capture_output=True, text=True)
 
-    def parse(name):
-        m = re.search(rf"BEGIN {name} (\d+) (\d+)\n(.*?)\nEND {name}", res.stdout, re.S)
-        if not m:
-            pytest.fail(f"runner produced no {name}.\nstderr:\n{res.stderr[-2000:]}")
-        return np.array([float(x) for x in m.group(3).split()], dtype=np.float64)
-
     assert res.returncode == 0, f"runner exited {res.returncode}: {res.stderr[-1500:]}"
-    return parse("forward_dynamics_gradient_q"), parse("forward_dynamics_gradient_qd")
+    return _one_reply(res.stdout)
+
+
+def _one_reply(stdout):
+    """The two gradient blocks of the runner's single reply.
+
+    The runner answers every complete sample on its input, so more than one
+    reply means the input carried more than the one sample this test sends."""
+    out = []
+    for name in ("forward_dynamics_gradient_q", "forward_dynamics_gradient_qd"):
+        found = re.findall(rf"BEGIN {name} (\d+) (\d+)\n(.*?)\nEND {name}", stdout, re.S)
+        assert "NEXT_SAMPLE" not in stdout and len(found) == 1, (
+            f"expected one {name} reply from one sample, got {len(found)}")
+        out.append(np.array([float(x) for x in found[0][2].split()], dtype=np.float64))
+    return tuple(out)
 
 
 @pytest.mark.cuda_equivalence

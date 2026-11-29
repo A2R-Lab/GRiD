@@ -1255,16 +1255,23 @@ A serial block with no P1/P2/P3 justification is a bug to file, not a style choi
   equivalence), and quarantine the perf sweep to its own isolated phase at the end. "No concurrent heavy
   GPU builds" applies to TIMING, not to correctness builds. See [[feedback_parallel_equivalence_testing]],
   [[feedback_safe_dev_and_timing_methodology]].
-- **A test that validates a CODEGEN EMIT must `force_rebuild=True`.** grid-rbd's build cache is
-  content-addressed on build INPUTS (urdf + flags + arch + grid_rbd_version + wrapper_template_hash) —
-  NOT on the generated CUDA source, and NOT on the GCG codegen version. So after a codegen change, a
-  `register_robot(...)` with the same inputs silently returns a STALE `.so` built by the OLD codegen.
-  This burned a damping-gradient test: the robots were cached before the gradient emit existed, so
-  `inverse_dynamics_gradient` came out identical on-vs-off (the new term was in the source but not the
-  cached binary) — looking exactly like a "missing emit" bug when the emit was correct. Fix: any pytest
-  asserting on generated-code behavior must pass `force_rebuild=True` to `register_robot` (or clear
-  `~/.cache/grid-rbd`). Same root cause as "clear GCG `__pycache__` after codegen edits" — the cache
-  key doesn't track the codegen, so the human/test must force regeneration.
+- A test must not pass `force_rebuild=True` to avoid a stale build (updated 2026-11-23). The wrapper cache is
+  content-keyed in three places in `bindings/grid_rbd/_cache.py` and `_compile.py`: the stage-1 input key hashes
+  the URDF bytes, the options, the arch, the package version, the wrapper template, the `grid_codegen` and
+  `URDFParser` sources and the build identity (toolchain, GLASS content, env knobs); the content key hashes the
+  generated `grid.cuh`, `wrapper.cu` and `wrapper_common.cuh` bytes with the compile flags and compiler; the
+  per-unit object key hashes each unit's compile inputs. A codegen, option, flag or compiler change therefore
+  rebuilds exactly the units it affects, and an unchanged build is a cache hit. `force_rebuild=True` adds nothing
+  to that except a recompile of every nvcc unit and a replaced store entry: in the last release receipt
+  `test_joint_dynamics` and `test_joint_dynamics_ffi` took 1,453 s each because of it. The robot name is not part
+  of any key. It is a manifest label that is rebound to the current content key on every registration
+  (`manifest_register`), so two registrations that share a name and differ in options load two different
+  binaries. An earlier version of this entry said the opposite ("a test that validates a codegen emit must
+  force_rebuild"); it was written 2026-06-11, when the key covered only the build inputs, and it is why the flag
+  spread to 26 wrapper test sites, all removed on 2026-11-23. Keep `force_rebuild=True` only in a test whose
+  subject is the forced rebuild itself (`test/test_unit_object_cache.py`, `test/test_consumer_dependencies.py`).
+  A test that needs a real codegen and nvcc build regardless of the shared cache should pass an empty temporary
+  `cache_dir`, as the `test_subset_build*` modules do.
 - **VENDORED dependency content is a codegen INPUT — the cache key must track it (GLASS bump, 2026-06-18).**
   The CUDA-equivalence header cache (`test_cuda_executable_equivalence._header_cache_key`) hashed
   `_hash_tree(GRiDCodeGenerator, ".py")` but NOT the GLASS submodule commit — yet GLASS sources are vendored
@@ -4445,3 +4452,164 @@ the only tests that compare two layouts bit for bit. And the installed `grid_rbd
 built once by `pip install -e .`: a checkout that pulled the armature bindings without a
 rebuild failed 33 wrapper tests seven hours into a refresh. `test/installed_extension.py`
 now refuses that before the launcher starts; `make build` repairs it.
+
+### A float32 error that grows with distance from the world origin (2026-11-23)
+
+Second derivatives of a floating iiwa14 were 1925 times over the gate with the base 30 m
+from the origin, and the forward dynamics second derivative of an arm on a planar base was
+8% wrong at 30 m. It looked like a kernel bug. It was rounding. The test that tells the
+two apart: build the same generated kernel as float32 and float64 and compare each
+against its own output at 0 m. The float64 build was invariant to 1e-9 at 100 m, and the
+ratio of the two errors stayed near eps32/eps64 at every offset, which a logic error
+cannot do.
+
+The root's 6x6 spatial transform carries the base position in its lower-left block. A
+kernel that composes it down the tree (`idsva_so`, `fdsva_so`, `coriolis_matrix`) works
+about the world origin and cancels terms of size mass times distance squared. The
+centroidal sweep (`ccrba`, `dccrba`, `cmm_time_variation`) did the same through the world
+homogeneous transforms. Inverse and forward dynamics, CRBA, Minv and the first-order
+gradients never read the position and never moved.
+
+The outputs are body-frame quantities, so the position can be set to zero exactly.
+`_root_at_origin` in `_topology_helpers.py` does it for a floating root and for prismatic
+joints joined to the world through prismatic joints only, which is how the parser emits a
+planar or translation root. `_emit_world_transform_chainup(root_at_origin=True)` does it
+for the centroidal sweep, which then adds the base position back to the centre of mass.
+The homogeneous transforms used for poses and the integrator keep the true position.
+
+When you add a kernel that consumes the spatial transforms, nothing is needed. When you
+add one that builds world transforms and returns a quantity that does not depend on the
+base position, ask for `root_at_origin`. Add the kernel to
+`test/python_wrappers/test_floating_base_offset_invariance.py`, which requires the same
+bits at 0 m, 30 m and 1000 m.
+
+### A consumer that composes the inners must check which gradient layout it has (2026-11-23)
+
+GATO passed `USE_DA_DF_SPILL = true` to `inverse_dynamics_gradient_inner` on a robot
+with mimic joints and shrank `s_temp` by `ID_DU_TEMP_SPILL_COUNT`. The dense inner
+(mimic joints, skew axes, spherical joints) has no selective band and writes its whole
+pool through `s_temp`, so it wrote past the shared arena (813 memcheck errors). GRiD's
+own kernels never choose that rung for a dense robot; a consumer had no way to know.
+The dense inner now carries `static_assert(!USE_DA_DF_SPILL)` and the header emits
+`GRID_ID_DU_SELECTIVE_SPILL_AVAILABLE` (1 sparse, 0 dense). A new template flag on an
+inner that only one layout honours needs the same pair: a constant that says so and an
+assertion in the layout that ignores it.
+
+### Pinocchio 4.1.0 derivatives on a composite planar root (2026-11-23)
+
+Reported by GATO: `computeABADerivatives` is wrong on a
+`JointModelComposite(PX, PY, RZ)` root (it disagrees with central differences of its
+own `aba`). Three separate joints PX, PY, RZ, or `JointModelPlanar`, give correct
+derivatives. GRiD's planar oracles use `JointModelPlanar`. Do not build an oracle on
+the composite root.
+
+### A check before a load and a record after it are three steps, not one (2026-11-24)
+
+Two faults of the same shape came out of an independent review of work that had
+passed a full receipt.
+
+The Torch namespace guard checked the artifact, loaded it, then recorded the
+owner. Two threads loading two cache files of one model could both pass the
+check before either recorded, and both reached the native loader. The three
+steps now run under one process lock (`_load_artifact` in
+`bindings/grid_rbd/_handle.py`). The lock is replaced in a forked child, where
+the parent's holder does not exist; the owners are kept, because the child
+inherits the loaded images. The native loader opens the image before it looks
+up its symbols, so a load that fails after the open still holds the namespace.
+
+The lock alone left a second gap, found on re-review: the owner was recorded
+after the loader returned, so an interrupt at that point, or a fork taken by
+another thread while the loader ran, left a registered image with no owner.
+The claim is now made before the loader runs and given back only when the open
+itself failed, and only for a namespace this call claimed. When a state cannot
+be told apart from "registered", the record has to say registered.
+
+The class history wrote through one temporary name per process, and the pool
+thread and the shard loop share the object. Two writes at once lost one rename
+with `FileNotFoundError`. Two objects on one file each wrote their own
+snapshot, so the later, smaller one replaced a larger stored peak. A unique
+temporary name fixes the first and not the second: the write has to reload and
+merge the maxima under a file lock.
+
+The tests for both called the helpers in sequence, which cannot show either
+fault. A guard of this kind needs a test that holds one caller inside the
+middle step while a second arrives.
+
+A related rule from the same review: a planner and the admission it plans for
+must compute the charge with one function. `largest_kb` capped a measured peak
+at the class floor and `predict_kb` did not, so the planner could choose a
+width that admission would never accept.
+
+## A test that compiles its own program pays for it on every run unless the build is keyed (2026-11-26)
+
+The full receipt at `671f2fce` took 8.2 h. The compile pool was done in the
+first hour, and the single GPU shard chain ran alone for the next 7.3 h. Much
+of that chain was compiling. Two kinds of test built inside their shard.
+
+About 55 native test modules each carried their own copy of a direct
+`subprocess.run([nvcc, ...])` into the test's temporary directory. No cache
+saw these builds, so a run with every other cache present compiled them all
+again: the output-spill module alone took 49 minutes of every run. They now
+call `cached_nvcc_run` (`test/cuda_equivalents/command_cache.py`) with the
+same command. The key is every source and header the compiler reads from the
+repository, the flags and the toolkit, with paths left out. A hit returns the
+stored compiler messages, so a test that reads warnings sees them. A failed
+command is never stored.
+
+33 wrapper modules registered robots the driver's hand-kept warm list did not
+name, so their libraries were built in the shard. The list cannot keep up: the
+options are computed in the tests and several models are written to temporary
+files. The driver now records each module's build requests during a clean
+shard (`test/build_ledger.py`) and hands them to the pool on the next run.
+
+When a run is slow, sum the junit times per module before assuming the tests
+are slow. A handful of tests taking minutes each in a module of small programs
+is a compile, and the first question is which cache should have had it.
+
+A cache only helps a build whose command is the same on the next run. Five
+of the converted modules drew a thread count per run and passed it as a `-D`
+flag, so every run had a new key and compiled again. The first warm run showed
+it: 90 of 501 commands missed, all from those five modules. The count now
+reaches the runner as its first argument, as the second-order runner already
+did. A value that varies per run belongs at run time. Read the hit and miss
+lines of a second run before trusting a cache, and
+`test/test_command_cache.py` refuses a thread count in a compile flag.
+
+Not every slow module is a compile. The kinematics thread-invariance module
+starts one process per sample and thread count (1792 launches at batch 256),
+and each launch creates a CUDA context. Its time is execution.
+
+The fix for that is one launch per thread count. A runner loops over the
+samples on its input until the input ends and prints a `NEXT_SAMPLE` line
+before each sample after the first, so the output of a single sample is
+unchanged and every other user of the runner is unaffected. The test sends all
+samples with `_run_samples` (`test/cuda_equivalents/cuda_harness.py`) and
+checks that each block echoes the `input_q` it was sent. On the RTX 5090 the
+kinematics thread-invariance module went from about 2270 s to under 134 s
+together with the frame Jacobian module, and the integrator module from 3605 s
+to under 829 s together with the polynomial coupling module. Two things to
+check when a runner gains the loop: state that one sample leaves for the next
+(the shared runner zeroes the external force again before each later sample),
+and buffers allocated per sample, which must be freed inside the loop.
+
+A runner that gains the sample loop also stops tolerating input after its
+sample. `test_cuda_fd_du_output_spill` appended 400 zeros to its one sample,
+which the shared runner had never read. The looping runner took them as a
+second sample and exited 2 with "Failed to read input value", and the first
+full receipt after the change failed 15 of that module's 18 tests (0.7.3,
+2026-11-27). The change had been checked on the modules it edited and on part
+of the flagship module, not on every caller of the runner. Before changing how
+a shared runner reads its input, list every file that starts it (grep the
+runner's file name under `test/`) and run each of those modules.
+
+The other three spill cases (iiwa14, rizon4 and gen3, all floating) consume
+40 scalars per sample. The padding supplied ten complete extra samples and
+the old parser accepted the first reply. Check both the process exit code
+and the reply count. For batch state leaks, rerun the last, first and last
+samples in a fresh process at the same width and compare each named output
+with the original. This checks equality at the precision printed by the runner.
+
+For the shared-memory poison smoke test, inspect the nested JUnit results.
+Each robot should pass all six selected value cells at 32 threads. A dynamics
+gradient produces both q and qd blocks from one launch, so count launches by
+enabled algorithm when checking how many times shared memory was poisoned.

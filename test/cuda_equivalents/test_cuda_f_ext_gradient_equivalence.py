@@ -24,6 +24,7 @@ vs analytic at ~5e-3). The pinocchio cross-check stays self.integrate(q, dv) FD-
 Every manifest robot on both bases (widened 2026-10-15), iiwa14 fixed first.
 Narrow with GRID_CUDA_FEG_ROBOTS="iiwa14:fixed,go2:floating".
 """
+from grid_codegen.nvcc_flags import kernel_flags
 import os
 import shutil
 import subprocess
@@ -41,6 +42,7 @@ from RBDReference.tests.tolerances import get_tolerance
 
 from grid_codegen import GRiDCodeGenerator
 
+from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import (
     _detect_cuda_arch,
     _parse_runner_output,
@@ -114,7 +116,7 @@ def _gen_and_compile(proj, build_dir, floating_base, codegen_profile="all"):
     shutil.copyfile(RUNNER_SOURCE, runner_copy)
     exe = build_dir / "cuda_f_ext_gradient_runner.exe"
     cmd = [
-        nvcc, "-std=c++17", "-O0",
+        nvcc, *kernel_flags(),
         f"-DGRID_CUDA_FLOATING_BASE={1 if floating_base else 0}",
         "-DGRID_CUDA_LINALG_BACKEND=GRID_LINALG_GLASS",
         "-I", str(Path(__file__).resolve().parents[2]),
@@ -122,7 +124,7 @@ def _gen_and_compile(proj, build_dir, floating_base, codegen_profile="all"):
         "-gencode", f"arch=compute_{arch},code=compute_{arch}",
         "-o", str(exe), str(runner_copy),
     ]
-    result = subprocess.run(cmd, cwd=build_dir, capture_output=True, text=True)
+    result = cached_nvcc_run(cmd, cwd=build_dir, capture_output=True, text=True)
     if result.returncode != 0:
         pytest.fail(f"compile failed:\n{' '.join(cmd)}\n{result.stdout}\n{result.stderr}")
     return exe

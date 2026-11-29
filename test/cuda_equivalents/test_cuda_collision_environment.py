@@ -10,6 +10,7 @@ that destruction releases the four device lists, probed per pointer so a sibling
 the same GPU cannot disturb the verdict (cuda_collision_environment_runner.cu).
 """
 from __future__ import annotations
+from grid_codegen.nvcc_flags import kernel_flags
 import re
 import shutil
 import subprocess
@@ -18,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 from test.cuda_equivalents.test_cuda_collision_config_free import _robot, _gen_header
 from test.cuda_equivalents.test_cuda_collision_warp import _mixed_spec, _two_tier_spec
@@ -37,9 +39,9 @@ def _compile(build_dir):
     shutil.copyfile(RUNNER_SOURCE, runner_copy)
     arch = _detect_cuda_arch()
     exe = build_dir / (RUNNER_SOURCE.stem + ".exe")
-    cmd = [nvcc, "-std=c++17", "-O2", "-gencode", f"arch=compute_{arch},code=sm_{arch}",
+    cmd = [nvcc, *kernel_flags(), "-gencode", f"arch=compute_{arch},code=sm_{arch}",
            "-I", str(build_dir), "-I", str(COLLISION_INCLUDE), "-o", str(exe), str(runner_copy)]
-    result = subprocess.run(cmd, cwd=build_dir, capture_output=True, text=True)
+    result = cached_nvcc_run(cmd, cwd=build_dir, capture_output=True, text=True)
     if result.returncode != 0:
         pytest.fail(f"{RUNNER_SOURCE.name} compile FAILED.\ncmd: {' '.join(cmd)}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}")
     return exe
