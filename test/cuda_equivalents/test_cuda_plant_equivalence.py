@@ -299,7 +299,11 @@ def test_cuda_plant_matches_reference(tmp_path, robot_id, base_mode):
         close(ee_grad[:nv], grad_q, f"{tag} ee grad (J^T W r; velocity-tangent block)")
         # qd-block [NQ, NX) must be EXACTLY zero
         assert np.all(ee_grad[nq:nx] == 0.0), f"{tag} ee grad qd-block not exactly zero"
-        close(out["ee_cost_hess"].reshape(nx, nx, order="F"), H_x, f"{tag} ee GN hess (J^T W J)")
+        ee_hess = out["ee_cost_hess"].reshape(nx, nx, order="F")
+        close(ee_hess, H_x, f"{tag} ee GN hess (J^T W J)")
+        # A position residual has no velocity Jacobian, including on a free base.
+        assert np.all(ee_hess[nq:, :] == 0), f"{tag} nonzero velocity row in EE Hessian"
+        assert np.all(ee_hess[:, nq:] == 0), f"{tag} nonzero velocity column in EE Hessian"
 
         # ---------- FD check (in DOUBLE) of the ee cost gradient via the Python pose ----------
         # central difference of the double-precision ee cost value over each q DOF.
