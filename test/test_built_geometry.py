@@ -25,7 +25,7 @@ def test_exported_positions_match_effective_model(tmp_path, robot_id):
         ET.SubElement(ET.SubElement(c, "geometry"), "sphere", radius=".031")
     src = tmp_path / "input.urdf"
     xml.write(src)
-    view = json.loads(json.dumps(built_geometry(src, sphere_resolution_m=.05), allow_nan=False))
+    view = json.loads(json.dumps(built_geometry(src, preview_sphere_resolution_m=.05), allow_nan=False))
     assert view["descriptor"] == describe_model(src)
     if robot_id == "gen3":
         assert max(row["rotation_delta_rad"] for row in view["placements"]) > 1e-6
@@ -104,3 +104,36 @@ def test_invalid_origin_limits_fail_before_writing(tmp_path, monkeypatch, value)
     with pytest.raises(SystemExit) as error:
         main()
     assert error.value.code == 2 and not output.exists()
+
+
+def test_cover_comes_from_prepared_header(tmp_path):
+    import hashlib
+    from grid_rbd._artifacts import ConsumerArtifact
+    from grid_rbd._compile import generate_grid_cuh
+    from grid_rbd._model_artifact import record_model_association
+
+    source = tmp_path / "probe.urdf"
+    tree = ET.parse(robot_urdf("slider_fixed_tool"))
+    tree.find("joint/axis").set("xyz", "1 0 0")
+    for link in tree.findall("link"):
+        for collision in link.findall("collision"):
+            link.remove(collision)
+        shape = ET.SubElement(ET.SubElement(link, "collision"), "geometry")
+        ET.SubElement(shape, "sphere", radius=".031")
+    tree.write(source)
+    header = tmp_path / "grid.cuh"
+    options = dict(collision=True, collision_res=.047)
+    generate_grid_cuh(source, options, header)
+    binary = tmp_path / "fixture.so"
+    binary.write_bytes(b"test association")
+    meta = dict(code_options=options, urdf_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+                model_association=record_model_association(tmp_path, binary.name))
+    prepared = ConsumerArtifact("fixture", "probe", binary, header, tmp_path, "", None, 120, meta, False)
+    view = built_geometry(source, artifact=prepared)
+    assert view["sphere_source"] == "artifact" and view["sphere_resolution_m"] == .047
+    assert view["spheres"] and all(s["radius_m"] == float(np.float32(.031)) for s in view["spheres"])
+    with pytest.raises(ValueError, match="supplies its own"):
+        built_geometry(source, artifact=prepared, preview_sphere_resolution_m=.03)
+    source.write_bytes(source.read_bytes() + b"\n")
+    with pytest.raises(ValueError, match="source URDF"):
+        built_geometry(source, artifact=prepared)

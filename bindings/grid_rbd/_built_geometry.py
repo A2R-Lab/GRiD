@@ -1,5 +1,7 @@
 """Nominal fixed-base geometry, independent of the prepared-artifact schema."""
+import hashlib
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ET
 
@@ -8,13 +10,48 @@ import numpy as np
 from ._model import parse_model
 
 
-def built_geometry(urdf_path, *, sphere_resolution_m=None):
+def _artifact_cover(artifact, urdf_path, descriptor):
+    """Read the public sphere tier's emitted constants at their device precision."""
+    if artifact.model_descriptor != descriptor:
+        raise ValueError("geometry descriptor does not match the artifact")
+    if hashlib.sha256(Path(urdf_path).read_bytes()).hexdigest() != artifact.meta["urdf_sha256"]:
+        raise ValueError("source URDF does not match the artifact")
+    options = artifact.meta["code_options"]
+    if options.get("collision_native"):
+        raise ValueError("geometry export supports sphere covers only")
+    if not (options.get("collision") or options.get("spherized_urdf")):
+        return None, None
+    header = artifact.header.read_text()
+    count = re.search(r"constexpr int NUM_COLLISION_SPHERES = ([0-9]+);", header)
+    if count is None:
+        raise ValueError("generated header lacks a public sphere tier")
+    n = int(count[1])
+
+    def array(name, size, dtype):
+        match = re.search(r"\b" + name + r"\[\d+\] = \{([^{}]*)\};", header)
+        if match is None:
+            raise ValueError(f"generated header lacks {name}")
+        values = np.array([v.strip().removesuffix("f") for v in match[1].split(",")], dtype=dtype)
+        if len(values) != max(1, size):
+            raise ValueError(f"unexpected length for {name}")
+        return values[:size].tolist()
+
+    cover = dict(anchor=array("sphere_anchor", n, int), offset=array("sphere_offset", 3 * n, np.float32),
+                 radius=array("sphere_radius", n, np.float32))
+    resolution = options.get("collision_res")
+    if isinstance(resolution, list):
+        resolution = min(resolution)
+    return cover, resolution
+
+
+def built_geometry(urdf_path, *, artifact=None, preview_sphere_resolution_m=None):
     """Inspect the baked geometry of a fixed-base scalar-joint URDF on CPU.
 
     The descriptor retains its existing identity. Placements in the companion
     span any welded links back to the retained parent. Origin differences
     compare that same path through the source XML at zero joint displacement.
-    Sphere rows follow generation order and use retained-body coordinates.
+    Pass a prepared consumer artifact to read its emitted sphere rows, or
+    preview_sphere_resolution_m to fit a new source preview on CPU.
     """
     from grid_codegen.algorithms._collision import collision_spec_from_urdf
     from grid_codegen.model_origins import origin_placements, read_origin_source
@@ -26,15 +63,26 @@ def built_geometry(urdf_path, *, sphere_resolution_m=None):
     root_link, placements = origin_placements(source, descriptor)
     bodies = descriptor["bodies"]
     spheres = []
-    if sphere_resolution_m is not None:
+    resolution = preview_sphere_resolution_m
+    cover = None
+    if artifact is not None:
+        if resolution is not None:
+            raise ValueError("a prepared artifact supplies its own sphere cover and resolution")
+        cover, resolution = _artifact_cover(artifact, urdf_path, descriptor)
+    elif resolution is not None:
         with TemporaryDirectory() as tmp:
-            cover = collision_spec_from_urdf(robot, urdf_path, sphere_resolution_m,
+            cover = collision_spec_from_urdf(robot, urdf_path, resolution,
                                              out_path=str(Path(tmp) / "cover.urdf"))
+    if cover is not None:
         for i, (anchor, radius) in enumerate(zip(cover["anchor"], cover["radius"])):
             spheres.append(dict(body_id=anchor, frame=bodies[anchor]["name"],
                                 center_m=cover["offset"][3*i:3*i+3], radius_m=radius))
+    source_kind = None
+    if cover is not None:
+        source_kind = "artifact" if artifact is not None else "preview"
     return dict(schema_version=1, descriptor=descriptor, root_link=root_link,
-                placements=placements, sphere_resolution_m=sphere_resolution_m,
+                placements=placements, sphere_resolution_m=resolution,
+                sphere_source=source_kind,
                 spheres=spheres)
 
 

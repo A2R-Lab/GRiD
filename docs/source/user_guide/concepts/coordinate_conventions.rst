@@ -213,7 +213,12 @@ Inspecting the fitted geometry
 ------------------------------
 
 For a fixed-base tree of revolute, continuous or prismatic joints, use :func:`grid_rbd.conventions.built_geometry` with a source URDF
-in well-formed XML and an optional sphere spacing in metres. Linear mimic
+in well-formed XML. Pass ``artifact=prepared`` with a
+:class:`grid_rbd._artifacts.ConsumerArtifact` to read the public (finest) sphere
+tier directly from its validated generated header. The source URDF must match
+the recorded SHA256. A pre-spherized cover has no fitted spacing.
+Alternatively, ``preview_sphere_resolution_m=0.05`` fits a source preview.
+The returned ``sphere_source`` distinguishes those two cases. Linear mimic
 joints are supported. The companion contains the existing
 model descriptor, a placement for every retained joint and welded frame, and
 one list of fitted sphere centres and radii in the retained link frames.
@@ -226,7 +231,10 @@ contributes its full transform on both sides.
 :func:`grid_rbd.conventions.kinematic_urdf` writes this nominal geometry as
 a URDF string for pose and clearance checks. The export contains joint axes,
 joint limits and fitted collision spheres. It omits inertials, visuals and
-actuation. Provide the original URDF and its collision mesh files when fitting
+actuation. The generator drops base-link spheres, so the export omits them.
+Use this export with other tools. Reimporting a composed fixed chain into
+GRiD can snap a rotation again if it lands within the parser's 1e-5 grid
+tolerance. Provide the original URDF and its collision mesh files when fitting
 spheres. Run ``docs/examples/gen3_clearance.py path/to/gen3.urdf`` with
 Pinocchio to compare the same cover at source and baked placements.
 

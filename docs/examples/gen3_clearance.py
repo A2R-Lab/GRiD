@@ -38,7 +38,7 @@ def world_centers(model, view, q):
 
 
 def compare(path, spacing):
-    view = built_geometry(path, sphere_resolution_m=spacing)
+    view = built_geometry(path, preview_sphere_resolution_m=spacing)
     if not view["spheres"]:
         raise ValueError("the collision cover contains no moving spheres")
     baked = pin.buildModelFromXML(kinematic_urdf(view))
@@ -50,7 +50,7 @@ def compare(path, spacing):
     obstacle_center = np.array([.4, -.1, .3])
     def clearance(points):
         return np.min(np.linalg.norm(points - obstacle_center, axis=1) - radii - .08)
-    print(f"{len(radii)} fitted spheres at {spacing:g} m spacing")
+    print(f"{len(radii)} source-preview spheres at {spacing:g} m spacing")
     print(f"Maximum centre displacement: {1e6*np.linalg.norm(centers-source_centers, axis=1).max():.4f} µm")
     print(f"Baked clearance:  {clearance(centers):.9f} m")
     print(f"Source clearance: {clearance(source_centers):.9f} m")
