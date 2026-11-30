@@ -11,6 +11,7 @@ from grid_codegen import GRiDCodeGenerator
 from test.cuda_equivalents.cuda_harness import (
     _build_cuda_samples,
     _detect_cuda_arch,
+    _finite_comparison_arrays,
     _has_invertible_project_mass_matrix,
     _parse_runner_output,
     _random_thread_count,
@@ -430,6 +431,7 @@ def _assert_allclose_with_optional_norm_guard(
     max_abs=None,
     max_abs_rtol=None,
 ):
+    actual, expected = _finite_comparison_arrays(actual, expected, err_msg)
     try:
         np.testing.assert_allclose(
             actual,
@@ -441,14 +443,12 @@ def _assert_allclose_with_optional_norm_guard(
     except AssertionError:
         if norm_rtol is None:
             raise
-        actual_arr = np.asarray(actual, dtype=np.float64)
-        expected_arr = np.asarray(expected, dtype=np.float64)
-        diff = actual_arr - expected_arr
-        norm_rel = np.linalg.norm(diff) / max(np.linalg.norm(expected_arr), 1e-30)
+        diff = actual - expected
+        norm_rel = np.linalg.norm(diff) / max(np.linalg.norm(expected), 1e-30)
         max_abs_diff = float(np.max(np.abs(diff))) if diff.size else 0.0
         max_abs_limit = max_abs
         if max_abs_rtol is not None:
-            expected_max = float(np.max(np.abs(expected_arr))) if expected_arr.size else 0.0
+            expected_max = float(np.max(np.abs(expected))) if expected.size else 0.0
             scaled_limit = max_abs_rtol * expected_max
             max_abs_limit = scaled_limit if max_abs_limit is None else max(max_abs_limit, scaled_limit)
         if norm_rel <= norm_rtol and (max_abs_limit is None or max_abs_diff <= max_abs_limit):

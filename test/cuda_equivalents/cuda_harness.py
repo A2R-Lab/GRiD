@@ -1665,6 +1665,16 @@ def _ee_gimbal_lock_leaves(reference_model, project_model, sample, eps=EE_GIMBAL
     return locked
 
 
+def _finite_comparison_arrays(actual, expected, label):
+    """Validate the operands before applying an entrywise or tensor norm tolerance."""
+    actual = np.asarray(actual, dtype=np.float64)
+    expected = np.asarray(expected, dtype=np.float64)
+    assert actual.shape == expected.shape, f"{label}: shapes {actual.shape} and {expected.shape} differ"
+    assert np.isfinite(actual).all(), f"{label}: nonfinite CUDA result"
+    assert np.isfinite(expected).all(), f"{label}: nonfinite reference"
+    return actual, expected
+
+
 def _assert_close(
     label: str,
     actual: np.ndarray,
