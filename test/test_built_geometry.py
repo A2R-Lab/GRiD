@@ -66,3 +66,41 @@ def test_invalid_xml_explains_required_input(tmp_path):
     path.write_text('<robot name="r"><gazebo><sensor:camera/></gazebo></robot>')
     with pytest.raises(ValueError, match="well-formed URDF XML.*unbound prefix"):
         built_geometry(path)
+
+
+def test_origin_report_preserves_header_and_warns_only_over_requested_limit(tmp_path, monkeypatch, capsys):
+    import sys
+    from grid_codegen.cli import main
+
+    src = tmp_path / "source.urdf"
+    xml = ET.parse(robot_urdf("slider_fixed_tool"))
+    xml.find("joint/origin").set("rpy", "1.5708 0 0")
+    xml.write(src)
+    header = tmp_path / "grid.cuh"
+    argv = ["grid-generate", str(src), "--algorithm-list", "end_effector_pose", "-o", str(header)]
+    monkeypatch.setattr(sys, "argv", argv)
+    main()
+    baseline = header.read_bytes()
+    normal = capsys.readouterr()
+    assert "translation_delta_m" not in normal.out
+    monkeypatch.setattr(sys, "argv", argv + ["--report-origins"])
+    main()
+    report = capsys.readouterr()
+    assert "translation_delta_m" in report.out and "origin differs" not in report.err
+    assert header.read_bytes() == baseline
+    monkeypatch.setattr(sys, "argv", argv + ["--warn-origin-rad", "0.000001"])
+    main()
+    assert "Warning: slide origin differs" in capsys.readouterr().err
+    assert header.read_bytes() == baseline
+
+
+@pytest.mark.parametrize("value", ["-1", "nan", "inf"])
+def test_invalid_origin_limits_fail_before_writing(tmp_path, monkeypatch, value):
+    import sys
+    from grid_codegen.cli import main
+    output = tmp_path / "untouched"
+    monkeypatch.setattr(sys, "argv", ["grid-generate", str(robot_urdf("gen3")),
+                                      "--warn-origin-m", value, "-o", str(output)])
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 2 and not output.exists()

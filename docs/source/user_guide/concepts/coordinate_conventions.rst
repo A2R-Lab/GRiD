@@ -229,3 +229,24 @@ joint limits and fitted collision spheres. It omits inertials, visuals and
 actuation. Provide the original URDF and its collision mesh files when fitting
 spheres. Run ``docs/examples/gen3_clearance.py path/to/gen3.urdf`` with
 Pinocchio to compare the same cover at source and baked placements.
+
+To reproduce the mesh example on another machine, use the Gen3 URDF and example
+script from the GRiD checkout alongside the installed wheel. The upstream
+Kinova checkout supplies the collision meshes. With Pinocchio and the COLLADA
+reader (pycollada) installed, run from the GRiD repository::
+
+    git clone https://github.com/Kinovarobotics/ros2_kortex.git /tmp/ros2_kortex
+    git -C /tmp/ros2_kortex checkout ca433b079d672100cb1d42ee27049da548c08e2c
+    python docs/examples/gen3_clearance.py grid_assets/robots/gen3.urdf \
+        --kortex-description /tmp/ros2_kortex/kortex_description
+
+The example rewrites the mesh locations in a temporary copy. The placement
+comparison can also run during generation::
+
+    grid-generate grid_assets/robots/gen3.urdf --algorithm-list end_effector_pose \
+        --report-origins --warn-origin-rad 0.000005 -o /tmp/gen3.cuh
+
+The report lists each joint's translation and rotation differences relative to
+its retained parent. Warning limits are optional and independent. Use
+--warn-origin-m for translation in metres. A zero limit warns on every strictly
+positive difference. Generation uses the same transforms at every limit.

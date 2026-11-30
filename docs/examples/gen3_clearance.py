@@ -4,11 +4,29 @@ Pass a Gen3 URDF whose collision mesh paths resolve on this machine. Requires
 grid-rbd, Pinocchio, and the mesh reader for the URDF's collision file format.
 """
 import argparse
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import xml.etree.ElementTree as ET
 
 import numpy as np
 import pinocchio as pin
 
 from grid_rbd.conventions import PinocchioMap, built_geometry, kinematic_urdf
+
+
+def relocate_gen3_meshes(source, package, destination):
+    """Rebase the bundled URDF's mesh references onto the local Kinova package."""
+    tree = ET.parse(source)
+    for mesh in tree.findall(".//mesh"):
+        filename = mesh.attrib["filename"]
+        prefix, marker, relative = filename.partition("kortex_description/")
+        if not marker or (prefix and not prefix.endswith("/")):
+            raise ValueError(f"expected a kortex_description mesh, found {filename}")
+        path = (package / relative).resolve()
+        if not path.is_relative_to(package.resolve()) or not path.is_file():
+            raise ValueError(f"missing Kinova mesh in the supplied package: {relative}")
+        mesh.set("filename", str(path))
+    tree.write(destination, encoding="utf-8", xml_declaration=True)
 
 
 def world_centers(model, view, q):
@@ -42,5 +60,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("urdf")
     parser.add_argument("--spacing", type=float, default=.05)
+    parser.add_argument("--kortex-description", type=Path,
+                        help="Kinova kortex_description directory for the bundled GRiD URDF")
     args = parser.parse_args()
-    compare(args.urdf, args.spacing)
+    if args.kortex_description is None:
+        compare(args.urdf, args.spacing)
+    else:
+        with TemporaryDirectory() as directory:
+            local = Path(directory) / "gen3.urdf"
+            relocate_gen3_meshes(args.urdf, args.kortex_description, local)
+            compare(local, args.spacing)
