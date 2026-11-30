@@ -1,4 +1,5 @@
 """Exercise the emitted scalar reduction and Jacobian on CPU, without an nvcc build."""
+import os
 import shutil
 import subprocess
 
@@ -13,6 +14,8 @@ from grid_codegen.algorithms._collision import _emit_self_collision_rows, build_
 def test_reduced_clearance_precomputed_inputs(tmp_path):
     cxx = shutil.which("c++")
     if cxx is None:
+        if os.environ.get("CI") == "true":
+            pytest.fail("the clearance CPU gate requires a host C++ compiler in CI")
         pytest.skip("a host C++ compiler is required")
     gen = GRiDCodeGenerator.__new__(GRiDCodeGenerator)
     gen.code_str = ""
