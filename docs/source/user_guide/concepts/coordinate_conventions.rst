@@ -268,8 +268,17 @@ reader (pycollada) installed, run from the GRiD repository::
     python docs/examples/gen3_clearance.py grid_assets/robots/gen3.urdf \
         --kortex-description /tmp/ros2_kortex/kortex_description
 
-The example rewrites the mesh locations in a temporary copy. The placement
-comparison can also run during generation::
+The example rewrites the mesh locations in a temporary copy and fits a source
+preview. To compare the cover shipped inside an existing artifact, use the
+exact XML file from preparation and the registered consumer and artifact names.
+For a Gen3 artifact registered as ``geometry/gen3`` in a private cache::
+
+    GRID_RBD_CACHE_DIR=/path/to/cache python docs/examples/gen3_clearance.py \
+        /path/to/prepared-input.urdf --artifact geometry gen3
+
+Both modes apply the same joint configuration to the exported and source
+models, then compare sphere centres and clearance against the same obstacle.
+The placement comparison can also run during generation::
 
     grid-generate grid_assets/robots/gen3.urdf --algorithm-list end_effector_pose \
         --report-origins --warn-origin-rad 0.000005 -o /tmp/gen3.cuh
