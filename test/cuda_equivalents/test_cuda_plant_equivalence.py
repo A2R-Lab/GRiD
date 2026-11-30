@@ -423,8 +423,8 @@ def test_cuda_plant_step_hessian_matches_reference(tmp_path, robot_id, base_mode
     The Hessian H[o,a,b] = d^2 x_{k+1}[o] / dz[a] dz[b] composes
     grid::integrator_hessian_device -> fdsva_so_device per integrator (EULER /
     SI-EULER). Fixed-base is the dt-scaled fdsva_so assembly; floating-base adds
-    the SE(3) retract second derivative (position rows) and transposes the
-    velocity-row D2qdd axes. The numpy oracle is `RBDReference.plant_step_hessian`
+    the SE(3) retract second derivative (position rows) and reads D2qdd in
+    moving-gradient order for both output blocks. The numpy oracle is `RBDReference.plant_step_hessian`
     (the same method the FD-sanity suite validates). Per-(robot,base) float32
     bucket; the per-cell atol absorbs static-sample conditioning (never loosen a
     global tolerance).
@@ -486,6 +486,32 @@ def test_cuda_plant_step_hessian_matches_reference(tmp_path, robot_id, base_mode
             # Runner prints a row-major flat 1 x (2nv*nz*nz) vector -> C-order reshape.
             H_cuda = np.asarray(out[block]).reshape(2 * nv, nz, nz)
             close(H_cuda, H_ref, f"{tag} plant_step_hessian vs RBDReference oracle")
+
+    if (robot_id, base_mode) == ("go2", "floating"):
+        # A zero root wrench and a tilted base expose the noncommuting rotation
+        # axes. The whole-tensor error budget above can hide this small entry.
+        dt = 0.025
+        q = np.zeros(project_model.nq)
+        quat = np.array([0.1, -0.07, 0.12, 1.0])
+        q[3:7] = quat / np.linalg.norm(quat)
+        q[7:] = np.linspace(-0.3, 0.2, nv - 6)
+        v = np.linspace(-0.04, 0.05, nv)
+        u = np.r_[np.zeros(6), np.linspace(-0.2, 0.2, nv - 6)]
+        out = _run(executable, cmd, q, v, u, dt)
+        H = np.asarray(out["plant_d2AB_si_euler"]).reshape(2 * nv, nz, nz)
+        # Differentiate gradient column 5 in direction 4. Reversing the two
+        # axes answers a different question on a free flyer.
+        width = 1e-4
+        perturb = width * np.eye(nv)[4]
+
+        def gradient_entry(delta):
+            qp = ref.integrate(q, delta)
+            return ref.plant_step_gradient(qp, v, u, dt, "semi_implicit_euler")[1, 5]
+
+        fd = (gradient_entry(perturb) - gradient_entry(-perturb)) / (2 * width)
+        np.testing.assert_allclose(H[1, 4, 5], fd, rtol=0, atol=1e-4)
+        # For each scalar leg joint q_next = q + dt * v_next.
+        np.testing.assert_allclose(H[6:nv], dt * H[nv + 6:], rtol=5e-6, atol=1e-6)
 
 
 @pytest.mark.cuda_equivalence
