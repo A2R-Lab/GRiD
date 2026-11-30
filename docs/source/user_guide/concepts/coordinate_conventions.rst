@@ -229,8 +229,17 @@ in well-formed XML. Pass ``artifact=prepared`` with a
 tier directly from its validated generated header. The source URDF must match
 the recorded SHA256. A pre-spherized cover has no fitted spacing.
 Alternatively, ``preview_sphere_resolution_m=0.05`` fits a source preview.
-The returned ``sphere_source`` distinguishes those two cases. Linear mimic
-joints are supported. The companion contains the existing
+The returned ``sphere_source`` distinguishes those two cases.
+
+.. code-block:: python
+
+   from grid_rbd import load_artifact
+   from grid_rbd.conventions import built_geometry
+
+   prepared = load_artifact("my_consumer", "gen3")
+   view = built_geometry("gen3.urdf", artifact=prepared)
+
+Linear mimic joints are supported. The companion contains the existing
 model descriptor, a placement for every retained joint and welded frame, and
 one list of fitted sphere centres and radii in the retained link frames.
 

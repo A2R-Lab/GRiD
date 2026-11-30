@@ -21,7 +21,10 @@ def _artifact_cover(artifact, urdf_path, descriptor):
         raise ValueError("geometry export supports sphere covers only")
     if not (options.get("collision") or options.get("spherized_urdf")):
         return None, None
-    header = artifact.header.read_text()
+    data = artifact.header.read_bytes()
+    if hashlib.sha256(data).hexdigest() != artifact.meta["model_association"]["header_sha256"]:
+        raise ValueError("geometry header does not match the artifact")
+    header = data.decode("utf-8")
     count = re.search(r"constexpr int NUM_COLLISION_SPHERES = ([0-9]+);", header)
     if count is None:
         raise ValueError("generated header lacks a public sphere tier")

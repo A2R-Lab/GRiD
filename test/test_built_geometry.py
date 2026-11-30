@@ -106,7 +106,7 @@ def test_invalid_origin_limits_fail_before_writing(tmp_path, monkeypatch, value)
     assert error.value.code == 2 and not output.exists()
 
 
-def test_cover_comes_from_prepared_header(tmp_path):
+def test_cover_comes_from_prepared_header(tmp_path, monkeypatch):
     import hashlib
     from grid_rbd._artifacts import ConsumerArtifact
     from grid_rbd._compile import generate_grid_cuh
@@ -129,6 +129,10 @@ def test_cover_comes_from_prepared_header(tmp_path):
     meta = dict(code_options=options, urdf_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
                 model_association=record_model_association(tmp_path, binary.name))
     prepared = ConsumerArtifact("fixture", "probe", binary, header, tmp_path, "", None, 120, meta, False)
+    def unexpected_fit(*args, **kwargs):
+        pytest.fail("reading a baked cover attempted to fit spheres")
+
+    monkeypatch.setattr("grid_codegen.algorithms._collision.collision_spec_from_urdf", unexpected_fit)
     view = built_geometry(source, artifact=prepared)
     assert view["sphere_source"] == "artifact" and view["sphere_resolution_m"] == .047
     assert view["spheres"] and all(s["radius_m"] == float(np.float32(.031)) for s in view["spheres"])
