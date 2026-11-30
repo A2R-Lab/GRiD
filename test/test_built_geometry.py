@@ -45,6 +45,24 @@ def test_exported_positions_match_effective_model(tmp_path, robot_id):
             np.testing.assert_array_equal(np.fromstring(col.find("origin").get("xyz"), sep=" "),
                                           sphere["center_m"])
     assert view["spheres"]
+    moving = [j for j in exported.findall("joint") if j.get("type") != "fixed"]
+    ordered = robot.get_joints_ordered_by_id()
+    assert [j.get("name") for j in moving] == [j.get_name() for j in ordered]
+    for element, joint in zip(moving, ordered):
+        idx = joint.get_id()
+        limits = element.find("limit")
+        for key, value in (("velocity", robot.get_velocity_limit_by_id(idx)),
+                           ("effort", robot.get_effort_limit_by_id(idx))):
+            if value is not None and np.isfinite(value):
+                assert float(limits.get(key)) == value
+        if element.get("type") != "continuous":
+            assert [float(limits.get(k)) for k in ("lower", "upper")] == list(robot.get_joint_limits_by_id(idx))
+        if joint.is_mimic:
+            relation = element.find("mimic")
+            assert relation.get("joint") == ordered[joint.mimic_target_id].get_name()
+            assert float(relation.get("multiplier")) == joint.get_mimic_multiplier()
+            assert float(relation.get("offset")) == joint.get_mimic_offset()
+
     for seed in range(3):
         q = np.random.default_rng(seed).uniform(-.4, .4, robot.get_num_pos())
         pin.framesForwardKinematics(model, data, mapping.q_to_pinocchio(q))
@@ -53,6 +71,14 @@ def test_exported_positions_match_effective_model(tmp_path, robot_id):
             idx = j.get_id()
             poses[idx] = poses[robot.get_parent_id(idx)] @ np.asarray(
                 robot.get_Xmat_hom_Func_by_id(idx)(robot.q_for_joint(idx, q)), dtype=float)
+        for j in ordered:
+            frame = model.getFrameId(j.get_child(), pin.BODY)
+            np.testing.assert_allclose(data.oMf[frame].homogeneous, poses[j.get_id()], atol=1e-9, rtol=0)
+        for weld in robot.fixed_joints:
+            parent = robot.get_joint_by_name(weld.get_parent())
+            pose = poses[-1 if parent is None else parent.get_id()] @ weld.get_transformation_matrix_hom()
+            frame = model.getFrameId(weld.get_name(), pin.FIXED_JOINT)
+            np.testing.assert_allclose(data.oMf[frame].homogeneous, np.asarray(pose, float), atol=1e-9, rtol=0)
         for s in view["spheres"]:
             point = np.asarray(s["center_m"])
             p_ref = (poses[s["body_id"]] @ np.r_[point, 1.])[:3]
