@@ -26,6 +26,14 @@ def test_installed_numerics_helper_is_fingerprinted_and_warmed():
     assert '"${REPO_ROOT}/tools/check_installed_numerics.py"' in source
 
 
+def test_floating_mjx_oracle_uses_production_warmup_and_fingerprints_its_source():
+    module = "test_mjx_fdsva_so_oracle"
+    assert rss.WARM_MANIFEST[module] == [rss._r("go2", floating_base=True)]
+    paths = rss.wrapper_fingerprint_paths(module)
+    assert "bindings/tests/test_mujoco_kernel.py" in paths
+    assert "grid_assets/robots/go2.urdf" in paths
+
+
 def test_consumer_migration_example_is_fingerprinted():
     path = "bindings/examples/consumer_artifact_migration.py"
     assert path in rss.wrapper_fingerprint_paths("test_consumer_artifact")
