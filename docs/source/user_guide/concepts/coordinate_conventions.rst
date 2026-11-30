@@ -258,14 +258,15 @@ tolerance. Provide the original URDF and its collision mesh files when fitting
 spheres. Run ``docs/examples/gen3_clearance.py path/to/gen3.urdf`` with
 Pinocchio to compare the same cover at source and baked placements.
 
-To reproduce the mesh example on another machine, use the Gen3 URDF and example
-script from the GRiD checkout alongside the installed wheel. The upstream
-Kinova checkout supplies the collision meshes. With Pinocchio and the COLLADA
-reader (pycollada) installed, run from the GRiD repository::
+To reproduce the mesh example with an installed wheel, download the
+:download:`clearance script <../../../examples/gen3_clearance.py>` and the
+:download:`Gen3 URDF <../../../../grid_assets/robots/gen3.urdf>` into one
+directory. The pinned Kinova checkout supplies the meshes. With Pinocchio and
+the COLLADA reader (pycollada) installed, run from the download directory::
 
     git clone https://github.com/Kinovarobotics/ros2_kortex.git /tmp/ros2_kortex
     git -C /tmp/ros2_kortex checkout ca433b079d672100cb1d42ee27049da548c08e2c
-    python docs/examples/gen3_clearance.py grid_assets/robots/gen3.urdf \
+    python gen3_clearance.py gen3.urdf \
         --kortex-description /tmp/ros2_kortex/kortex_description
 
 The example rewrites the mesh locations in a temporary copy and fits a source
@@ -273,7 +274,7 @@ preview. To compare the cover shipped inside an existing artifact, use the
 exact XML file from preparation and the registered consumer and artifact names.
 For a Gen3 artifact registered as ``geometry/gen3`` in a private cache::
 
-    GRID_RBD_CACHE_DIR=/path/to/cache python docs/examples/gen3_clearance.py \
+    GRID_RBD_CACHE_DIR=/path/to/cache python gen3_clearance.py \
         /path/to/prepared-input.urdf --artifact geometry gen3
 
 Both modes apply the same joint configuration to the exported and source
