@@ -77,7 +77,9 @@ def main():
             for shape, dtype in [((3,), torch.float32), ((3, 3), torch.float32),
                                  ((3,), torch.int32), ((3, 3), torch.float32)]:
                 buf.append(torch.empty(shape, device="cuda", dtype=dtype))
-            assert evaluate(*(b.data_ptr() for b in buf)) == 0
+            rc = evaluate(*(b.data_ptr() for b in buf))
+            if rc:
+                raise RuntimeError(f"clearance kernel for {label} returned CUDA error {rc}")
             dist, normals, partners, gradient = [b.cpu().numpy() for b in buf[1:]]
             expected, winners, directions, gaps = oracle(q.astype(float))
             np.testing.assert_array_equal(partners, winners)

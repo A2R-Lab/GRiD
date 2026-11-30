@@ -16,7 +16,10 @@ extern "C" __attribute__((visibility("default"))) int evaluate(
     grid::robotModel_owner<float> model;
     auto err = model.init();
     if (err != cudaSuccess) return int(err);
-    clearance<<<1, 128>>>(model.get(), q, distance, normal, partner, gradient);
+    constexpr size_t pos = grid::MULTI_TARGET_POSITION_DYNAMIC_SHARED_MEM_BYTES<float>();
+    constexpr size_t jac = grid::MULTI_TARGET_POSITION_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<float>();
+    constexpr size_t arena = pos > jac ? pos : jac;
+    clearance<<<1, 128, arena>>>(model.get(), q, distance, normal, partner, gradient);
     err = cudaGetLastError();
     return int(err == cudaSuccess ? cudaDeviceSynchronize() : err);
 }
