@@ -26,9 +26,12 @@ from __future__ import annotations
 import numpy as np
 
 from . import _mujoco
+from ._built_geometry import built_geometry, kinematic_urdf
 
 __all__ = [
     "PinocchioMap",
+    "built_geometry",
+    "kinematic_urdf",
     "q_to_mujoco",
     "q_from_mujoco",
     "v_to_mujoco",

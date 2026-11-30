@@ -192,3 +192,24 @@ Quaternion order
 GRiD's position is to keep its conventions and convert at the boundary. Its
 choices are the ones that keep every scalar joint minimal and every base
 velocity a twist, and changing them would move every output of the library.
+
+Inspecting the fitted geometry
+------------------------------
+
+For a fixed-base tree of revolute, continuous or prismatic joints, use :func:`grid_rbd.conventions.built_geometry` with a source URDF
+in well-formed XML and an optional sphere spacing in metres. Linear mimic
+joints are supported. The companion contains the existing
+model descriptor, a placement for every retained joint and welded frame, and
+one list of fitted sphere centres and radii in the retained link frames.
+
+For each placement, the origin report gives the translation difference in
+metres and the relative rotation angle in radians. Both compare the path from
+the same retained parent at zero displacement. A welded chain therefore
+contributes its full transform on both sides.
+
+:func:`grid_rbd.conventions.kinematic_urdf` writes this nominal geometry as
+a URDF string for pose and clearance checks. The export contains joint axes,
+joint limits and fitted collision spheres. It omits inertials, visuals and
+actuation. Provide the original URDF and its collision mesh files when fitting
+spheres. Run ``docs/examples/gen3_clearance.py path/to/gen3.urdf`` with
+Pinocchio to compare the same cover at source and baked placements.
