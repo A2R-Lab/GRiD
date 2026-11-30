@@ -17,6 +17,7 @@ release = _re.search(r'^version = "([^"]+)"', (_Path(__file__).resolve().parents
 # -- General configuration ---------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#general-configuration
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -28,6 +29,18 @@ sys.path.insert(0, str(REPO_ROOT))
 # numpy-surface autodoc works in the docs CI without a compiled extension.
 sys.path.insert(0, str(REPO_ROOT / "bindings"))
 sys.path.insert(0, str(REPO_ROOT / "external"))
+
+# Keep validation claims tied to the recorded candidate, including between releases.
+_receipt = json.loads((REPO_ROOT / 'gpu-proof.json').read_text())
+_device = _receipt['environment']['gpu_info']['devices'][0]
+rst_epilog = f"""
+.. |primary-tests| replace:: {len(_receipt['tests']):,}
+.. |primary-shards| replace:: {len(_receipt['shards'])}
+.. |primary-sha| replace:: {_receipt['repo']['commit_sha'][:8]}
+.. |primary-gpu| replace:: {_device['name']}
+.. |primary-driver| replace:: {_device['driver_version']}
+.. |primary-date| replace:: {_receipt['session']['ended_at'][:10]}
+"""
 
 extensions = [
 	'sphinx.ext.autodoc',
