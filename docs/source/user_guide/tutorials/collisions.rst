@@ -188,3 +188,31 @@ lookup is ``foam``; it requires an optional local
 download that asset or substitute another model when absent. Pass an explicit
 path to a model from your own checkout instead. No cuRobo or fairness-study
 assets are bundled by this mechanism.
+
+Reusing world-space sphere positions
+------------------------------------
+
+A fused CUDA consumer that already has the finest-tier sphere centres can call
+the generated block functions directly. Supply contiguous world positions in
+metres as pos[N][3] and radii as radius[N], in baked sphere order. All threads
+in the block must reach each call. Synchronize input writes before entering.
+Both functions finish with a block barrier.
+
+.. code-block:: cpp
+
+   grid::self_collision_distance_from_positions(distance, normal, partner, pos, radius);
+   grid::self_collision_gradient_from_partners(gradient, normal, partner, pos_jac);
+
+For each sphere the first function writes its minimum signed clearance in
+metres, the selected partner index and the world unit normal pointing from the
+partner to the sphere. Equal distances select the first eligible partner in
+baked order. For centres at most 1e-12 metres apart the selected direction is
+positive world x. Sphere pairs on the same or directly adjacent bodies are
+excluded. An empty partner list yields distance 1e30, partner -1 and a zero
+gradient row.
+
+The second function projects both endpoints' position Jacobians along that
+normal. Its input layout is pos_jac[N][nv][3] and its output layout is
+gradient[N][nv]. Use partners, normals and Jacobians from the same state to
+differentiate the selected distance. Ties and coincident centres can have
+multiple valid directions. The returned row uses the selection above.
