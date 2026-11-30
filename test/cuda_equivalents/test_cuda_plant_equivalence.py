@@ -487,7 +487,12 @@ def test_cuda_plant_step_hessian_matches_reference(tmp_path, robot_id, base_mode
             H_cuda = np.asarray(out[block]).reshape(2 * nv, nz, nz)
             close(H_cuda, H_ref, f"{tag} plant_step_hessian vs RBDReference oracle")
 
-    if (robot_id, base_mode) == ("go2", "floating"):
+            if base_mode == "floating" and integrator_type == "semi_implicit_euler":
+                # Each scalar joint integrates q_next = q + dt * v_next.
+                np.testing.assert_allclose(H_cuda[6:nv], _DT * H_cuda[nv + 6:],
+                                           rtol=5e-6, atol=1e-6, err_msg=tag)
+
+    if base_mode == "floating":
         # A zero root wrench and a tilted base expose the noncommuting rotation
         # axes. The whole-tensor error budget above can hide this small entry.
         dt = 0.025
@@ -510,7 +515,7 @@ def test_cuda_plant_step_hessian_matches_reference(tmp_path, robot_id, base_mode
 
         fd = (gradient_entry(perturb) - gradient_entry(-perturb)) / (2 * width)
         np.testing.assert_allclose(H[1, 4, 5], fd, rtol=0, atol=1e-4)
-        # For each scalar leg joint q_next = q + dt * v_next.
+        # For each scalar joint q_next = q + dt * v_next.
         np.testing.assert_allclose(H[6:nv], dt * H[nv + 6:], rtol=5e-6, atol=1e-6)
 
 
