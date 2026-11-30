@@ -18,6 +18,13 @@ of rotation axes. The fix uses the same acceleration-derivative order for
 position and velocity rows. Consumers that ship generated headers, including
 GATO, must regenerate them and rebuild their kernels when updating.
 
+- Inspect the effective fixed-base geometry, export its kinematic URDF, and
+  read fitted spheres from the header associated with a prepared artifact.
+- Use the selected self-clearance partner's normal when computing its
+  gradient. Generated callers can also supply sphere positions and Jacobians.
+- Convert spherical joint configurations between GRiD and MuJoCo quaternion
+  conventions using the model's joint layout.
+
 ## [0.7.3] — 2026-11-28
 
 Output changes from 0.7.2: for a floating root and for a root joined to the
