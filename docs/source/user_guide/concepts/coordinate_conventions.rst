@@ -103,6 +103,22 @@ Floating base, GRiD to MuJoCo
 Fixed-base robots built from revolute joints with limits and prismatic
 joints need no conversion in any direction.
 
+The floating step Hessian
+-------------------------
+
+For Euler and semi-implicit Euler, let G be the step gradient evaluated at
+the current state and control. In GRiD's native convention, H[o,a,b] is
+the derivative of G[o,b] along tangent direction a. Each gradient uses
+the input tangent basis at its own state and the output tangent basis at
+its own predicted next state. A finite-difference check therefore perturbs
+the configuration by retraction and recomputes the whole step gradient.
+
+Each input axis has three blocks of width nv (configuration tangent, velocity,
+control). Output rows consist of nv position-tangent and nv velocity entries.
+The last two axes have different roles and may be asymmetric on a free base.
+A Hessian of a shooting defect expressed at a fixed reference pose also
+requires derivatives of the change of chart.
+
 Converting in code
 ------------------
 
