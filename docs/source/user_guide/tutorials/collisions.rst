@@ -200,8 +200,8 @@ Both functions finish with a block barrier.
 
 .. code-block:: cpp
 
-   grid::self_collision_distance_from_positions(distance, normal, partner, pos, radius);
-   grid::self_collision_gradient_from_partners(gradient, normal, partner, pos_jac);
+   grid_collision::self_collision_distance_from_positions(distance, normal, partner, pos, radius);
+   grid_collision::self_collision_gradient_from_partners(gradient, normal, partner, pos_jac);
 
 For each sphere the first function writes its minimum signed clearance in
 metres, the selected partner index and the world unit normal pointing from the
