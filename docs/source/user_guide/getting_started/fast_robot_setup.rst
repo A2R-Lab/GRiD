@@ -8,6 +8,26 @@ runtime initialization still take time; sub-second loading is not a guarantee.
 This page is the short canonical
 path; the full API tour lives at :doc:`../tutorials/python_wrappers`.
 
+From a bundled robot to self-clearance
+--------------------------------------
+
+Download the :download:`go2 example <../../../examples/go2_self_clearance.py>`
+and its :download:`URDF <../../../../grid_assets/robots/go2.urdf>` into one directory.
+Use a wheel that provides ``grid_rbd.conventions.built_geometry`` (the 0.7.4
+candidate or later) and the CUDA setup in :doc:`installation`. Set ``GRID_WHEEL`` to the path of your local
+candidate wheel, then run::
+
+    python -m pip install "$GRID_WHEEL"
+    python go2_self_clearance.py go2.urdf
+
+The script fits a preview of the fixed-base robot's primitive collision shapes
+on the CPU. It registers the robot, uses GPU forward kinematics to transform
+the sphere centres for two poses in a batch, and compares eligible sphere
+pairs with NumPy. Expect minimum signed clearances of 0.112681 m and
+0.111041 m. The example needs no external meshes or optional backends.
+For the mesh-based Gen3 example and reading a prepared cover, see
+:doc:`../concepts/coordinate_conventions`.
+
 The three-line path
 -------------------
 
