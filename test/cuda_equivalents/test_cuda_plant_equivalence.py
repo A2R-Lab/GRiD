@@ -519,8 +519,12 @@ def test_cuda_plant_step_hessian_matches_reference(tmp_path, robot_id, base_mode
 
         fd = (gradient_entry(perturb) - gradient_entry(-perturb)) / (2 * width)
         np.testing.assert_allclose(H[1, 4, 5], fd, rtol=0, atol=1e-4)
-        # For each scalar joint q_next = q + dt * v_next.
-        np.testing.assert_allclose(H[6:nv], dt * H[nv + 6:], rtol=5e-6, atol=1e-6)
+        # q_next = q + dt * v_next on each scalar joint. The same
+        # acceleration coefficient is scaled as (dt*dt)*x or dt*(dt*x).
+        # Compare at the scale of that coefficient; both paths are float32.
+        pos = H[6:nv].astype(np.float32)
+        via_velocity = np.float32(dt) * H[nv + 6:].astype(np.float32)
+        np.testing.assert_array_max_ulp(pos, via_velocity, maxulp=4)
 
 
 @pytest.mark.cuda_equivalence
