@@ -299,9 +299,9 @@ on NumPy, JAX and PyTorch, plus new-robot compilation, autograd and cache-only
 reload in a fresh container. This does not validate the other embedded GPU
 architectures. Run it with the NVIDIA Container Toolkit:
 
-.. code-block:: shell
+.. parsed-literal::
 
-   docker run --rm -it --gpus all -v grid-cache:/var/cache/grid-rbd ghcr.io/a2r-lab/grid:0.7.3
+   docker run --rm -it --gpus all -v grid-cache:/var/cache/grid-rbd ghcr.io/a2r-lab/grid:\ |release|
 
 The image's cache store carries one compiled robot library: an iiwa14
 binary for sm_86, sm_89, sm_90 and sm_120, compiled with the sm_120 launch
@@ -314,9 +314,13 @@ to keep the cache across containers; Docker seeds an empty named volume with
 the image's store. The header-only path needs no compile
 step: ``nvcc -arch=sm_90 $(python -m grid_codegen.nvcc_flags) -I /opt/grid/iiwa14 my_kernel.cu``
 builds against the baked header. Build the image yourself from the
-repository root with
-``docker build -f install/docker/Dockerfile --build-arg GRID_RBD_VERSION=0.7.3 -t grid:0.7.3 .``;
-the build argument ``GRID_RBD_VERSION`` selects the PyPI version and
+repository root with the following command.
+
+.. parsed-literal::
+
+   docker build -f install/docker/Dockerfile --build-arg GRID_RBD_VERSION=\ |release| -t grid:\ |release| .
+
+The build argument ``GRID_RBD_VERSION`` selects the PyPI version and
 ``GRID_ARCHS`` the compute capabilities of the precompiled iiwa14 binary.
 
 Conda environment

@@ -119,6 +119,17 @@ The last two axes have different roles and may be asymmetric on a free base.
 A Hessian of a shooting defect expressed at a fixed reference pose also
 requires derivatives of the change of chart.
 
+GRiD 0.7.3 and earlier versions with this API read the two acceleration
+derivative axes in reverse order in the floating semi-implicit position
+rows. The correction is planned for 0.7.4. Consumers of generated headers
+must regenerate and rebuild to receive it.
+
+A separate float32 check on a tilted floating iiwa14 with zero base wrench
+at dt = 0.0125 found an absolute velocity-row discrepancy of 1.24e-4
+against a double-precision gradient difference. Two terms in the acceleration
+Hessian partially cancel on that input. This is a measured example rather
+than a bound for other states or robots.
+
 Converting in code
 ------------------
 
