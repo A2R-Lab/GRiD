@@ -175,3 +175,23 @@ def test_mujoco_floating_base_maps():
     # A fixed base needs no conversion.
     np.testing.assert_array_equal(conventions.q_to_mujoco(q, floating_base=False), q)
     np.testing.assert_array_equal(conventions.v_to_mujoco(q, v, floating_base=False), v)
+
+
+@pytest.mark.parametrize("floating", [False, True])
+def test_mujoco_mixed_ball_joint_layout(tmp_path, floating):
+    urdf = tmp_path / "mixed.urdf"
+    urdf.write_text('<robot name="mixed"><link name="base"/><link name="a"/><link name="b"/>'
+                    '<joint name="slide" type="prismatic"><parent link="base"/><child link="a"/>'
+                    '<axis xyz="1 0 0"/></joint><joint name="ball" type="spherical">'
+                    '<parent link="a"/><child link="b"/></joint></robot>')
+    descriptor = _describe(urdf, floating_base=floating)
+    base = [2, 3, 4, 0.5, -0.5, 0.5, -0.5] if floating else []
+    mj_base = [2, 3, 4, -0.5, 0.5, -0.5, 0.5] if floating else []
+    q = np.array(base + [0.2, 0.6, 0, 0, 0.8])
+    expected = mj_base + [0.2, 0.8, 0.6, 0, 0]
+    np.testing.assert_array_equal(conventions.q_to_mujoco(q, descriptor=descriptor), expected)
+    np.testing.assert_array_equal(conventions.q_from_mujoco(expected, descriptor=descriptor), q)
+    with pytest.raises(ValueError, match="disagrees"):
+        conventions.q_to_mujoco(q, not floating, descriptor=descriptor)
+    with pytest.raises(ValueError, match="shape"):
+        conventions.q_to_mujoco(q[:-1], descriptor=descriptor)
