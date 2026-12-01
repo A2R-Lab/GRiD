@@ -22,6 +22,7 @@ import pytest
 
 from test.cuda_equivalents.cuda_harness import (
     _cache_enabled,
+    _cacheable_compile_flags,
     _cache_root,
     _hash_file,
     _literal_includes,
@@ -30,7 +31,7 @@ from test.cuda_equivalents.cuda_harness import (
     _stable_json_hash,
 )
 
-EXECUTABLE_CACHE_SCHEMA = 2
+EXECUTABLE_CACHE_SCHEMA = 5
 
 
 def _source_closure(sources, include_dirs) -> list[tuple[str, str]] | None:
@@ -84,8 +85,11 @@ def _toolkit_identity(nvcc: str) -> dict:
     return {"nvcc": os.path.realpath(nvcc), "version": _nvcc_version_text()}
 
 
-def executable_cache_key(sources, flags, include_dirs=(), *, nvcc: str, variant=None) -> tuple[str, dict] | None:
+def executable_cache_key(sources, flags, include_dirs=(), *, nvcc: str, exe_name: str, variant=None) -> tuple[str, dict] | None:
     """Return the input key and payload, or None when include lookup is ambiguous."""
+    if (not sources or not _cacheable_compile_flags(flags) or any("," in str(d) for d in include_dirs)
+            or len({Path(src).name for src in sources}) != len(sources)):
+        return None
     closure = _source_closure(sources, include_dirs)
     if closure is None:
         return None
@@ -93,6 +97,8 @@ def executable_cache_key(sources, flags, include_dirs=(), *, nvcc: str, variant=
         "schema": EXECUTABLE_CACHE_SCHEMA,
         "kind": "cuda_test_executable",
         "sources": closure,
+        "translation_unit": Path(sources[0]).name,
+        "executable": exe_name,
         "toolkit": _toolkit_identity(nvcc),
         "flags": list(flags),
         "variant": variant or {},
@@ -139,7 +145,7 @@ def cached_nvcc_executable(sources, flags, *, exe_name: str, fallback_dir: Path,
     enabled = _cache_enabled()
     keyed = None
     if enabled or inspect_only:
-        keyed = executable_cache_key(sources, flags, include_dirs, nvcc=nvcc, variant=variant)
+        keyed = executable_cache_key(sources, flags, include_dirs, nvcc=nvcc, exe_name=exe_name, variant=variant)
     if inspect_only:
         if keyed is None:
             return {"key": None, "path": str(fallback_dir / exe_name), "status": "disabled"}

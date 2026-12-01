@@ -257,3 +257,33 @@ def test_computed_include_bypasses_command_cache(kit):
         result = cached_nvcc_run(kit.command(folder), cwd=folder)
         assert result.returncode == 0
     assert kit.builds() == 2 and kit.entries() == []
+
+
+def test_system_header_edit_reaches_the_executable(kit):
+    import shutil
+    import subprocess
+
+    cxx = shutil.which("c++")
+    if cxx is None:
+        pytest.skip("host C++ compiler required")
+    folder = kit.root
+    header = folder / "system" / "which.h"
+    header.parent.mkdir()
+    source = folder / "value.cpp"
+    source.write_text("#include <which.h>\nint main() { return VALUE; }\n")
+    exe = folder / "value"
+    cmd = [cxx, "-isystem", str(header.parent), str(source), "-o", str(exe)]
+    for value in (11, 47):
+        header.write_text(f"#define VALUE {value}\n")
+        cached_nvcc_run(cmd).check_returncode()
+        assert subprocess.run([exe]).returncode == value
+    assert kit.entries() == []
+
+
+@pytest.mark.parametrize("options", [
+    ["-isystem/opt/headers"], ["--system-include=/opt/headers"], ["-iquote", "/opt/headers"],
+    ["-Xcompiler=-isystem,/opt/headers"], ["--options-file", "build.flags"], ["-I-"],
+])
+def test_unknown_header_search_options_bypass_command_cache(kit, options):
+    folder = kit.tree("a")
+    assert command_cache_key(kit.command(folder, flags=options), folder) is None

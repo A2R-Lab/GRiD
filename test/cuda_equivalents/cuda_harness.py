@@ -458,6 +458,29 @@ _INCLUDE_DIRECTIVE = re.compile(
 _LITERAL_OPERAND = re.compile(rb'[ \t\v\f]*(?:"([^"\r\n]+)"|<([^>\r\n]+)>)')
 
 
+def _cacheable_compile_flags(flags):
+    """Permit options whose effects the native test cache keys can represent.
+
+    An unknown option may name a file, select another compiler or change the
+    include search order. Leave those invocations to the compiler directly.
+    Explicit -I roots are handled by the callers before this check.
+    """
+    if any(os.environ.get(name) for name in ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH",
+                                             "NVCC_PREPEND_FLAGS", "NVCC_APPEND_FLAGS")):
+        return False
+    options = iter(flags)
+    for option in options:
+        if option in ("-gencode", "--generate-code"):
+            if not re.fullmatch(r"arch=compute_[0-9]+[af]?,code=sm_[0-9]+[af]?", next(options, "")):
+                return False
+        elif (option not in {"-c", "-shared", "-lineinfo", "-Xptxas=-v", "--use_fast_math"}
+              and not re.fullmatch(r"-O[0-3]|-std=c\+\+[0-9]+|-arch=sm_[0-9]+[af]?|"
+                                   r"-(?:ftz|prec-div|prec-sqrt|fmad)=(?:true|false)|"
+                                   r"-D[A-Za-z_]\w*(?:=[A-Za-z_0-9.+-]+)?|-U[A-Za-z_]\w*", option)):
+            return False
+    return True
+
+
 def _literal_includes(data: bytes) -> list[tuple[bool, str]] | None:
     """Quoted/angle operands, or None if static include walking is unsafe.
 

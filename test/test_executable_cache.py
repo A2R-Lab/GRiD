@@ -233,3 +233,31 @@ def test_symlink_cycle_leaves_executable_selection_to_nvcc(toolkit):
     (toolkit.extra.parent / 'again').symlink_to(toolkit.extra.parent, target_is_directory=True)
     exe, _ = toolkit.build()
     assert exe == toolkit.root / 'fallback' / 'runner.exe' and toolkit.entries() == []
+
+
+def test_first_translation_unit_and_output_name_identify_the_executable(toolkit):
+    other = toolkit.runner.with_name("other.cu")
+    other.write_text("int main() { return 47; }\n")
+
+    def build(first, second, name):
+        return cached_nvcc_executable([first, second, toolkit.header], ["-O0"], exe_name=name,
+                                      fallback_dir=toolkit.root / "fallback")[0]
+
+    first = build(toolkit.runner, other, "runner")
+    second = build(other, toolkit.runner, "runner")
+    renamed = build(toolkit.runner, other, "renamed")
+    assert first.read_text().split()[0] != second.read_text().split()[0]
+    assert len({first.parent, second.parent, renamed.parent}) == 3
+    assert build(toolkit.runner, other, "runner") == first and toolkit.builds() == 3
+
+
+@pytest.mark.parametrize("flags,environment", [
+    (["-isystem", "/opt/headers"], None), (["-Xcompiler=-include,hidden.h"], None),
+    (["-O0"], "CPATH"), (["-O0"], "NVCC_PREPEND_FLAGS"),
+])
+def test_untracked_compiler_inputs_take_the_direct_build(toolkit, monkeypatch, flags, environment):
+    if environment:
+        monkeypatch.setenv(environment, "custom")
+    toolkit.build(flags=flags)
+    toolkit.build(flags=flags)
+    assert toolkit.builds() == 2 and toolkit.entries() == []

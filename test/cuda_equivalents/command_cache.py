@@ -33,6 +33,7 @@ from pathlib import Path
 
 from test.cuda_equivalents.cuda_harness import (
     _cache_enabled,
+    _cacheable_compile_flags,
     _cache_root,
     _hash_file,
     _literal_includes,
@@ -41,7 +42,7 @@ from test.cuda_equivalents.cuda_harness import (
     _stable_json_hash,
 )
 
-COMMAND_CACHE_SCHEMA = 1
+COMMAND_CACHE_SCHEMA = 2
 _STORED_NAME = "output"
 _SOURCE_SUFFIXES = (".cu", ".cpp", ".cc", ".cxx", ".c")
 _BINARY_INPUT_SUFFIXES = (".o", ".a", ".so")
@@ -57,25 +58,24 @@ def _split_command(cmd, cwd: Path):
         candidate = Path(arg)
         return candidate if candidate.is_absolute() else cwd / candidate
 
-    flags, include_dirs, sources, binaries, forced, output = [], [], [], [], [], None
+    flags, include_dirs, sources, binaries, output = [], [], [], [], None
     args = iter(str(a) for a in cmd[1:])
     for arg in args:
         if arg == "-o":
             output = path(next(args))
-        elif arg == "-I":
-            include_dirs.append(path(next(args)))
         elif arg.startswith("-I"):
-            include_dirs.append(path(arg[2:]))
-        elif arg == "-include":
-            forced.append(path(next(args)))
-            flags.append(arg)
+            directory = next(args) if arg == "-I" else arg[2:]
+            if directory == "-" or directory.startswith("=") or "," in directory:
+                flags.append("-I")  # Special search rules outside the literal walker.
+            else:
+                include_dirs.append(path(directory))
         elif not arg.startswith("-") and arg.endswith(_SOURCE_SUFFIXES):
             sources.append(path(arg))
         elif not arg.startswith("-") and arg.endswith(_BINARY_INPUT_SUFFIXES):
             binaries.append(path(arg))
         else:
             flags.append(arg)
-    return flags, include_dirs, sources + forced, binaries, output
+    return flags, include_dirs, sources, binaries, output
 
 
 def _include_closure(sources, include_dirs) -> list[tuple[str, str]] | None:
@@ -102,23 +102,19 @@ def _include_closure(sources, include_dirs) -> list[tuple[str, str]] | None:
                 if candidate.is_file():
                     stack.append((include, candidate))
                     break
-    return sorted(entries)
-
-
-# Variables through which the compiler finds headers or flags the command does
-# not name. The include walk cannot see them, so a command run under one of
-# them is not cached.
-IMPLICIT_INPUT_ENV = ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH",
-                      "NVCC_PREPEND_FLAGS", "NVCC_APPEND_FLAGS")
+    return entries  # Preserve which include chain selected each same-named header.
 
 
 def command_cache_key(cmd, cwd=None) -> tuple[str, dict, Path] | None:
     """(key, payload, output path), or None when the command cannot be keyed."""
-    if any(os.environ.get(name) for name in IMPLICIT_INPUT_ENV):
-        return None
     cwd = Path(cwd) if cwd is not None else Path.cwd()
-    flags, include_dirs, sources, binaries, output = _split_command(cmd, cwd)
-    if output is None or not sources or not all(src.is_file() for src in sources + binaries):
+    try:
+        flags, include_dirs, sources, binaries, output = _split_command(cmd, cwd)
+    except StopIteration:
+        return None  # Let the compiler diagnose a missing option argument.
+    # Multiple translation units or link inputs require ordered linker identity.
+    if (output is None or len(sources) != 1 or binaries or not sources[0].is_file()
+            or not _cacheable_compile_flags(flags)):
         return None
     closure = _include_closure(sources, include_dirs)
     if closure is None:
@@ -128,7 +124,7 @@ def command_cache_key(cmd, cwd=None) -> tuple[str, dict, Path] | None:
         "schema": COMMAND_CACHE_SCHEMA,
         "kind": "cuda_test_command",
         "sources": closure,
-        "binary_inputs": sorted((b.name, _hash_file(b)) for b in binaries),
+        "translation_unit": sources[0].name,
         "toolkit": {"nvcc": os.path.realpath(compiler), "version": _nvcc_version_text()},
         "flags": flags,
         "output_suffix": output.suffix,
