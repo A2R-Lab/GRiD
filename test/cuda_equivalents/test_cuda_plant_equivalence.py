@@ -508,17 +508,24 @@ def test_cuda_plant_step_hessian_matches_reference(tmp_path, robot_id, base_mode
         u = np.r_[np.zeros(6), np.linspace(-0.2, 0.2, nv - 6)]
         out = _run(executable, cmd, q, v, u, dt)
         H = np.asarray(out["plant_d2AB_si_euler"]).reshape(2 * nv, nz, nz)
+        assert np.isfinite(H).all(), "non-finite tilted-state step Hessian"
         # Differentiate gradient column 5 in direction 4. Reversing the two
         # axes answers a different question on a free flyer.
-        width = 1e-4
-        perturb = width * np.eye(nv)[4]
+        def gradient_difference(direction, width):
+            perturb = width * np.eye(nv)[direction]
+            plus = ref.plant_step_gradient(ref.integrate(q, perturb), v, u, dt, "semi_implicit_euler")
+            minus = ref.plant_step_gradient(ref.integrate(q, -perturb), v, u, dt, "semi_implicit_euler")
+            return (plus - minus) / (2 * width)
 
-        def gradient_entry(delta):
-            qp = ref.integrate(q, delta)
-            return ref.plant_step_gradient(qp, v, u, dt, "semi_implicit_euler")[1, 5]
-
-        fd = (gradient_entry(perturb) - gradient_entry(-perturb)) / (2 * width)
+        fd = gradient_difference(4, 1e-4)[1, 5]
         np.testing.assert_allclose(H[1, 4, 5], fd, rtol=0, atol=1e-4)
+        if robot_id == "go2":
+            # A small articulated position coefficient can be wrong in both
+            # output blocks and still satisfy the row identity below.
+            for width in (1e-4, 5e-5):
+                expected = gradient_difference(6, width)[6, 8]
+                np.testing.assert_allclose(H[6, 6, 8], expected, rtol=2e-3, atol=2e-8,
+                                           err_msg="go2 articulated step-Hessian coefficient")
         # q_next = q + dt * v_next on each scalar joint. The same
         # acceleration coefficient is scaled as (dt*dt)*x or dt*(dt*x).
         # Compare at the scale of that coefficient; both paths are float32.
