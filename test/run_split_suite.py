@@ -1140,6 +1140,7 @@ def aggregate_header_keys(rdir: Path, results: list[dict],
 # pins codegen/submodules by commit SHA at the receipt level instead).
 STATE_PATH = REPO_ROOT / "test" / ".split-suite-state.json"
 WRAPPER_HELPER_PATHS = {
+    "test_branched_clearance": ["test/diagnostics/branched_clearance.py", "test/diagnostics/branched_clearance.cu"],
     "test_mjx_fdsva_so_oracle": ["bindings/tests/test_mujoco_kernel.py", "grid_assets/robots/go2.urdf"],
     "test_base_force_contract": ["test/cuda_equivalents/free_body_contract.py",
                                  "test/cuda_equivalents/free_body_contract.urdf"],

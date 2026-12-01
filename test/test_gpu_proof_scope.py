@@ -66,6 +66,7 @@ def test_release_policy_requires_exact_recorded_scope():
     'tools/check_installed_numerics.py',
     'bindings/examples/consumer_artifact_migration.py',
     'bindings/tests/test_mujoco_kernel.py',
+    'test/diagnostics/branched_clearance.py', 'test/diagnostics/branched_clearance.cu',
 ])
 def test_correctness_edit_changes_fingerprint(repo, path):
     before = fingerprint(repo)

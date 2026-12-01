@@ -141,6 +141,7 @@ fingerprint_paths = [
     "grid_codegen", "bindings/grid_rbd", "bindings/src",
     "external/GLASS", "external/RBDReference", "external/URDFParser",
     "grid_assets", "pyproject.toml", "setup.py", "_build_resources.py", "MANIFEST.in",
+    "test/diagnostics/branched_clearance.py", "test/diagnostics/branched_clearance.cu",
     "test/cuda_equivalents", "test/python_wrappers", "test/conftest.py",
     "test/helpers.py", "test/test_model_descriptor.py", "test/test_manifold_conventions.py",
     "test/ee_constant_slot_warnings.py", "test/run_gpu_proof.sh", "test/run_split_suite.py",

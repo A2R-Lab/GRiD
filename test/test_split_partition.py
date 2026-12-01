@@ -34,6 +34,12 @@ def test_floating_mjx_oracle_uses_production_warmup_and_fingerprints_its_source(
     assert "grid_assets/robots/go2.urdf" in paths
 
 
+def test_branched_clearance_oracle_and_device_caller_are_shard_inputs():
+    paths = rss.wrapper_fingerprint_paths("test_branched_clearance")
+    assert "test/diagnostics/branched_clearance.py" in paths
+    assert "test/diagnostics/branched_clearance.cu" in paths
+
+
 def test_consumer_migration_example_is_fingerprinted():
     path = "bindings/examples/consumer_artifact_migration.py"
     assert path in rss.wrapper_fingerprint_paths("test_consumer_artifact")

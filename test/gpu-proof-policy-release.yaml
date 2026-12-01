@@ -36,6 +36,8 @@ required_fingerprint_paths:
   - bindings/tests/test_mujoco_kernel.py
   - test/cuda_equivalents
   - test/python_wrappers
+  - test/diagnostics/branched_clearance.py
+  - test/diagnostics/branched_clearance.cu
   - test/conftest.py
   - test/helpers.py
   - test/test_model_descriptor.py
