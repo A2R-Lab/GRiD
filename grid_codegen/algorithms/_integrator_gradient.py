@@ -1619,7 +1619,7 @@ def gen_integrator_hessian_device_floating(self):
       position rows, SI-EULER (Vgrad = dv_{k+1}/dz = [dt*fd_dq | I+dt*fd_dqd | dt*Minv]):
             t1 (b in q): dt  * sum_c d2Int_qv[i,b,c] * Vgrad[c,a]
             t2:          dt^2* sum_{m,c} d2Int_vv[i,m,c] * Vgrad[c,a] * Vgrad[m,b]
-            t3:          dt^2* sum_m dInt_v[i,m] * D2qdd[m,a,b]
+            t3:          dt^2* sum_m dInt_v[i,m] * D2qdd[m,b,a]
         where the SE(3) blocks (dInt_v, d2Int_qv, d2Int_vv) are nonzero ONLY in
         the free-flyer 6x6(x6) corner; revolute rows/cols of dInt_v are identity
         (so t3's m-sum picks up the i-th D2qdd block directly for i>=6).
@@ -1672,10 +1672,10 @@ def gen_integrator_hessian_device_floating(self):
     self.gen_add_end_control_flow()
     self.gen_add_sync()
     # ---- one fully-parallel sweep over the 2*nv*nz*nz output cells ----
-    # D2qdd[m,p,q] (z-block lookup, same structure as the fixed-base assembly).
-    # Defined as a device lambda so the velocity-row transpose and the SI-Euler
-    # t3 contraction both read it without recompute.
-    self.gen_add_code_line("auto D2qdd = [&](int m, int p, int q) -> T {")
+    # Expose the moving-gradient order to both velocity and position rows.
+    # The acceleration blocks store gradient column first, perturbation second.
+    self.gen_add_code_line("auto moving_d2qdd = [&](int m, int perturbation, int column) -> T {")
+    self.gen_add_code_line("    const int p = column, q = perturbation;")
     self.gen_add_code_line("    int pblk = p / " + str(n) + ", qblk = q / " + str(n) + ";")
     self.gen_add_code_line("    int pj = p % " + str(n) + ", qk = q % " + str(n) + ";")
     self.gen_add_code_line("    if (pblk == 0 && qblk == 0) return d2a_dqdq[m*" + str(nn) + " + pj*" + str(n) + " + qk];")
@@ -1709,7 +1709,7 @@ def gen_integrator_hessian_device_floating(self):
     self.gen_add_code_line("if (o >= " + str(n) + ") {", True)
     self.gen_add_code_line("// velocity rows: dt * D2qdd[i, b, a]  (a/b transposed vs the fixed sweep).")
     self.gen_add_code_line("int i = o - " + str(n) + ";")
-    self.gen_add_code_line("val = dt * D2qdd(i, b, a);")
+    self.gen_add_code_line("val = dt * moving_d2qdd(i, a, b);")
     self.gen_add_end_control_flow()
     self.gen_add_code_line("else if (!si) {", True)
     self.gen_add_code_line("// position rows, EULER: nonzero only when a is in the qd block.")
@@ -1730,11 +1730,11 @@ def gen_integrator_hessian_device_floating(self):
     self.gen_add_code_line("// t2: dt^2 * sum_{m,c} d2Int_vv[i,m,c] * Vgrad[c,a] * Vgrad[m,b].")
     self.gen_add_code_line("for (int m = 0; m < 6; ++m) { T vmb = Vgrad(m, b); if (vmb != static_cast<T>(0)) for (int c = 0; c < 6; ++c) acc += dt2 * s_d2Int_vv[i*36 + m*6 + c] * Vgrad(c, a) * vmb; }")
     self.gen_add_end_control_flow()
-    self.gen_add_code_line("// t3: dt^2 * sum_m dInt_v[i,m] * D2qdd[m,a,b]. dInt_v is block-diagonal")
+    self.gen_add_code_line("// t3: dt^2 * sum_m dInt_v[i,m] * D2qdd[m,b,a]. dInt_v is block-diagonal")
     self.gen_add_code_line("//     (6x6 free-flyer corner + identity revolute), so the m-sum is the 6")
     self.gen_add_code_line("//     free-flyer rows plus the single identity term m==i for i>=6.")
-    self.gen_add_code_line("if (i < 6) { for (int m = 0; m < 6; ++m) acc += dt2 * dIntv(i, m) * D2qdd(m, a, b); }")
-    self.gen_add_code_line("else { acc += dt2 * D2qdd(i, a, b); }")
+    self.gen_add_code_line("if (i < 6) { for (int m = 0; m < 6; ++m) acc += dt2 * dIntv(i, m) * moving_d2qdd(m, a, b); }")
+    self.gen_add_code_line("else { acc += dt2 * moving_d2qdd(i, a, b); }")
     self.gen_add_code_line("val = acc;")
     self.gen_add_end_control_flow()
     self.gen_add_code_line("s_d2AB[ind] = val;")

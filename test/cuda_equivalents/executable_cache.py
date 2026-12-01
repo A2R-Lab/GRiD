@@ -12,7 +12,6 @@ from __future__ import annotations
 import fcntl
 import json
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -23,59 +22,83 @@ import pytest
 
 from test.cuda_equivalents.cuda_harness import (
     _cache_enabled,
+    _cacheable_compile_flags,
     _cache_root,
     _hash_file,
+    _literal_includes,
     _nvcc_version_text,
     _sha256_bytes,
     _stable_json_hash,
 )
 
-EXECUTABLE_CACHE_SCHEMA = 1
-_QUOTED_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*"([^"]+)"', re.MULTILINE)
+EXECUTABLE_CACHE_SCHEMA = 5
 
 
-def _resolve_include(name: str, including: Path, include_dirs) -> Path | None:
-    for base in (including.parent, *include_dirs):
-        candidate = Path(base) / name
-        if candidate.is_file():
-            return candidate
-    return None
-
-
-def _source_closure(sources, include_dirs) -> list[tuple[str, str]]:
-    """(logical name, sha256) for every source and every quoted include they reach.
-
-    Logical names are basenames for the sources and the include spelling for the
-    rest, so the key does not depend on the (temporary) directory a test used.
-    System <...> headers are covered by the toolkit identity instead.
-    """
-    entries, seen = [], set()
-    stack = [(Path(src).name, Path(src)) for src in sources]
+def _source_closure(sources, include_dirs) -> list[tuple[str, str]] | None:
+    """Hash staged sources and literal includes selected from explicit search roots."""
+    staged = {Path(source).name: Path(source) for source in sources}
+    # root=None is the virtual staging directory. Other roots are positions on
+    # the -I search path, so equivalent checkouts need no absolute path in the key.
+    stack = [(None, name, path) for name, path in staged.items()]
+    entries = {}
+    seen_files = set()
     while stack:
-        name, path = stack.pop()
-        resolved = path.resolve()
-        if resolved in seen:
+        root, name, path = stack.pop()
+        label = name if root is None else f"-I{root}/{name}"
+        if label in entries:
             continue
-        seen.add(resolved)
+        # A symlink can re-enter a guarded header under arbitrarily many
+        # logical names. Let nvcc handle ambiguous aliases without reuse.
+        resolved = path.resolve()
+        if resolved in seen_files:
+            return None
+        seen_files.add(resolved)
         data = path.read_bytes()
-        entries.append((name, _sha256_bytes(data)))
-        for include in _QUOTED_INCLUDE.findall(data.decode("utf-8", errors="replace")):
-            found = _resolve_include(include, path, include_dirs)
-            if found is not None:
-                stack.append((include, found))
-    return sorted(entries)
+        entries[label] = _sha256_bytes(data)
+        includes = _literal_includes(data)
+        if includes is None:
+            return None
+        for quoted, include in includes:
+            peer = str(Path(include))
+            if Path(include).is_absolute():
+                # The staging directory cannot model absolute include trees
+                # portably. The native build still honors the literal path.
+                return None
+            if quoted and root is None and peer in staged:
+                stack.append((None, peer, staged[peer]))
+                continue
+            if quoted and root is not None:
+                sibling = path.parent / include
+                if sibling.is_file():
+                    relative = os.path.normpath(Path(name).parent / include)
+                    stack.append((root, relative, sibling))
+                    continue
+            for index, directory in enumerate(include_dirs):
+                candidate = Path(directory) / include
+                if candidate.is_file():
+                    stack.append((index, os.path.normpath(include), candidate))
+                    break
+    return sorted(entries.items())
 
 
 def _toolkit_identity(nvcc: str) -> dict:
     return {"nvcc": os.path.realpath(nvcc), "version": _nvcc_version_text()}
 
 
-def executable_cache_key(sources, flags, include_dirs=(), *, nvcc: str, variant=None) -> tuple[str, dict]:
-    """Content key for one nvcc build: every input byte, the toolkit, flags, variant."""
+def executable_cache_key(sources, flags, include_dirs=(), *, nvcc: str, exe_name: str, variant=None) -> tuple[str, dict] | None:
+    """Return the input key and payload, or None when include lookup is ambiguous."""
+    if (not sources or not _cacheable_compile_flags(flags) or any("," in str(d) for d in include_dirs)
+            or len({Path(src).name for src in sources}) != len(sources)):
+        return None
+    closure = _source_closure(sources, include_dirs)
+    if closure is None:
+        return None
     payload = {
         "schema": EXECUTABLE_CACHE_SCHEMA,
         "kind": "cuda_test_executable",
-        "sources": _source_closure(sources, include_dirs),
+        "sources": closure,
+        "translation_unit": Path(sources[0]).name,
+        "executable": exe_name,
         "toolkit": _toolkit_identity(nvcc),
         "flags": list(flags),
         "variant": variant or {},
@@ -101,7 +124,8 @@ def cached_nvcc_executable(sources, flags, *, exe_name: str, fallback_dir: Path,
     ``sources`` are copied side by side into a private build directory (so quoted
     includes such as grid.cuh resolve locally); ``flags`` are every nvcc flag except
     -I, -o and the source path. The key covers all source bytes plus the quoted
-    includes they reach, the toolkit identity, the flags and ``variant``.
+    and angle includes in explicit roots, the toolkit, flags and ``variant``.
+    Computed includes, absolute paths and ambiguous aliases use the fallback build.
 
     Concurrency and failure: a per-key flock serializes builders, a build happens
     in a temporary directory and is published by one atomic rename together with
@@ -118,11 +142,17 @@ def cached_nvcc_executable(sources, flags, *, exe_name: str, fallback_dir: Path,
         pytest.skip("nvcc was not found; install CUDA Toolkit to run CUDA tests.")
     sources = [Path(src) for src in sources]
     include_dirs = [Path(d) for d in include_dirs]
+    enabled = _cache_enabled()
+    keyed = None
+    if enabled or inspect_only:
+        keyed = executable_cache_key(sources, flags, include_dirs, nvcc=nvcc, exe_name=exe_name, variant=variant)
     if inspect_only:
-        key, _ = executable_cache_key(sources, flags, include_dirs, nvcc=nvcc, variant=variant)
+        if keyed is None:
+            return {"key": None, "path": str(fallback_dir / exe_name), "status": "disabled"}
+        key, _ = keyed
         final_dir = _cache_root() / 'executables' / key
         return {'key': key, 'path': str(final_dir / exe_name),
-                'status': ('disabled' if not _cache_enabled() else
+                'status': ('disabled' if not enabled else
                            'hit' if _valid_entry(final_dir, key, exe_name) else 'miss')}
 
     def _command(build_dir: Path) -> list[str]:
@@ -140,12 +170,12 @@ def cached_nvcc_executable(sources, flags, *, exe_name: str, fallback_dir: Path,
                         f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}")
         return cmd
 
-    if not _cache_enabled():
+    if keyed is None:
         fallback_dir.mkdir(parents=True, exist_ok=True)
         cmd = _build(fallback_dir)
         return fallback_dir / exe_name, cmd
 
-    key, payload = executable_cache_key(sources, flags, include_dirs, nvcc=nvcc, variant=variant)
+    key, payload = keyed
     root = _cache_root() / "executables"
     root.mkdir(parents=True, exist_ok=True)
     final_dir = root / key

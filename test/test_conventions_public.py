@@ -175,3 +175,61 @@ def test_mujoco_floating_base_maps():
     # A fixed base needs no conversion.
     np.testing.assert_array_equal(conventions.q_to_mujoco(q, floating_base=False), q)
     np.testing.assert_array_equal(conventions.v_to_mujoco(q, v, floating_base=False), v)
+
+
+@pytest.mark.parametrize("floating", [False, True])
+def test_mujoco_mixed_ball_joint_layout(tmp_path, floating):
+    urdf = tmp_path / "mixed.urdf"
+    urdf.write_text('<robot name="mixed"><link name="base"/><link name="a"/><link name="b"/>'
+                    '<joint name="slide" type="prismatic"><parent link="base"/><child link="a"/>'
+                    '<axis xyz="1 0 0"/></joint><joint name="ball" type="spherical">'
+                    '<parent link="a"/><child link="b"/></joint></robot>')
+    descriptor = _describe(urdf, floating_base=floating)
+    base = [2, 3, 4, 0.5, -0.5, 0.5, -0.5] if floating else []
+    mj_base = [2, 3, 4, -0.5, 0.5, -0.5, 0.5] if floating else []
+    q = np.array(base + [0.2, 0.6, 0, 0, 0.8])
+    expected = mj_base + [0.2, 0.8, 0.6, 0, 0]
+    np.testing.assert_array_equal(conventions.q_to_mujoco(q, descriptor=descriptor), expected)
+    np.testing.assert_array_equal(conventions.q_from_mujoco(expected, descriptor=descriptor), q)
+    with pytest.raises(ValueError, match="disagrees"):
+        conventions.q_to_mujoco(q, not floating, descriptor=descriptor)
+    with pytest.raises(ValueError, match="shape"):
+        conventions.q_to_mujoco(q[:-1], descriptor=descriptor)
+
+
+@pytest.mark.parametrize("floating", [False, True])
+def test_mujoco_integrates_both_ball_quaternions_in_their_local_frames(tmp_path, floating):
+    mujoco = pytest.importorskip("mujoco")
+    from RBDReference import RBDReference
+    from grid_rbd._model import parse_model
+
+    urdf = tmp_path / "two_balls.urdf"
+    urdf.write_text("""
+    <robot name="chain">
+      <link name="root"/><link name="a"/><link name="b"/><link name="c"/>
+      <joint name="shoulder" type="spherical"><parent link="root"/><child link="a"/></joint>
+      <joint name="slide" type="prismatic"><parent link="a"/><child link="b"/><axis xyz="1 0 0"/></joint>
+      <joint name="wrist" type="spherical"><parent link="b"/><child link="c"/></joint>
+    </robot>""")
+    free = "<freejoint/>" if floating else ""
+    model = mujoco.MjModel.from_xml_string(f"""
+    <mujoco><worldbody><body>{free}<geom size=".01"/>
+      <body><joint type="ball"/><geom size=".01"/>
+        <body><joint type="slide" axis="1 0 0"/><geom size=".01"/>
+          <body><joint type="ball"/><geom size=".01"/></body>
+        </body>
+      </body>
+    </body></worldbody></mujoco>""")
+    descriptor = _describe(urdf, floating_base=floating)
+    ref = RBDReference(parse_model(urdf, floating_base=floating))
+    q, v = _state(descriptor, seed=835)[:2]
+    if floating:
+        # A free base translates linearly in MuJoCo's world chart. Pure
+        # rotation lets the two integrators agree at finite dt on every entry.
+        v[:3] = 0
+    q_mj = conventions.q_to_mujoco(q, descriptor=descriptor)
+    v_mj = conventions.v_to_mujoco(q, v, floating_base=floating)
+    mujoco.mj_integratePos(model, q_mj, v_mj, .04)
+    expected = ref.integrate(q, .04*v)
+    np.testing.assert_allclose(conventions.q_from_mujoco(q_mj, descriptor=descriptor),
+                               expected, atol=2e-14, rtol=0)

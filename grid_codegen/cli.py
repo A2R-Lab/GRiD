@@ -95,11 +95,25 @@ def parseInputs(NO_ARG_OPTION=False):
                              "The pin-convention kernels are unaffected.")
     parser.add_argument("-o", "--output", default="grid.cuh", type=str,
                         help="Output header path (default grid.cuh in the current directory)")
+    parser.add_argument("--report-origins", action="store_true",
+                        help="Print each baked scalar-joint placement's source difference in metres and radians")
+    parser.add_argument("--warn-origin-m", type=float, metavar="METRES",
+                        help="Warn for each translation difference above this limit (implies --report-origins)")
+    parser.add_argument("--warn-origin-rad", type=float, metavar="RADIANS",
+                        help="Warn for each rotation difference above this limit (implies --report-origins)")
     parser.add_argument("--print-nvcc-flags", default=False, action="store_true",
                         help="Print the nvcc flags to compile a generated header with "
                              "(the list the Python wrapper and the tests use) and exit; "
                              "needs no URDF")
     args = parser.parse_args()
+    for limit in (args.warn_origin_m, args.warn_origin_rad):
+        if limit is not None:
+            if not np.isfinite(limit) or limit < 0:
+                parser.error("origin warning limits must be finite and nonnegative")
+            args.report_origins = True
+    if args.report_origins and (args.floating_base or args.planar_base):
+        parser.error("the origin report currently supports fixed-base scalar-joint URDFs")
+
 
     if args.urdf_path is None:
         if NO_ARG_OPTION:
@@ -198,6 +212,22 @@ def main():
         reportParseError(exc)
 
     validateRobot(robot)
+
+    if args.report_origins:
+        from grid_codegen.model_descriptor import descriptor_from_robot
+        from grid_codegen.model_origins import origin_placements, read_origin_source
+        try:
+            _, placements = origin_placements(read_origin_source(args.urdf_path), descriptor_from_robot(robot))
+        except ValueError as exc:
+            sys.exit(f"Cannot report joint origins: {exc}")
+        print("joint  translation_delta_m  rotation_delta_rad")
+        for row in placements:
+            shift, angle = row["translation_delta_m"], row["rotation_delta_rad"]
+            print(f"{row['joint']}  {shift:.9g}  {angle:.9g}")
+            if ((args.warn_origin_m is not None and shift > args.warn_origin_m) or
+                    (args.warn_origin_rad is not None and angle > args.warn_origin_rad)):
+                print(f"Warning: {row['joint']} origin differs by {shift:.9g} m and {angle:.9g} rad",
+                      file=sys.stderr)
 
     collision_spec = None
     try:

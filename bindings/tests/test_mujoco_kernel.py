@@ -867,6 +867,38 @@ def test_native_mjx_plant_step_hessian_matches_oracle(go2_floating, it_name):
 
 @pytest.mark.skipif(not _has_cuda(), reason="needs nvcc + CUDA GPU")
 @pytest.mark.skipif(not _GO2.exists(), reason="go2.urdf asset missing")
+def test_native_mjx_step_hessian_world_translation_direction(go2_floating):
+    """Differentiate a native gradient column holding raw MuJoCo velocity and torque fixed."""
+    from scipy.spatial.transform import Rotation
+
+    h = go2_floating
+    nq, nv = h.num_joints, h.num_vel
+    rotation = Rotation.from_quat([0.1, -0.07, 0.12, 1.0])
+    x = np.zeros((1, nq + nv))
+    x[0, 3:7] = np.roll(rotation.as_quat(), 1)  # MuJoCo stores wxyz.
+    x[0, 7:nq] = np.linspace(-0.3, 0.2, nv - 6)
+    x[0, nq:] = np.linspace(-0.04, 0.05, nv)
+    x[0, nq:nq + 3] = rotation.apply(x[0, nq:nq + 3])
+    u = np.r_[np.zeros(6), np.linspace(-0.2, 0.2, nv - 6)][None]
+    dt = 0.025
+    options = dict(integrator_type="semi_implicit_euler", _convention="mujoco")
+    native = h.plant_step_hessian(x, u, dt, **options)[0, 1, 4, 5]
+
+    def gradient_column(angle):
+        # Right multiplication perturbs the local y rotation (tangent entry 4).
+        variant = x.copy()
+        tilted = rotation * Rotation.from_rotvec([0.0, angle, 0.0])
+        variant[0, 3:7] = np.roll(tilted.as_quat(), 1)
+        return float(h.plant_step_gradient(variant, u, dt, **options)[0, 1, 5])
+
+    for width in (0.003, 0.01):
+        fd = (gradient_column(width) - gradient_column(-width)) / (2 * width)
+        assert abs(fd) > 2e-6, "fixture must exercise a nonzero world-translation coefficient"
+        np.testing.assert_allclose(native, fd, rtol=0, atol=2e-7)
+
+
+@pytest.mark.skipif(not _has_cuda(), reason="needs nvcc + CUDA GPU")
+@pytest.mark.skipif(not _GO2.exists(), reason="go2.urdf asset missing")
 def test_native_mjx_forward_dynamics_gradient_matches_oracle(go2_floating):
     """FULL-GRADIENT class: dqdd/d(q,qd) mjx = reframe + base-row rotate + ω×v
     couplings (qdd computed in-kernel), validated vs the RBDReference oracle."""

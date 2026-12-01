@@ -172,8 +172,8 @@ def test_native_executable_key_follows_the_override(tmp_path):
     src = tmp_path / "runner.cu"
     src.write_text("int main() { return 0; }\n")
     env = nvcc_flags.FP_FLAGS_ENV
-    default, _ = executable_cache_key([src], nvcc_flags.kernel_flags({}), nvcc="/fake/nvcc")
-    ieee, _ = executable_cache_key([src], nvcc_flags.kernel_flags({env: "ieee"}), nvcc="/fake/nvcc")
+    default, _ = executable_cache_key([src], nvcc_flags.kernel_flags({}), nvcc="/fake/nvcc", exe_name="runner")
+    ieee, _ = executable_cache_key([src], nvcc_flags.kernel_flags({env: "ieee"}), nvcc="/fake/nvcc", exe_name="runner")
     assert default != ieee
 
 

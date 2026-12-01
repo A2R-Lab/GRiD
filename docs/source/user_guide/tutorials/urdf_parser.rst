@@ -54,3 +54,25 @@ Parser coordinates are not the packed CUDA ABI. Before constructing floating
 or spherical dynamics inputs, read :doc:`../concepts/input_output_abi` and
 :doc:`python_wrappers`: ``q`` is ``nq`` wide and velocities, accelerations and
 torques are ``nv`` wide on every wrapper surface.
+
+Where the built model can differ from the file
+----------------------------------------------
+
+* A joint's origin roll, pitch and yaw components each snap to a multiple of
+  pi/2 when the difference is strictly below 1e-5 radians and the multiple is
+  between -4 and +4 inclusive. This includes zero. The transform builder also
+  simplifies matrix coefficients at rational tolerance 1e-15. A small rotation
+  can move a point several micrometres at the end of a chain.
+* Welding a fixed joint composes its placement into its descendants and combines
+  body inertias. Its named frame remains available. A mimic follower retains a
+  body, while the default reduced layout assigns its motion to its driver.
+* The spatial inertia builder simplifies the centre-of-mass skew matrix at
+  rational tolerance 1e-12 and sets entries within absolute 1e-10 of zero to
+  zero. A missing inertial block is treated as massless in the default mode.
+* A general scalar-joint axis is normalized. A zero axis is invalid. A planar
+  joint expands into two translations in its plane and a rotation about the
+  normal. A translation joint expands into three prismatic joints. Intermediate
+  bodies in these expansions are massless.
+* A requested floating base adds a free-flyer root. After welding, the parser
+  assigns IDs again by depth-first traversal. Under the default Pinocchio
+  ordering it sorts siblings by child link name, then by joint name.
