@@ -1,5 +1,6 @@
 """Pinocchio loads the exported model and evaluates link frames independently."""
 import json
+from pathlib import Path
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -132,9 +133,10 @@ def test_invalid_origin_limits_fail_before_writing(tmp_path, monkeypatch, value)
     assert error.value.code == 2 and not output.exists()
 
 
-def test_cover_comes_from_prepared_header(tmp_path, monkeypatch):
+@pytest.mark.parametrize("layout", ["current", "frozen_074", "reformatted", "wrong_extent"])
+def test_cover_comes_from_prepared_header(tmp_path, monkeypatch, layout):
     import hashlib
-    from grid_rbd._artifacts import ConsumerArtifact
+    from grid_rbd._artifacts import ArtifactIncompatibleError, ConsumerArtifact
     from grid_rbd._compile import generate_grid_cuh
     from grid_rbd._model_artifact import record_model_association
 
@@ -150,6 +152,18 @@ def test_cover_comes_from_prepared_header(tmp_path, monkeypatch):
     header = tmp_path / "grid.cuh"
     options = dict(collision=True, collision_res=.047)
     generate_grid_cuh(source, options, header)
+    if layout != "current":
+        fixture = Path(__file__).with_name("fixtures") / "built_geometry_074.cuh"
+        text = fixture.read_text()
+        if layout == "reformatted":
+            text = (text.replace("constexpr int", "constexpr\n  int").replace("[", " [ ")
+                    .replace("]", " ] ").replace(" = ", "=").replace("};", ",\n} ;")
+                    .replace("0.04f", "4.0E-2F"))
+        elif layout == "wrong_extent":
+            text = text.replace("sphere_radius[2]", "sphere_radius[3]")
+        identity = [row for row in header.read_text().splitlines()
+                    if "inline constexpr char descriptor_" in row]
+        header.write_text("\n".join(identity) + "\n" + text)
     binary = tmp_path / "fixture.so"
     binary.write_bytes(b"test association")
     meta = dict(code_options=options, urdf_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
@@ -159,11 +173,22 @@ def test_cover_comes_from_prepared_header(tmp_path, monkeypatch):
         pytest.fail("reading a baked cover attempted to fit spheres")
 
     monkeypatch.setattr("grid_codegen.algorithms._collision.collision_spec_from_urdf", unexpected_fit)
+    if layout == "wrong_extent":
+        with pytest.raises(ValueError, match="unexpected length for sphere_radius"):
+            built_geometry(source, artifact=prepared)
+        return
     view = built_geometry(source, artifact=prepared)
+    np.testing.assert_array_equal([row["center_m"] for row in view["spheres"]],
+                                  np.float32([[0, 0, 0], [.04, .01, .02]]))
     assert view["sphere_source"] == "artifact" and view["sphere_resolution_m"] == .047
     assert view["spheres"] and all(s["radius_m"] == float(np.float32(.031)) for s in view["spheres"])
     with pytest.raises(ValueError, match="supplies its own"):
         built_geometry(source, artifact=prepared, preview_sphere_resolution_m=.03)
+    original = header.read_bytes()
+    header.write_bytes(original + b"\n")
+    with pytest.raises(ArtifactIncompatibleError, match="association mismatch"):
+        built_geometry(source, artifact=prepared)
+    header.write_bytes(original)
     source.write_bytes(source.read_bytes() + b"\n")
     with pytest.raises(ValueError, match="source URDF"):
         built_geometry(source, artifact=prepared)

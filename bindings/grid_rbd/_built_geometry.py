@@ -25,19 +25,22 @@ def _artifact_cover(artifact, urdf_path, descriptor):
     if hashlib.sha256(data).hexdigest() != artifact.meta["model_association"]["header_sha256"]:
         raise ValueError("geometry header does not match the artifact")
     header = data.decode("utf-8")
-    count = re.search(r"constexpr int NUM_COLLISION_SPHERES = ([0-9]+);", header)
+    count = re.search(r"\bconstexpr\s+int\s+NUM_COLLISION_SPHERES\s*=\s*([0-9]+)\s*;", header)
     if count is None:
         raise ValueError("generated header lacks a public sphere tier")
     n = int(count[1])
 
     def array(name, size, dtype):
-        match = re.search(r"\b" + name + r"\[\d+\] = \{([^{}]*)\};", header)
+        match = re.search(r"\b" + name + r"\s*\[\s*([0-9]+)\s*\]\s*=\s*\{([^{}]*)\}\s*;", header)
         if match is None:
             raise ValueError(f"generated header lacks {name}")
-        values = np.array([v.strip().removesuffix("f") for v in match[1].split(",")], dtype=dtype)
-        if len(values) != max(1, size):
+        tokens = match[2].strip().removesuffix(",").split(",")
+        if int(match[1]) != max(1, size) or len(tokens) != max(1, size):
             raise ValueError(f"unexpected length for {name}")
-        return values[:size].tolist()
+        values = [v.strip() for v in tokens]
+        if dtype is np.float32:
+            values = [v.removesuffix("f").removesuffix("F") for v in values]
+        return np.asarray(values[:size], dtype=dtype).tolist()
 
     cover = dict(anchor=array("sphere_anchor", n, int), offset=array("sphere_offset", 3 * n, np.float32),
                  radius=array("sphere_radius", n, np.float32))
