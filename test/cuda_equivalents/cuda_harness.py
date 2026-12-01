@@ -446,6 +446,36 @@ def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+# Scan the spelling before interpreting the operand. A computed include can
+# depend on command-line macros and the order of -I roots. In that case the
+# native test caches must leave dependency selection to the compiler.
+# At the start of a logical line a preceding block comment also counts as
+# whitespace. An ordinary mention of "#include" in prose has no effect.
+_INCLUDE_DIRECTIVE = re.compile(
+    rb"(?:^|\*/)[ \t\v\f]*(?:#|%:)[ \t\v\f]*(include_next\b|include\b|/\*)",
+    re.MULTILINE,
+)
+_LITERAL_OPERAND = re.compile(rb'[ \t\v\f]*(?:"([^"\r\n]+)"|<([^>\r\n]+)>)')
+
+
+def _literal_includes(data: bytes) -> list[tuple[bool, str]] | None:
+    """Quoted/angle operands, or None if static include walking is unsafe.
+
+    Splice continued lines before matching, as the preprocessor does. Scan
+    conservatively even in inactive branches. Comments between directive
+    tokens or an include_next directive also require the native compiler.
+    """
+    logical = data.replace(b"\\\r\n", b"").replace(b"\\\n", b"")
+    result = []
+    for directive in _INCLUDE_DIRECTIVE.finditer(logical):
+        operand = _LITERAL_OPERAND.match(logical, directive.end())
+        if directive[1] != b"include" or operand is None:
+            return None
+        quoted, angled = operand.groups()
+        result.append((quoted is not None, os.fsdecode(quoted or angled)))
+    return result
+
+
 def _hash_file(path: Path) -> str:
     return _sha256_bytes(path.read_bytes())
 

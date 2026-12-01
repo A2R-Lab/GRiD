@@ -17,14 +17,14 @@ compiler's stored messages, so a test that reads the warnings sees the same
 text. A miss runs the command as given and stores the output when it succeeds. A failed command is
 never stored, so a test that expects a compile error runs the compiler each
 time. A command this module cannot key (no ``-o``, no source) runs unchanged.
-GRID_CUDA_DISABLE_CACHE=1 runs every command unchanged.
+Computed and absolute includes also run directly so their selected files cannot
+be hidden behind an old cache key. GRID_CUDA_DISABLE_CACHE=1 runs every command unchanged.
 """
 from __future__ import annotations
 
 import fcntl
 import json
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -35,6 +35,7 @@ from test.cuda_equivalents.cuda_harness import (
     _cache_enabled,
     _cache_root,
     _hash_file,
+    _literal_includes,
     _nvcc_version_text,
     _sha256_bytes,
     _stable_json_hash,
@@ -44,7 +45,6 @@ COMMAND_CACHE_SCHEMA = 1
 _STORED_NAME = "output"
 _SOURCE_SUFFIXES = (".cu", ".cpp", ".cc", ".cxx", ".c")
 _BINARY_INPUT_SUFFIXES = (".o", ".a", ".so")
-_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*(["<])([^">]+)[">]', re.MULTILINE)
 
 
 def _split_command(cmd, cwd: Path):
@@ -78,8 +78,8 @@ def _split_command(cmd, cwd: Path):
     return flags, include_dirs, sources + forced, binaries, output
 
 
-def _include_closure(sources, include_dirs) -> list[tuple[str, str]]:
-    """(logical name, sha256) of the sources and of every header they reach."""
+def _include_closure(sources, include_dirs) -> list[tuple[str, str]] | None:
+    """Hash reachable literal includes, or decline an unresolvable build."""
     entries, seen = [], set()
     stack = [(Path(src).name, Path(src)) for src in sources]
     while stack:
@@ -90,8 +90,13 @@ def _include_closure(sources, include_dirs) -> list[tuple[str, str]]:
         seen.add(resolved)
         data = file.read_bytes()
         entries.append((name, _sha256_bytes(data)))
-        for style, include in _INCLUDE.findall(data.decode("utf-8", errors="replace")):
-            bases = ([file.parent] if style == '"' else []) + list(include_dirs)
+        includes = _literal_includes(data)
+        if includes is None:
+            return None
+        for quoted, include in includes:
+            if Path(include).is_absolute():
+                return None
+            bases = ([file.parent] if quoted else []) + list(include_dirs)
             for base in bases:
                 candidate = Path(base) / include
                 if candidate.is_file():
@@ -115,11 +120,14 @@ def command_cache_key(cmd, cwd=None) -> tuple[str, dict, Path] | None:
     flags, include_dirs, sources, binaries, output = _split_command(cmd, cwd)
     if output is None or not sources or not all(src.is_file() for src in sources + binaries):
         return None
+    closure = _include_closure(sources, include_dirs)
+    if closure is None:
+        return None
     compiler = shutil.which(str(cmd[0])) or str(cmd[0])
     payload = {
         "schema": COMMAND_CACHE_SCHEMA,
         "kind": "cuda_test_command",
-        "sources": _include_closure(sources, include_dirs),
+        "sources": closure,
         "binary_inputs": sorted((b.name, _hash_file(b)) for b in binaries),
         "toolkit": {"nvcc": os.path.realpath(compiler), "version": _nvcc_version_text()},
         "flags": flags,

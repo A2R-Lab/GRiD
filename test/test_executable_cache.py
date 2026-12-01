@@ -191,5 +191,45 @@ def test_manifest_records_provenance(toolkit):
     assert manifest["key"] == exe.parent.name
     assert manifest["executable_sha256"] == cuda_harness._hash_file(exe)
     names = [name for name, _ in manifest["key_payload"]["sources"]]
-    assert names == sorted(["runner.cu", "grid.cuh", "extra.cuh"])
+    assert names == sorted(["runner.cu", "grid.cuh", "-I0/extra.cuh"])
     assert manifest["key_payload"]["toolkit"]["version"] == "fake nvcc 1.0"
+
+
+def test_transitive_computed_include_bypasses_inventory_and_build(toolkit):
+    toolkit.header.write_text('#include <extra.cuh>\n')
+    toolkit.extra.write_text('#define CHOSEN "model.h"\n#include CHOSEN\n')
+    fallback = toolkit.root / "fallback"
+    inventory = cached_nvcc_executable(
+        [toolkit.runner, toolkit.header], ["-O0"], exe_name="runner.exe",
+        fallback_dir=fallback, include_dirs=[toolkit.extra.parent], inspect_only=True,
+    )
+    assert inventory == {"status": "disabled", "key": None, "path": str(fallback / "runner.exe")}
+    assert not fallback.exists() and toolkit.builds() == 0
+    for _ in range(2):
+        executable, _ = toolkit.build()
+        assert executable == fallback / "runner.exe"
+    assert toolkit.builds() == 2 and toolkit.entries() == []
+
+
+@pytest.mark.parametrize("source", [
+    b'# include NEXT',
+    b'#include /* resolved by the compiler */ "selected.h"',
+    b'#/**/include CHOSEN',
+    b'#include_next <selected.h>',
+    b'%:include CHOSEN',
+    b'#inc\\\nlude CHOSEN',
+])
+def test_unresolved_include_directives_disable_reuse(source):
+    assert cuda_harness._literal_includes(source) is None
+
+
+def test_comment_before_directive_and_include_in_prose():
+    assert cuda_harness._literal_includes(b'// the header is #include\'d here') == []
+    assert cuda_harness._literal_includes(b'/* license */ # include SELECTED') is None
+
+
+def test_symlink_cycle_leaves_executable_selection_to_nvcc(toolkit):
+    toolkit.extra.write_text('#pragma once\n#include "again/extra.cuh"\n')
+    (toolkit.extra.parent / 'again').symlink_to(toolkit.extra.parent, target_is_directory=True)
+    exe, _ = toolkit.build()
+    assert exe == toolkit.root / 'fallback' / 'runner.exe' and toolkit.entries() == []

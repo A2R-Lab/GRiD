@@ -247,3 +247,13 @@ def test_no_test_module_compiles_a_varying_thread_count_into_its_program():
                  for module in sorted((root / folder).glob("*.py"))
                  if varying.search(module.read_text())]
     assert offenders == [], f"pass the thread count to the runner as an argument: {offenders}"
+
+
+def test_computed_include_bypasses_command_cache(kit):
+    kit.library.write_text('#define CHOSEN "model.h"\n#include CHOSEN\n')
+    folder = kit.tree("a")
+    assert command_cache_key(kit.command(folder), folder) is None
+    for _ in range(2):
+        result = cached_nvcc_run(kit.command(folder), cwd=folder)
+        assert result.returncode == 0
+    assert kit.builds() == 2 and kit.entries() == []
