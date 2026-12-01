@@ -266,13 +266,27 @@ def test_untracked_compiler_inputs_take_the_direct_build(toolkit, monkeypatch, f
 def test_frame_harness_uses_tracked_include_roots_in_standard_build(toolkit, monkeypatch):
     from test.cuda_equivalents import test_cuda_frame_kinematics as frame
 
+    # Keep the harness's real GLASS-root calculation and use a private tree.
+    module = toolkit.root / "test" / "cuda_equivalents" / "test_cuda_frame_kinematics.py"
+    monkeypatch.setattr(frame, "__file__", str(module))
+    include = toolkit.root / "external" / "GLASS" / "include"
+    include.mkdir(parents=True)
+    dependency = include / "frame_probe.cuh"
+    dependency.write_text("// original")
+
     def header(_model, directory):
-        (directory / "grid.cuh").write_text("// fixture header\n")
+        (directory / "grid.cuh").write_text("#include <frame_probe.cuh>\\n")
 
     monkeypatch.setattr(frame, "_generate_header", header)
     monkeypatch.setattr(frame, "_detect_cuda_arch", lambda: "120")
-    for name in ("first", "relocated"):
+
+    def build(name):
         run = toolkit.root / name
         run.mkdir()
-        frame._build_case(None, run, "go2", "floating")
-    assert toolkit.builds() == 1 and len(toolkit.entries()) == 1
+        return frame._build_case(None, run, "go2", "floating")[0]
+
+    assert build("first") == build("relocated")
+    assert toolkit.builds() == 1
+    dependency.write_text("// edited in place")
+    build("edited")
+    assert toolkit.builds() == 2 and len(toolkit.entries()) == 2
