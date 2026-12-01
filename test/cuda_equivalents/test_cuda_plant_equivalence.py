@@ -519,13 +519,13 @@ def test_cuda_plant_step_hessian_matches_reference(tmp_path, robot_id, base_mode
 
         fd = gradient_difference(4, 1e-4)[1, 5]
         np.testing.assert_allclose(H[1, 4, 5], fd, rtol=0, atol=1e-4)
-        if robot_id == "go2":
+        if nv > 8:  # Columns 6 through 8 belong to articulated coordinates.
             # A small articulated position coefficient can be wrong in both
             # output blocks and still satisfy the row identity below.
             for width in (1e-4, 5e-5):
                 expected = gradient_difference(6, width)[6, 8]
                 np.testing.assert_allclose(H[6, 6, 8], expected, rtol=2e-3, atol=2e-8,
-                                           err_msg="go2 articulated step-Hessian coefficient")
+                                           err_msg=f"{robot_id} articulated step-Hessian coefficient")
         # q_next = q + dt * v_next on each scalar joint. The same
         # acceleration coefficient is scaled as (dt*dt)*x or dt*(dt*x).
         # Compare at the scale of that coefficient; both paths are float32.

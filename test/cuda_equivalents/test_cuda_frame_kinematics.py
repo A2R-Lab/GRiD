@@ -87,8 +87,8 @@ def _build_case(project_model, tmp_path, robot_id, base_mode, *, inspect_only=Fa
     arch = _detect_cuda_arch()
     return cached_nvcc_executable(
         sources=[RUNNER_SOURCE, build_dir / "grid.cuh"],
-        flags=[*kernel_flags(), "-gencode", f"arch=compute_{arch},code=sm_{arch}", f"-I{glass_inc}"],
-        exe_name="cuda_frame_kinematics_smoke_runner", fallback_dir=build_dir, include_dirs=[build_dir],
+        flags=[*kernel_flags(), "-gencode", f"arch=compute_{arch},code=sm_{arch}"],
+        exe_name="cuda_frame_kinematics_smoke_runner", fallback_dir=build_dir, include_dirs=[glass_inc, build_dir],
         what=f"frame kinematics runner {robot_id}-{base_mode}", inspect_only=inspect_only)
 
 

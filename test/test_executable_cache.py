@@ -261,3 +261,18 @@ def test_untracked_compiler_inputs_take_the_direct_build(toolkit, monkeypatch, f
     toolkit.build(flags=flags)
     toolkit.build(flags=flags)
     assert toolkit.builds() == 2 and toolkit.entries() == []
+
+
+def test_frame_harness_uses_tracked_include_roots_in_standard_build(toolkit, monkeypatch):
+    from test.cuda_equivalents import test_cuda_frame_kinematics as frame
+
+    def header(_model, directory):
+        (directory / "grid.cuh").write_text("// fixture header\n")
+
+    monkeypatch.setattr(frame, "_generate_header", header)
+    monkeypatch.setattr(frame, "_detect_cuda_arch", lambda: "120")
+    for name in ("first", "relocated"):
+        run = toolkit.root / name
+        run.mkdir()
+        frame._build_case(None, run, "go2", "floating")
+    assert toolkit.builds() == 1 and len(toolkit.entries()) == 1

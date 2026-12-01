@@ -471,12 +471,18 @@ def _cacheable_compile_flags(flags):
     options = iter(flags)
     for option in options:
         if option in ("-gencode", "--generate-code"):
-            if not re.fullmatch(r"arch=compute_[0-9]+[af]?,code=sm_[0-9]+[af]?", next(options, "")):
+            if not re.fullmatch(r"arch=compute_[0-9]+[af]?,code=(?:sm|compute)_[0-9]+[af]?", next(options, "")):
+                return False
+        elif option == "-arch":
+            if not re.fullmatch(r"(?:sm|compute)_[0-9]+[af]?", next(options, "")):
+                return False
+        elif option == "-diag-suppress":
+            if not re.fullmatch(r"[0-9]+", next(options, "")):
                 return False
         elif (option not in {"-c", "-shared", "-lineinfo", "-Xptxas=-v", "--use_fast_math"}
-              and not re.fullmatch(r"-O[0-3]|-std=c\+\+[0-9]+|-arch=sm_[0-9]+[af]?|"
+              and not re.fullmatch(r"-O[0-3]|-std=c\+\+[0-9]+|-arch=(?:sm|compute)_[0-9]+[af]?|"
                                    r"-(?:ftz|prec-div|prec-sqrt|fmad)=(?:true|false)|"
-                                   r"-D[A-Za-z_]\w*(?:=[A-Za-z_0-9.+-]+)?|-U[A-Za-z_]\w*", option)):
+                                   r"-D[A-Za-z_]\w*(?:=[A-Za-z_0-9.+-]+(?:::[A-Za-z_]\w*)*)?|-U[A-Za-z_]\w*", option)):
             return False
     return True
 

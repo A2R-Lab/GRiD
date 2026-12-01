@@ -123,15 +123,15 @@ def test_polynomial_coupling_frame_kinematics_match_projection(tmp_path, floatin
                          enable_mujoco_kernels=False)
     glass_inc = Path(__file__).resolve().parents[2] / "external" / "GLASS" / "include"
     arch = _detect_cuda_arch()
-    flags = [*kernel_flags(), "-gencode", f"arch=compute_{arch},code=sm_{arch}", f"-I{glass_inc}"]
+    flags = [*kernel_flags(), "-gencode", f"arch=compute_{arch},code=sm_{arch}"]
     here = Path(__file__).resolve().parent
     kin_exe, kin_cmd = cached_nvcc_executable(
         sources=[here / "cuda_frame_kinematics_smoke_runner.cu", tmp_path / "grid.cuh"], flags=flags,
-        exe_name="cuda_frame_kinematics_smoke_runner", fallback_dir=tmp_path, include_dirs=[tmp_path],
+        exe_name="cuda_frame_kinematics_smoke_runner", fallback_dir=tmp_path, include_dirs=[glass_inc, tmp_path],
         what=f"frame kinematics runner, polynomial chain floating={floating}")
     jac_exe, jac_cmd = cached_nvcc_executable(
         sources=[here / "cuda_frame_jacobian_smoke_runner.cu", tmp_path / "grid.cuh"], flags=flags,
-        exe_name="cuda_frame_jacobian_smoke_runner", fallback_dir=tmp_path, include_dirs=[tmp_path],
+        exe_name="cuda_frame_jacobian_smoke_runner", fallback_dir=tmp_path, include_dirs=[glass_inc, tmp_path],
         what=f"frame jacobian runner, polynomial chain floating={floating}")
     ref = RBDReference(robot)
     nq, nv = robot.get_num_pos(), robot.get_num_vel()
@@ -280,8 +280,8 @@ def test_polynomial_coupling_regressor_and_centroidal_match_projection(tmp_path,
                          enable_mujoco_kernels=False)
     cen_exe, cen_cmd = cached_nvcc_executable(
         [here / "cuda_centroidal_mimic_smoke_runner.cu", cen_dir / "grid.cuh"],
-        [*kernel_flags(), "-gencode", f"arch=compute_{arch},code=sm_{arch}", f"-I{glass_inc}"],
-        exe_name="cuda_centroidal_mimic_smoke_runner.exe", fallback_dir=cen_dir, include_dirs=[cen_dir],
+        [*kernel_flags(), "-gencode", f"arch=compute_{arch},code=sm_{arch}"],
+        exe_name="cuda_centroidal_mimic_smoke_runner.exe", fallback_dir=cen_dir, include_dirs=[glass_inc, cen_dir],
         what=f"centroidal runner, polynomial chain floating={floating}")
     ref = RBDReference(robot)
     nq, nv, nb = robot.get_num_pos(), robot.get_num_vel(), robot.get_num_bodies()
@@ -344,9 +344,8 @@ def test_polynomial_coupling_runtime_pose_match_projection(tmp_path, floating):
     arch = _detect_cuda_arch()
     exe, cmd = cached_nvcc_executable(
         [Path(__file__).with_name("cuda_eepose_runtime_smoke_runner.cu"), tmp_path / "grid.cuh"],
-        [*kernel_flags(), "-DGRID_CUDA_EEPOSE_RT_SCALAR=float", "-gencode", f"arch=compute_{arch},code=sm_{arch}",
-         f"-I{glass_inc}"],
-        exe_name="cuda_eepose_runtime_smoke_runner.exe", fallback_dir=tmp_path, include_dirs=[tmp_path],
+        [*kernel_flags(), "-DGRID_CUDA_EEPOSE_RT_SCALAR=float", "-gencode", f"arch=compute_{arch},code=sm_{arch}"],
+        exe_name="cuda_eepose_runtime_smoke_runner.exe", fallback_dir=tmp_path, include_dirs=[glass_inc, tmp_path],
         what=f"runtime pose runner, polynomial chain floating={floating}")
     ref = RBDReference(robot)
     nq, nv = robot.get_num_pos(), robot.get_num_vel()

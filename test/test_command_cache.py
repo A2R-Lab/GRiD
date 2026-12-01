@@ -287,3 +287,35 @@ def test_system_header_edit_reaches_the_executable(kit):
 def test_unknown_header_search_options_bypass_command_cache(kit, options):
     folder = kit.tree("a")
     assert command_cache_key(kit.command(folder, flags=options), folder) is None
+
+
+@pytest.mark.parametrize("fp_mode", ["default", "ieee"])
+def test_energy_harness_sass_and_ptx_command_can_hit(kit, monkeypatch, fp_mode):
+    from grid_codegen.nvcc_flags import FP_FLAGS_ENV
+    from test.cuda_equivalents import test_cuda_energy_regressor as energy
+
+    monkeypatch.setenv(FP_FLAGS_ENV, fp_mode)
+    monkeypatch.setattr(energy, "_detect_cuda_arch", lambda: "120")
+    folder = kit.tree("energy")
+    energy._compile_runner(folder, floating_base=True)
+    energy._compile_runner(folder, floating_base=True)
+    assert kit.builds() == 1 and len(kit.entries()) == 1
+
+
+@pytest.mark.parametrize("options", [
+    ["-diag-suppress", "options.txt"], ["-arch", "config"], ["-DTIER=grid::@file"],
+    ["-gencode", "arch=compute_120,code=@targets"],
+])
+def test_only_literal_values_are_admitted_for_harness_options(kit, options):
+    folder = kit.tree("a")
+    assert command_cache_key(kit.command(folder, flags=options), folder) is None
+
+
+def test_mjx_arch_warning_and_momentum_tier_flags_remain_keyed(kit):
+    from grid_codegen.nvcc_flags import kernel_flags
+
+    folder = kit.tree("a")
+    common = [*kernel_flags({}), "-arch", "sm_120", "-diag-suppress", "177"]
+    keys = [command_cache_key(kit.command(folder, flags=[*common, flag]), folder)[0]
+            for flag in ("-DTEST_TIER=grid::TIER_SHARED", "-DTEST_TIER=grid::TIER_LITE")]
+    assert keys[0] != keys[1]
