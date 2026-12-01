@@ -10,7 +10,7 @@ Rigid Body Dynamics with Analytical Gradients*. That implementation is preserved
 in the archival [robot-acceleration/GRiD](https://github.com/robot-acceleration/GRiD)
 repository. Everything below describes the packaged A2R-Lab releases.
 
-## Unreleased
+## [0.7.4] — 2026-12-01
 
 GRiD 0.7.3 and earlier releases that expose the floating-base step Hessian
 return incorrect semi-implicit Euler position derivatives for some pairs
@@ -923,6 +923,7 @@ update on top of that, organised here by theme:
 - Closed kinematic loops are unsupported.
 - No Windows, macOS, Jetson or precompiled-robot wheels.
 
+[0.7.4]: https://github.com/A2R-Lab/GRiD/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/A2R-Lab/GRiD/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/A2R-Lab/GRiD/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/A2R-Lab/GRiD/compare/v0.7.0...v0.7.1
