@@ -5,7 +5,7 @@ This page summarizes the generated CUDA paths that are currently exercised by
 the GRiD developer test suite. For the commands that run these checks, see
 :doc:`cuda_validation`.
 
-The 0.7.3 primary GPU receipt and the published performance measurements
+The primary GPU receipt and the published performance measurements
 use an RTX 5090 (sm_120). The secondary Jetson AGX Orin receipt covers
 its recorded 0.7.0 commit. See :doc:`../getting_started/compatibility` for
 the toolkit, scope, and commit associated with each receipt.
