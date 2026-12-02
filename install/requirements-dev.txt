@@ -1,6 +1,6 @@
 pytest
 setuptools>=77  # packaging-hook unit tests run outside the isolated build env
-pytest-gpu-proof==0.5.0   # pinned 2026-10-29; CI uses this pin (Python 3.10 support and signed nvcc metadata)
+pytest-gpu-proof==0.5.2   # shared by developer, verification, and release workflows
 nbval            # execute example notebooks as smoke tests (pytest --nbval-lax examples/notebooks/)
 # Pinocchio oracle (CPU): the peers' LOAD-BEARING pins — plain `pin` resolves 4.x,
 # breaks `import pinocchio` and the pin_so_ext build (external/URDFParser CI note).
