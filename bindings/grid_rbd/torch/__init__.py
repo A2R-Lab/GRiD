@@ -61,7 +61,7 @@ from typing import Any
 import grid_rbd as _grid_rbd
 from grid_rbd._handle import RobotHandle, SecondOrderID, SecondOrderFD, _integrator_code
 from .._out_transform import apply_out_layout
-from .._surface_common import BaseDelegateMixin, MujocoDerivativeViewMixin, MujocoViewBase
+from .._surface_common import BaseDelegateMixin, MujocoDerivativeViewMixin, MujocoViewBase, _registered_artifact
 
 # 2026-11-03: the MuJoCo-convention integrator_gradient twin's velocity rows
 # (d qd_{k+1} / dq, d qd_{k+1} / dqd) disagree with finite differences of the
@@ -1402,7 +1402,7 @@ def register_robot(
         _profile_overlay="torch",  # E6 torch threads overlay
     )
     _install_torch_device_pool(base)  # arena carved from torch's caching allocator
-    cache_key, so_path = _lookup(name, cache_dir)
+    cache_key, so_path = _registered_artifact(base)
     return TorchRobotHandle(base, cache_key, so_path,
                             output_convention=output_convention)
 
@@ -1437,22 +1437,9 @@ def get_robot(name: str, cache_dir: str | Path | None = None, *,
     _grid_rbd._register_on_miss(name, cache_dir, urdf_path, register_opts)   # just-in-time compile on a miss
     base = _grid_rbd.get_robot(name, cache_dir=cache_dir, _profile_overlay="torch")  # E6
     _install_torch_device_pool(base)
-    cache_key, so_path = _lookup(name, cache_dir)
+    cache_key, so_path = _registered_artifact(base)
     return TorchRobotHandle(base, cache_key, so_path,
                             output_convention=output_convention)
-
-
-def _lookup(name, cache_dir):
-    from grid_rbd._cache import default_cache_dir, manifest_lookup, store_dir
-    cd = Path(cache_dir).expanduser() if cache_dir else default_cache_dir()
-    entry = manifest_lookup(cd, name)
-    if entry is None:
-        raise RuntimeError(
-            f"Robot {name!r} is not in the cache manifest any more (another process "
-            f"may have cleared the cache since it was registered). Register it again "
-            f"with grid_rbd.register_robot(name={name!r}, urdf_path=...).")
-    so_path = store_dir(cd, entry["cache_key"]) / "robot.so"
-    return entry["cache_key"], str(so_path)
 
 
 __all__ = ["TorchRobotHandle", "GraphCallable", "register_robot", "get_robot",

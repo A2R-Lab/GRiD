@@ -53,7 +53,7 @@ from typing import Any
 import numpy as np
 
 from .._handle import _integrator_code, _resolve_frame_args
-from .._surface_common import BaseDelegateMixin, MujocoDerivativeViewMixin, MujocoViewBase
+from .._surface_common import BaseDelegateMixin, MujocoDerivativeViewMixin, MujocoViewBase, _registered_artifact
 
 # 2026-11-03: the MuJoCo-convention integrator_gradient twin's velocity rows
 # (d qd_{k+1} / dq, d qd_{k+1} / dqd) disagree with finite differences of the
@@ -1743,18 +1743,8 @@ def register_robot(
     # Allocator integration: carve GRiD's device arena out of XLA's pool so
     # XLA preallocation and GRiD's cudaMallocs stop fighting.
     _install_xla_device_pool(base)
-    # Pull the cache_key + .so path from the manifest so we can dlopen
-    # to register JAX FFI symbols.
-    from grid_rbd._cache import default_cache_dir, manifest_lookup, store_dir
-    cache_dir = Path(cache_dir).expanduser() if cache_dir else default_cache_dir()
-    entry = manifest_lookup(cache_dir, name)
-    if entry is None:
-        raise RuntimeError(
-            f"Robot {name!r} is not in the cache manifest any more (another process "
-            f"may have cleared the cache since it was registered). Register it again "
-            f"with grid_rbd.register_robot(name={name!r}, urdf_path=...).")
-    so_path = store_dir(cache_dir, entry["cache_key"]) / "robot.so"
-    return JaxRobotHandle(base, entry["cache_key"], str(so_path),
+    cache_key, so_path = _registered_artifact(base)
+    return JaxRobotHandle(base, cache_key, so_path,
                           output_convention=output_convention)
 
 
@@ -1780,11 +1770,8 @@ def get_robot(
     base = _grid_rbd.get_robot(name, cache_dir=cache_dir, _profile_overlay=None)  # jax baked default = ffi
     base.apply_batch_overlay("ffi")  # E6 batch-switch (no-op without a by-n block)
     _install_xla_device_pool(base)  # arena carved from XLA's pool (see register_robot)
-    from grid_rbd._cache import default_cache_dir, manifest_lookup, store_dir
-    cd = Path(cache_dir).expanduser() if cache_dir else default_cache_dir()
-    entry = manifest_lookup(cd, name)
-    so_path = store_dir(cd, entry["cache_key"]) / "robot.so"
-    return JaxRobotHandle(base, entry["cache_key"], str(so_path),
+    cache_key, so_path = _registered_artifact(base)
+    return JaxRobotHandle(base, cache_key, so_path,
                           output_convention=output_convention)
 
 
