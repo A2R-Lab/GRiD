@@ -35,6 +35,16 @@ def test_floating_mjx_oracle_uses_production_warmup_and_fingerprints_its_source(
     assert "test/python_wrappers/moving_hessian_oracle.py" in paths
 
 
+def test_hessian_identity_helper_follows_its_importers():
+    helper = "test/cuda_equivalents/hessian_checks.py"
+    import_line = "from test.cuda_equivalents.hessian_checks import"
+    wrappers = [p.stem for p in rss.WRAPPERS_DIR.glob("test*.py") if import_line in p.read_text()]
+    cuda = [p.stem for p in rss.CUDA_DIR.glob("test*.py") if import_line in p.read_text()]
+    assert wrappers and cuda
+    assert all(helper in rss.wrapper_fingerprint_paths(mod) for mod in wrappers)
+    assert all(helper in rss._shard_fingerprint_paths({mod}) for mod in cuda)
+
+
 def test_branched_clearance_oracle_and_device_caller_are_shard_inputs():
     paths = rss.wrapper_fingerprint_paths("test_branched_clearance")
     assert "test/diagnostics/branched_clearance.py" in paths

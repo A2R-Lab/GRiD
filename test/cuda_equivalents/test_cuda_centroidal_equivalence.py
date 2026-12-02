@@ -396,7 +396,10 @@ def test_cuda_centroidal_matches_reference(tmp_path, monkeypatch, robot_id, base
         # Both the surplus position slot and the velocity block must be zero.
         assert np.all(np.asarray(out["com_cost_grad"]).reshape(-1)[nv:] == 0.0), \
             f"{tag} com_cost grad non-q tail not exactly zero"
-        close(out["com_cost_hess"].reshape(nx, nx, order="F"), H_com, f"{tag} com_cost GN hess")
+        com_hessian = out["com_cost_hess"].reshape(nx, nx, order="F")
+        np.testing.assert_array_equal(com_hessian[nv:, :], 0.)
+        np.testing.assert_array_equal(com_hessian[:, nv:], 0.)
+        close(com_hessian, H_com, f"{tag} com_cost GN hess")
 
         h_des = h_ref + mom_off
         # The full residual Jacobian is [(dA/dq)v | A]. Gauss-Newton omits
@@ -404,5 +407,7 @@ def test_cuda_centroidal_matches_reference(tmp_path, monkeypatch, robot_id, base
         mom_val, mom_grad, H_mom = ref.momentum_cost(q, qd, h_des, momW)
         close(out["mom_cost_value"].reshape(-1)[0], mom_val, f"{tag} momentum_cost value")
         close(out["mom_cost_grad"].reshape(-1), mom_grad, f"{tag} momentum_cost grad")
-        close(out["mom_cost_hess"].reshape(2*nv, 2*nv, order="F"), H_mom,
+        momentum_hessian = out["mom_cost_hess"].reshape(2*nv, 2*nv, order="F")
+        np.testing.assert_allclose(momentum_hessian, momentum_hessian.T, rtol=rtol, atol=atol)
+        close(momentum_hessian, H_mom,
               f"{tag} momentum_cost GN hess")

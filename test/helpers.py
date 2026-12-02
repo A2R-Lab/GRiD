@@ -8,6 +8,8 @@ import numpy as np
 np.set_printoptions(precision=4, suppress=True, linewidth=100)
 
 
+
+
 def rand3_to_quat(u, v, w):
     u = abs(u)
     v = abs(v)
