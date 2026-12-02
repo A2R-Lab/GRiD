@@ -34,6 +34,7 @@ from ._cache import (
     build_identity,
     compute_cache_key,
     compute_content_key,
+    overlap_content_key,
     default_cache_dir,
     detect_cuda_arch,
     _untracked_compiler_environment,
@@ -195,6 +196,10 @@ def register_robot(
     contact_frames: list[str] | tuple[str, ...] | None = None,
     cost_frames: list[str] | tuple[str, ...] | None = None,
     output_convention: str = "pinocchio",
+    collision: bool = False,
+    collision_res: float = 0.05,
+    exclude_always_overlapping: bool = False,
+    overlap_named_poses=None, overlap_margin_m: float | None = None,
     algorithm_list: list[str] | tuple[str, ...] | str | None = None,
     enable_mujoco_kernels: bool = True,
     assume_unit_quaternions: bool = False,
@@ -206,6 +211,11 @@ def register_robot(
     it under cache_dir (default ~/.cache/grid-rbd/). Idempotent: if a cache
     entry matching (urdf, options, grid_rbd version, cuda_arch) already
     exists, the existing .so is reused — no recompile.
+
+    ``collision=True`` bakes the URDF's collision spheres at ``collision_res`` metres.
+    ``exclude_always_overlapping=True`` also enables that cover and removes fine
+    pairs that overlap in every generation sample. The sampled poses and the
+    excluded pairs are recorded in the entry metadata.
 
     Precision. The validated path is fp32: the ``.so`` computes in float on
     the GPU, wrapper inputs of any float dtype are cast to float32 and outputs
@@ -495,6 +505,8 @@ def register_robot(
             ee_joint_names=ee_joint_names, max_batch_size=max_batch_size,
             cache_dir=cache_dir, force_rebuild=force_rebuild, cuda_arch=cuda_arch,
             output_convention=output_convention, algorithm_list=algorithm_list,
+            collision=collision, collision_res=collision_res, exclude_always_overlapping=exclude_always_overlapping,
+            overlap_named_poses=overlap_named_poses, overlap_margin_m=overlap_margin_m,
             use_joint_dynamics=use_joint_dynamics,
             friction_model=friction_model, friction_width=friction_width,
             cost_frames=cost_frames,
@@ -513,6 +525,8 @@ def register_robot(
             ee_joint_names=ee_joint_names, max_batch_size=max_batch_size,
             cache_dir=cache_dir, force_rebuild=force_rebuild, cuda_arch=cuda_arch,
             output_convention=output_convention, algorithm_list=algorithm_list,
+            collision=collision, collision_res=collision_res, exclude_always_overlapping=exclude_always_overlapping,
+            overlap_named_poses=overlap_named_poses, overlap_margin_m=overlap_margin_m,
             use_joint_dynamics=use_joint_dynamics,
             friction_model=friction_model, friction_width=friction_width,
             cost_frames=cost_frames,
@@ -537,6 +551,8 @@ def register_robot(
         friction_model=friction_model, friction_width=friction_width,
         contact_frames=contact_frames, cost_frames=cost_frames,
         algorithm_list=algorithm_list, enable_mujoco_kernels=enable_mujoco_kernels,
+        collision=collision, collision_res=collision_res, exclude_always_overlapping=exclude_always_overlapping,
+        overlap_named_poses=overlap_named_poses, overlap_margin_m=overlap_margin_m,
         assume_unit_quaternions=assume_unit_quaternions,
     )
     handle = RobotHandle(name, str(so_path), meta)
@@ -610,6 +626,10 @@ def warm_robot(
     enable_tool: bool = False,
     armature=None,
     contact_frames: list[str] | tuple[str, ...] | None = None,
+    collision: bool = False,
+    collision_res: float = 0.05,
+    exclude_always_overlapping: bool = False,
+    overlap_named_poses=None, overlap_margin_m: float | None = None,
     algorithm_list: list[str] | tuple[str, ...] | str | None = None,
     enable_mujoco_kernels: bool = True,
     assume_unit_quaternions: bool = False,
@@ -671,6 +691,17 @@ def warm_robot(
         "max_batch": int(max_batch_size),
         "ee_joint_names": list(ee_joint_names) if ee_joint_names else [],
     }
+    from grid_codegen.sphere_overlap_policy import overlap_options
+    sampling = overlap_options(exclude_always_overlapping, overlap_named_poses, overlap_margin_m)
+    if collision or sampling:
+        from ._artifacts import _collision_mesh_identity
+        import xml.etree.ElementTree as ET
+        if urdf_p is None and ET.fromstring(urdf_bytes).find(".//collision/geometry/mesh") is not None:
+            raise ValueError("pass urdf_path to resolve and hash collision mesh inputs")
+        code_options["collision"] = True
+        code_options["collision_res"] = float(collision_res)
+        code_options["collision_meshes"] = _collision_mesh_identity(urdf_p) if urdf_p else []
+        code_options.update(sampling)
     # Planar base: the parser adds the planar_base_joint chain at the root, so
     # the generated code differs from the fixed-base build of the same URDF.
     # In the cache key only when True, so every existing entry keeps its key.
@@ -873,8 +904,15 @@ def warm_robot(
         meta = generate_sources(gen_urdf_path, code_options, gen_dir)
         if gen_urdf_path.read_bytes() != urdf_bytes:
             raise RuntimeError("URDF changed during generation; retry with immutable inputs")
+        def check_collision_meshes():
+            if code_options.get("collision_meshes") and _collision_mesh_identity(urdf_p) != code_options["collision_meshes"]:
+                raise RuntimeError("collision meshes changed during the build; retry with immutable inputs")
+
+        check_collision_meshes()
         content_key = compute_content_key(
             gen_dir, code_options, cuda_arch, max_batch_size)
+        if sampling:
+            content_key = overlap_content_key(content_key, meta["sphere_overlap"], exclude_always_overlapping)
         if untracked_inputs:
             # The binary and its torch namespace must remain immutable for
             # handles already loaded in this or another process. Give this
@@ -908,6 +946,7 @@ def warm_robot(
             if gen_urdf_path.read_bytes() != urdf_bytes:
                 raise RuntimeError("URDF changed during compilation; no artifact published")
             _build_notice_end(name, time.monotonic() - t_build, cache_dir, untracked_inputs)
+            check_collision_meshes()
             write_build_inputs(gen_dir, identity)  # published with the entry
             meta = publish_entry(gen_dir, entry_dir, "robot.so", force=force_rebuild)
     finally:

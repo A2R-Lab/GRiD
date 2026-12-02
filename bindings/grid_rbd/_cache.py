@@ -662,6 +662,12 @@ def _arch_loadable(recorded: dict[str, Any], current_arch: Any) -> bool:
     return isinstance(archs, list) and current_arch in archs
 
 
+def overlap_content_key(content_key: str, report: dict, exclude: bool) -> str:
+    """Opt-in policy and sampled evidence distinguish even identical effective pair tables."""
+    return hashlib.sha256((content_key + f":exclude_always_overlapping={exclude}:" +
+                           canonical_options(report)).encode()).hexdigest()
+
+
 def compute_content_key(source_dir: Path, options: dict[str, Any],
                         cuda_arch: int, max_batch: int) -> str:
     """Content-addressed key for a generated-source dir: exactly the inputs

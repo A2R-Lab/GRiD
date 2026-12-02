@@ -499,3 +499,24 @@ def test_plant_menu_options_key_the_cache(stubs):
         _warm(stubs, use_joint_dynamics=True, friction_width=0.1)   # width needs the tanh model
     with pytest.raises(ValueError):
         _warm(stubs, use_joint_dynamics=True, friction_model="huber")
+
+
+def test_warm_collision_registration_replays_named_pose_evidence(stubs, tmp_path, monkeypatch):
+    from grid_rbd._compile import generate_sources
+    from test._sphere_cover_fixture import gen3_fixture
+
+    src = gen3_fixture(tmp_path / "gen3.urdf")
+    monkeypatch.setattr(grid_rbd, "generate_sources", generate_sources)
+    kwargs = dict(cuda_arch=ARCH, cache_dir=tmp_path / "wrapper_cache",
+                  algorithm_list=["kinematics"], collision_res=.15, exclude_always_overlapping=True)
+    pose = {"calibration": [.13] * 7}
+    key, _, meta = grid_rbd.warm_robot("gen3", src, overlap_named_poses=pose, **kwargs)
+    restored_key, _, restored = grid_rbd.warm_robot("gen3", src, overlap_named_poses=pose, **kwargs)
+    assert key == restored_key and stubs.compile_calls == 1
+    evidence = meta["sphere_overlap"]
+    assert restored["sphere_overlap"] == evidence
+    assert evidence["sampled_poses"][evidence["named_poses"]["calibration"]] == [.13] * 7
+    assert len(evidence["excluded_pairs"]) == 4
+    changed_key, _, changed = grid_rbd.warm_robot("gen3", src, **kwargs)
+    assert changed_key != key
+    assert "calibration" not in changed["sphere_overlap"]["named_poses"]

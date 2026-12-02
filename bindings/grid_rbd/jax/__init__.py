@@ -1669,6 +1669,10 @@ def register_robot(
     force_rebuild: bool = False,
     cuda_arch: int | None = None,
     output_convention: str = "pinocchio",
+    collision: bool = False,
+    collision_res: float = 0.05,
+    exclude_always_overlapping: bool = False,
+    overlap_named_poses=None, overlap_margin_m: float | None = None,
     algorithm_list: list[str] | str | None = None,
     use_joint_dynamics: bool = False,
     runtime_joint_dynamics: bool = False,
@@ -1722,6 +1726,8 @@ def register_robot(
         cache_dir=cache_dir,
         force_rebuild=force_rebuild,
         cuda_arch=cuda_arch,
+        collision=collision, collision_res=collision_res, exclude_always_overlapping=exclude_always_overlapping,
+        overlap_named_poses=overlap_named_poses, overlap_margin_m=overlap_margin_m,
         algorithm_list=algorithm_list,
         use_joint_dynamics=use_joint_dynamics,  # C5: baked into id/fd/aba/*_gradient kernels
         friction_model=friction_model, friction_width=friction_width,  # smooth friction (tanh)

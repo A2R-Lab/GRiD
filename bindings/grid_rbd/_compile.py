@@ -120,7 +120,7 @@ def configuration_layout_from_robot(robot):
                                          robot.get_num_pos(), robot.get_num_vel())
 
 
-def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path) -> None:
+def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path) -> dict:
     """Run URDFParser + GRiDCodeGenerator to produce grid.cuh at out_path.
 
     `options` carries the codegen-affecting knobs (floating_base, EE names,
@@ -315,7 +315,7 @@ def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path) 
     # names a sphere model that must pass validate_sphere_model against the URDF, and
     # `collision_native` uses the URDF's native primitives as capsule rows. The caller
     # folds the sphere model's bytes into the options (build_artifact does), so the key
-    # follows the model's content. register_robot never sets these. `strict_collision`
+    # follows the model's content. register_robot supports sphere fits. `strict_collision`
     # is recorded only when a consumer opts out of the spherizer's errors.
     collision_spec = None
     strict_collision = bool(options.get("strict_collision", True))
@@ -340,6 +340,9 @@ def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path) 
             fixed_target_name=fixed_target_name,
             algorithm_list=algorithm_list,
             collision_spec=collision_spec,
+            exclude_always_overlapping=options.get("exclude_always_overlapping", False),
+            overlap_named_poses=options.get("overlap_named_poses"),
+            overlap_margin_m=options.get("overlap_margin_m"),
             enable_floating_second_order=True,
             enable_mujoco_kernels=enable_mujoco_kernels,
             assume_unit_quaternions=bool(options.get("assume_unit_quaternions", False)),
@@ -481,6 +484,13 @@ def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path) 
     from grid_codegen.armature import supported_slots
     meta["armature_slots"] = supported_slots(robot)
     meta["initial_armature"] = list(cg.initial_armature)
+    if cg.sphere_overlap_report is not None:
+        import hashlib
+        meta["sphere_overlap"] = dict(cg.sphere_overlap_report, artifact_identity={
+            "header_sha256": hashlib.sha256(out_path.read_bytes()).hexdigest(),
+            "urdf_sha256": hashlib.sha256(urdf_path.read_bytes()).hexdigest(),
+            "descriptor_id": descriptor["descriptor_id"],
+        })
     units = {}
     for jid, kind in robot.get_joint_types_by_id().items():
         slot = robot.get_joint_index_v(jid)

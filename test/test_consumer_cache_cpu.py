@@ -323,3 +323,61 @@ def test_strict_collision_opt_out_is_keyed_and_bounded(consumer, tmp_path):
     spheres.write_text('<robot name="probe"><link name="base"/></robot>')
     with pytest.raises(ValueError, match="strict_collision=False applies to the spherizer"):
         consumer.build(spherized_urdf=spheres, strict_collision=False)
+
+
+@pytest.mark.parametrize('limit,expected_exclusions', [(0.01, 3), (2., 0)])
+def test_overlap_policy_separates_entries_with_or_without_exclusions(
+        consumer, monkeypatch, limit, expected_exclusions):
+    from grid_rbd._compile import generate_grid_cuh
+    from grid_rbd.conventions import built_geometry
+
+    # Three independent sliders carry identical spheres. At small limits all
+    # pairs overlap. At wide limits zero is still a collision, but the pairs stay.
+    links = ['<link name="root"/>']
+    for name, axis in zip("abc", ("1 0 0", "0 1 0", "0 0 1")):
+        links.append(f"""
+          <link name="{name}"><inertial><mass value="1"/>
+          <inertia ixx=".1" iyy=".1" izz=".1" ixy="0" ixz="0" iyz="0"/></inertial>
+          <collision><geometry><sphere radius=".1"/></geometry></collision></link>
+          <joint name="slide_{name}" type="prismatic"><axis xyz="{axis}"/>
+          <parent link="root"/><child link="{name}"/>
+          <limit lower="{-limit}" upper="{limit}" velocity="1" effort="1"/></joint>""")
+    consumer.urdf.write_text('<robot name="three">' + ''.join(links) + '</robot>')
+    monkeypatch.setattr(artifacts, "generate_grid_cuh", generate_grid_cuh)
+    opts = dict(algorithm_list=["kinematics"], collision=True)
+    original = consumer.build(**opts)
+    same = consumer.build(exclude_always_overlapping=False, **opts)
+    assert same.input_key == original.input_key and same.content_key == original.content_key
+    assert original.meta["sphere_overlap"]["excluded_pairs"] == []
+    reduced = consumer.build(exclude_always_overlapping=True, **opts)
+    assert reduced.content_key != original.content_key and reduced.input_key != original.input_key
+    report = reduced.meta["sphere_overlap"]
+    assert len(report["excluded_pairs"]) == expected_exclusions
+    assert report["pose_count"] == len(report["sampled_poses"]) == 66
+    assert report["spheres_without_active_partner"] == ([0, 1, 2] if expected_exclusions else [])
+    assert len(report["pairs"]) == 3
+    # Descriptor and sphere geometry stay identical independently of the pair table.
+    assert reduced.model_descriptor == original.model_descriptor
+    view = built_geometry(consumer.urdf, artifact=reduced)
+    assert view["excluded_pairs"] == report["excluded_pairs"]
+    assert view["spheres"] == built_geometry(consumer.urdf, artifact=original)["spheres"]
+    if expected_exclusions:
+        assert "NUM_SELF_COLLISION_PAIRS = 0;" in reduced.header.read_text()
+    else:
+        assert original.header.read_bytes() == reduced.header.read_bytes()
+    cached = consumer.build(exclude_always_overlapping=True, **opts)
+    assert not cached.compiled and cached.meta["sphere_overlap"] == report
+
+    # A named pose changes the evidence even when it does not change the baked table.
+    custom = dict(overlap_named_poses={"second": [0., 0., 0.], "first": [.005, 0., 0.]},
+                  overlap_margin_m=.02)
+    sampled = consumer.build(exclude_always_overlapping=True, **opts, **custom)
+    assert sampled.content_key != reduced.content_key and sampled.input_key != reduced.input_key
+    assert sampled.header.read_bytes() == reduced.header.read_bytes()
+    evidence = sampled.meta["sphere_overlap"]
+    assert evidence["pose_count"] == 68 and evidence["margin_m"] == .02
+    assert evidence["sampled_poses"][evidence["named_poses"]["first"]] == [.005, 0., 0.]
+    custom["overlap_named_poses"] = dict(reversed(custom["overlap_named_poses"].items()))
+    reused = consumer.build(exclude_always_overlapping=True, **opts, **custom)
+    assert not reused.compiled and reused.content_key == sampled.content_key
+    assert reused.meta["sphere_overlap"] == evidence

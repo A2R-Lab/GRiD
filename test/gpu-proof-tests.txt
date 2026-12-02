@@ -1760,6 +1760,7 @@ test/python_wrappers/test_batch_switch.py::test_set_readback_clear
 test/python_wrappers/test_batch_switch.py::test_so_exposes_batch_switch
 test/python_wrappers/test_batch_switch.py::test_values_identical_across_regimes
 test/python_wrappers/test_branched_clearance.py::test_branched_self_clearance
+test/python_wrappers/test_branched_clearance.py::test_excluded_self_clearance
 test/python_wrappers/test_centroidal_energy_frame.py::test_ccrba[go2]
 test/python_wrappers/test_centroidal_energy_frame.py::test_ccrba[iiwa14]
 test/python_wrappers/test_centroidal_energy_frame.py::test_com[go2]

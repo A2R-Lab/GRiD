@@ -92,7 +92,9 @@ def built_geometry(urdf_path, *, artifact=None, preview_sphere_resolution_m=None
     source_kind = None
     if cover is not None:
         source_kind = "artifact" if artifact is not None else "preview"
-    return dict(schema_version=1, descriptor=descriptor, root_link=root_link,
+    return dict(schema_version=1, descriptor=descriptor,
+                excluded_pairs=(artifact.meta.get("sphere_overlap", {}).get("excluded_pairs", [])
+                                if artifact is not None else []), root_link=root_link,
                 placements=placements, sphere_resolution_m=resolution,
                 sphere_source=source_kind,
                 spheres=spheres)
