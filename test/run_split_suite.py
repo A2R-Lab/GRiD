@@ -1142,7 +1142,7 @@ def aggregate_header_keys(rdir: Path, results: list[dict],
 STATE_PATH = REPO_ROOT / "test" / ".split-suite-state.json"
 WRAPPER_HELPER_PATHS = {
     "test_branched_clearance": ["test/diagnostics/branched_clearance.py", "test/diagnostics/branched_clearance.cu"],
-    "test_mjx_fdsva_so_oracle": ["bindings/tests/test_mujoco_kernel.py", "grid_assets/robots/go2.urdf"],
+    "test_mjx_fdsva_so_oracle": ["bindings/tests/test_mujoco_kernel.py", "test/python_wrappers/moving_hessian_oracle.py", "grid_assets/robots/go2.urdf"],
     "test_base_force_contract": ["test/cuda_equivalents/free_body_contract.py",
                                  "test/cuda_equivalents/free_body_contract.urdf"],
     "test_release_numerics": ["tools/check_installed_numerics.py"],

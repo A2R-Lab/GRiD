@@ -43,6 +43,7 @@ from test.cuda_equivalents.cuda_harness import (
     _parse_runner_output,
     _run_runner,
 )
+from test.helpers import assert_scalar_step_hessian_rows
 from test.cuda_equivalents.executable_cache import cached_nvcc_executable
 from RBDReference.tests import MANIFEST_PATH
 from RBDReference.tests.model_sources import iter_robot_cases, resolve_robot_spec
@@ -491,10 +492,8 @@ def test_cuda_plant_step_hessian_matches_reference(tmp_path, robot_id, base_mode
             H_cuda = np.asarray(out[block]).reshape(2 * nv, nz, nz)
             close(H_cuda, H_ref, f"{tag} plant_step_hessian vs RBDReference oracle")
 
-            if base_mode == "floating" and integrator_type == "semi_implicit_euler":
-                # Each scalar joint integrates q_next = q + dt * v_next.
-                np.testing.assert_allclose(H_cuda[6:nv], _DT * H_cuda[nv + 6:],
-                                           rtol=5e-6, atol=1e-6, err_msg=tag)
+            first_scalar = 6 if base_mode == "floating" else 0
+            assert_scalar_step_hessian_rows(H_cuda, _DT, integrator_type, first_scalar)
 
     if base_mode == "floating":
         # A zero root wrench and a tilted base expose the noncommuting rotation
@@ -526,12 +525,7 @@ def test_cuda_plant_step_hessian_matches_reference(tmp_path, robot_id, base_mode
                 expected = gradient_difference(6, width)[6, 8]
                 np.testing.assert_allclose(H[6, 6, 8], expected, rtol=2e-3, atol=2e-8,
                                            err_msg=f"{robot_id} articulated step-Hessian coefficient")
-        # q_next = q + dt * v_next on each scalar joint. The same
-        # acceleration coefficient is scaled as (dt*dt)*x or dt*(dt*x).
-        # Compare at the scale of that coefficient; both paths are float32.
-        pos = H[6:nv].astype(np.float32)
-        via_velocity = np.float32(dt) * H[nv + 6:].astype(np.float32)
-        np.testing.assert_array_max_ulp(pos, via_velocity, maxulp=4)
+        assert_scalar_step_hessian_rows(H, dt, "semi_implicit_euler", 6)
 
 
 @pytest.mark.cuda_equivalence
