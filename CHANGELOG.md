@@ -12,6 +12,11 @@ repository. Everything below describes the packaged A2R-Lab releases.
 
 ## Unreleased
 
+Sphere generation reports eligible self-collision pairs that overlap at every
+sampled pose. The optional JSON report records the samples, link and sphere
+indices, and signed clearances. An explicit generation option can remove those
+pairs from the baked self-collision table. The default retains all pairs.
+
 GRiD 0.7.4 and earlier can return stale compiled code after a header reached
 through an implicit compiler include root changes. The wrapper build keys have
 changed, so every robot recompiles once on its first registration after the
