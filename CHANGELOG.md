@@ -10,6 +10,20 @@ Rigid Body Dynamics with Analytical Gradients*. That implementation is preserved
 in the archival [robot-acceleration/GRiD](https://github.com/robot-acceleration/GRiD)
 repository. Everything below describes the packaged A2R-Lab releases.
 
+## Unreleased
+
+GRiD 0.7.4 and earlier can return stale compiled code after a header reached
+through an implicit compiler include root changes. The wrapper build keys have
+changed, so every robot recompiles once on its first registration after the
+upgrade. With `CPATH`, `C_INCLUDE_PATH` or `CPLUS_INCLUDE_PATH` set, every
+registration compiles. Call `get_robot(name, cache_dir=...)` to reuse the
+registered library.
+
+The wrapper keys also record `NVCC_PREPEND_FLAGS` and `NVCC_APPEND_FLAGS`.
+Repeated numeric defines and other supported scalar options can reuse a build.
+Options such as `-I` or `-include` that can read untracked files trigger a
+fresh registration.
+
 ## [0.7.4] — 2026-12-01
 
 GRiD 0.7.3 and earlier releases that expose the floating-base step Hessian

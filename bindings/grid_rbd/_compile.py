@@ -806,6 +806,7 @@ def _unit_object_key(unit: Path, source_dir: Path, compile_cmd: list[str]) -> st
     import hashlib
     h = hashlib.sha256()
     h.update(_cache._WRAPPER_BUILD_KEY_EPOCH)
+    h.update(_cache.canonical_options(_cache._nvcc_flag_environment()).encode())
     src = str(source_dir)
     for a in compile_cmd[1:]:   # [0] = nvcc path (covered by _nvcc_identity)
         if a == f"-I{src}" or a.startswith(src + "/"):
@@ -859,8 +860,8 @@ def _build_units(cmd: list[str], source_dir: Path, out_so: Path, arch: str,
             compile_cmd.append(a)
         i += 1
     nvcc = compile_cmd[0]
-    from ._cache import _implicit_include_environment
-    if _implicit_include_environment():
+    from ._cache import _untracked_compiler_environment
+    if _untracked_compiler_environment():
         object_cache_dir = None
     jobs = _build_jobs()
     log_path = out_so.with_suffix(".build.log")

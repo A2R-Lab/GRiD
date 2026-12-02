@@ -63,6 +63,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -88,11 +89,39 @@ _KEY_SCHEMA = 2
 # object and build keys could be populated while implicit includes were active.
 _WRAPPER_BUILD_KEY_EPOCH = b"wrapper-implicit-includes-v1"
 _IMPLICIT_INCLUDE_ENV = ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH")
+_NVCC_FLAG_ENV = ("NVCC_PREPEND_FLAGS", "NVCC_APPEND_FLAGS")
+# Only accept spellings whose operands cannot select additional files/tools.
+# Keep the raw strings in every key. nvcc's quoting rules need not match shlex.
+_NVCC_SCALAR_OPTION = re.compile(
+    r"-O[0-3]|-std=c\+\+\d+|--?use_fast_math|-lineinfo|-g|-G|"
+    r"-arch=(?:sm|compute)_\d+[af]?|-(?:ftz|prec-div|prec-sqrt|fmad)=(?:true|false)|"
+    r"(?:-D|--define-macro=)[A-Za-z_]\w*"
+    r"(?:=(?:true|false|[+-]?(?:0[xX][0-9a-fA-F]+|[0-9]+(?:\.[0-9]+)?)(?:[uUlLfF]+)?))?|"
+    r"(?:-U|--undefine-macro=)[A-Za-z_]\w*",
+    re.ASCII,
+)
 
 
-def _implicit_include_environment() -> tuple[str, ...]:
-    """Untracked search roots can select headers outside explicitly keyed inputs."""
-    return tuple(name for name in _IMPLICIT_INCLUDE_ENV if name in os.environ)
+def _nvcc_flag_environment() -> dict[str, str]:
+    return {name: os.environ.get(name, "") for name in _NVCC_FLAG_ENV}
+
+
+def _scalar_nvcc_flags(value: str) -> bool:
+    tokens = iter(value.split())
+    for token in tokens:
+        if token in ("-D", "-U", "--define-macro", "--undefine-macro"):
+            separator = "=" if token.startswith("--") else ""
+            token += separator + next(tokens, "")
+        if not _NVCC_SCALAR_OPTION.fullmatch(token):
+            return False
+    return True
+
+
+def _untracked_compiler_environment() -> tuple[str, ...]:
+    """Paths, injected includes, and forwarded compiler options can select unkeyed files."""
+    includes = [name for name in _IMPLICIT_INCLUDE_ENV if name in os.environ]
+    flags = [name for name, value in _nvcc_flag_environment().items() if not _scalar_nvcc_flags(value)]
+    return tuple(includes + flags)
 
 
 def default_cache_dir() -> Path:
@@ -548,6 +577,7 @@ def build_identity(cuda_arch: int) -> dict[str, Any]:
         # GRID_NVCC_FP_FLAGS override never honours a pointer recorded under
         # another flag set.
         "nvcc_kernel_flags": _nvcc_kernel_flags(),
+        "nvcc_flag_environment": _nvcc_flag_environment(),
     }
     # Multi-arch (opt-in): recorded only when set so the single-arch identity
     # (and every key derived from it) is unchanged. `cuda_arch` stays the arch
@@ -638,6 +668,7 @@ def compute_content_key(source_dir: Path, options: dict[str, Any],
     nvcc sees (source bytes + flag drivers + toolchain + ABI tags)."""
     h = hashlib.sha256()
     h.update(_WRAPPER_BUILD_KEY_EPOCH)
+    h.update(canonical_options(_nvcc_flag_environment()).encode())
     h.update((source_dir / "grid.cuh").read_bytes())
     h.update((source_dir / "wrapper.cu").read_bytes())
     h.update((source_dir / "wrapper_common.cuh").read_bytes())   # shared unit header (multi-TU build)
