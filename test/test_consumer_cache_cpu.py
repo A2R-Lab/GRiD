@@ -381,3 +381,15 @@ def test_overlap_policy_separates_entries_with_or_without_exclusions(
     reused = consumer.build(exclude_always_overlapping=True, **opts, **custom)
     assert not reused.compiled and reused.content_key == sampled.content_key
     assert reused.meta["sphere_overlap"] == evidence
+
+
+def test_overlap_sampling_implementation_is_part_of_preparation_identity(consumer, monkeypatch):
+    from grid_codegen import sphere_overlap_policy as policy
+
+    identity = {"reference_sha256": "before", "numpy_version": "1"}
+    monkeypatch.setattr(policy, "overlap_input_identity", lambda: dict(identity))
+    plan = consumer.build(collision=True, plan_only=True)
+    identity["reference_sha256"] = "after"
+    updated = consumer.build(collision=True, plan_only=True)
+    assert plan["input_key"] != updated["input_key"]
+    assert updated["code_options"]["sphere_overlap_inputs"] == identity

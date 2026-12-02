@@ -691,7 +691,7 @@ def warm_robot(
         "max_batch": int(max_batch_size),
         "ee_joint_names": list(ee_joint_names) if ee_joint_names else [],
     }
-    from grid_codegen.sphere_overlap_policy import overlap_options
+    from grid_codegen.sphere_overlap_policy import overlap_input_identity, overlap_options
     sampling = overlap_options(exclude_always_overlapping, overlap_named_poses, overlap_margin_m)
     if collision or sampling:
         from ._artifacts import _collision_mesh_identity
@@ -701,6 +701,7 @@ def warm_robot(
         code_options["collision"] = True
         code_options["collision_res"] = float(collision_res)
         code_options["collision_meshes"] = _collision_mesh_identity(urdf_p) if urdf_p else []
+        code_options["sphere_overlap_inputs"] = overlap_input_identity()
         code_options.update(sampling)
     # Planar base: the parser adds the planar_base_joint chain at the root, so
     # the generated code differs from the fixed-base build of the same URDF.
@@ -904,11 +905,13 @@ def warm_robot(
         meta = generate_sources(gen_urdf_path, code_options, gen_dir)
         if gen_urdf_path.read_bytes() != urdf_bytes:
             raise RuntimeError("URDF changed during generation; retry with immutable inputs")
-        def check_collision_meshes():
+        def check_collision_inputs():
+            if "sphere_overlap_inputs" in code_options and overlap_input_identity() != code_options["sphere_overlap_inputs"]:
+                raise RuntimeError("sphere-overlap inputs changed during the build; retry with immutable inputs")
             if code_options.get("collision_meshes") and _collision_mesh_identity(urdf_p) != code_options["collision_meshes"]:
                 raise RuntimeError("collision meshes changed during the build; retry with immutable inputs")
 
-        check_collision_meshes()
+        check_collision_inputs()
         content_key = compute_content_key(
             gen_dir, code_options, cuda_arch, max_batch_size)
         if sampling:
@@ -946,7 +949,7 @@ def warm_robot(
             if gen_urdf_path.read_bytes() != urdf_bytes:
                 raise RuntimeError("URDF changed during compilation; no artifact published")
             _build_notice_end(name, time.monotonic() - t_build, cache_dir, untracked_inputs)
-            check_collision_meshes()
+            check_collision_inputs()
             write_build_inputs(gen_dir, identity)  # published with the entry
             meta = publish_entry(gen_dir, entry_dir, "robot.so", force=force_rebuild)
     finally:

@@ -293,7 +293,7 @@ def _code_options(urdf_path: Path, cuda_arch: int, *, floating_base, ee_joint_na
         opts["emit_plant"] = bool(emit_plant)
     else:
         opts["emit_plant"] = None     # the generator's rule (E1) decides; recorded so it is keyed
-    from grid_codegen.sphere_overlap_policy import overlap_options
+    from grid_codegen.sphere_overlap_policy import overlap_input_identity, overlap_options
     sampling = overlap_options(exclude_always_overlapping, overlap_named_poses, overlap_margin_m)
     if sampling:
         if collision_native:
@@ -316,6 +316,8 @@ def _code_options(urdf_path: Path, cuda_arch: int, *, floating_base, ee_joint_na
         opts["collision"] = True
         opts["collision_res"] = float(collision_res) if not isinstance(collision_res, (list, tuple)) \
             else [float(r) for r in collision_res]
+    if collision or spherized_urdf:
+        opts["sphere_overlap_inputs"] = overlap_input_identity()
     if collision or collision_native:
         opts["collision_meshes"] = _collision_mesh_identity(urdf_path)
         if not strict_collision:
@@ -703,6 +705,9 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
     def check_inputs_unchanged():
         toolchain.environment()
         current_options = dict(code_options)
+        if "sphere_overlap_inputs" in current_options:
+            from grid_codegen.sphere_overlap_policy import overlap_input_identity
+            current_options["sphere_overlap_inputs"] = overlap_input_identity()
         if code_options.get("collision") or collision_native:
             current_options["collision_meshes"] = _collision_mesh_identity(urdf_p)
         if spherized_urdf:

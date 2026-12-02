@@ -1,8 +1,20 @@
 """Apply the sampled sphere-overlap policy to the emitted fine sphere tier."""
+import hashlib
 from collections.abc import Mapping
 import warnings
 
 import numpy as np
+
+
+def overlap_input_identity():
+    """Track CPU reference FK and the numeric sampler used to decide exclusions."""
+    from .resources import package_dir
+
+    package = package_dir("RBDReference")
+    digest = hashlib.sha256()
+    for path in sorted(package.glob("*.py")):
+        digest.update(path.name.encode() + b"\0" + path.read_bytes() + b"\0")
+    return {"reference_sha256": digest.hexdigest(), "numpy_version": np.__version__}
 
 
 def overlap_options(exclude, named_poses=None, margin_m=None):
