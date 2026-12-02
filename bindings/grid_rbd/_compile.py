@@ -18,6 +18,8 @@ attached.
 """
 from __future__ import annotations
 
+from ._cache_events import record_cache_event
+
 import contextlib
 import importlib.resources
 import io
@@ -881,10 +883,12 @@ def _build_units(cmd: list[str], source_dir: Path, out_so: Path, arch: str,
         if object_cache_dir is not None:
             cached = object_cache_dir / f"{unit.stem}-{_unit_object_key(unit, source_dir, ucmd)}.o"
             if reuse_objects and cached.is_file():
+                record_cache_event("wrapper-object", "hit")
                 os.utime(cached)   # a hit is a use: keeps it out of _prune_object_cache
                 with lock, log_path.open("a") as log:
                     log.write(f"[{unit.stem}] cached {cached.name}\n")
                 return cached, 0, 0.0, ""
+        record_cache_event("wrapper-object", "miss" if cached is not None and reuse_objects else "bypass")
         obj = build_dir / (unit.stem + ".o")
         ulog = build_dir / (unit.stem + ".log")
         t0 = time.monotonic()

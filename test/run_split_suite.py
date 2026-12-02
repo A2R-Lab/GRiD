@@ -94,6 +94,7 @@ import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -2051,6 +2052,8 @@ def _launch_shard(spec: ShardSpec, out_dir: Path, receipts: bool,
                 "--gpu-proof-shard-fingerprint-paths="
                 + ",".join(spec.fingerprint_paths)]
     env = os.environ.copy()
+    if receipts:
+        env["GRID_RECEIPT_CACHE_PHASE"] = "inline"
     if spec.domain == "cuda":
         # The cuda suite's artifact-cache default is CWD-relative — pin it
         # absolute so every shard (incl. nested pytest processes) shares
@@ -2293,6 +2296,11 @@ def phase_run(shards: list[ShardSpec], out_dir: Path, receipts: bool,
 
 
 def main() -> int:
+    with ExitStack() as cleanup:
+        return _main(cleanup)
+
+
+def _main(cleanup: ExitStack) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--modules", nargs="*", help="subset of wrapper module stems to run")
@@ -2586,6 +2594,10 @@ def main() -> int:
                 not (args.receipts and args.receipts_carry_from):
             print("nothing to run — all module fingerprints match the last green run")
             return 0
+
+    if args.receipts:
+        from test.receipt_cache_counts import capture_cache_counts
+        cleanup.enter_context(capture_cache_counts(out_dir))
 
     # RAM-aware parallel compile pool (2026-08-18): Phase A wrapper warm +
     # cuda flagship pre-warm run as admission-controlled parallel workers that

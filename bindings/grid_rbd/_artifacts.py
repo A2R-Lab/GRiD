@@ -24,6 +24,8 @@ artifact itself (dlopen, ctypes, its own binding); GRiD never binds the consumer
 """
 from __future__ import annotations
 
+from ._cache_events import record_cache_event
+
 import concurrent.futures
 import fcntl
 import hashlib
@@ -458,11 +460,13 @@ def _build(gen_dir: Path, sources: list[Path], headers: list[Path], compile_cmd:
                                toolchain=toolchain.identity, dependencies=dependencies["units"][str(unit)])
         cached = object_cache_dir / f"{unit.name}-{key}.o"
         if reuse_objects and cached.is_file():
+            record_cache_event("consumer-object", "hit")
             os.utime(cached)
             with lock, log_path.open("a") as log:
                 log.write(f"[{unit.stem}] cached {cached.name}\n")
             record["units"][unit.name] = {"object": cached.name, "compiled": False}
             return cached, 0, 0.0, ""
+        record_cache_event("consumer-object", "miss" if reuse_objects else "bypass")
         obj = build_dir / (unit.name + ".o")
         ulog = build_dir / (unit.name + ".log")
         t0 = time.monotonic()
@@ -742,6 +746,7 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
                 meta = json.loads((entry_dir / "meta.json").read_text())
                 validate_model_association(entry_dir, meta, artifact_name, expected_descriptor_id)
                 _manifest_register(root, name, mapped, meta)
+                record_cache_event("consumer", "hit")
                 return ConsumerArtifact(consumer, name, entry_dir / artifact_name, entry_dir / "grid.cuh",
                                         entry_dir, mapped, input_key, cuda_arch, meta, False)
             _log.info("grid_rbd: artifact pointer for %s/%s rejected (%s); regenerating", consumer, name, "; ".join(stale))
@@ -792,11 +797,13 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
             except ValueError:
                 replace = True
         if cached_meta is not None and not replace:
+            record_cache_event("consumer", "hit")
             check_build_inputs()
             meta = cached_meta
             if read_build_inputs(entry_dir) is None:
                 write_build_inputs(entry_dir, identity)
         else:
+            record_cache_event("consumer", "bypass" if force_rebuild else "miss")
             _log.info("grid_rbd: building consumer artifact %s/%s (%d unit(s))", consumer, name, len(srcs))
             t0 = time.monotonic()
             record = _build(gen_dir, srcs, hdrs, compile_cmd, lflags, gen_dir / artifact_name,

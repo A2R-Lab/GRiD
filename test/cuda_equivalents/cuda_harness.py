@@ -13,6 +13,7 @@ from typing import NamedTuple
 import numpy as np
 import pytest
 
+from test.receipt_cache_counts import record_cache_event
 from grid_codegen import GRiDCodeGenerator
 from grid_codegen.env_knobs import generation_env
 from grid_codegen.nvcc_flags import CXX_STANDARD_FLAG, kernel_flags
@@ -765,6 +766,7 @@ def _generate_grid_header(
     )
     codegen_kwargs = {} if dtype == "float" else {"dtype": dtype}
     if not _cache_enabled():
+        record_cache_event("header", "bypass")
         _progress(config, f"generating header for {project_model.spec.robot_id}-{project_model.base_mode}")
         codegen = GRiDCodeGenerator(
             project_model.robot,
@@ -784,10 +786,12 @@ def _generate_grid_header(
     cached_header = cached_dir / "grid.cuh"
     with _cache_key_lock("headers", header_key):
         if cached_header.exists():
+            record_cache_event("header", "hit")
             shutil.copyfile(cached_header, header_path)
             _progress(config, f"header cache hit: {project_model.spec.robot_id}-{project_model.base_mode} key={header_key[:12]}")
             return header_path, header_key
 
+        record_cache_event("header", "miss")
         _progress(config, f"generating header for {project_model.spec.robot_id}-{project_model.base_mode} cache miss key={header_key[:12]}")
         cached_dir.mkdir(parents=True, exist_ok=True)
         codegen = GRiDCodeGenerator(
@@ -893,12 +897,15 @@ def _compile_runner(
             compile_dir = _cache_root() / "runners" / runner_key
             executable = compile_dir / "cuda_equivalence_runner.exe"
             if executable.exists():
+                record_cache_event("runner", "hit")
                 _progress(config, f"runner cache hit: arch=sm_{arch} floating={int(floating_base)} l2={l2_define} linalg={linalg_backend_note} eepose_hessian={enable_floating_eepose_hessian} key={runner_key[:12]}")
                 cmd = [str(executable)]
                 return executable, cmd
+            record_cache_event("runner", "miss")
             compile_dir.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(build_dir / "grid.cuh", compile_dir / "grid.cuh")
         else:
+            record_cache_event("runner", "bypass")
             compile_dir = build_dir
             executable = compile_dir / "cuda_equivalence_runner.exe"
 

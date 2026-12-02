@@ -18,6 +18,8 @@ use.
 """
 from __future__ import annotations
 
+from ._cache_events import record_cache_event
+
 import hashlib
 import logging
 import os
@@ -851,6 +853,7 @@ def warm_robot(
                      else ["entry incomplete (robot.so or meta.json missing)"])
             stale = stale or stale_hit_reasons(entry_dir, identity)
             if not stale:
+                record_cache_event("wrapper", "hit")
                 manifest_register(cache_dir, name, mapped, meta)
                 return mapped, so_path, meta
             _log.info("grid_rbd: cache pointer for %s rejected (%s); regenerating",
@@ -883,6 +886,7 @@ def warm_robot(
         if cached_meta is not None and not (force_rebuild or implicit_includes):
             # Identical build already in the store (e.g. a codegen edit whose
             # emitted bytes are unchanged) — generation-only reuse, no nvcc.
+            record_cache_event("wrapper", "hit")
             meta = cached_meta
             if read_build_inputs(entry_dir) is None:
                 write_build_inputs(entry_dir, identity)  # entry predates W05
@@ -892,6 +896,7 @@ def warm_robot(
             # Per-unit object cache beside the store: units whose compile inputs
             # are unchanged link from cached objects; force_rebuild recompiles
             # every unit (and refreshes the cache).
+            record_cache_event("wrapper", "bypass" if force_rebuild or implicit_includes else "miss")
             _build_notice_start(name, meta, gen_dir, cache_dir, implicit_includes)
             t_build = time.monotonic()
             meta = compile_sources(
