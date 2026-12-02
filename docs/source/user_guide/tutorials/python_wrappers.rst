@@ -342,6 +342,17 @@ arch and toolchain are in the key, a roaming home directory (e.g. NFS-mounted
 between a laptop and a desktop) safely keeps separate ``.so`` files per
 machine.
 
+If your compiler environment defines ``CPATH``, ``C_INCLUDE_PATH`` or
+``CPLUS_INCLUDE_PATH``, wrapper registration recompiles every unit into a new
+store entry. Those search paths can select a different header even while their
+values stay the same. This also applies when a variable is defined as an empty
+string. The build leaves shared object files and input-key pointers untouched.
+Use ``build_plan`` to see the variables that triggered the rebuild and
+``get_robot(name)`` to load the library you already registered. Removing these
+variables restores normal reuse. On upgrading from 0.7.4, the first ordinary
+registration rebuilds once because older cached objects could contain headers
+from those search paths.
+
 Override the cache root with ``$GRID_RBD_CACHE_DIR`` or
 ``cache_dir=...`` on ``register_robot``.
 

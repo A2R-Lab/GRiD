@@ -77,13 +77,22 @@ except ImportError:
     _DEFAULT_DIR = Path.home() / ".cache" / "grid-rbd"
 
 
+_log = logging.getLogger("grid_rbd")
 _SCHEMA_VERSION = 1
 # Bumped whenever the set of inputs folded into the keys changes: every bykey
 # pointer recorded under an older schema becomes unreachable (a miss), the
 # content-keyed store is untouched, and identical builds are still reused
 # through the content key. Migration = selective rebuild, never a global wipe.
 _KEY_SCHEMA = 2
-_log = logging.getLogger("grid_rbd")
+# Build-key epoch only. Registered libraries retain their load ABI. Earlier
+# object and build keys could be populated while implicit includes were active.
+_WRAPPER_BUILD_KEY_EPOCH = b"wrapper-implicit-includes-v1"
+_IMPLICIT_INCLUDE_ENV = ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH")
+
+
+def _implicit_include_environment() -> tuple[str, ...]:
+    """Untracked search roots can select headers outside explicitly keyed inputs."""
+    return tuple(name for name in _IMPLICIT_INCLUDE_ENV if name in os.environ)
 
 
 def default_cache_dir() -> Path:
@@ -524,6 +533,7 @@ def build_identity(cuda_arch: int) -> dict[str, Any]:
     the stage-1 key; its toolchain subset is folded into the content key."""
     identity: dict[str, Any] = {
         "key_schema": _KEY_SCHEMA,
+        "wrapper_build_key_epoch": _WRAPPER_BUILD_KEY_EPOCH.decode("ascii"),
         "cuda_arch": int(cuda_arch),
         "nvcc": _nvcc_identity(),
         "host_cxx": _host_cxx_tag(),
@@ -627,6 +637,7 @@ def compute_content_key(source_dir: Path, options: dict[str, Any],
     """Content-addressed key for a generated-source dir: exactly the inputs
     nvcc sees (source bytes + flag drivers + toolchain + ABI tags)."""
     h = hashlib.sha256()
+    h.update(_WRAPPER_BUILD_KEY_EPOCH)
     h.update((source_dir / "grid.cuh").read_bytes())
     h.update((source_dir / "wrapper.cu").read_bytes())
     h.update((source_dir / "wrapper_common.cuh").read_bytes())   # shared unit header (multi-TU build)

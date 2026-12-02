@@ -86,6 +86,38 @@ def test_cold_then_warm_hit_skips_both_halves(stubs):
     assert (stubs.generate_calls, stubs.compile_calls) == (1, 1)
 
 
+@pytest.mark.parametrize("name,value", [
+    ("CPATH", "include"), ("C_INCLUDE_PATH", ""), ("CPLUS_INCLUDE_PATH", "a:b"),
+])
+def test_implicit_include_environment_registers_fresh_named_artifacts(stubs, monkeypatch, name, value):
+    original, original_path, _ = _warm(stubs)
+    pointers = _bykey_entries(stubs.cache_dir)
+    monkeypatch.setenv(name, value)
+    plan = _warm(stubs, plan_only=True)
+    assert not plan["cached"] and plan["content_key"] is None
+    assert plan["stale_reasons"] == [f"untracked compiler include environment: {name}"]
+    assert (stubs.generate_calls, stubs.compile_calls) == (1, 1)
+    first, first_path, _ = _warm(stubs)
+    second, second_path, _ = _warm(stubs)
+    assert len({original, first, second}) == 3
+    assert all(path.is_file() for path in (original_path, first_path, second_path))
+    assert _get(stubs, monkeypatch).so_path == str(second_path)
+    assert _bykey_entries(stubs.cache_dir) == pointers
+    monkeypatch.delenv(name)
+    assert _warm(stubs)[:2] == (original, original_path)
+    assert (stubs.generate_calls, stubs.compile_calls) == (3, 3)
+
+
+def test_build_key_epoch_preserves_named_loads_but_rebuilds_on_registration(stubs, monkeypatch):
+    with monkeypatch.context() as previous:
+        previous.setattr(_cache, "_WRAPPER_BUILD_KEY_EPOCH", b"old")
+        old, old_path, _ = _warm(stubs)
+    assert _get(stubs, monkeypatch).so_path == str(old_path)
+    assert not _warm(stubs, plan_only=True)["cached"]
+    assert _warm(stubs)[0] != old
+    assert (stubs.generate_calls, stubs.compile_calls) == (2, 2)
+
+
 def test_codegen_edit_with_identical_bytes_skips_nvcc(stubs, monkeypatch):
     key, so, _ = _warm(stubs)
     # A codegen-tree edit rotates the stage-1 key (source-tree hash) but the
@@ -128,7 +160,7 @@ IDENTITY_KNOBS = [
 
 @pytest.fixture(autouse=True)
 def _clean_generation_env(monkeypatch):
-    for k in (*_cache.GENERATION_ENV_KNOBS, _cache.CUDA_ARCHS_ENV):
+    for k in (*_cache.GENERATION_ENV_KNOBS, _cache.CUDA_ARCHS_ENV, *_cache._IMPLICIT_INCLUDE_ENV):
         monkeypatch.delenv(k, raising=False)
 
 
