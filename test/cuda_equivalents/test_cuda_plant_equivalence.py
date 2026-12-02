@@ -299,7 +299,11 @@ def test_cuda_plant_matches_reference(tmp_path, robot_id, base_mode):
         close(ee_grad[:nv], grad_q, f"{tag} ee grad (J^T W r; velocity-tangent block)")
         # qd-block [NQ, NX) must be EXACTLY zero
         assert np.all(ee_grad[nq:nx] == 0.0), f"{tag} ee grad qd-block not exactly zero"
-        close(out["ee_cost_hess"].reshape(nx, nx, order="F"), H_x, f"{tag} ee GN hess (J^T W J)")
+        ee_hess = out["ee_cost_hess"].reshape(nx, nx, order="F")
+        close(ee_hess, H_x, f"{tag} ee GN hess (J^T W J)")
+        # A position residual has no velocity Jacobian, including on a free base.
+        assert np.all(ee_hess[nq:, :] == 0), f"{tag} nonzero velocity row in EE Hessian"
+        assert np.all(ee_hess[:, nq:] == 0), f"{tag} nonzero velocity column in EE Hessian"
 
         # ---------- FD check (in DOUBLE) of the ee cost gradient via the Python pose ----------
         # central difference of the double-precision ee cost value over each q DOF.
@@ -423,8 +427,8 @@ def test_cuda_plant_step_hessian_matches_reference(tmp_path, robot_id, base_mode
     The Hessian H[o,a,b] = d^2 x_{k+1}[o] / dz[a] dz[b] composes
     grid::integrator_hessian_device -> fdsva_so_device per integrator (EULER /
     SI-EULER). Fixed-base is the dt-scaled fdsva_so assembly; floating-base adds
-    the SE(3) retract second derivative (position rows) and transposes the
-    velocity-row D2qdd axes. The numpy oracle is `RBDReference.plant_step_hessian`
+    the SE(3) retract second derivative (position rows) and reads D2qdd in
+    moving-gradient order for both output blocks. The numpy oracle is `RBDReference.plant_step_hessian`
     (the same method the FD-sanity suite validates). Per-(robot,base) float32
     bucket; the per-cell atol absorbs static-sample conditioning (never loosen a
     global tolerance).
@@ -486,6 +490,48 @@ def test_cuda_plant_step_hessian_matches_reference(tmp_path, robot_id, base_mode
             # Runner prints a row-major flat 1 x (2nv*nz*nz) vector -> C-order reshape.
             H_cuda = np.asarray(out[block]).reshape(2 * nv, nz, nz)
             close(H_cuda, H_ref, f"{tag} plant_step_hessian vs RBDReference oracle")
+
+            if base_mode == "floating" and integrator_type == "semi_implicit_euler":
+                # Each scalar joint integrates q_next = q + dt * v_next.
+                np.testing.assert_allclose(H_cuda[6:nv], _DT * H_cuda[nv + 6:],
+                                           rtol=5e-6, atol=1e-6, err_msg=tag)
+
+    if base_mode == "floating":
+        # A zero root wrench and a tilted base expose the noncommuting rotation
+        # axes. The whole-tensor error budget above can hide this small entry.
+        dt = 0.025
+        q = np.zeros(project_model.nq)
+        quat = np.array([0.1, -0.07, 0.12, 1.0])
+        q[3:7] = quat / np.linalg.norm(quat)
+        q[7:] = np.linspace(-0.3, 0.2, nv - 6)
+        v = np.linspace(-0.04, 0.05, nv)
+        u = np.r_[np.zeros(6), np.linspace(-0.2, 0.2, nv - 6)]
+        out = _run(executable, cmd, q, v, u, dt)
+        H = np.asarray(out["plant_d2AB_si_euler"]).reshape(2 * nv, nz, nz)
+        assert np.isfinite(H).all(), "non-finite tilted-state step Hessian"
+        # Differentiate gradient column 5 in direction 4. Reversing the two
+        # axes answers a different question on a free flyer.
+        def gradient_difference(direction, width):
+            perturb = width * np.eye(nv)[direction]
+            plus = ref.plant_step_gradient(ref.integrate(q, perturb), v, u, dt, "semi_implicit_euler")
+            minus = ref.plant_step_gradient(ref.integrate(q, -perturb), v, u, dt, "semi_implicit_euler")
+            return (plus - minus) / (2 * width)
+
+        fd = gradient_difference(4, 1e-4)[1, 5]
+        np.testing.assert_allclose(H[1, 4, 5], fd, rtol=0, atol=1e-4)
+        if nv > 8:  # Columns 6 through 8 belong to articulated coordinates.
+            # A small articulated position coefficient can be wrong in both
+            # output blocks and still satisfy the row identity below.
+            for width in (1e-4, 5e-5):
+                expected = gradient_difference(6, width)[6, 8]
+                np.testing.assert_allclose(H[6, 6, 8], expected, rtol=2e-3, atol=2e-8,
+                                           err_msg=f"{robot_id} articulated step-Hessian coefficient")
+        # q_next = q + dt * v_next on each scalar joint. The same
+        # acceleration coefficient is scaled as (dt*dt)*x or dt*(dt*x).
+        # Compare at the scale of that coefficient; both paths are float32.
+        pos = H[6:nv].astype(np.float32)
+        via_velocity = np.float32(dt) * H[nv + 6:].astype(np.float32)
+        np.testing.assert_array_max_ulp(pos, via_velocity, maxulp=4)
 
 
 @pytest.mark.cuda_equivalence

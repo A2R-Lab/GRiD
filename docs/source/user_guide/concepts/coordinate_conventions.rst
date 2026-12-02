@@ -103,6 +103,33 @@ Floating base, GRiD to MuJoCo
 Fixed-base robots built from revolute joints with limits and prismatic
 joints need no conversion in any direction.
 
+The floating step Hessian
+-------------------------
+
+For Euler and semi-implicit Euler, let G be the step gradient evaluated at
+the current state and control. In GRiD's native convention, H[o,a,b] is
+the derivative of G[o,b] along tangent direction a. Each gradient uses
+the input tangent basis at its own state and the output tangent basis at
+its own predicted next state. A finite-difference check therefore perturbs
+the configuration by retraction and recomputes the whole step gradient.
+
+Each input axis has three blocks of width nv (configuration tangent, velocity,
+control). Output rows consist of nv position-tangent and nv velocity entries.
+The last two axes have different roles and may be asymmetric on a free base.
+A Hessian of a shooting defect expressed at a fixed reference pose also
+requires derivatives of the change of chart.
+
+GRiD 0.7.3 and earlier versions with this API read the two acceleration
+derivative axes in reverse order in the floating semi-implicit position
+rows. The correction is planned for 0.7.4. Consumers of generated headers
+must regenerate and rebuild to receive it.
+
+A separate float32 check on a tilted floating iiwa14 with zero base wrench
+at dt = 0.0125 found an absolute velocity-row discrepancy of 1.24e-4
+against a double-precision gradient difference. Two terms in the acceleration
+Hessian partially cancel on that input. This is a measured example rather
+than a bound for other states or robots.
+
 Converting in code
 ------------------
 
@@ -132,10 +159,10 @@ Jacobian of the configuration map. A handle's ``model_descriptor`` property
 works in place of ``describe_model``.
 
 For MuJoCo, ``q_to_mujoco``, ``q_from_mujoco``, ``v_to_mujoco`` and
-``v_from_mujoco`` convert the floating base block of one state. Both configuration
-helpers preserve the input order of a spherical joint quaternion. Reorder those
-entries separately when converting between GRiD's ``[x, y, z, w]`` and a MuJoCo
-ball joint's ``[w, x, y, z]``. To get
+``v_from_mujoco`` convert the floating base block of one state. Pass ``descriptor=grid_rbd.describe_model(...)`` to either configuration
+helper to reorder spherical joint quaternions as well. Both models must have
+the same independent joints in the same order. Without a descriptor the
+helpers preserve every entry after the free base. To get
 GRiD's outputs in the MuJoCo convention, use ``handle.mujoco`` or
 ``output_convention="mujoco"`` instead: the generated kernels have
 MuJoCo-convention twins and need no conversion in user code
@@ -192,3 +219,72 @@ Quaternion order
 GRiD's position is to keep its conventions and convert at the boundary. Its
 choices are the ones that keep every scalar joint minimal and every base
 velocity a twist, and changing them would move every output of the library.
+
+Inspecting the fitted geometry
+------------------------------
+
+For a fixed-base tree of revolute, continuous or prismatic joints, use :func:`grid_rbd.conventions.built_geometry` with a source URDF
+in well-formed XML. Pass ``artifact=prepared`` with a
+:class:`grid_rbd._artifacts.ConsumerArtifact` to read the public (finest) sphere
+tier directly from its validated generated header. The source URDF must match
+the recorded SHA256. A pre-spherized cover has no fitted spacing.
+Alternatively, ``preview_sphere_resolution_m=0.05`` fits a source preview.
+The returned ``sphere_source`` distinguishes those two cases.
+
+.. code-block:: python
+
+   from grid_rbd import load_artifact
+   from grid_rbd.conventions import built_geometry
+
+   prepared = load_artifact("my_consumer", "gen3")
+   view = built_geometry("gen3.urdf", artifact=prepared)
+
+Linear mimic joints are supported. The companion contains the existing
+model descriptor, a placement for every retained joint and welded frame, and
+one list of fitted sphere centres and radii in the retained link frames.
+
+For each placement, the origin report gives the translation difference in
+metres and the relative rotation angle in radians. Both compare the path from
+the same retained parent at zero displacement. A welded chain therefore
+contributes its full transform on both sides.
+
+:func:`grid_rbd.conventions.kinematic_urdf` writes this nominal geometry as
+a URDF string for pose and clearance checks. The export contains joint axes,
+joint limits and fitted collision spheres. It omits inertials, visuals and
+actuation. The generator drops base-link spheres, so the export omits them.
+Use this export with other tools. Reimporting a composed fixed chain into
+GRiD can snap a rotation again if it lands within the parser's 1e-5 grid
+tolerance. Provide the original URDF and its collision mesh files when fitting
+spheres. Run ``docs/examples/gen3_clearance.py path/to/gen3.urdf`` with
+Pinocchio to compare the same cover at source and baked placements.
+
+To reproduce the mesh example with an installed wheel, download the
+:download:`clearance script <../../../examples/gen3_clearance.py>` and the
+:download:`Gen3 URDF <../../../../grid_assets/robots/gen3.urdf>` into one
+directory. The pinned Kinova checkout supplies the meshes. With Pinocchio and
+the COLLADA reader (pycollada) installed, run from the download directory::
+
+    git clone https://github.com/Kinovarobotics/ros2_kortex.git /tmp/ros2_kortex
+    git -C /tmp/ros2_kortex checkout ca433b079d672100cb1d42ee27049da548c08e2c
+    python gen3_clearance.py gen3.urdf \
+        --kortex-description /tmp/ros2_kortex/kortex_description
+
+The example rewrites the mesh locations in a temporary copy and fits a source
+preview. To compare the cover shipped inside an existing artifact, use the
+exact XML file from preparation and the registered consumer and artifact names.
+For a Gen3 artifact registered as ``geometry/gen3`` in a private cache::
+
+    GRID_RBD_CACHE_DIR=/path/to/cache python gen3_clearance.py \
+        /path/to/prepared-input.urdf --artifact geometry gen3
+
+Both modes apply the same joint configuration to the exported and source
+models, then compare sphere centres and clearance against the same obstacle.
+The placement comparison can also run during generation::
+
+    grid-generate grid_assets/robots/gen3.urdf --algorithm-list end_effector_pose \
+        --report-origins --warn-origin-rad 0.000005 -o /tmp/gen3.cuh
+
+The report lists each joint's translation and rotation differences relative to
+its retained parent. Warning limits are optional and independent. Use
+--warn-origin-m for translation in metres. A zero limit warns on every strictly
+positive difference. Generation uses the same transforms at every limit.

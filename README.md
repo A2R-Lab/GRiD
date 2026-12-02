@@ -23,13 +23,12 @@ The full documentation is the website, <https://a2r-lab.org/GRiD/>: installation
 [How do I…?](https://a2r-lab.org/GRiD/docs/how_do_i.html) index, concepts, API reference, benchmarks and validation.
 This README points to it.
 
-Version 0.7.0 is on [PyPI](https://pypi.org/project/grid-rbd/); 0.5.0 was the first packaged release. GRiD is alpha
+Install the current [PyPI release](https://pypi.org/project/grid-rbd/). GRiD is alpha
 software and APIs may change between minor versions (see the
-[changelog](https://github.com/A2R-Lab/GRiD/blob/main/CHANGELOG.md)). The GPU test receipt and the release timing ran on
-Linux x86-64 with CPython 3.12, CUDA toolkit 13.2 and one RTX 5090 (sm_120); CPython 3.10, 3.11 and 3.13 wheels are built and
-import-checked on CPU in CI, and the CPU test lane runs on 3.10, 3.12 and 3.13. Other toolkits, GPUs and interpreters are untested; the
-[compatibility page](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/compatibility.html) lists the exact
-environment. The [original ICRA 2022 paper](https://a2r-lab.org/publication/grid/)
+[changelog](https://github.com/A2R-Lab/GRiD/blob/main/CHANGELOG.md)). The
+[compatibility page](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/compatibility.html)
+lists the RTX 5090 and Jetson Orin receipts with their recorded versions, test scope and environments.
+The [original ICRA 2022 paper](https://a2r-lab.org/publication/grid/)
 describes the implementation preserved in the archival [robot-acceleration/GRiD](https://github.com/robot-acceleration/GRiD)
 repository; it does not describe the feature set or the performance of this release.
 
@@ -144,8 +143,15 @@ MIT; see [LICENSE](https://github.com/A2R-Lab/GRiD/blob/main/LICENSE).
       <td align="center" valign="top" width="20%"><a href="https://github.com/plancherb1"><img src="https://avatars.githubusercontent.com/plancherb1?size=100" width="100px" height="100px" alt="Brian Plancher"/><br /><sub><b>Brian Plancher</b></sub></a><br /></td>
       <td align="center" valign="top" width="20%"><a href="https://github.com/Z4KH"><img src="https://avatars.githubusercontent.com/Z4KH?size=100" width="100px" height="100px" alt="Zachary Pestrikov"/><br /><sub><b>Zachary Pestrikov</b></sub></a><br /></td>
       <td align="center" valign="top" width="20%"><a href="https://github.com/kawotwi"><img src="https://avatars.githubusercontent.com/kawotwi?size=100" width="100px" height="100px" alt="Kwamena A"/><br /><sub><b>Kwamena A</b></sub></a><br /></td>
+      <td align="center" valign="top" width="20%"><a href="https://github.com/A2R-Lab/GRiD/graphs/contributors"><img src="https://www.gravatar.com/avatar/b619b0ff13333ce2a22bb110eda8f7a9?d=identicon&s=100&size=100" width="100px" height="100px" alt="Danelle Tuchman"/><br /><sub><b>Danelle Tuchman</b></sub></a><br /></td>
       <td align="center" valign="top" width="20%"><a href="https://github.com/anncli"><img src="https://avatars.githubusercontent.com/anncli?size=100" width="100px" height="100px" alt="Ann Li"/><br /><sub><b>Ann Li</b></sub></a><br /></td>
+    </tr>
+    <tr>
+      <td align="center" valign="top" width="20%"><a href="https://github.com/the-eater"><img src="https://avatars.githubusercontent.com/the-eater?size=100" width="100px" height="100px" alt="="/><br /><sub><b>=</b></sub></a><br /></td>
       <td align="center" valign="top" width="20%"><a href="https://github.com/caelyasutake"><img src="https://avatars.githubusercontent.com/caelyasutake?size=100" width="100px" height="100px" alt="Cael Yasutake"/><br /><sub><b>Cael Yasutake</b></sub></a><br /></td>
+      <td align="center" valign="top" width="20%"><a href="https://github.com/naren-loganathan"><img src="https://avatars.githubusercontent.com/naren-loganathan?size=100" width="100px" height="100px" alt="Naren Loganathan"/><br /><sub><b>Naren Loganathan</b></sub></a><br /></td>
+      <td align="center" valign="top" width="20%"><a href="https://github.com/EmreAdabag"><img src="https://avatars.githubusercontent.com/EmreAdabag?size=100" width="100px" height="100px" alt="EmreAdabag"/><br /><sub><b>EmreAdabag</b></sub></a><br /></td>
+      <td align="center" valign="top" width="20%"><a href="https://github.com/emilyburnett2003"><img src="https://avatars.githubusercontent.com/emilyburnett2003?size=100" width="100px" height="100px" alt="emilyburnett2003"/><br /><sub><b>emilyburnett2003</b></sub></a><br /></td>
     </tr>
     <tr>
       <td align="center" valign="top" width="20%"><a href="https://github.com/pruyontrarakk"><img src="https://avatars.githubusercontent.com/pruyontrarakk?size=100" width="100px" height="100px" alt="pruyontrarakk"/><br /><sub><b>pruyontrarakk</b></sub></a><br /></td>

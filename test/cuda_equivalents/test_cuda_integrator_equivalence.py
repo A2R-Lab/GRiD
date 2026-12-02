@@ -31,6 +31,7 @@ from grid_codegen import GRiDCodeGenerator
 from test.cuda_equivalents.cuda_harness import (
     _build_cuda_samples,
     _detect_cuda_arch,
+    _finite_comparison_arrays,
     _parse_runner_output,
     _run_runner,
     _assert_order_independent,
@@ -273,18 +274,18 @@ def _assert_close_scaled(actual, expected, rtol, atol, err_msg, norm_rtol=None):
     With norm_rtol, an entrywise miss still passes when
     ||actual - expected|| <= norm_rtol * ||expected|| (the flagship harness's
     norm-guard semantics)."""
-    expected_arr = np.asarray(expected, dtype=np.float64)
+    actual, expected_arr = _finite_comparison_arrays(actual, expected, err_msg)
     scale = float(np.max(np.abs(expected_arr))) if expected_arr.size else 0.0
     try:
         np.testing.assert_allclose(
-            actual, expected, rtol=rtol, atol=max(atol, rtol * scale), err_msg=err_msg,
+            actual, expected_arr, rtol=rtol, atol=max(atol, rtol * scale), err_msg=err_msg,
         )
     except AssertionError:
         if norm_rtol is None:
             raise
-        diff = np.linalg.norm((np.asarray(actual, dtype=np.float64) - expected_arr).reshape(-1))
+        diff = np.linalg.norm((actual - expected_arr).reshape(-1))
         rel = diff / max(float(np.linalg.norm(expected_arr.reshape(-1))), 1e-300)
-        if rel > norm_rtol:
+        if not rel <= norm_rtol:
             raise AssertionError(f"{err_msg}: entrywise miss and norm-relative error {rel:.3e} > {norm_rtol:.3e}")
 
 

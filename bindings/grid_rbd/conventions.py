@@ -15,12 +15,9 @@ Pinocchio
     planar base with a Pinocchio planar root joint.
 
 MuJoCo
-    ``q_to_mujoco``, ``v_to_mujoco`` and their inverses convert the floating
-    base block and nothing else. Every scalar joint entry is the same in both
-    libraries when the joints are in the same order, which these functions
-    assume. A spherical joint is not converted: GRiD stores its quaternion as
-    ``xyzw`` and a MuJoCo ball joint as ``wxyz``, so reorder those four entries
-    yourself.
+    Configuration helpers accept a model descriptor to reorder every floating
+    and spherical quaternion. Without a descriptor they convert the floating
+    base only. Velocity helpers convert base velocity. Joint order must match.
 
 All functions take and return one state: 1-D float64 arrays.
 """
@@ -29,9 +26,12 @@ from __future__ import annotations
 import numpy as np
 
 from . import _mujoco
+from ._built_geometry import built_geometry, kinematic_urdf
 
 __all__ = [
     "PinocchioMap",
+    "built_geometry",
+    "kinematic_urdf",
     "q_to_mujoco",
     "q_from_mujoco",
     "v_to_mujoco",
@@ -288,17 +288,37 @@ def _row(value, name):
     return out[None, :]
 
 
-def q_to_mujoco(q, floating_base=True):
-    """GRiD's configuration with the base quaternion reordered to ``wxyz``.
+def _mujoco_configuration(value, floating_base, descriptor, *, to_mujoco):
+    convert = _mujoco.q_pin_to_mjx if to_mujoco else _mujoco.q_mjx_to_pin
+    if descriptor is None:
+        return convert(_row(value, "q"), True if floating_base is None else floating_base)[0]
 
-    Only the floating base is converted. The quaternion of a spherical joint
-    is returned as given (``xyzw``)."""
-    return _mujoco.q_pin_to_mjx(_row(q, "q"), floating_base)[0]
+    from grid_codegen.model_descriptor import validate_descriptor
+    validate_descriptor(descriptor)
+    if floating_base is not None and floating_base != descriptor["floating_base"]:
+        raise ValueError("floating_base disagrees with descriptor")
+    q = _vector(value, descriptor["nq"], "q")
+    result = convert(q[None, :], descriptor["floating_base"])[0]
+    for block in descriptor["configuration_layout"]:
+        if block["kind"] == "spherical":
+            start = block["q_start"]
+            quat = slice(start, start + 4)
+            result[quat] = np.roll(q[quat], 1 if to_mujoco else -1)
+    return result
 
 
-def q_from_mujoco(q_mujoco, floating_base=True):
-    """A MuJoCo configuration with the base quaternion reordered to ``xyzw``."""
-    return _mujoco.q_mjx_to_pin(_row(q_mujoco, "q_mujoco"), floating_base)[0]
+def q_to_mujoco(q, floating_base=None, *, descriptor=None):
+    """Convert xyzw to wxyz for a model with matching joint order in MuJoCo.
+
+    Pass a GRiD descriptor to include ball joints. Without it, convert only
+    the free base (enabled by default). Scalars retain their positions.
+    """
+    return _mujoco_configuration(q, floating_base, descriptor, to_mujoco=True)
+
+
+def q_from_mujoco(q_mujoco, floating_base=None, *, descriptor=None):
+    """Inverse of q_to_mujoco for the same descriptor or floating_base flag."""
+    return _mujoco_configuration(q_mujoco, floating_base, descriptor, to_mujoco=False)
 
 
 def v_to_mujoco(q, v, floating_base=True):

@@ -446,6 +446,65 @@ def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+# Scan the spelling before interpreting the operand. A computed include can
+# depend on command-line macros and the order of -I roots. In that case the
+# native test caches must leave dependency selection to the compiler.
+# At the start of a logical line a preceding block comment also counts as
+# whitespace. An ordinary mention of "#include" in prose has no effect.
+_INCLUDE_DIRECTIVE = re.compile(
+    rb"(?:^|\*/)[ \t\v\f]*(?:#|%:)[ \t\v\f]*(include_next\b|include\b|/\*)",
+    re.MULTILINE,
+)
+_LITERAL_OPERAND = re.compile(rb'[ \t\v\f]*(?:"([^"\r\n]+)"|<([^>\r\n]+)>)')
+
+
+def _cacheable_compile_flags(flags):
+    """Permit options whose effects the native test cache keys can represent.
+
+    An unknown option may name a file, select another compiler or change the
+    include search order. Leave those invocations to the compiler directly.
+    Explicit -I roots are handled by the callers before this check.
+    """
+    if any(os.environ.get(name) for name in ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH",
+                                             "NVCC_PREPEND_FLAGS", "NVCC_APPEND_FLAGS")):
+        return False
+    options = iter(flags)
+    for option in options:
+        if option in ("-gencode", "--generate-code"):
+            if not re.fullmatch(r"arch=compute_[0-9]+[af]?,code=(?:sm|compute)_[0-9]+[af]?", next(options, "")):
+                return False
+        elif option == "-arch":
+            if not re.fullmatch(r"(?:sm|compute)_[0-9]+[af]?", next(options, "")):
+                return False
+        elif option == "-diag-suppress":
+            if not re.fullmatch(r"[0-9]+", next(options, "")):
+                return False
+        elif (option not in {"-c", "-shared", "-lineinfo", "-Xptxas=-v", "--use_fast_math"}
+              and not re.fullmatch(r"-O[0-3]|-std=c\+\+[0-9]+|-arch=(?:sm|compute)_[0-9]+[af]?|"
+                                   r"-(?:ftz|prec-div|prec-sqrt|fmad)=(?:true|false)|"
+                                   r"-D[A-Za-z_]\w*(?:=[A-Za-z_0-9.+-]+(?:::[A-Za-z_]\w*)*)?|-U[A-Za-z_]\w*", option)):
+            return False
+    return True
+
+
+def _literal_includes(data: bytes) -> list[tuple[bool, str]] | None:
+    """Quoted/angle operands, or None if static include walking is unsafe.
+
+    Splice continued lines before matching, as the preprocessor does. Scan
+    conservatively even in inactive branches. Comments between directive
+    tokens or an include_next directive also require the native compiler.
+    """
+    logical = data.replace(b"\\\r\n", b"").replace(b"\\\n", b"")
+    result = []
+    for directive in _INCLUDE_DIRECTIVE.finditer(logical):
+        operand = _LITERAL_OPERAND.match(logical, directive.end())
+        if directive[1] != b"include" or operand is None:
+            return None
+        quoted, angled = operand.groups()
+        result.append((quoted is not None, os.fsdecode(quoted or angled)))
+    return result
+
+
 def _hash_file(path: Path) -> str:
     return _sha256_bytes(path.read_bytes())
 
@@ -1663,6 +1722,16 @@ def _ee_gimbal_lock_leaves(reference_model, project_model, sample, eps=EE_GIMBAL
         if np.isfinite(pitch) and abs(abs(pitch) - np.pi / 2.0) <= eps:
             locked.add(li)
     return locked
+
+
+def _finite_comparison_arrays(actual, expected, label):
+    """Validate the operands before applying an entrywise or tensor norm tolerance."""
+    actual = np.asarray(actual, dtype=np.float64)
+    expected = np.asarray(expected, dtype=np.float64)
+    assert actual.shape == expected.shape, f"{label}: shapes {actual.shape} and {expected.shape} differ"
+    assert np.isfinite(actual).all(), f"{label}: nonfinite CUDA result"
+    assert np.isfinite(expected).all(), f"{label}: nonfinite reference"
+    return actual, expected
 
 
 def _assert_close(

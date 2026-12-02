@@ -157,6 +157,7 @@ def _r(robot, **kw):
     return {"robot": robot, **kw}
 
 WARM_MANIFEST: dict[str, list[dict]] = {
+    "test_mjx_fdsva_so_oracle": [_r("go2", floating_base=True)],
     "test_armature_default_registration": [
         _r("go2", floating_base=True, armature=[0.] * 6 + [.25] * 12,
            runtime_armature=runtime, use_joint_dynamics=True,
@@ -1139,6 +1140,8 @@ def aggregate_header_keys(rdir: Path, results: list[dict],
 # pins codegen/submodules by commit SHA at the receipt level instead).
 STATE_PATH = REPO_ROOT / "test" / ".split-suite-state.json"
 WRAPPER_HELPER_PATHS = {
+    "test_branched_clearance": ["test/diagnostics/branched_clearance.py", "test/diagnostics/branched_clearance.cu"],
+    "test_mjx_fdsva_so_oracle": ["bindings/tests/test_mujoco_kernel.py", "grid_assets/robots/go2.urdf"],
     "test_base_force_contract": ["test/cuda_equivalents/free_body_contract.py",
                                  "test/cuda_equivalents/free_body_contract.urdf"],
     "test_release_numerics": ["tools/check_installed_numerics.py"],

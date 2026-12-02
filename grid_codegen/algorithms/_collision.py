@@ -602,6 +602,54 @@ def _emit_self_collision_rows(self, fine, nv):
         "s_sphere_r is caller scratch of size NUM_COLLISION_SPHERES (filled here from the baked radii)",
         "d_workspace is the multi_target FK scratch at TIER_LITE+ (nullptr at TIER_SHARED)"]
 
+    self.gen_add_func_doc("self_collision_distance_from_positions", ["World centres and radii in metres, indexed in finest-tier sphere order. Equal clearances keep the first baked partner.",
+                           "Call with the whole block after input writes are synchronized; ends with a block barrier."])
+    self.gen_add_code_line("template <typename T>")
+    self.gen_add_code_line("__device__ void self_collision_distance_from_positions(")
+    self.gen_add_code_line("    T *s_dist, T *s_normal, int *s_partner, const T *s_sphere_pos, const T *s_sphere_r) {", True)
+    self.gen_add_parallel_loop("i", "NUM_COLLISION_SPHERES")
+    self.gen_add_code_lines([
+        "T best = static_cast<T>(1e30); int bj = -1; T bnx = static_cast<T>(1), bny = static_cast<T>(0), bnz = static_cast<T>(0);",
+        "for (int e = g_collision_self_adj_start[i]; e < g_collision_self_adj_start[i+1]; ++e) {", True,
+        "const int j = g_collision_self_adj[e];",
+        "const T dx = s_sphere_pos[3*i+0] - s_sphere_pos[3*j+0];",
+        "const T dy = s_sphere_pos[3*i+1] - s_sphere_pos[3*j+1];",
+        "const T dz = s_sphere_pos[3*i+2] - s_sphere_pos[3*j+2];",
+        "const T cn = sqrt(dx*dx + dy*dy + dz*dz);",
+        "const T d = cn - s_sphere_r[i] - s_sphere_r[j];",
+        "if (d < best) {", True,
+        "best = d; bj = j;",
+        "if (cn > static_cast<T>(1e-12)) { const T inv = static_cast<T>(1)/cn; bnx = dx*inv; bny = dy*inv; bnz = dz*inv; }",
+        "else { bnx = T(1); bny = T(0); bnz = T(0); }",
+    ])
+    self.gen_add_end_control_flow()   # if d < best
+    self.gen_add_end_control_flow()   # for e
+    self.gen_add_code_line("s_dist[i] = best; s_partner[i] = bj;")
+    self.gen_add_code_line("s_normal[3*i+0] = bnx; s_normal[3*i+1] = bny; s_normal[3*i+2] = bnz;")
+    self.gen_add_end_control_flow()   # parallel loop
+    self.gen_add_sync()
+    self.gen_add_end_function()
+
+    self.gen_add_func_doc("self_collision_gradient_from_partners", ["Uses the selected partners and normals; input Jacobian is indexed by sphere, velocity, xyz.",
+                           "Call with the whole block after input writes are synchronized; ends with a block barrier."])
+    self.gen_add_code_line("template <typename T>")
+    self.gen_add_code_line("__device__ void self_collision_gradient_from_partners(")
+    self.gen_add_code_line("    T *s_ddist, const T *s_normal, const int *s_partner, const T *s_pos_grad) {", True)
+    self.gen_add_parallel_loop("ind", "NUM_COLLISION_SPHERES * " + str(nv))
+    self.gen_add_code_lines([
+        "int vi = ind % " + str(nv) + "; int i = ind / " + str(nv) + ";",
+        "const int j = s_partner[i];",
+        "T v = static_cast<T>(0);",
+        "if (j >= 0) {", True,
+        "int ib = 3 * (" + str(nv) + " * i + vi); int jb = 3 * (" + str(nv) + " * j + vi);",
+        "v = s_normal[3*i+0]*(s_pos_grad[ib+0]-s_pos_grad[jb+0]) + s_normal[3*i+1]*(s_pos_grad[ib+1]-s_pos_grad[jb+1]) + s_normal[3*i+2]*(s_pos_grad[ib+2]-s_pos_grad[jb+2]);",
+    ])
+    self.gen_add_end_control_flow()   # if j >= 0
+    self.gen_add_code_line("s_ddist[i*" + str(nv) + " + vi] = v;")
+    self.gen_add_end_control_flow()   # parallel loop
+    self.gen_add_sync()
+    self.gen_add_end_function()
+
     # REDUCED: per-sphere min clearance over its active self-pairs + argmin partner
     self.gen_add_func_doc("self_collision_distance: per-sphere min signed clearance over its ACTIVE self-pairs + normal + argmin partner",
                           ["d_i = min over baked non-adjacent partners j of (|p_i - p_j| - r_i - r_j); >0 clear, <0 penetrating.",
@@ -619,27 +667,7 @@ def _emit_self_collision_rows(self, fine, nv):
     self.gen_add_code_line("grid::multi_target_position_device<T, RESOURCE_TIER>(s_sphere_pos, s_q, d_robotModel, d_workspace);")
     self.gen_add_code_line("load_collision_radii<T>(s_sphere_r);")
     self.gen_add_sync()
-    self.gen_add_parallel_loop("i", "NUM_COLLISION_SPHERES")
-    self.gen_add_code_lines([
-        "T best = static_cast<T>(1e30); int bj = -1; T bnx = static_cast<T>(1), bny = static_cast<T>(0), bnz = static_cast<T>(0);",
-        "for (int e = g_collision_self_adj_start[i]; e < g_collision_self_adj_start[i+1]; ++e) {", True,
-        "const int j = g_collision_self_adj[e];",
-        "const T dx = s_sphere_pos[3*i+0] - s_sphere_pos[3*j+0];",
-        "const T dy = s_sphere_pos[3*i+1] - s_sphere_pos[3*j+1];",
-        "const T dz = s_sphere_pos[3*i+2] - s_sphere_pos[3*j+2];",
-        "const T cn = sqrt(dx*dx + dy*dy + dz*dz);",
-        "const T d = cn - s_sphere_r[i] - s_sphere_r[j];",
-        "if (d < best) {", True,
-        "best = d; bj = j;",
-        "// coincident centers: keep the deterministic +x fallback normal",
-        "if (cn > static_cast<T>(1e-12)) { const T inv = static_cast<T>(1)/cn; bnx = dx*inv; bny = dy*inv; bnz = dz*inv; }",
-    ])
-    self.gen_add_end_control_flow()   # if d < best
-    self.gen_add_end_control_flow()   # for e
-    self.gen_add_code_line("s_dist[i] = best; s_partner[i] = bj;")
-    self.gen_add_code_line("s_normal[3*i+0] = bnx; s_normal[3*i+1] = bny; s_normal[3*i+2] = bnz;")
-    self.gen_add_end_control_flow()   # parallel loop
-    self.gen_add_sync()
+    self.gen_add_code_line("self_collision_distance_from_positions(s_dist, s_normal, s_partner, s_sphere_pos, s_sphere_r);")
     self.gen_add_end_function()
 
     # REDUCED gradient
@@ -663,19 +691,7 @@ def _emit_self_collision_rows(self, fine, nv):
     self.gen_add_code_line("self_collision_distance<T, RESOURCE_TIER>(s_dist, s_normal, s_partner, s_q, d_robotModel, s_sphere_pos, s_sphere_r, d_workspace);")
     self.gen_add_code_line("grid::multi_target_position_gradient_device<T, RESOURCE_TIER>(s_pos_grad, s_q, d_robotModel, d_workspace);")
     self.gen_add_sync()
-    self.gen_add_parallel_loop("ind", "NUM_COLLISION_SPHERES * " + str(nv))
-    self.gen_add_code_lines([
-        "int vi = ind % " + str(nv) + "; int i = ind / " + str(nv) + ";",
-        "const int j = s_partner[i];",
-        "T v = static_cast<T>(0);",
-        "if (j >= 0) {", True,
-        "int ib = 3 * (" + str(nv) + " * i + vi); int jb = 3 * (" + str(nv) + " * j + vi);",
-        "v = s_normal[3*i+0]*(s_pos_grad[ib+0]-s_pos_grad[jb+0]) + s_normal[3*i+1]*(s_pos_grad[ib+1]-s_pos_grad[jb+1]) + s_normal[3*i+2]*(s_pos_grad[ib+2]-s_pos_grad[jb+2]);",
-    ])
-    self.gen_add_end_control_flow()   # if j >= 0
-    self.gen_add_code_line("s_ddist[i*" + str(nv) + " + vi] = v;")
-    self.gen_add_end_control_flow()   # parallel loop
-    self.gen_add_sync()
+    self.gen_add_code_line("self_collision_gradient_from_partners(s_ddist, s_normal, s_partner, s_pos_grad);")
     self.gen_add_end_function()
 
     # PAIRS: un-reduced, compile-time-sized (the baked pair list, unlike the env's runtime n_obs)
