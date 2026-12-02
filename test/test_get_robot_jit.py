@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import grid_rbd
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_rbd_cache_identity import stubs, _warm  # noqa: E402,F401  (fixture + helper)
+from test_rbd_cache_identity import _clean_generation_env, stubs, _warm  # noqa: E402,F401
 
 
 class _Handle:
@@ -49,8 +49,7 @@ def test_miss_with_urdf_registers_then_hit_ignores_it(stubs, monkeypatch):
 
 def test_build_notice_is_a_warning_only_when_compiling(stubs, caplog, monkeypatch):
     caplog.set_level(logging.WARNING, logger="grid_rbd")
-    for key in grid_rbd._cache._IMPLICIT_INCLUDE_ENV:
-        monkeypatch.delenv(key, raising=False)
+    monkeypatch.delenv("GRID_RBD_QUIET", raising=False)
     _warm(stubs)
     msgs = [r.message for r in caplog.records if r.levelno == logging.WARNING]
     assert any("compiling the dynamics of" in m and "one-time" in m for m in msgs)
