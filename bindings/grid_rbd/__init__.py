@@ -559,18 +559,29 @@ def _notice(msg: str) -> None:
     _log.warning(msg)
 
 
-def _build_notice_start(name: str, meta: dict, gen_dir: Path, cache_dir: Path) -> None:
+def _build_notice_start(name: str, meta: dict, gen_dir: Path, cache_dir: Path,
+                        implicit_includes: tuple[str, ...]) -> None:
     from ._compile import _build_jobs
     nv = int(meta.get("num_vel", meta.get("NUM_VEL", 0)) or 0)
     units = len(list(gen_dir.glob("wrapper_*.cu")))
     size = "6 to 10 min for a humanoid" if nv >= 20 else "typically 1–3 min for an arm or quadruped"
-    _notice(f"grid_rbd: compiling the dynamics of {name!r} ({nv} velocity DOF) — a one-time nvcc build "
-            f"of {units} units on up to {_build_jobs()} cores, {size}; the result is cached under "
-            f"{cache_dir} for every later run (progress: robot.build.log in the cache entry).")
+    if implicit_includes:
+        build = "a fresh nvcc build"
+        reuse = f"Registration rebuilds because of the implicit include environment ({', '.join(implicit_includes)})"
+    else:
+        build = "a one-time nvcc build"
+        reuse = f"The result is cached under {cache_dir} for every later run"
+    _notice(f"grid_rbd: compiling the dynamics of {name!r} ({nv} velocity DOF) — {build} "
+            f"of {units} units on up to {_build_jobs()} cores, {size}. "
+            f"{reuse}. See robot.build.log in the cache entry for progress.")
 
 
-def _build_notice_end(name: str, secs: float, cache_dir: Path) -> None:
-    _notice(f"grid_rbd: built {name!r} in {secs:.0f} s — cached under {cache_dir}; later loads take about a second.")
+def _build_notice_end(name: str, secs: float, cache_dir: Path, implicit_includes: tuple[str, ...]) -> None:
+    if implicit_includes:
+        result = f"stored under {cache_dir}. Reuse this build with get_robot({name!r}, cache_dir={str(cache_dir)!r})"
+    else:
+        result = f"cached under {cache_dir}; later loads take about a second"
+    _notice(f"grid_rbd: built {name!r} in {secs:.0f} s — {result}.")
 
 
 # _sweep_dead_staging_dirs lives in _cache (shared with the consumer artifact store).
@@ -881,7 +892,7 @@ def warm_robot(
             # Per-unit object cache beside the store: units whose compile inputs
             # are unchanged link from cached objects; force_rebuild recompiles
             # every unit (and refreshes the cache).
-            _build_notice_start(name, meta, gen_dir, cache_dir)
+            _build_notice_start(name, meta, gen_dir, cache_dir, implicit_includes)
             t_build = time.monotonic()
             meta = compile_sources(
                 gen_dir, meta, code_options,
@@ -891,7 +902,7 @@ def warm_robot(
                 reuse_objects=not (force_rebuild or implicit_includes))
             if gen_urdf_path.read_bytes() != urdf_bytes:
                 raise RuntimeError("URDF changed during compilation; no artifact published")
-            _build_notice_end(name, time.monotonic() - t_build, cache_dir)
+            _build_notice_end(name, time.monotonic() - t_build, cache_dir, implicit_includes)
             write_build_inputs(gen_dir, identity)  # published with the entry
             meta = publish_entry(gen_dir, entry_dir, "robot.so", force=force_rebuild)
     finally:

@@ -377,7 +377,9 @@ names the robot, the unit count and cores, the rough expectation it prints
 ("typically 1–3 min for an arm or quadruped", "about 10 min for a humanoid";
 the measured numbers are in the cold/warm table on
 :doc:`../getting_started/fast_robot_setup`) and the cache location; a second
-line reports the elapsed time. ``GRID_RBD_QUIET=1`` silences both.
+line reports the elapsed time. When an implicit include path triggers a fresh
+build, the notices name the variables and give the ``get_robot(name)`` call that
+loads the result. ``GRID_RBD_QUIET=1`` silences both.
 ``get_robot(name, urdf_path=...)`` makes a miss compile and register that
 URDF under ``name`` (``floating_base=`` and the other ``register_robot``
 options are forwarded); a hit ignores the URDF. A name alone is never enough

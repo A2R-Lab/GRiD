@@ -49,6 +49,8 @@ def test_miss_with_urdf_registers_then_hit_ignores_it(stubs, monkeypatch):
 
 def test_build_notice_is_a_warning_only_when_compiling(stubs, caplog, monkeypatch):
     caplog.set_level(logging.WARNING, logger="grid_rbd")
+    for key in grid_rbd._cache._IMPLICIT_INCLUDE_ENV:
+        monkeypatch.delenv(key, raising=False)
     _warm(stubs)
     msgs = [r.message for r in caplog.records if r.levelno == logging.WARNING]
     assert any("compiling the dynamics of" in m and "one-time" in m for m in msgs)
@@ -62,3 +64,14 @@ def test_build_notice_is_a_warning_only_when_compiling(stubs, caplog, monkeypatc
     monkeypatch.setattr(grid_rbd._cache, "_codegen_source_hash", lambda: "edited")
     _warm(stubs)          # recompiles, but quiet
     assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+
+
+def test_build_notices_explain_repeated_implicit_include_builds(stubs, caplog, monkeypatch):
+    monkeypatch.delenv("GRID_RBD_QUIET", raising=False)
+    monkeypatch.setenv("CPATH", "headers")
+    for _ in range(2):
+        caplog.clear()
+        _warm(stubs)
+        assert "a fresh nvcc build" in caplog.text and "CPATH" in caplog.text
+        assert "one-time" not in caplog.text
+        assert f"get_robot('probe', cache_dir={str(stubs.cache_dir)!r})" in caplog.text
