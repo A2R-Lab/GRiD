@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from examples import go2_self_clearance
 from examples.integrator_semantics import position_error
 from examples.model_inputs import inertial_parameters, model_inputs, regressor_residual
 
@@ -48,6 +49,15 @@ def test_documented_input_packing(name, nq, nv):
     np.testing.assert_array_equal(x[:, nq:], qd)
     if name == "go2":
         np.testing.assert_array_equal(q[:, 3:7], [[0, 0, 0, 1]] * 2)
+
+
+def test_go2_cpu_preview_stops_before_registration(monkeypatch, capsys):
+    def unexpected_registration(*args, **kwargs):
+        pytest.fail("CPU preview requested a GPU build")
+
+    monkeypatch.setattr(go2_self_clearance, "register_robot", unexpected_registration)
+    go2_self_clearance.main(ROOT / "grid_assets/robots/go2.urdf", preview_only=True)
+    assert capsys.readouterr().out.strip() == "Fixed-base go2: nq=12, nv=12, 52 preview spheres"
 
 
 def test_documented_inertia_basis_matches_reference_regressor():

@@ -122,29 +122,14 @@ tested deployment platform of this release is Linux x86_64; see
 Quickstart
 ----------
 
-Install from PyPI. The extras select the jax and torch packages but not their
-CUDA builds, so add the CUDA wheels yourself. A recursive clone with an
-editable install is the developer path; see
-:doc:`installation <user_guide/getting_started/installation>`.
+Start with the :ref:`go2 walkthrough <go2-first-run>`. Its script and URDF
+are downloadable. First inspect the robot on CPU, then use GPU forward
+kinematics and a host-side minimum to check its self-clearance.
 
-.. code-block:: shell
-
-   pip install "grid-rbd[jax,torch]" "jax[cuda12]"   # extras optional: the JAX and torch surfaces
-
-   # developer checkout instead:
-   git clone --recursive https://github.com/A2R-Lab/GRiD && cd GRiD
-   bash install/base_install.sh && source .venv/bin/activate
-   pip install -e ".[jax,torch]" "jax[cuda12]"
-
-Each example below runs as written from a repository checkout; the URDFs live
-under ``grid_assets/robots/``. The first ``load_robot`` of a robot generates and
-compiles its ``.so``: about 100 s for the 7-DoF iiwa14 on an RTX 5090 and about
-6 min for the g1 humanoid built without the mjx kernel twins. The cold and warm
-build table and the RAM-safe subset builds are on
-:doc:`fast robot setup <user_guide/getting_started/fast_robot_setup>`. Every
-later load takes seconds, because the artifact is cached by content key and
-rebuilt only when the URDF, the options, the GRiD version or the toolchain
-change.
+The backend examples below use models from a recursive GRiD checkout.
+For source setup and CUDA-enabled JAX or PyTorch extras, see
+:doc:`installation <user_guide/getting_started/installation>`. The first
+robot registration compiles CUDA; later compatible loads reuse the build.
 
 .. tab-set::
 
@@ -156,7 +141,8 @@ change.
          import grid_rbd
 
          r = grid_rbd.load_robot("grid_assets/robots/iiwa14.urdf")
-         q, qd, u = (np.zeros((8, r.nq), np.float32) for _ in range(3))
+         q = np.zeros((8, r.nq), np.float32)
+         qd, u = (np.zeros((8, r.nv), np.float32) for _ in range(2))
          qdd = r.forward_dynamics(q, qd, u)                 # (8, 7)
          dqdd = r.forward_dynamics_gradient(q, qd, u)       # (8, 7, 14) = [d/dq | d/dqd]
          print(qdd.shape, dqdd.shape)

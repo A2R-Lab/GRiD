@@ -121,7 +121,7 @@ requires derivatives of the change of chart.
 
 GRiD 0.7.3 and earlier versions with this API read the two acceleration
 derivative axes in reverse order in the floating semi-implicit position
-rows. The correction is planned for 0.7.4. Consumers of generated headers
+rows. Version 0.7.4 corrects both position lookups. Consumers of generated headers
 must regenerate and rebuild to receive it.
 
 A separate float32 check on a tilted floating iiwa14 with zero base wrench

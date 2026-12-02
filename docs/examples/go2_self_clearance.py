@@ -1,7 +1,7 @@
 """Compute fixed-base go2 sphere-cover self-clearance for two poses.
 
 Run: python go2_self_clearance.py go2.urdf
-Requires the GRiD model-view API, nvcc, and a supported NVIDIA GPU.
+Use --preview-only for CPU model inspection. GPU execution also needs nvcc.
 """
 import argparse
 from itertools import combinations
@@ -11,10 +11,13 @@ from grid_rbd import register_robot
 from grid_rbd.conventions import built_geometry
 
 
-def main(urdf):
+def main(urdf, *, preview_only=False):
     view = built_geometry(urdf, preview_sphere_resolution_m=.075)
     spheres = view["spheres"]
     descriptor = view["descriptor"]
+    print(f"Fixed-base go2: nq={descriptor['nq']}, nv={descriptor['nv']}, {len(spheres)} preview spheres")
+    if preview_only:
+        return
     parents = [body["parent_body"] for body in descriptor["bodies"]]
     anchors = [sphere["body_id"] for sphere in spheres]
     targets = [descriptor["joints"][i]["name"] for i in anchors]
@@ -50,4 +53,6 @@ def main(urdf):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("urdf")
-    main(parser.parse_args().urdf)
+    parser.add_argument("--preview-only", action="store_true", help="Inspect the sphere cover on CPU and exit")
+    args = parser.parse_args()
+    main(args.urdf, preview_only=args.preview_only)

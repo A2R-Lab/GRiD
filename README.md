@@ -36,20 +36,19 @@ repository; it does not describe the feature set or the performance of this rele
 Both entry points use the same generated CUDA.
 
 ### Python wrappers
-`load_robot(urdf)` generates, compiles and caches the robot's CUDA and exposes it as batched NumPy, JAX or PyTorch
-calls. No CUDA code is required.
-```shell
-pip install grid-rbd            # code generator + NumPy backend + grid-generate CLI
-pip install "grid-rbd[jax]"     # or "grid-rbd[torch]", "grid-rbd[all]"
+Try the [go2 quickstart](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/fast_robot_setup.html#go2-first-run). Download its small URDF and example script
+into the same directory. With Python in a fresh virtual environment, inspect the fixed-base model on CPU:
+
+```sh
+python -m pip install 'grid-rbd==0.7.4'
+python go2_self_clearance.py go2.urdf --preview-only
 ```
-```python
-import numpy as np, grid_rbd
-robot = grid_rbd.load_robot("robot.urdf",      # any URDF; samples: grid_assets/robots/ in the repository
-                            algorithm_list=["forward_dynamics"], enable_mujoco_kernels=False)
-q = np.zeros((8, robot.nq), dtype=np.float32)
-qd, tau = (np.zeros((8, robot.nv), dtype=np.float32) for _ in range(2))
-print(robot.forward_dynamics(q, qd, tau).shape)  # (8, 7)
-```
+
+Expect 12 configuration coordinates, 12 velocity coordinates and 52 preview spheres.
+On a supported NVIDIA GPU with the CUDA toolkit, omit `--preview-only` to run forward kinematics
+for two poses. The script computes their minimum sphere clearances with NumPy on the host.
+For your own robot, `grid_rbd.load_robot(urdf)` exposes the compiled CUDA through batched Python calls.
+
 See [Python wrappers](https://a2r-lab.org/GRiD/docs/user_guide/tutorials/python_wrappers.html) and
 [installation](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/installation.html).
 Deep tutorial: [gradient descent through GRiD with plain JAX](https://a2r-lab.org/GRiD/docs/user_guide/tutorials/jax_ik_gradient_descent.html)
@@ -71,8 +70,7 @@ Deep tutorial: [fuse dynamics into your own kernel](https://a2r-lab.org/GRiD/doc
 (`examples/cuda/fused_control_step/`, checked and timed against the host-function path).
 
 Installation needs no GPU or compiler. Registering a robot compiles its CUDA on a machine with a compatible NVIDIA
-GPU, CUDA toolkit and C++17 host compiler; the first load takes minutes and later loads reuse the cache. To develop
-GRiD, or to use the sample URDFs in `grid_assets/robots/`, work from a checkout: `git clone --recursive
+GPU, CUDA toolkit and C++17 host compiler; the first load takes minutes and later loads reuse the cache. For development and the full collection of sample URDFs, work from a checkout: `git clone --recursive
 https://github.com/A2R-Lab/GRiD.git && cd GRiD && bash install/base_install.sh && source .venv/bin/activate`.
 
 A Docker image with grid-rbd, `jax[cuda12]`, a cu128 torch wheel and the generated iiwa14 header is published as

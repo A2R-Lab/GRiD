@@ -8,25 +8,45 @@ runtime initialization still take time; sub-second loading is not a guarantee.
 This page is the short canonical
 path; the full API tour lives at :doc:`../tutorials/python_wrappers`.
 
+.. _go2-first-run:
+
 From a bundled robot to self-clearance
 --------------------------------------
 
-Download the :download:`go2 example <../../../examples/go2_self_clearance.py>`
-and its :download:`URDF <../../../../grid_assets/robots/go2.urdf>` into one directory.
-Use a wheel that provides ``grid_rbd.conventions.built_geometry`` (the 0.7.4
-candidate or later) and the CUDA setup in :doc:`installation`. Set ``GRID_WHEEL`` to the path of your local
-candidate wheel, then run::
+Download the :download:`go2 script <../../../examples/go2_self_clearance.py>`
+and :download:`go2.urdf <../../../../grid_assets/robots/go2.urdf>` into the same
+directory. This example fixes the base and uses only primitive geometry.
 
-    python -m pip install "$GRID_WHEEL"
-    python go2_self_clearance.py go2.urdf
+**Inspect the model on CPU.** In a fresh virtual environment on Linux x86-64
+with a supported Python wheel (see :doc:`installation`), run::
 
-The script fits a preview of the fixed-base robot's primitive collision shapes
-on the CPU. It registers the robot, uses GPU forward kinematics to transform
-the sphere centres for two poses in a batch, and compares eligible sphere
-pairs with NumPy. Expect minimum signed clearances of 0.112681 m and
-0.111041 m. The example needs no external meshes or optional backends.
-For the mesh-based Gen3 example and reading a prepared cover, see
-:doc:`../concepts/coordinate_conventions`.
+    python -m pip install 'grid-rbd==0.7.4'
+    python go2_self_clearance.py go2.urdf --preview-only
+
+Expect ``Fixed-base go2: nq=12, nv=12, 52 preview spheres``. Here ``nq`` counts
+configuration coordinates and ``nv`` counts velocity coordinates. The spheres
+are fitted from the URDF at 0.075 m resolution. This stage needs only the base
+package and runs without a GPU.
+
+**Compute clearance for two poses.** Use a :doc:`supported NVIDIA GPU
+<compatibility>`, a compatible driver, the CUDA toolkit with ``nvcc`` on
+``PATH``, and a supported C++ host compiler. Allow minutes and several GB
+of available host RAM for the first compilation. For scale, the
+:ref:`build measurements <robot-build-costs>` include an older full
+floating-go2 build that used 11 GB with eight parallel compilation jobs.
+This example builds one fixed-base operation. To limit concurrent compiler
+memory use, run with one build job::
+
+    GRID_RBD_BUILD_JOBS=1 python go2_self_clearance.py go2.urdf
+
+GPU forward kinematics places the sphere centres for each pose. **NumPy on
+the host** computes the distance for each eligible pair and takes the minimum.
+Expect about 0.112681 m and 0.111041 m, respectively (within 0.00001 m).
+Run the same command again with the same environment and cache. A compatible
+hit returns the same clearances without the first-run compilation notice.
+
+For the mesh-based Gen3 example and inspection of the cover baked into a
+prepared artifact, see :doc:`../concepts/coordinate_conventions`.
 
 The three-line path
 -------------------
@@ -183,6 +203,8 @@ sharing an architecture are not told apart yet). If none exists the default
 profile is baked with a one-time warning (correct, but not this GPU's
 measured optimum; ``grid_assets/autotune_robot.sh`` adds one). The choice rides
 the cache key and is recorded in ``meta.json`` as ``launch_config_gpu``.
+
+.. _robot-build-costs:
 
 Cold and warm build times
 -------------------------
