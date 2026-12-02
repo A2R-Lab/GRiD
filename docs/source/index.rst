@@ -122,9 +122,9 @@ tested deployment platform of this release is Linux x86_64; see
 Quickstart
 ----------
 
-Start with the :ref:`go2 walkthrough <go2-first-run>`. Its script and URDF
-are downloadable. First inspect the robot on CPU, then use GPU forward
-kinematics and a host-side minimum to check its self-clearance.
+Start with the :ref:`go2 walkthrough <go2-first-run>`. Download the URDF, Python script and CUDA source.
+Inspect the robot on CPU, then compute self-clearance on the GPU and check
+the minimum independently in NumPy using the same world centres.
 
 The backend examples below use models from a recursive GRiD checkout.
 For source setup and CUDA-enabled JAX or PyTorch extras, see

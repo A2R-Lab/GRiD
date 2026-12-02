@@ -67,9 +67,9 @@
     <p>GRiD has two entry points to the same generated CUDA.</p>
     <div class="grid">
       <div class="card"><h3>Try the go2 model</h3>
-      <p>Inspect the robot’s 52 preview spheres on CPU. Then use GPU forward kinematics to place the spheres and NumPy to find the minimum clearance for two poses.</p>
+      <p>Inspect the robot’s 52 preview spheres on CPU. Compute the minimum self-clearance for two poses on the GPU. Check the result in NumPy using the baked sphere cover and world centres.</p>
       <p><a class="button primary" href="docs/user_guide/getting_started/fast_robot_setup.html#go2-first-run">Run the go2 quickstart</a></p>
-      <p class="note">The walkthrough includes the URDF and Python script. The GPU step needs a supported NVIDIA GPU and CUDA toolkit.</p></div>
+      <p class="note">The walkthrough includes the URDF, Python script and CUDA source. The GPU step needs a supported NVIDIA GPU and CUDA toolkit.</p></div>
       <div class="card"><h3>Header-only CUDA</h3><p>Generate one self-contained <code>grid.cuh</code> and <code>#include</code> it in your own kernels, for example to fuse dynamics, derivatives and collisions into an MPC, RL or controls kernel. This path needs only the generator and <code>nvcc</code>: no per-robot <code>.so</code> and no Python at runtime.</p>
       <pre><code>pip install grid-rbd
 grid-generate robot.urdf -o grid.cuh        # -f floating base, --algorithm-list to trim

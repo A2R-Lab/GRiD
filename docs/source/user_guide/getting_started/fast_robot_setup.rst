@@ -13,7 +13,8 @@ path; the full API tour lives at :doc:`../tutorials/python_wrappers`.
 From a bundled robot to self-clearance
 --------------------------------------
 
-Download the :download:`go2 script <../../../examples/go2_self_clearance.py>`
+Download the :download:`Python script <../../../examples/go2_self_clearance.py>`,
+:download:`CUDA source <../../../examples/go2_self_clearance.cu>`,
 and :download:`go2.urdf <../../../../grid_assets/robots/go2.urdf>` into the same
 directory. This example fixes the base and uses only primitive geometry.
 
@@ -30,20 +31,27 @@ package and runs without a GPU.
 
 **Compute clearance for two poses.** Use a :doc:`supported NVIDIA GPU
 <compatibility>`, a compatible driver, the CUDA toolkit with ``nvcc`` on
-``PATH``, and a supported C++ host compiler. Allow minutes and several GB
+``PATH``, a supported C++ host compiler, and GNU ``nm`` (binutils).
+Allow minutes and several GB
 of available host RAM for the first compilation. For scale, the
 :ref:`build measurements <robot-build-costs>` include an older full
 floating-go2 build that used 11 GB with eight parallel compilation jobs.
-This example builds one fixed-base operation. To limit concurrent compiler
-memory use, run with one build job::
+The example uses ``grid_rbd.build_artifact`` to compile the downloadable CUDA
+source against a generated go2 header. With all three files in the same
+directory, run::
 
     GRID_RBD_BUILD_JOBS=1 python go2_self_clearance.py go2.urdf
 
-GPU forward kinematics places the sphere centres for each pose. **NumPy on
-the host** computes the distance for each eligible pair and takes the minimum.
-Expect about 0.112681 m and 0.111041 m, respectively (within 0.00001 m).
-Run the same command again with the same environment and cache. A compatible
-hit returns the same clearances without the first-run compilation notice.
+The GPU runs the shipped ``grid_collision::self_collision_distance`` function
+on the 52 baked spheres and takes the smallest of its per-sphere clearances.
+The script also copies the world centres to the host. **NumPy** checks the
+minimum across all 1,078 eligible pairs using those centres, the baked radii,
+and the parent-body exclusions. The two reductions share forward kinematics.
+The script checks the two GPU results against independent reference values of
+approximately 0.112681 m and 0.111041 m (within 0.000002 m).
+
+Starting with an empty cache, run the command twice to see ``Compiled CUDA consumer.``
+on the first run and ``Reused CUDA build.`` on the second.
 
 For the mesh-based Gen3 example and inspection of the cover baked into a
 prepared artifact, see :doc:`../concepts/coordinate_conventions`.

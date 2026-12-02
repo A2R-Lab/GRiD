@@ -36,7 +36,7 @@ repository; it does not describe the feature set or the performance of this rele
 Both entry points use the same generated CUDA.
 
 ### Python wrappers
-Try the [go2 quickstart](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/fast_robot_setup.html#go2-first-run). Download its small URDF and example script
+Try the [go2 quickstart](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/fast_robot_setup.html#go2-first-run). Download its URDF, Python script, and CUDA source
 into the same directory. With Python in a fresh virtual environment, inspect the fixed-base model on CPU:
 
 ```sh
@@ -45,8 +45,8 @@ python go2_self_clearance.py go2.urdf --preview-only
 ```
 
 Expect 12 configuration coordinates, 12 velocity coordinates and 52 preview spheres.
-On a supported NVIDIA GPU with the CUDA toolkit, omit `--preview-only` to run forward kinematics
-for two poses. The script computes their minimum sphere clearances with NumPy on the host.
+On a supported NVIDIA GPU with the CUDA toolkit, omit `--preview-only` to compute the minimum sphere
+clearance for two poses on the GPU. NumPy checks the result from the baked cover and world centres.
 For your own robot, `grid_rbd.load_robot(urdf)` exposes the compiled CUDA through batched Python calls.
 
 See [Python wrappers](https://a2r-lab.org/GRiD/docs/user_guide/tutorials/python_wrappers.html) and
