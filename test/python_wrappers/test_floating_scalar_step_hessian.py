@@ -5,7 +5,7 @@ import pytest
 from grid_rbd import register_robot
 from RBDReference.tests import MANIFEST_PATH
 from RBDReference.tests.model_sources import iter_robot_cases, resolve_robot_spec
-from test.helpers import assert_scalar_step_hessian_rows
+from test.cuda_equivalents.hessian_checks import assert_scalar_step_hessian_rows
 
 pytestmark = pytest.mark.python_wrappers
 FLOATING_SPECS = [case["spec"] for case in iter_robot_cases(MANIFEST_PATH, base_mode="floating")]

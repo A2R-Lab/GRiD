@@ -29,6 +29,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from test.cuda_equivalents.hessian_checks import assert_velocity_hessian_symmetric
+
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_REPO_ROOT))
@@ -191,6 +193,7 @@ def test_second_order_damping_contract(handles):
     q, qd, u = _samples(nj, seed=4, model=model)
 
     on = hn.idsva_so(q, qd, u)
+    assert_velocity_hessian_symmetric(on[1])
     off = hbare.idsva_so(q, qd, u)
     if model == "sign":
         assert _maxabs(on, off) < 1e-5, \
@@ -218,6 +221,7 @@ def test_second_order_damping_contract(handles):
                 assert rel < 5e-3, f"idsva_so block {k} sample {i}: tanh CUDA vs tanh oracle rel={rel:.2e}"
 
     fd_on = [np.asarray(t, np.float64) for t in hn.fdsva_so(q, qd, u)]
+    assert_velocity_hessian_symmetric(fd_on[2])
     fd_off = [np.asarray(t, np.float64) for t in hbare.fdsva_so(q, qd, u)]
     assert max(np.abs(a - b).max() for a, b in zip(fd_on, fd_off)) > 1e-2, \
         "fdsva_so: damped build identical to bare — Minv-mapped damping lost from FD 2nd order"

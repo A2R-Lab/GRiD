@@ -8,25 +8,6 @@ import numpy as np
 np.set_printoptions(precision=4, suppress=True, linewidth=100)
 
 
-
-
-def assert_scalar_step_hessian_rows(H, dt, scheme, first_scalar):
-    """Check every coefficient of q_next = q + dt * (v or v_next) in float32."""
-    H = np.asarray(H, dtype=np.float32)
-    assert H.ndim == 3
-    nv = H.shape[0] // 2
-    assert H.shape == (2 * nv, 3 * nv, 3 * nv)
-    assert np.isfinite(H).all()
-    assert 0 <= first_scalar < nv
-    position = H[first_scalar:nv]
-    if scheme == "euler":
-        np.testing.assert_array_equal(position, 0)
-    else:
-        assert scheme == "semi_implicit_euler"
-        expected = np.float32(dt) * H[nv + first_scalar:]
-        np.testing.assert_array_max_ulp(position, expected, maxulp=4)
-
-
 def rand3_to_quat(u, v, w):
     u = abs(u)
     v = abs(v)

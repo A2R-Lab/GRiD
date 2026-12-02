@@ -32,6 +32,7 @@ def test_floating_mjx_oracle_uses_production_warmup_and_fingerprints_its_source(
     paths = rss.wrapper_fingerprint_paths(module)
     assert "bindings/tests/test_mujoco_kernel.py" in paths
     assert "grid_assets/robots/go2.urdf" in paths
+    assert "test/python_wrappers/moving_hessian_oracle.py" in paths
 
 
 def test_branched_clearance_oracle_and_device_caller_are_shard_inputs():

@@ -43,7 +43,7 @@ from test.cuda_equivalents.cuda_harness import (
     _parse_runner_output,
     _run_runner,
 )
-from test.helpers import assert_scalar_step_hessian_rows
+from test.cuda_equivalents.hessian_checks import assert_scalar_step_hessian_rows
 from test.cuda_equivalents.executable_cache import cached_nvcc_executable
 from RBDReference.tests import MANIFEST_PATH
 from RBDReference.tests.model_sources import iter_robot_cases, resolve_robot_spec
@@ -271,6 +271,8 @@ def test_cuda_plant_matches_reference(tmp_path, robot_id, base_mode):
         close(out["state_cost_value"].reshape(-1)[0], 0.5 * np.sum(Qw * r * r), f"{tag} state value")
         close(out["state_cost_grad"].reshape(-1), Qw * r, f"{tag} state grad")
         close(out["state_cost_hess"].reshape(nx, nx, order="F"), np.diag(Qw), f"{tag} state GN hess (diag(Q))")
+        np.testing.assert_array_equal(out["state_cost_hess"].reshape(nx, nx, order="F"),
+                                      np.diag(Qw))
 
         # ---------- quadratic input cost ----------
         Rw, u_des = _Rw(nu), _u_des(nu)
@@ -278,6 +280,10 @@ def test_cuda_plant_matches_reference(tmp_path, robot_id, base_mode):
         close(out["input_cost_value"].reshape(-1)[0], 0.5 * np.sum(Rw * ru * ru), f"{tag} input value")
         close(out["input_cost_grad"].reshape(-1), Rw * ru, f"{tag} input grad")
         close(out["input_cost_hess"].reshape(nu, nu, order="F"), np.diag(Rw), f"{tag} input GN hess (diag(R))")
+        input_hess = out["input_cost_hess"].reshape(nu, nu, order="F")
+        np.testing.assert_array_equal(input_hess[~np.eye(nu, dtype=bool)], 0.)
+        np.testing.assert_array_max_ulp(np.diag(input_hess).astype(np.float32),
+                                       Rw.astype(np.float32), maxulp=1)
 
         # ---------- ee position cost (double-precision oracle) ----------
         p, J = _ee_jacobian_and_pos(project_model, q)   # double
@@ -602,6 +608,10 @@ def test_cuda_plant_centroidal_costs_match_reference(tmp_path, robot_id, base_mo
         # qd-block of the CoM-cost gradient must be EXACTLY zero.
         assert np.all(np.asarray(out["com_cost_grad"]).reshape(-1)[nv:] == 0.0), \
             f"{tag} com grad qd-block not exactly zero"
+        matrix = out["com_cost_hess"].reshape(nx, nx, order="F")
+        # A position-only residual cannot couple to velocity in either input slot.
+        np.testing.assert_array_equal(matrix[nv:, :], 0.)
+        np.testing.assert_array_equal(matrix[:, nv:], 0.)
         close(out["com_cost_hess"].reshape(nx, nx, order="F"), com_hess,
               f"{tag} com GN hess (J_com^T W J_com; top-left q-block)")
 
@@ -663,6 +673,12 @@ def test_cuda_tangent_state_cost_matches_reference(tmp_path):
         close(out["tangent_cost_hess_gn"].reshape(tn, tn, order="F"), h_gn, f"{tag} GN hess")
         close(out["tangent_cost_hess_newton"].reshape(tn, tn, order="F"), h_nw,
               f"{tag} Newton hess (BOTH curvature terms, guide 7.z2)")
+        # The additive velocity residual is independent of the position chart.
+        for key in ("tangent_cost_hess_gn", "tangent_cost_hess_newton"):
+            matrix = out[key].reshape(tn, tn, order="F")
+            np.testing.assert_array_equal(matrix[:nv, nv:], 0.)
+            np.testing.assert_array_equal(matrix[nv:, :nv], 0.)
+            np.testing.assert_array_equal(matrix[nv:, nv:], np.diag(Q2[nv:]))
         # Newton != GN away from e = 0 — guard against a silently-dead curvature path.
         assert np.max(np.abs(h_nw - h_gn)) > 1e-6, f"{tag}: Newton == GN (curvature path dead?)"
 
@@ -754,6 +770,7 @@ def test_cuda_cost_menu_matches_reference(tmp_path, robot_id, base_mode):
         val, grad, hess = _unpack_term(out["menu_state"], nx)
         rv, rg, rh = ref.state_cost(x, _x_des(nx), _Qw(nx), _PSEUDO_HUBER, _menu_eps(1))
         close(val, rv, f"{tag} state value"); close(grad, rg, f"{tag} state grad"); close(hess, rh, f"{tag} state hess")
+        np.testing.assert_array_equal(hess - np.diag(np.diag(hess)), 0.)
 
         # barrier activations on the state with bounds x_des +- 0.45 (relaxed log barrier: mu = Q, delta = 0.2;
         # 0.45 keeps the bounds off the round corner-sample values, see the runner)
@@ -761,6 +778,7 @@ def test_cuda_cost_menu_matches_reference(tmp_path, robot_id, base_mode):
         val, grad, hess = _unpack_term(out["menu_rlb_state"], nx)
         rv, rg, rh = ref.state_cost(x, _x_des(nx), _Qw(nx), 2, 0.2, lo, hi)
         close(val, rv, f"{tag} relaxed log barrier value"); close(grad, rg, f"{tag} relaxed log barrier grad"); close(hess, rh, f"{tag} relaxed log barrier hess")
+        np.testing.assert_array_equal(hess - np.diag(np.diag(hess)), 0.)
         val, grad, hess = _unpack_term(out["menu_qb_state"], nx)
         rv, rg, rh = ref.state_cost(x, _x_des(nx), _Qw(nx), 3, 0.0, lo, hi)
         close(val, rv, f"{tag} quadratic barrier value"); close(grad, rg, f"{tag} quadratic barrier grad")
@@ -781,6 +799,7 @@ def test_cuda_cost_menu_matches_reference(tmp_path, robot_id, base_mode):
         val, grad, hess = _unpack_term(out["menu_input"], mnu)
         rv, rg, rh = ref.input_cost(u[:mnu], _u_des(mnu), _Rw(mnu), _PSEUDO_HUBER, _menu_eps(2))
         close(val, rv, f"{tag} input value"); close(grad, rg, f"{tag} input grad"); close(hess, rh, f"{tag} input hess")
+        np.testing.assert_array_equal(hess - np.diag(np.diag(hess)), 0.)
 
         if floating:
             # the tangent state term: residual [difference(q_des, q); qd - qd_des] with the on-device

@@ -1769,6 +1769,12 @@ def _assert_close(
             orient = (component >= 3) & (component <= 5)
             shp = expected.shape
             orient_m = orient.reshape(shp)
+            if algorithm == "end_effector_pose_hessian":
+                # Position rows stay regular at Euler-angle gimbal lock. Compare each
+                # coefficient before any large orientation entry can scale its budget.
+                np.testing.assert_allclose(actual[~orient_m], expected[~orient_m],
+                                           rtol=tol["rtol"], atol=tol["atol"],
+                                           err_msg=f"{label} position Hessian")
             in_gimbal_leaf = np.isin(leaf_idx, list(gimbal_lock_leaves)).reshape(shp)
             if algorithm == "end_effector_pose":
                 # (b1) rpy orientation rows are angles: a difference of 2*pi (or

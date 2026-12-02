@@ -21,6 +21,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from test.cuda_equivalents.hessian_checks import assert_velocity_hessian_symmetric
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 from grid_assets import robot_urdf  # noqa: E402
@@ -133,6 +135,7 @@ def test_armature_matches_reference_and_restores(builds):
         plain = _outputs(h_plain, q, qd, qdd, u)
         assert not np.allclose(got["minv"], plain["minv"], rtol=1e-6, atol=1e-6)
         # second order through M + diag(a): the four tensors against the oracle
+        assert_velocity_hessian_symmetric(got["fdsva_so[2]"])
         so = ref.fdsva_so(q, qd, u)
         for k, t in enumerate(so):
             _close(got[f"fdsva_so[{k}]"][0], np.asarray(t), f"{name}: fdsva_so[{k}] with armature")

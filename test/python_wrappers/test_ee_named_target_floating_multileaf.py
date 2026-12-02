@@ -329,6 +329,10 @@ def test_ee_named_multileaf_gradient_hessian(case, request):
 
             # ---- GRADIENT (position rows always; rpy rows away from gimbal) ----
             _close(grad[si, li, rows, :], g_ref[rows, :], f"grad {tag}")
+            # With orientation held fixed the world pose is affine in pure base
+            # translation. The translation-translation Hessian vanishes for every target.
+            if base_mode == "floating":
+                np.testing.assert_allclose(hess[si, li, rows, :3, :3], 0., rtol=0, atol=_ATOL)
             # ---- HESSIAN ----
             _close(hess[si, li, rows, :, :], h_ref[rows, :, :], f"hess {tag}")
 

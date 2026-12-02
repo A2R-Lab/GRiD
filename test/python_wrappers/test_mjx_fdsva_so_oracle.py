@@ -1,7 +1,7 @@
-"""Run the developer suite's go2 MuJoCo-convention FD Hessian oracle in the receipt.
+"""Run the native go2 MuJoCo-coordinate dynamics and step Hessian checks in the receipt.
 
 Import the original fixture and case so both entry points exercise the same
-production build options, input batches, four tensors and tolerances.
+production registration and numerical oracles.
 """
 import pytest
 

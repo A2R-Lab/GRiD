@@ -7,6 +7,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+
+from test.cuda_equivalents.hessian_checks import assert_velocity_hessian_symmetric
 import grid_rbd
 from grid_assets import robot_urdf
 from grid_codegen.armature import supported_slots
@@ -151,6 +153,7 @@ def test_integrator_and_plant(composed, scheme):
 def test_second_order_with_runtime_model_pointer(composed):
     h, ref, a, q, v, u = composed
     got = h.fdsva_so(q,v,u)
+    assert_velocity_hessian_symmetric(got[2])
     for k in range(2):
         oracle = ref.fdsva_so(*(x[k].astype(float) for x in (q,v,u)))
         # FD slab order matches RBDReference: qq, vq, vv, uq (not ID order).

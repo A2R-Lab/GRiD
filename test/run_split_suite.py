@@ -1140,7 +1140,14 @@ def aggregate_header_keys(rdir: Path, results: list[dict],
 # narrow shard fingerprint, which only covers git-tracked test files — GRiD
 # pins codegen/submodules by commit SHA at the receipt level instead).
 STATE_PATH = REPO_ROOT / "test" / ".split-suite-state.json"
+_HESSIAN_CHECKS = "test/cuda_equivalents/hessian_checks.py"
 WRAPPER_HELPER_PATHS = {
+    "test_runtime_armature": [_HESSIAN_CHECKS],
+    "test_joint_dynamics_ffi": [_HESSIAN_CHECKS],
+    "test_iiwa14_smoke": [_HESSIAN_CHECKS],
+    "test_iiwa14_plant_smoke": [_HESSIAN_CHECKS],
+    "test_g1_plant_hessian_smoke": [_HESSIAN_CHECKS],
+    "test_floating_scalar_step_hessian": [_HESSIAN_CHECKS],
     "test_branched_clearance": ["test/diagnostics/branched_clearance.py", "test/diagnostics/branched_clearance.cu"],
     "test_mjx_fdsva_so_oracle": ["bindings/tests/test_mujoco_kernel.py", "test/python_wrappers/moving_hessian_oracle.py", "grid_assets/robots/go2.urdf"],
     "test_base_force_contract": ["test/cuda_equivalents/free_body_contract.py",
@@ -1150,7 +1157,7 @@ WRAPPER_HELPER_PATHS = {
     "test_armature_identification": ["test/cuda_equivalents/cuda_armature_identification_runner.cu",
                                      "test/cuda_equivalents/command_cache.py",
                                      "test/cuda_equivalents/cuda_harness.py"],
-    "test_armature_composition": ["test/cuda_equivalents/cuda_runtime_energy_runner.cu",
+    "test_armature_composition": [_HESSIAN_CHECKS, "test/cuda_equivalents/cuda_runtime_energy_runner.cu",
                                   "test/cuda_equivalents/command_cache.py",
                                   "test/cuda_equivalents/cuda_harness.py"],
     "test_planar_root_families": ["test/python_wrappers/planar_root_model.py",

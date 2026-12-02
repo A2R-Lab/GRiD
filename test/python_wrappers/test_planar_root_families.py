@@ -188,6 +188,8 @@ def test_end_effector_family(planar, results, threads):
         close(value[k], 0.5 * np.sum(w * residual * residual))
         close(cost_gradient[k], expected_gradient)
         close(cost_hessian[k], expected_hessian)
+        np.testing.assert_array_equal(cost_hessian[k, nv:, :], 0.)
+        np.testing.assert_array_equal(cost_hessian[k, :, nv:], 0.)
 
 
 @pytest.mark.parametrize("backend", ["jax", "torch"])

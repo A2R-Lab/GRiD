@@ -27,7 +27,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from test.helpers import assert_scalar_step_hessian_rows
+from test.cuda_equivalents.hessian_checks import assert_scalar_step_hessian_rows
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]

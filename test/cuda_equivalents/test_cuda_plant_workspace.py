@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 
 import numpy as np
+from test.cuda_equivalents.hessian_checks import assert_scalar_step_hessian_rows
 import pytest
 from URDFParser import URDFParser
 from RBDReference import RBDReference
@@ -98,6 +99,8 @@ def test_composed_workspace(workspace_case,spill):
             np.testing.assert_allclose(actual[:,nh:nh+nj],expected[:,nh:nh+nj],rtol=3e-4,atol=3e-6)
         for b in range(2):
             h=actual[b,:nh].reshape(nx,3*n,3*n)
+            if dtype == np.float32:
+                assert_scalar_step_hessian_rows(h, .01, integrator, 0)
             href=expected[b,:nh].reshape(h.shape)
             budget=(3e-4*max(1.,np.max(abs(href)))) if dtype==np.float32 else 1e-9
             assert np.max(abs(h-href)) < budget

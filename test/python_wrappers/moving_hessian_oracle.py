@@ -18,7 +18,7 @@ class MujocoStepOracle:
 
     def step(self, q, v, u, dt, scheme):
         """Unconstrained ABA; world-linear and local-angular MuJoCo free-joint state."""
-        R = Rotation.from_quat(q[3:7], scalar_first=True)
+        R = Rotation.from_quat(np.roll(q[3:7], -1))
         qpin = np.empty(self.model.nq)
         qpin[:3], qpin[3:7], qpin[self.q_slots] = q[:3], R.as_quat(), q[7:]
         vpin = np.empty(self.model.nv)
@@ -39,10 +39,10 @@ class MujocoStepOracle:
 
         def gradient(q0, v0, u0):
             anchor, _ = self.step(q0, v0, u0, dt, scheme)
-            R0 = Rotation.from_quat(anchor[3:7], scalar_first=True)
+            R0 = Rotation.from_quat(np.roll(anchor[3:7], -1))
             def output(delta):
                 qp, vp = self.step(*_perturb(q0, v0, u0, delta), dt, scheme)
-                omega = (R0.inv() * Rotation.from_quat(qp[3:7], scalar_first=True)).as_rotvec()
+                omega = (R0.inv() * Rotation.from_quat(np.roll(qp[3:7], -1))).as_rotvec()
                 return np.r_[qp[:3] - anchor[:3], omega, qp[7:] - anchor[7:], vp]
             return np.stack([(output(col) - output(-col)) / (2 * width) for col in dz], axis=1)
 
@@ -53,8 +53,8 @@ class MujocoStepOracle:
 
 def _retract(q, dq):
     # Global additive translation, quaternion right-local rotation, additive hinges.
-    R = Rotation.from_quat(q[3:7], scalar_first=True)
-    return np.r_[q[:3] + dq[:3], (R * Rotation.from_rotvec(dq[3:6])).as_quat(scalar_first=True),
+    R = Rotation.from_quat(np.roll(q[3:7], -1))
+    return np.r_[q[:3] + dq[:3], np.roll((R * Rotation.from_rotvec(dq[3:6])).as_quat(), 1),
                  q[7:] + dq[6:]]
 
 
