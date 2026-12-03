@@ -7,6 +7,7 @@ import random
 import re
 import shutil
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
 
@@ -1572,6 +1573,23 @@ def _has_invertible_project_mass_matrix(reference_model, q, min_singular_value=1
     )
 
 
+def _built_ee_hessian_oracle(spec, resolved, base_mode, build_dir):
+    """Differentiate the geometry GRiD exports using independent Pinocchio FK."""
+    from bs4 import BeautifulSoup
+    from grid_rbd.conventions import built_geometry, kinematic_urdf
+
+    # Read the same XML tree as URDFParser. Some simulator extensions (e.g.
+    # Fetch's sensor:camera) have undeclared prefixes in the source asset.
+    source = build_dir / "oracle-source.urdf"
+    source.write_text(str(BeautifulSoup(Path(resolved.urdf_path).read_bytes(), "xml")))
+    built = build_dir / "oracle-kinematics.urdf"
+    built.write_text(kinematic_urdf(built_geometry(source)))
+    # The export is the tree below the root. The adapter adds the free flyer
+    # for floating cases; the caller keeps its inertial model for dynamics.
+    return build_adapter(spec, replace(resolved, urdf_path=str(built)),
+                         base_mode=base_mode, backend="pinocchio")
+
+
 def _expected_output(reference_model, project_model, sample, name: str):
     # reference_model is the oracle (default pinocchio) for every algorithm, d2ee
     # included. EE targets are enumerated from the model-under-test `robot` so the
@@ -2013,6 +2031,9 @@ def _run_cuda_equivalence_case(
 
     build_dir = tmp_path / f"cuda_{spec.robot_id}_{base_mode}"
     build_dir.mkdir()
+    hessian_reference = reference_model
+    if "end_effector_pose_hessian" in algorithms and oracle_backend == "pinocchio":
+        hessian_reference = _built_ee_hessian_oracle(spec, resolved, base_mode, build_dir)
     # The dtype kwarg is passed only for double: the float call keeps its exact
     # historical shape (test/cuda_equivalents/conftest.py wraps this function
     # for the receipt's header-key records with that signature).
@@ -2161,7 +2182,8 @@ def _run_cuda_equivalence_case(
                     f"{spec.robot_id}-{base_mode}/{sample.name}/{name}: comparing",
                     verbose=True,
                 )
-                expected_value = _expected_output(reference_model, project_model, sample, name)
+                oracle = hessian_reference if name == "end_effector_pose_hessian" else reference_model
+                expected_value = _expected_output(oracle, project_model, sample, name)
                 # The reference quantity can be genuinely UNDEFINED at degenerate
                 # configs — e.g. baxter's q=0 puts the EE frame at an rpy/atan2
                 # gimbal-lock singularity (pitch_sqrt_term -> 0), so the
@@ -2177,7 +2199,7 @@ def _run_cuda_equivalence_case(
                     )
                     continue
                 gimbal_lock_leaves = (
-                    _ee_gimbal_lock_leaves(reference_model, project_model, sample)
+                    _ee_gimbal_lock_leaves(oracle, project_model, sample)
                     if name in _EE_POSE_ALGORITHMS
                     else frozenset()
                 )

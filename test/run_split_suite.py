@@ -459,7 +459,12 @@ def _shard_fingerprint_paths(member_mods: set[str]) -> list[str]:
     # flagship shards (pre-split, the fingerprint could not tell those apart).
     if (CUDA_DIR / "cuda_harness.py").exists():
         paths.append("test/cuda_equivalents/cuda_harness.py")
-    if _FLAGSHIP in member_mods:
+    if member_mods & {_FLAGSHIP, _FLAGSHIP + "_fp64"}:
+        # The EE Hessian oracle differentiates exported kinematics. These
+        # inputs can change the reference even when generated CUDA is identical.
+        paths.extend(("bindings/grid_rbd", "grid_codegen/model_descriptor.py",
+                      "grid_codegen/model_origins.py", "grid_codegen/algorithms/_spherize.py",
+                      "external/URDFParser"))
         for extra in ("cuda_equivalence_runner.cu", "grid_runner_select.cuh"):
             if (CUDA_DIR / extra).exists():
                 paths.append(f"test/cuda_equivalents/{extra}")
