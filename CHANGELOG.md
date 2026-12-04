@@ -12,6 +12,8 @@ repository. Everything below describes the packaged A2R-Lab releases.
 
 ## Unreleased
 
+## [0.7.5] — 2026-12-03
+
 Sphere generation reports eligible self-collision pairs that overlap at every
 sampled pose. The optional JSON report records the samples, link and sphere
 indices, and signed clearances. An explicit generation option can remove those
@@ -942,6 +944,7 @@ update on top of that, organised here by theme:
 - Closed kinematic loops are unsupported.
 - No Windows, macOS, Jetson or precompiled-robot wheels.
 
+[0.7.5]: https://github.com/A2R-Lab/GRiD/compare/v0.7.4...v0.7.5
 [0.7.4]: https://github.com/A2R-Lab/GRiD/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/A2R-Lab/GRiD/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/A2R-Lab/GRiD/compare/v0.7.1...v0.7.2
