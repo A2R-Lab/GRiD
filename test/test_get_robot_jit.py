@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import grid_rbd
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_rbd_cache_identity import stubs, _warm  # noqa: E402,F401  (fixture + helper)
+from test_rbd_cache_identity import _clean_generation_env, stubs, _warm  # noqa: E402,F401
 
 
 class _Handle:
@@ -49,6 +49,7 @@ def test_miss_with_urdf_registers_then_hit_ignores_it(stubs, monkeypatch):
 
 def test_build_notice_is_a_warning_only_when_compiling(stubs, caplog, monkeypatch):
     caplog.set_level(logging.WARNING, logger="grid_rbd")
+    monkeypatch.delenv("GRID_RBD_QUIET", raising=False)
     _warm(stubs)
     msgs = [r.message for r in caplog.records if r.levelno == logging.WARNING]
     assert any("compiling the dynamics of" in m and "one-time" in m for m in msgs)
@@ -62,3 +63,53 @@ def test_build_notice_is_a_warning_only_when_compiling(stubs, caplog, monkeypatc
     monkeypatch.setattr(grid_rbd._cache, "_codegen_source_hash", lambda: "edited")
     _warm(stubs)          # recompiles, but quiet
     assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+
+
+def test_build_notices_explain_repeated_implicit_include_builds(stubs, caplog, monkeypatch):
+    monkeypatch.delenv("GRID_RBD_QUIET", raising=False)
+    monkeypatch.setenv("CPATH", "headers")
+    for _ in range(2):
+        caplog.clear()
+        _warm(stubs)
+        assert "a fresh nvcc build" in caplog.text and "CPATH" in caplog.text
+        assert "one-time" not in caplog.text
+        assert f"get_robot('probe', cache_dir={str(stubs.cache_dir)!r})" in caplog.text
+
+
+@pytest.mark.parametrize("backend", ["torch", "jax"])
+@pytest.mark.parametrize("operation", ["register_robot", "get_robot"])
+def test_framework_handle_keeps_base_artifact_if_registration_changes(stubs, monkeypatch, backend, operation):
+    """Rebind the name after opening the base and before resolving framework ops."""
+    from importlib import import_module
+    from test_rbd_cache_identity import URDF, ARCH
+
+    class Base(_Handle):
+        def __init__(self, name, so, meta):
+            super().__init__(name, so, meta)
+            self._so_path = so
+
+        def apply_batch_overlay(self, profile):
+            pass
+
+    mod = import_module(f"grid_rbd.{backend}")
+    pool_setup = "_install_xla_device_pool" if backend == "jax" else "_install_torch_device_pool"
+    handle_class = "JaxRobotHandle" if backend == "jax" else "TorchRobotHandle"
+    monkeypatch.setattr(mod, f"_require_{backend}", lambda: None)
+    monkeypatch.setattr(grid_rbd, "RobotHandle", Base)
+    monkeypatch.setattr(grid_rbd, "detect_cuda_arch", lambda: ARCH)
+
+    def rebind(base):
+        new, _, _ = _warm(stubs, max_batch_size=257)
+        assert new != Path(base._so_path).parent.name
+
+    monkeypatch.setattr(mod, pool_setup, rebind)
+    monkeypatch.setattr(mod, handle_class, lambda base, key, path, **kw: (base, key, path))
+    args = dict(name="probe", backend=backend, cache_dir=stubs.cache_dir)
+    if operation == "get_robot":
+        _warm(stubs)
+    else:
+        args.update(urdf_string=URDF, cuda_arch=ARCH)
+    base, key, path = getattr(grid_rbd, operation)(**args)
+    assert path == base._so_path
+    assert key == Path(base._so_path).parent.name
+    assert grid_rbd.manifest_lookup(stubs.cache_dir, "probe")["cache_key"] != key

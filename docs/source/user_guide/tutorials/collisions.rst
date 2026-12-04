@@ -216,3 +216,60 @@ normal. Its input layout is pos_jac[N][nv][3] and its output layout is
 gradient[N][nv]. Use partners, normals and Jacobians from the same state to
 differentiate the selected distance. Ties and coincident centres can have
 multiple valid directions. The returned row uses the selection above.
+
+
+Inspect a sphere cover before choosing a self-clearance margin
+--------------------------------------------------------------
+
+A fitted cover can intersect itself at a usable robot pose. During sphere
+generation GRiD checks eligible pairs on the finest tier with its CPU reference
+kinematics. It warns when a pair has negative signed distance at every sampled
+pose and gives both sphere indices, their links and the largest observed
+clearance. The default build keeps those pairs.
+
+Provide the URDF and the sphere spacing used by your consumer. This example
+uses a fixed Gen3, a named ready pose and a 20 mm reporting margin::
+
+   grid-generate gen3.urdf --collision --collision-res 0.15 \
+       --report-sphere-overlap gen3-pairs.json --overlap-margin-m 0.02 \
+       --overlap-poses ready.json -o grid.cuh
+
+For a seven-coordinate Gen3, ``ready.json`` can contain::
+
+   {"ready": [0, 0.262, 3.14, -2.269, 0, 0.96, 1.57]}
+
+The report records joint zero, the joint-limit midpoint, 64 seeded random
+configurations and each supplied pose in GRiD joint order. Continuous joints
+sample a full turn. An unbounded prismatic joint stays at zero and appears in
+the report. A rigid motion of the floating base preserves the distance between
+its spheres. Each reported pair has sphere and link identities, minimum and
+maximum clearance in metres, fraction of sampled poses in overlap and clearance
+at each named pose. A requested margin adds the fraction below that margin.
+Touching spheres have zero clearance. The output records pose vectors and the
+artifact identity for replay.
+
+Use a prepared consumer artifact to inspect the cover baked into its header::
+
+   from grid_rbd import load_artifact
+   from grid_rbd.conventions import sphere_overlap_report
+
+   artifact = load_artifact("controller", "gen3")
+   report = sphere_overlap_report("gen3.urdf", artifact=artifact, margin_m=0.02)
+   for pair in report["always_overlapping_pairs"]:
+       print(pair["link_i"], pair["link_j"], pair["max_clearance_m"])
+
+**Opt-in exclusion.** First inspect the sampled pairs in the workspace where
+your robot will run. ``--exclude-always-overlapping`` removes an eligible
+pair from the fine self-collision table when its clearance is strictly
+negative at every sampled pose. ``build_artifact`` and ``register_robot``
+accept ``exclude_always_overlapping=True``. The exclusion participates in the
+build identity. Partial overlaps remain eligible. A pair that only falls below
+the reporting margin also remains eligible. Read ``excluded_pairs`` and
+``spheres_without_active_partner`` in the report to explain inactive checks.
+A sphere with no active partner returns partner index ``-1``, distance
+``1e30`` and a zero gradient row.
+
+This option disables each selected pair at **all future poses**. Sampling can
+miss a configuration where that pair separates or a later contact matters.
+Record the chosen cover and poses with your application and verify the
+clearance constraints over its operating range.

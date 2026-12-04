@@ -63,6 +63,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -77,13 +78,50 @@ except ImportError:
     _DEFAULT_DIR = Path.home() / ".cache" / "grid-rbd"
 
 
+_log = logging.getLogger("grid_rbd")
 _SCHEMA_VERSION = 1
 # Bumped whenever the set of inputs folded into the keys changes: every bykey
 # pointer recorded under an older schema becomes unreachable (a miss), the
 # content-keyed store is untouched, and identical builds are still reused
 # through the content key. Migration = selective rebuild, never a global wipe.
 _KEY_SCHEMA = 2
-_log = logging.getLogger("grid_rbd")
+# Build-key epoch only. Registered libraries retain their load ABI. Earlier
+# object and build keys could be populated while implicit includes were active.
+_WRAPPER_BUILD_KEY_EPOCH = b"wrapper-implicit-includes-v1"
+_IMPLICIT_INCLUDE_ENV = ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH")
+_NVCC_FLAG_ENV = ("NVCC_PREPEND_FLAGS", "NVCC_APPEND_FLAGS")
+# Only accept spellings whose operands cannot select additional files/tools.
+# Keep the raw strings in every key. nvcc's quoting rules need not match shlex.
+_NVCC_SCALAR_OPTION = re.compile(
+    r"-O[0-3]|-std=c\+\+\d+|--?use_fast_math|-lineinfo|-g|-G|"
+    r"-arch=(?:sm|compute)_\d+[af]?|-(?:ftz|prec-div|prec-sqrt|fmad)=(?:true|false)|"
+    r"(?:-D|--define-macro=)[A-Za-z_]\w*"
+    r"(?:=(?:true|false|[+-]?(?:0[xX][0-9a-fA-F]+|[0-9]+(?:\.[0-9]+)?)(?:[uUlLfF]+)?))?|"
+    r"(?:-U|--undefine-macro=)[A-Za-z_]\w*",
+    re.ASCII,
+)
+
+
+def _nvcc_flag_environment() -> dict[str, str]:
+    return {name: os.environ.get(name, "") for name in _NVCC_FLAG_ENV}
+
+
+def _scalar_nvcc_flags(value: str) -> bool:
+    tokens = iter(value.split())
+    for token in tokens:
+        if token in ("-D", "-U", "--define-macro", "--undefine-macro"):
+            separator = "=" if token.startswith("--") else ""
+            token += separator + next(tokens, "")
+        if not _NVCC_SCALAR_OPTION.fullmatch(token):
+            return False
+    return True
+
+
+def _untracked_compiler_environment() -> tuple[str, ...]:
+    """Paths, injected includes, and forwarded compiler options can select unkeyed files."""
+    includes = [name for name in _IMPLICIT_INCLUDE_ENV if name in os.environ]
+    flags = [name for name, value in _nvcc_flag_environment().items() if not _scalar_nvcc_flags(value)]
+    return tuple(includes + flags)
 
 
 def default_cache_dir() -> Path:
@@ -524,6 +562,7 @@ def build_identity(cuda_arch: int) -> dict[str, Any]:
     the stage-1 key; its toolchain subset is folded into the content key."""
     identity: dict[str, Any] = {
         "key_schema": _KEY_SCHEMA,
+        "wrapper_build_key_epoch": _WRAPPER_BUILD_KEY_EPOCH.decode("ascii"),
         "cuda_arch": int(cuda_arch),
         "nvcc": _nvcc_identity(),
         "host_cxx": _host_cxx_tag(),
@@ -538,6 +577,7 @@ def build_identity(cuda_arch: int) -> dict[str, Any]:
         # GRID_NVCC_FP_FLAGS override never honours a pointer recorded under
         # another flag set.
         "nvcc_kernel_flags": _nvcc_kernel_flags(),
+        "nvcc_flag_environment": _nvcc_flag_environment(),
     }
     # Multi-arch (opt-in): recorded only when set so the single-arch identity
     # (and every key derived from it) is unchanged. `cuda_arch` stays the arch
@@ -622,11 +662,19 @@ def _arch_loadable(recorded: dict[str, Any], current_arch: Any) -> bool:
     return isinstance(archs, list) and current_arch in archs
 
 
+def overlap_content_key(content_key: str, report: dict, exclude: bool) -> str:
+    """Opt-in policy and sampled evidence distinguish even identical effective pair tables."""
+    return hashlib.sha256((content_key + f":exclude_always_overlapping={exclude}:" +
+                           canonical_options(report)).encode()).hexdigest()
+
+
 def compute_content_key(source_dir: Path, options: dict[str, Any],
                         cuda_arch: int, max_batch: int) -> str:
     """Content-addressed key for a generated-source dir: exactly the inputs
     nvcc sees (source bytes + flag drivers + toolchain + ABI tags)."""
     h = hashlib.sha256()
+    h.update(_WRAPPER_BUILD_KEY_EPOCH)
+    h.update(canonical_options(_nvcc_flag_environment()).encode())
     h.update((source_dir / "grid.cuh").read_bytes())
     h.update((source_dir / "wrapper.cu").read_bytes())
     h.update((source_dir / "wrapper_common.cuh").read_bytes())   # shared unit header (multi-TU build)

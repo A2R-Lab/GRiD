@@ -19,6 +19,18 @@ surface-specific docstring wording was neutralized.
 """
 
 
+from pathlib import Path
+
+
+def _registered_artifact(base) -> tuple[str, str]:
+    """Use the exact store/<key>/robot.so opened by the base handle.
+
+    The manifest name can already refer to a later registration.
+    """
+    path = base._so_path
+    return Path(path).parent.name, path
+
+
 class MujocoViewBase:
     """Shared core of the MuJoCo-native ``handle.mujoco`` view: MuJoCo parameter
     names (``qpos``/``qvel``/``qacc``/``qfrc``), mjx output convention applied per

@@ -32,6 +32,17 @@ def test_floating_mjx_oracle_uses_production_warmup_and_fingerprints_its_source(
     paths = rss.wrapper_fingerprint_paths(module)
     assert "bindings/tests/test_mujoco_kernel.py" in paths
     assert "grid_assets/robots/go2.urdf" in paths
+    assert "test/python_wrappers/moving_hessian_oracle.py" in paths
+
+
+def test_hessian_identity_helper_follows_its_importers():
+    helper = "test/cuda_equivalents/hessian_checks.py"
+    import_line = "from test.cuda_equivalents.hessian_checks import"
+    wrappers = [p.stem for p in rss.WRAPPERS_DIR.glob("test*.py") if import_line in p.read_text()]
+    cuda = [p.stem for p in rss.CUDA_DIR.glob("test*.py") if import_line in p.read_text()]
+    assert wrappers and cuda
+    assert all(helper in rss.wrapper_fingerprint_paths(mod) for mod in wrappers)
+    assert all(helper in rss._shard_fingerprint_paths({mod}) for mod in cuda)
 
 
 def test_branched_clearance_oracle_and_device_caller_are_shard_inputs():
@@ -966,6 +977,13 @@ def test_fingerprint_follows_named_runners_and_local_helpers():
     # A module that uses neither keeps its narrow fingerprint.
     narrow = R._shard_fingerprint_paths({"test_cuda_kinematics_thread_invariance"})
     assert "test/cuda_equivalents/executable_cache.py" not in narrow
+    for flagship in (R._FLAGSHIP, R._FLAGSHIP + "_fp64"):
+        oracle_inputs = R._shard_fingerprint_paths({flagship})
+        for path in ("bindings/grid_rbd", "grid_codegen/model_descriptor.py",
+                     "grid_codegen/model_origins.py", "grid_codegen/algorithms/_spherize.py",
+                     "external/URDFParser"):
+            assert path in oracle_inputs
+            assert path not in narrow
 
 
 def test_manifold_and_descriptor_oracles_are_in_narrow_gpu_scope():

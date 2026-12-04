@@ -18,10 +18,13 @@ use.
 """
 from __future__ import annotations
 
+from ._cache_events import record_cache_event
+
 import hashlib
 import logging
 import os
 import time
+import uuid
 import warnings
 from pathlib import Path
 from typing import Any, Iterable
@@ -31,8 +34,10 @@ from ._cache import (
     build_identity,
     compute_cache_key,
     compute_content_key,
+    overlap_content_key,
     default_cache_dir,
     detect_cuda_arch,
+    _untracked_compiler_environment,
     keymap_lookup,
     keymap_record,
     load_incompat_reasons,
@@ -191,6 +196,10 @@ def register_robot(
     contact_frames: list[str] | tuple[str, ...] | None = None,
     cost_frames: list[str] | tuple[str, ...] | None = None,
     output_convention: str = "pinocchio",
+    collision: bool = False,
+    collision_res: float = 0.05,
+    exclude_always_overlapping: bool = False,
+    overlap_named_poses=None, overlap_margin_m: float | None = None,
     algorithm_list: list[str] | tuple[str, ...] | str | None = None,
     enable_mujoco_kernels: bool = True,
     assume_unit_quaternions: bool = False,
@@ -202,6 +211,11 @@ def register_robot(
     it under cache_dir (default ~/.cache/grid-rbd/). Idempotent: if a cache
     entry matching (urdf, options, grid_rbd version, cuda_arch) already
     exists, the existing .so is reused — no recompile.
+
+    ``collision=True`` bakes the URDF's collision spheres at ``collision_res`` metres.
+    ``exclude_always_overlapping=True`` also enables that cover and removes fine
+    pairs that overlap in every generation sample. The sampled poses and the
+    excluded pairs are recorded in the entry metadata.
 
     Precision. The validated path is fp32: the ``.so`` computes in float on
     the GPU, wrapper inputs of any float dtype are cast to float32 and outputs
@@ -491,6 +505,8 @@ def register_robot(
             ee_joint_names=ee_joint_names, max_batch_size=max_batch_size,
             cache_dir=cache_dir, force_rebuild=force_rebuild, cuda_arch=cuda_arch,
             output_convention=output_convention, algorithm_list=algorithm_list,
+            collision=collision, collision_res=collision_res, exclude_always_overlapping=exclude_always_overlapping,
+            overlap_named_poses=overlap_named_poses, overlap_margin_m=overlap_margin_m,
             use_joint_dynamics=use_joint_dynamics,
             friction_model=friction_model, friction_width=friction_width,
             cost_frames=cost_frames,
@@ -509,6 +525,8 @@ def register_robot(
             ee_joint_names=ee_joint_names, max_batch_size=max_batch_size,
             cache_dir=cache_dir, force_rebuild=force_rebuild, cuda_arch=cuda_arch,
             output_convention=output_convention, algorithm_list=algorithm_list,
+            collision=collision, collision_res=collision_res, exclude_always_overlapping=exclude_always_overlapping,
+            overlap_named_poses=overlap_named_poses, overlap_margin_m=overlap_margin_m,
             use_joint_dynamics=use_joint_dynamics,
             friction_model=friction_model, friction_width=friction_width,
             cost_frames=cost_frames,
@@ -533,6 +551,8 @@ def register_robot(
         friction_model=friction_model, friction_width=friction_width,
         contact_frames=contact_frames, cost_frames=cost_frames,
         algorithm_list=algorithm_list, enable_mujoco_kernels=enable_mujoco_kernels,
+        collision=collision, collision_res=collision_res, exclude_always_overlapping=exclude_always_overlapping,
+        overlap_named_poses=overlap_named_poses, overlap_margin_m=overlap_margin_m,
         assume_unit_quaternions=assume_unit_quaternions,
     )
     handle = RobotHandle(name, str(so_path), meta)
@@ -557,18 +577,29 @@ def _notice(msg: str) -> None:
     _log.warning(msg)
 
 
-def _build_notice_start(name: str, meta: dict, gen_dir: Path, cache_dir: Path) -> None:
+def _build_notice_start(name: str, meta: dict, gen_dir: Path, cache_dir: Path,
+                        untracked_inputs: tuple[str, ...]) -> None:
     from ._compile import _build_jobs
     nv = int(meta.get("num_vel", meta.get("NUM_VEL", 0)) or 0)
     units = len(list(gen_dir.glob("wrapper_*.cu")))
     size = "6 to 10 min for a humanoid" if nv >= 20 else "typically 1–3 min for an arm or quadruped"
-    _notice(f"grid_rbd: compiling the dynamics of {name!r} ({nv} velocity DOF) — a one-time nvcc build "
-            f"of {units} units on up to {_build_jobs()} cores, {size}; the result is cached under "
-            f"{cache_dir} for every later run (progress: robot.build.log in the cache entry).")
+    if untracked_inputs:
+        build = "a fresh nvcc build"
+        reuse = f"Registration rebuilds because of untracked compiler inputs ({', '.join(untracked_inputs)})"
+    else:
+        build = "a one-time nvcc build"
+        reuse = f"The result is cached under {cache_dir} for every later run"
+    _notice(f"grid_rbd: compiling the dynamics of {name!r} ({nv} velocity DOF) — {build} "
+            f"of {units} units on up to {_build_jobs()} cores, {size}. "
+            f"{reuse}. See robot.build.log in the cache entry for progress.")
 
 
-def _build_notice_end(name: str, secs: float, cache_dir: Path) -> None:
-    _notice(f"grid_rbd: built {name!r} in {secs:.0f} s — cached under {cache_dir}; later loads take about a second.")
+def _build_notice_end(name: str, secs: float, cache_dir: Path, untracked_inputs: tuple[str, ...]) -> None:
+    if untracked_inputs:
+        result = f"stored under {cache_dir}. Reuse this build with get_robot({name!r}, cache_dir={str(cache_dir)!r})"
+    else:
+        result = f"cached under {cache_dir}; later loads take about a second"
+    _notice(f"grid_rbd: built {name!r} in {secs:.0f} s — {result}.")
 
 
 # _sweep_dead_staging_dirs lives in _cache (shared with the consumer artifact store).
@@ -595,6 +626,10 @@ def warm_robot(
     enable_tool: bool = False,
     armature=None,
     contact_frames: list[str] | tuple[str, ...] | None = None,
+    collision: bool = False,
+    collision_res: float = 0.05,
+    exclude_always_overlapping: bool = False,
+    overlap_named_poses=None, overlap_margin_m: float | None = None,
     algorithm_list: list[str] | tuple[str, ...] | str | None = None,
     enable_mujoco_kernels: bool = True,
     assume_unit_quaternions: bool = False,
@@ -656,6 +691,18 @@ def warm_robot(
         "max_batch": int(max_batch_size),
         "ee_joint_names": list(ee_joint_names) if ee_joint_names else [],
     }
+    from grid_codegen.sphere_overlap_policy import overlap_input_identity, overlap_options
+    sampling = overlap_options(exclude_always_overlapping, overlap_named_poses, overlap_margin_m)
+    if collision or sampling:
+        from ._artifacts import _collision_mesh_identity
+        import xml.etree.ElementTree as ET
+        if urdf_p is None and ET.fromstring(urdf_bytes).find(".//collision/geometry/mesh") is not None:
+            raise ValueError("pass urdf_path to resolve and hash collision mesh inputs")
+        code_options["collision"] = True
+        code_options["collision_res"] = float(collision_res)
+        code_options["collision_meshes"] = _collision_mesh_identity(urdf_p) if urdf_p else []
+        code_options["sphere_overlap_inputs"] = overlap_input_identity()
+        code_options.update(sampling)
     # Planar base: the parser adds the planar_base_joint chain at the root, so
     # the generated code differs from the fixed-base build of the same URDF.
     # In the cache key only when True, so every existing entry keeps its key.
@@ -796,16 +843,22 @@ def warm_robot(
     # then nvcc only if the generated bytes actually changed.
     identity = build_identity(cuda_arch)
     input_key = compute_cache_key(urdf_bytes, code_options, cuda_arch)
+    untracked_inputs = _untracked_compiler_environment()
     if plan_only:
         # W10: everything a build would use, and whether it is already there —
         # without generating, compiling, dlopen-ing or touching the device.
-        mapped = keymap_lookup(cache_dir, input_key)
+        mapped = None if untracked_inputs else keymap_lookup(cache_dir, input_key)
         entry_dir = store_dir(cache_dir, mapped) if mapped else None
-        stale = None
+        stale = ([f"untracked compiler environment: {', '.join(untracked_inputs)}"]
+                 if untracked_inputs else None)
         if entry_dir is not None:
             stale = ([] if entry_metadata(entry_dir, "robot.so") is not None
                      else ["entry incomplete (robot.so or meta.json missing)"])
             stale = stale or stale_hit_reasons(entry_dir, identity)
+        cached = bool(mapped) and stale == []
+        would = "load" if cached else "generate+compile (content key decides whether nvcc runs)"
+        if untracked_inputs:
+            would = "generate+compile (untracked compiler environment)"
         return {
             "name": name,
             "cache_dir": str(cache_dir),
@@ -813,14 +866,13 @@ def warm_robot(
             "code_options": code_options,
             "build_identity": identity,
             "input_key": input_key,
-            "content_key": mapped if (mapped and stale == []) else None,
-            "cached": bool(mapped) and stale == [],
+            "content_key": mapped if cached else None,
+            "cached": cached,
             "stale_reasons": stale,
-            "store_dir": str(entry_dir) if (mapped and stale == []) else None,
-            "would": ("load" if (mapped and stale == []) else
-                      "generate+compile (content key decides whether nvcc runs)"),
+            "store_dir": str(entry_dir) if cached else None,
+            "would": would,
         }
-    if not force_rebuild:
+    if not (force_rebuild or untracked_inputs):
         mapped = keymap_lookup(cache_dir, input_key)
         if mapped:
             entry_dir = store_dir(cache_dir, mapped)
@@ -833,6 +885,7 @@ def warm_robot(
                      else ["entry incomplete (robot.so or meta.json missing)"])
             stale = stale or stale_hit_reasons(entry_dir, identity)
             if not stale:
+                record_cache_event("wrapper", "hit")
                 manifest_register(cache_dir, name, mapped, meta)
                 return mapped, so_path, meta
             _log.info("grid_rbd: cache pointer for %s rejected (%s); regenerating",
@@ -852,14 +905,29 @@ def warm_robot(
         meta = generate_sources(gen_urdf_path, code_options, gen_dir)
         if gen_urdf_path.read_bytes() != urdf_bytes:
             raise RuntimeError("URDF changed during generation; retry with immutable inputs")
+        def check_collision_inputs():
+            if "sphere_overlap_inputs" in code_options and overlap_input_identity() != code_options["sphere_overlap_inputs"]:
+                raise RuntimeError("sphere-overlap inputs changed during the build; retry with immutable inputs")
+            if code_options.get("collision_meshes") and _collision_mesh_identity(urdf_p) != code_options["collision_meshes"]:
+                raise RuntimeError("collision meshes changed during the build; retry with immutable inputs")
+
+        check_collision_inputs()
         content_key = compute_content_key(
             gen_dir, code_options, cuda_arch, max_batch_size)
+        if sampling:
+            content_key = overlap_content_key(content_key, meta["sphere_overlap"], exclude_always_overlapping)
+        if untracked_inputs:
+            # The binary and its torch namespace must remain immutable for
+            # handles already loaded in this or another process. Give this
+            # untracked build its own store entry; get_robot(name) can load it.
+            content_key = hashlib.sha256((content_key + uuid.uuid4().hex).encode()).hexdigest()
         entry_dir = store_dir(cache_dir, content_key)
         so_path = entry_dir / "robot.so"
         cached_meta = entry_metadata(entry_dir, "robot.so")
-        if cached_meta is not None and not force_rebuild:
+        if cached_meta is not None and not (force_rebuild or untracked_inputs):
             # Identical build already in the store (e.g. a codegen edit whose
             # emitted bytes are unchanged) — generation-only reuse, no nvcc.
+            record_cache_event("wrapper", "hit")
             meta = cached_meta
             if read_build_inputs(entry_dir) is None:
                 write_build_inputs(entry_dir, identity)  # entry predates W05
@@ -869,23 +937,26 @@ def warm_robot(
             # Per-unit object cache beside the store: units whose compile inputs
             # are unchanged link from cached objects; force_rebuild recompiles
             # every unit (and refreshes the cache).
-            _build_notice_start(name, meta, gen_dir, cache_dir)
+            record_cache_event("wrapper", "bypass" if force_rebuild or untracked_inputs else "miss")
+            _build_notice_start(name, meta, gen_dir, cache_dir, untracked_inputs)
             t_build = time.monotonic()
             meta = compile_sources(
                 gen_dir, meta, code_options,
                 cuda_arch=cuda_arch, max_batch=max_batch_size,
                 torch_op_key="k" + content_key[:12],
-                object_cache_dir=cache_dir / "objects",
-                reuse_objects=not force_rebuild)
+                object_cache_dir=None if untracked_inputs else cache_dir / "objects",
+                reuse_objects=not (force_rebuild or untracked_inputs))
             if gen_urdf_path.read_bytes() != urdf_bytes:
                 raise RuntimeError("URDF changed during compilation; no artifact published")
-            _build_notice_end(name, time.monotonic() - t_build, cache_dir)
+            _build_notice_end(name, time.monotonic() - t_build, cache_dir, untracked_inputs)
+            check_collision_inputs()
             write_build_inputs(gen_dir, identity)  # published with the entry
             meta = publish_entry(gen_dir, entry_dir, "robot.so", force=force_rebuild)
     finally:
         _shutil.rmtree(gen_dir, ignore_errors=True)  # no-op when published
 
-    keymap_record(cache_dir, input_key, content_key)
+    if not untracked_inputs:
+        keymap_record(cache_dir, input_key, content_key)
     manifest_register(cache_dir, name, content_key, meta)
     return content_key, so_path, meta
 

@@ -4,8 +4,8 @@ Installation
 GRiD is published on PyPI as ``grid-rbd``: one distribution containing the
 code generator, the ``grid-generate`` / ``grid-spherize`` CLIs and the
 ``grid_rbd`` Python wrapper with its NumPy, JAX and PyTorch adapters. Install
-it with pip; work from a source checkout only when you want to develop GRiD or
-use the checkout's sample robots.
+it with pip. The :ref:`go2 walkthrough <go2-first-run>` includes the two downloads
+needed to try a sample robot. A checkout includes the full example collection.
 
 Install from PyPI
 ~~~~~~~~~~~~~~~~~
@@ -26,7 +26,8 @@ release ships and :doc:`compatibility` for the policy).
 The base install requires NumPy; the ``jax``, ``torch`` and ``all`` extras
 select optional framework dependencies (see the :doc:`../../index` quick-start
 for the extras). Install a GPU-enabled framework build suitable for your
-hardware **before registering a robot**. Neither these extras nor GRiD install
+hardware before using that framework backend. The NumPy walkthrough needs
+only the base Python package and the system CUDA build tools for its GPU step. Neither these extras nor GRiD install
 the system NVIDIA driver or CUDA Toolkit.
 
 Registration is explicit and can take substantial time for large robots::

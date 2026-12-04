@@ -319,3 +319,20 @@ def test_mjx_arch_warning_and_momentum_tier_flags_remain_keyed(kit):
     keys = [command_cache_key(kit.command(folder, flags=[*common, flag]), folder)[0]
             for flag in ("-DTEST_TIER=grid::TIER_SHARED", "-DTEST_TIER=grid::TIER_LITE")]
     assert keys[0] != keys[1]
+
+
+def test_receipt_counts_captured_inline_decisions(kit, capsys, monkeypatch):
+    from test.receipt_cache_counts import capture_cache_counts
+
+    with capture_cache_counts(kit.root) as path:
+        kit.run()
+        monkeypatch.setenv("GRID_RECEIPT_CACHE_PHASE", "inline")
+        kit.run("b")
+        monkeypatch.setenv("GRID_CUDA_DISABLE_CACHE", "1")
+        kit.run("c")
+    assert path.read_text().splitlines() == [
+        "prewarm command miss", "inline command hit", "inline command bypass"]
+    assert "command: prewarm hit=0 miss=1 bypass=0 | inline hit=1 miss=0 bypass=1" in capsys.readouterr().out
+    assert kit.builds() == 2
+    with capture_cache_counts(kit.root) as next_attempt:
+        assert next_attempt != path and not next_attempt.read_bytes()

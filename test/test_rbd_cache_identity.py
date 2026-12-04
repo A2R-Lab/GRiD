@@ -86,6 +86,54 @@ def test_cold_then_warm_hit_skips_both_halves(stubs):
     assert (stubs.generate_calls, stubs.compile_calls) == (1, 1)
 
 
+@pytest.mark.parametrize("name,value", [
+    ("CPATH", "include"), ("C_INCLUDE_PATH", ""), ("CPLUS_INCLUDE_PATH", "a:b"),
+    ("NVCC_PREPEND_FLAGS", "-Irelative"), ("NVCC_APPEND_FLAGS", "--include-path=/headers"),
+])
+def test_implicit_include_environment_registers_fresh_named_artifacts(stubs, monkeypatch, name, value):
+    original, original_path, _ = _warm(stubs)
+    pointers = _bykey_entries(stubs.cache_dir)
+    monkeypatch.setenv(name, value)
+    plan = _warm(stubs, plan_only=True)
+    assert not plan["cached"] and plan["content_key"] is None
+    assert plan["stale_reasons"] == [f"untracked compiler environment: {name}"]
+    assert (stubs.generate_calls, stubs.compile_calls) == (1, 1)
+    first, first_path, _ = _warm(stubs)
+    second, second_path, _ = _warm(stubs)
+    assert len({original, first, second}) == 3
+    assert all(path.is_file() for path in (original_path, first_path, second_path))
+    assert _get(stubs, monkeypatch).so_path == str(second_path)
+    assert _bykey_entries(stubs.cache_dir) == pointers
+    monkeypatch.delenv(name)
+    assert _warm(stubs)[:2] == (original, original_path)
+    assert (stubs.generate_calls, stubs.compile_calls) == (3, 3)
+
+
+@pytest.mark.parametrize("name", _cache._NVCC_FLAG_ENV)
+def test_nvcc_scalar_flags_reuse_and_rekey_registration_and_content(stubs, monkeypatch, name):
+    keys = []
+    for value in ("-DVALUE=1 -O2", "-DVALUE=2 -O2"):
+        monkeypatch.setenv(name, value)
+        before = _warm(stubs, plan_only=True)
+        assert before["build_identity"]["nvcc_flag_environment"][name] == value
+        assert not before["cached"]
+        key, so, _ = _warm(stubs)
+        assert _warm(stubs)[:2] == (key, so)
+        keys.append(key)
+    assert keys[0] != keys[1]
+    assert (stubs.generate_calls, stubs.compile_calls) == (2, 2)
+
+
+def test_build_key_epoch_preserves_named_loads_but_rebuilds_on_registration(stubs, monkeypatch):
+    with monkeypatch.context() as previous:
+        previous.setattr(_cache, "_WRAPPER_BUILD_KEY_EPOCH", b"old")
+        old, old_path, _ = _warm(stubs)
+    assert _get(stubs, monkeypatch).so_path == str(old_path)
+    assert not _warm(stubs, plan_only=True)["cached"]
+    assert _warm(stubs)[0] != old
+    assert (stubs.generate_calls, stubs.compile_calls) == (2, 2)
+
+
 def test_codegen_edit_with_identical_bytes_skips_nvcc(stubs, monkeypatch):
     key, so, _ = _warm(stubs)
     # A codegen-tree edit rotates the stage-1 key (source-tree hash) but the
@@ -128,7 +176,7 @@ IDENTITY_KNOBS = [
 
 @pytest.fixture(autouse=True)
 def _clean_generation_env(monkeypatch):
-    for k in (*_cache.GENERATION_ENV_KNOBS, _cache.CUDA_ARCHS_ENV):
+    for k in (*_cache.GENERATION_ENV_KNOBS, _cache.CUDA_ARCHS_ENV, *_cache._IMPLICIT_INCLUDE_ENV, *_cache._NVCC_FLAG_ENV):
         monkeypatch.delenv(k, raising=False)
 
 
@@ -451,3 +499,24 @@ def test_plant_menu_options_key_the_cache(stubs):
         _warm(stubs, use_joint_dynamics=True, friction_width=0.1)   # width needs the tanh model
     with pytest.raises(ValueError):
         _warm(stubs, use_joint_dynamics=True, friction_model="huber")
+
+
+def test_warm_collision_registration_replays_named_pose_evidence(stubs, tmp_path, monkeypatch):
+    from grid_rbd._compile import generate_sources
+    from test._sphere_cover_fixture import gen3_fixture
+
+    src = gen3_fixture(tmp_path / "gen3.urdf")
+    monkeypatch.setattr(grid_rbd, "generate_sources", generate_sources)
+    kwargs = dict(cuda_arch=ARCH, cache_dir=tmp_path / "wrapper_cache",
+                  algorithm_list=["kinematics"], collision_res=.15, exclude_always_overlapping=True)
+    pose = {"calibration": [.13] * 7}
+    key, _, meta = grid_rbd.warm_robot("gen3", src, overlap_named_poses=pose, **kwargs)
+    restored_key, _, restored = grid_rbd.warm_robot("gen3", src, overlap_named_poses=pose, **kwargs)
+    assert key == restored_key and stubs.compile_calls == 1
+    evidence = meta["sphere_overlap"]
+    assert restored["sphere_overlap"] == evidence
+    assert evidence["sampled_poses"][evidence["named_poses"]["calibration"]] == [.13] * 7
+    assert len(evidence["excluded_pairs"]) == 4
+    changed_key, _, changed = grid_rbd.warm_robot("gen3", src, **kwargs)
+    assert changed_key != key
+    assert "calibration" not in changed["sphere_overlap"]["named_poses"]

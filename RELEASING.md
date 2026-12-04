@@ -310,6 +310,15 @@ the current manifest. No old receipt is accepted for the expanded scope.
 
 ### Primary receipt resource profile
 
+The split driver prints cache hit, miss and bypass counts for each cache family,
+separately for prewarm workers and lookups made inside test shards. A hit reuses
+an entry, a miss starts a cacheable build, and a bypass builds directly. A
+wrapper or consumer lookup counts once even if the content store answers after
+generation. Its compilation units have separate object counts. Inspect-only
+plans, dependency scans and links have no cache decision. Each invocation,
+including a resume, keeps its own raw `cache-events-*.log` in the output
+directory. These are operational diagnostics and do not count test outcomes.
+
 The tracked launcher defaults to `GRID_SPLIT_RESOURCE_PROFILE=serial`: one prewarm
 worker, then one GPU shard at a time, with two compiler units per wrapper build.
 The complete prewarm phase drains before any shard starts. A cap on prewarm

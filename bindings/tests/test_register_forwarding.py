@@ -27,6 +27,9 @@ def _stub(*args, **kwargs):
 # Every option a caller may pass at the root that MUST reach the backend build.
 _MATERIAL = dict(
     floating_base=True, ee_joint_names=["j7"], max_batch_size=64,
+    collision=True, collision_res=.15, exclude_always_overlapping=True,
+    overlap_named_poses={"start": [0., 0., 0., 0., 0., 0., 1., .15]},
+    overlap_margin_m=.005,
     algorithm_list=["inverse_dynamics"], use_joint_dynamics=True,
     runtime_joint_dynamics=True, runtime_inertia=True, runtime_transform=True, runtime_armature=True,
     armature=[0, 0, 0, 0, 0, 0, .25],

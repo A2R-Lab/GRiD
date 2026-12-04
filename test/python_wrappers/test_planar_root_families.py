@@ -178,7 +178,9 @@ def test_end_effector_family(planar, results, threads):
         jacobian = np.asarray(ref.end_effector_pose_gradient(qr, ee_joint_names=TOOL)[0], float)
         close_pose(pose[k], expected_pose)
         close(gradient[k], jacobian)
-        close(hessian[k], ref.end_effector_pose_hessian_analytic(qr, ee_joint_names=TOOL)[0])
+        pose_hessian = ref.end_effector_pose_hessian_analytic(qr, ee_joint_names=TOOL)[0]
+        close(hessian[k], pose_hessian)
+        np.testing.assert_allclose(hessian[k, :3], pose_hessian[:3], rtol=2e-4, atol=2e-4)
         residual = expected_pose[:3] - p_des[k].astype(float)
         w = weight[k].astype(float)
         expected_gradient = np.zeros(2 * nv)
@@ -188,6 +190,8 @@ def test_end_effector_family(planar, results, threads):
         close(value[k], 0.5 * np.sum(w * residual * residual))
         close(cost_gradient[k], expected_gradient)
         close(cost_hessian[k], expected_hessian)
+        np.testing.assert_array_equal(cost_hessian[k, nv:, :], 0.)
+        np.testing.assert_array_equal(cost_hessian[k, :, nv:], 0.)
 
 
 @pytest.mark.parametrize("backend", ["jax", "torch"])

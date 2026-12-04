@@ -10,7 +10,7 @@ import numpy as np
 from ._model import parse_model
 
 
-def _artifact_cover(artifact, urdf_path, descriptor):
+def _artifact_cover(artifact, urdf_path, descriptor, *, include_self_ranges=False):
     """Read the public sphere tier's emitted constants at their device precision."""
     if artifact.model_descriptor != descriptor:
         raise ValueError("geometry descriptor does not match the artifact")
@@ -44,6 +44,12 @@ def _artifact_cover(artifact, urdf_path, descriptor):
 
     cover = dict(anchor=array("sphere_anchor", n, int), offset=array("sphere_offset", 3 * n, np.float32),
                  radius=array("sphere_radius", n, np.float32))
+    if include_self_ranges:
+        ranges = re.search(r"\bconstexpr\s+int\s+NUM_COLLISION_SELF_CC_RANGES\s*=\s*([0-9]+)\s*;", header)
+        if ranges is None:
+            raise ValueError("generated header lacks a public self-collision pair table")
+        flat = array("g_collision_self_cc_ranges", 3 * int(ranges[1]), int)
+        cover["self_cc_ranges"] = [flat[i:i+3] for i in range(0, len(flat), 3)]
     resolution = options.get("collision_res")
     if isinstance(resolution, list):
         resolution = min(resolution)
@@ -86,7 +92,9 @@ def built_geometry(urdf_path, *, artifact=None, preview_sphere_resolution_m=None
     source_kind = None
     if cover is not None:
         source_kind = "artifact" if artifact is not None else "preview"
-    return dict(schema_version=1, descriptor=descriptor, root_link=root_link,
+    return dict(schema_version=1, descriptor=descriptor,
+                excluded_pairs=(artifact.meta.get("sphere_overlap", {}).get("excluded_pairs", [])
+                                if artifact is not None else []), root_link=root_link,
                 placements=placements, sphere_resolution_m=resolution,
                 sphere_source=source_kind,
                 spheres=spheres)

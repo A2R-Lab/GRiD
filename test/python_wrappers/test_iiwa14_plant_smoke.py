@@ -20,6 +20,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from test.cuda_equivalents.hessian_checks import assert_scalar_step_hessian_rows
+
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_REPO_ROOT))
@@ -135,6 +137,7 @@ def test_plant_step_hessian(handle, ref, samples, integrator_type):
     H = handle.plant_step_hessian(x, u, dt, integrator_type=integrator_type)
     assert H.shape == (B, 2 * NV, 3 * NV, 3 * NV)
     for b in range(B):
+        assert_scalar_step_hessian_rows(H[b], dt, integrator_type, 0)
         r = ref.plant_step_hessian(x[b, :NQ], x[b, NQ:], u[b], dt,
                                    integrator_type=integrator_type)
         a = np.asarray(H[b], np.float64)

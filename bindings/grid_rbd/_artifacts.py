@@ -24,6 +24,8 @@ artifact itself (dlopen, ctypes, its own binding); GRiD never binds the consumer
 """
 from __future__ import annotations
 
+from ._cache_events import record_cache_event
+
 import concurrent.futures
 import fcntl
 import hashlib
@@ -230,6 +232,8 @@ def _code_options(urdf_path: Path, cuda_arch: int, *, floating_base, ee_joint_na
                   friction_width, runtime_inertia, runtime_transform, runtime_joint_dynamics, emit_plant,
                   collision, collision_res, collision_native, spherized_urdf, strict_collision,
                   launch_config_profile, runtime_armature: bool = False, armature=None,
+                  exclude_always_overlapping: bool = False,
+                  overlap_named_poses=None, overlap_margin_m: float | None = None,
                   assume_unit_quaternions: bool = False, planar_base: bool = False) -> dict[str, Any]:
     if dtype not in ("float32", "float64"):
         raise ValueError(f"dtype must be 'float32' or 'float64', got {dtype!r}")
@@ -289,6 +293,13 @@ def _code_options(urdf_path: Path, cuda_arch: int, *, floating_base, ee_joint_na
         opts["emit_plant"] = bool(emit_plant)
     else:
         opts["emit_plant"] = None     # the generator's rule (E1) decides; recorded so it is keyed
+    from grid_codegen.sphere_overlap_policy import overlap_input_identity, overlap_options
+    sampling = overlap_options(exclude_always_overlapping, overlap_named_poses, overlap_margin_m)
+    if sampling:
+        if collision_native:
+            raise ValueError("exclude_always_overlapping requires a sphere cover")
+        opts.update(sampling)
+        collision = collision or not spherized_urdf
     if sum(bool(x) for x in (collision, collision_native, spherized_urdf)) > 1:
         raise ValueError("pass one of collision=True, collision_native=True or spherized_urdf=")
     if spherized_urdf:
@@ -305,6 +316,8 @@ def _code_options(urdf_path: Path, cuda_arch: int, *, floating_base, ee_joint_na
         opts["collision"] = True
         opts["collision_res"] = float(collision_res) if not isinstance(collision_res, (list, tuple)) \
             else [float(r) for r in collision_res]
+    if collision or spherized_urdf:
+        opts["sphere_overlap_inputs"] = overlap_input_identity()
     if collision or collision_native:
         opts["collision_meshes"] = _collision_mesh_identity(urdf_path)
         if not strict_collision:
@@ -458,11 +471,13 @@ def _build(gen_dir: Path, sources: list[Path], headers: list[Path], compile_cmd:
                                toolchain=toolchain.identity, dependencies=dependencies["units"][str(unit)])
         cached = object_cache_dir / f"{unit.name}-{key}.o"
         if reuse_objects and cached.is_file():
+            record_cache_event("consumer-object", "hit")
             os.utime(cached)
             with lock, log_path.open("a") as log:
                 log.write(f"[{unit.stem}] cached {cached.name}\n")
             record["units"][unit.name] = {"object": cached.name, "compiled": False}
             return cached, 0, 0.0, ""
+        record_cache_event("consumer-object", "miss" if reuse_objects else "bypass")
         obj = build_dir / (unit.name + ".o")
         ulog = build_dir / (unit.name + ".log")
         t0 = time.monotonic()
@@ -590,6 +605,8 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
                    collision_native: bool = False,
                    spherized_urdf: str | Path | None = None,
                    strict_collision: bool = True,
+                   exclude_always_overlapping: bool = False,
+                   overlap_named_poses=None, overlap_margin_m: float | None = None,
                    launch_config_profile: str | None = None) -> ConsumerArtifact | dict[str, Any]:
     """Build (or reuse) the consumer's artifact for one robot and return where it is.
 
@@ -616,7 +633,10 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
     knobs) mean what they mean on `register_robot`; `emit_plant` is the generator's plant-block
     switch (None: the generator's rule), and `collision`, `collision_res`, `collision_native`
     and `spherized_urdf` select the generated `grid_collision` namespace (a sphere model is
-    validated against the URDF). `strict_collision` (default True) makes the spherizer's
+    validated against the URDF). `exclude_always_overlapping=True` drops fine pairs
+    overlapping in every sampled pose and records the sampled poses and exclusions
+    in `artifact.meta["sphere_overlap"]`. The default retains all eligible pairs.
+    `strict_collision` (default True) makes the spherizer's
     warnings errors on the `collision` and `collision_native` routes: a mesh whose voxel
     fill failed and would be replaced by a bounding-box cover, or a model with no spheres,
     stops the build instead of silently changing the clearance rows; False accepts them
@@ -670,7 +690,9 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
         runtime_joint_dynamics=runtime_joint_dynamics, runtime_armature=runtime_armature, armature=armature,
         emit_plant=emit_plant, collision=collision,
         collision_res=collision_res, collision_native=collision_native, spherized_urdf=spherized_urdf,
-        strict_collision=strict_collision, launch_config_profile=launch_config_profile,
+        strict_collision=strict_collision, exclude_always_overlapping=exclude_always_overlapping,
+        overlap_named_poses=overlap_named_poses, overlap_margin_m=overlap_margin_m,
+        launch_config_profile=launch_config_profile,
         planar_base=planar_base)
     identity = artifact_identity(cuda_arch)
     toolchain = resolve_consumer_toolchain(xflags, lflags)
@@ -683,7 +705,10 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
     def check_inputs_unchanged():
         toolchain.environment()
         current_options = dict(code_options)
-        if collision or collision_native:
+        if "sphere_overlap_inputs" in current_options:
+            from grid_codegen.sphere_overlap_policy import overlap_input_identity
+            current_options["sphere_overlap_inputs"] = overlap_input_identity()
+        if code_options.get("collision") or collision_native:
             current_options["collision_meshes"] = _collision_mesh_identity(urdf_p)
         if spherized_urdf:
             current_options["spherized_urdf_sha256"] = file_digest(Path(code_options["spherized_urdf"]))
@@ -742,6 +767,7 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
                 meta = json.loads((entry_dir / "meta.json").read_text())
                 validate_model_association(entry_dir, meta, artifact_name, expected_descriptor_id)
                 _manifest_register(root, name, mapped, meta)
+                record_cache_event("consumer", "hit")
                 return ConsumerArtifact(consumer, name, entry_dir / artifact_name, entry_dir / "grid.cuh",
                                         entry_dir, mapped, input_key, cuda_arch, meta, False)
             _log.info("grid_rbd: artifact pointer for %s/%s rejected (%s); regenerating", consumer, name, "; ".join(stale))
@@ -751,7 +777,7 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
     gen_dir = staging_dir(store, input_key)
     compiled = False
     try:
-        generate_grid_cuh(urdf_p, code_options, gen_dir / "grid.cuh")
+        generated = generate_grid_cuh(urdf_p, code_options, gen_dir / "grid.cuh") or {}
         check_inputs_unchanged()
         compile_cmd = _compile_command(gen_dir, cuda_arch, incs, defs, toolchain)
         dependencies = discover_dependencies(gen_dir, srcs, compile_cmd, toolchain)
@@ -775,6 +801,9 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
         content_key = _content_key(gen_dir, srcs, hdrs, compile_cmd, lflags, artifact_name,
                                    python_abi=python_abi, toolchain=toolchain.identity,
                                    dependencies=dependencies)
+        if exclude_always_overlapping or overlap_named_poses is not None or overlap_margin_m is not None:
+            content_key = _cache.overlap_content_key(content_key, generated["sphere_overlap"],
+                                                     exclude_always_overlapping)
         entry_dir = store / content_key
         cached_meta = entry_metadata(entry_dir, artifact_name)
         recorded = read_build_inputs(entry_dir) if cached_meta is not None else None
@@ -785,6 +814,7 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
         if cached_meta is not None:
             replace = replace or _abi_disagreement(cached_meta, recorded, python_extension, python_abi) is not None
             replace = replace or cached_meta.get("dependencies") != dependencies
+            replace = replace or cached_meta.get("sphere_overlap") != generated.get("sphere_overlap")
             replace = replace or not _schema_ok(cached_meta) or (recorded is not None and (
                 not _schema_ok(recorded) or recorded.get('key_schema') != _KEY_SCHEMA))
             try:
@@ -792,11 +822,13 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
             except ValueError:
                 replace = True
         if cached_meta is not None and not replace:
+            record_cache_event("consumer", "hit")
             check_build_inputs()
             meta = cached_meta
             if read_build_inputs(entry_dir) is None:
                 write_build_inputs(entry_dir, identity)
         else:
+            record_cache_event("consumer", "bypass" if force_rebuild else "miss")
             _log.info("grid_rbd: building consumer artifact %s/%s (%d unit(s))", consumer, name, len(srcs))
             t0 = time.monotonic()
             record = _build(gen_dir, srcs, hdrs, compile_cmd, lflags, gen_dir / artifact_name,
@@ -821,6 +853,8 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
                 "build_seconds": round(time.monotonic() - t0, 1), "build": record,
                 "model_association": record_model_association(gen_dir, artifact_name),
             }
+            if "sphere_overlap" in generated:
+                meta["sphere_overlap"] = generated["sphere_overlap"]
             archs = effective_cuda_archs(cuda_arch)
             if archs is not None:
                 meta["cuda_archs"] = archs

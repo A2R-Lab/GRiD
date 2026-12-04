@@ -94,6 +94,7 @@ import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -458,7 +459,12 @@ def _shard_fingerprint_paths(member_mods: set[str]) -> list[str]:
     # flagship shards (pre-split, the fingerprint could not tell those apart).
     if (CUDA_DIR / "cuda_harness.py").exists():
         paths.append("test/cuda_equivalents/cuda_harness.py")
-    if _FLAGSHIP in member_mods:
+    if member_mods & {_FLAGSHIP, _FLAGSHIP + "_fp64"}:
+        # The EE Hessian oracle differentiates exported kinematics. These
+        # inputs can change the reference even when generated CUDA is identical.
+        paths.extend(("bindings/grid_rbd", "grid_codegen/model_descriptor.py",
+                      "grid_codegen/model_origins.py", "grid_codegen/algorithms/_spherize.py",
+                      "external/URDFParser"))
         for extra in ("cuda_equivalence_runner.cu", "grid_runner_select.cuh"):
             if (CUDA_DIR / extra).exists():
                 paths.append(f"test/cuda_equivalents/{extra}")
@@ -1139,9 +1145,17 @@ def aggregate_header_keys(rdir: Path, results: list[dict],
 # narrow shard fingerprint, which only covers git-tracked test files — GRiD
 # pins codegen/submodules by commit SHA at the receipt level instead).
 STATE_PATH = REPO_ROOT / "test" / ".split-suite-state.json"
+_HESSIAN_CHECKS = "test/cuda_equivalents/hessian_checks.py"
 WRAPPER_HELPER_PATHS = {
-    "test_branched_clearance": ["test/diagnostics/branched_clearance.py", "test/diagnostics/branched_clearance.cu"],
-    "test_mjx_fdsva_so_oracle": ["bindings/tests/test_mujoco_kernel.py", "grid_assets/robots/go2.urdf"],
+    "test_runtime_armature": [_HESSIAN_CHECKS],
+    "test_joint_dynamics_ffi": [_HESSIAN_CHECKS],
+    "test_iiwa14_smoke": [_HESSIAN_CHECKS],
+    "test_iiwa14_plant_smoke": [_HESSIAN_CHECKS],
+    "test_g1_plant_hessian_smoke": [_HESSIAN_CHECKS],
+    "test_floating_scalar_step_hessian": [_HESSIAN_CHECKS],
+    "test_branched_clearance": ["test/diagnostics/branched_clearance.py", "test/diagnostics/branched_clearance.cu",
+                                "test/diagnostics/excluded_clearance.py", "test/fixtures/gen3_overlap_015.json", "test/_sphere_cover_fixture.py"],
+    "test_mjx_fdsva_so_oracle": ["bindings/tests/test_mujoco_kernel.py", "test/python_wrappers/moving_hessian_oracle.py", "grid_assets/robots/go2.urdf"],
     "test_base_force_contract": ["test/cuda_equivalents/free_body_contract.py",
                                  "test/cuda_equivalents/free_body_contract.urdf"],
     "test_release_numerics": ["tools/check_installed_numerics.py"],
@@ -1149,7 +1163,7 @@ WRAPPER_HELPER_PATHS = {
     "test_armature_identification": ["test/cuda_equivalents/cuda_armature_identification_runner.cu",
                                      "test/cuda_equivalents/command_cache.py",
                                      "test/cuda_equivalents/cuda_harness.py"],
-    "test_armature_composition": ["test/cuda_equivalents/cuda_runtime_energy_runner.cu",
+    "test_armature_composition": [_HESSIAN_CHECKS, "test/cuda_equivalents/cuda_runtime_energy_runner.cu",
                                   "test/cuda_equivalents/command_cache.py",
                                   "test/cuda_equivalents/cuda_harness.py"],
     "test_planar_root_families": ["test/python_wrappers/planar_root_model.py",
@@ -2051,6 +2065,8 @@ def _launch_shard(spec: ShardSpec, out_dir: Path, receipts: bool,
                 "--gpu-proof-shard-fingerprint-paths="
                 + ",".join(spec.fingerprint_paths)]
     env = os.environ.copy()
+    if receipts:
+        env["GRID_RECEIPT_CACHE_PHASE"] = "inline"
     if spec.domain == "cuda":
         # The cuda suite's artifact-cache default is CWD-relative — pin it
         # absolute so every shard (incl. nested pytest processes) shares
@@ -2293,6 +2309,11 @@ def phase_run(shards: list[ShardSpec], out_dir: Path, receipts: bool,
 
 
 def main() -> int:
+    with ExitStack() as cleanup:
+        return _main(cleanup)
+
+
+def _main(cleanup: ExitStack) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--modules", nargs="*", help="subset of wrapper module stems to run")
@@ -2586,6 +2607,10 @@ def main() -> int:
                 not (args.receipts and args.receipts_carry_from):
             print("nothing to run — all module fingerprints match the last green run")
             return 0
+
+    if args.receipts:
+        from test.receipt_cache_counts import capture_cache_counts
+        cleanup.enter_context(capture_cache_counts(out_dir))
 
     # RAM-aware parallel compile pool (2026-08-18): Phase A wrapper warm +
     # cuda flagship pre-warm run as admission-controlled parallel workers that

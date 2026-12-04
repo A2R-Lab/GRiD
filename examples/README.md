@@ -1,6 +1,9 @@
 # GRiD examples
 
-Four tracks, grouped under the two entry points the
+The [go2 quickstart](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/fast_robot_setup.html#go2-first-run)
+includes a downloadable URDF, Python script and CUDA source for model inspection and a checked GPU clearance result.
+
+The examples in this checkout are grouped under the two entry points the
 [site](https://a2r-lab.org/GRiD/) presents: the Python wrappers (the easy
 path: `pip install grid-rbd`, call the compiled bindings from Python) and
 header-only CUDA (the power-user path: generate `grid.cuh`, `#include` it in
