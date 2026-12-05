@@ -359,9 +359,10 @@ cannot identify every file such options read.
 
 Plain ``-ccbin`` and ``--compiler-bindir`` selectors take precedence over
 ``NVCC_CCBIN``. Wrapper registration keys the selected host driver's path and
-executable bytes, including the C++ link driver when nvcc selects a companion.
-If a compiler launcher delegates to a different tool without changing its own
-file, use ``force_rebuild=True`` to refresh the cached units.
+executable bytes and first version line, including the C++ link driver when
+nvcc selects a companion. A driver without a readable version bypasses reuse.
+If a launcher changes backends while reporting the same version and retaining
+the same executable bytes, use ``force_rebuild=True`` to refresh the cached units.
 
 A fresh registration under untracked include settings leaves shared object files and input-key pointers untouched.
 Use ``build_plan`` to see the variables that triggered the rebuild and

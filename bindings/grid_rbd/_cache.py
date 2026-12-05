@@ -463,6 +463,18 @@ def _host_binary_digest(path: str, stamp: tuple) -> str | None:
         return None
 
 
+def _host_driver_version(exe: str) -> str | None:
+    # A compiler launcher can switch its backend without changing its own file.
+    # Invoke it by the selected spelling (e.g. gcc -> ccache) on every check.
+    try:
+        result = subprocess.run([exe, "--version"], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=5, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = result.stdout.strip().splitlines()
+    return lines[0].decode(errors="backslashreplace") if lines else None
+
+
 def _wrapper_host_tag(command_flags=()) -> str:
     """Identify the host drivers nvcc uses to compile and link Linux wrappers."""
     env = _nvcc_flag_environment()
@@ -491,9 +503,10 @@ def _wrapper_host_tag(command_flags=()) -> str:
         st = os.stat(real)
         stamp = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
         digest = _host_binary_digest(real, stamp)
-        if digest is None:
+        version = _host_driver_version(exe)
+        if digest is None or version is None:
             return "unreadable:" + real
-        tags.append([os.path.abspath(exe), real, digest])
+        tags.append([os.path.abspath(exe), real, digest, version])
     return json.dumps(tags, separators=(",", ":"))
 
 

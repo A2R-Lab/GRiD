@@ -527,7 +527,7 @@ def test_host_compiler_name_tracks_path_and_in_place_replacement(stubs, tmp_path
     hosts = [tmp_path / name / "chosen" for name in ("a", "b")]
     for compiler in hosts:
         compiler.parent.mkdir()
-        compiler.write_text("#!/bin/sh\nexit 0\n")
+        compiler.write_text("#!/bin/sh\necho V1 # a\n")
         compiler.chmod(0o755)
     monkeypatch.setenv("PATH", f"{hosts[0].parent}:{before}")
     a = _warm(stubs)[0]
@@ -537,7 +537,7 @@ def test_host_compiler_name_tracks_path_and_in_place_replacement(stubs, tmp_path
     assert b != a and stubs.compile_calls == 2
 
     ts = hosts[1].stat()
-    hosts[1].write_text("#!/bin/sh\nexit 1\n")
+    hosts[1].write_text("#!/bin/sh\necho V1 # b\n")
     os.utime(hosts[1], ns=(ts.st_atime_ns, ts.st_mtime_ns))
     assert _warm(stubs)[0] not in (a, b) and stubs.compile_calls == 3
 
@@ -547,9 +547,34 @@ def test_nvcc_relative_host_directory_tracks_both_drivers(tmp_path, monkeypatch)
     monkeypatch.setenv("NVCC_CCBIN", ".")
     for name in ("gcc", "g++"):
         driver = tmp_path / name
-        driver.write_text(name)
+        driver.write_text("#!/bin/sh\necho driver\n")
         driver.chmod(0o755)
     recorded = json.loads(_cache._wrapper_host_tag())
     assert [r[0] for r in recorded] == [str(tmp_path / name) for name in ("gcc", "g++")]
-    (tmp_path / "g++").write_text("replacement linker")
+    (tmp_path / "g++").write_text("#!/bin/sh\necho linker\n")
     assert json.loads(_cache._wrapper_host_tag())[1] != recorded[1]
+
+
+def test_forwarded_host_version_invalidates_warm_registration(stubs, tmp_path, monkeypatch):
+    driver = tmp_path / "compiler"
+    driver.write_text('#!/bin/sh\n[ "$1" = "--version" ] && echo "$BACKEND_VERSION"\n')
+    driver.chmod(0o755)
+    monkeypatch.setenv("NVCC_CCBIN", str(driver))
+    monkeypatch.setenv("BACKEND_VERSION", "first compiler")
+    first = _warm(stubs)[0]
+    assert _warm(stubs)[0] == first and stubs.compile_calls == 1
+    monkeypatch.setenv("BACKEND_VERSION", "second compiler")
+    second = _warm(stubs)[0]
+    assert second != first and stubs.compile_calls == 2
+    assert _warm(stubs)[0] == second and stubs.compile_calls == 2
+
+
+def test_unreported_host_version_bypasses_wrapper_reuse(stubs, tmp_path, monkeypatch):
+    driver = tmp_path / "compiler"
+    driver.write_text("#!/bin/sh\nexit 1\n")
+    driver.chmod(0o755)
+    monkeypatch.setenv("NVCC_CCBIN", str(driver))
+    _warm(stubs)
+    _warm(stubs)
+    assert stubs.compile_calls == 2
+    assert not any((stubs.cache_dir / "bykey").glob("*"))

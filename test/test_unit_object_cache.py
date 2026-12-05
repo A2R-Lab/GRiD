@@ -33,6 +33,7 @@ def env(monkeypatch, tmp_path):
     for key in ("NVCC_CCBIN", *_cache._IMPLICIT_INCLUDE_ENV, *_cache._NVCC_FLAG_ENV):
         monkeypatch.delenv(key, raising=False)
     fake = FakeNvcc()
+    monkeypatch.setattr(_cache, "_host_driver_version", lambda exe: "fixture compiler")
     monkeypatch.setattr(_compile.subprocess, "run", fake)
     for fn in ("_nvcc_identity", "_glass_content_hash", "_torch_abi_tag", "_jax_ffi_tag"):
         monkeypatch.setattr(_cache, fn, lambda fn=fn: fn)
