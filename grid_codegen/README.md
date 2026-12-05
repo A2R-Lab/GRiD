@@ -24,6 +24,7 @@ For command-line generation, use `grid-generate robot.urdf`. Subset builds
 | Shared/workspace arena sizing | `_constants_arena.py` |
 | Generated C ABI, framework handlers and pybind bodies | `wrapper_body_gen.py`, `wrapper_plant_gen.py`, `core_body_gen.py` |
 | Collision model preparation | `algorithms/_spherize.py`, `spherize.py` |
+| Sphere overlap report and exclusion policy | `sphere_overlap.py`, `sphere_overlap_policy.py` |
 
 Regenerate binding regions with `make gen`; verify them with `make gen-check`.
 Never hand-edit inside generated BEGIN/END markers. `make build` regenerates
