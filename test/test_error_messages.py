@@ -347,6 +347,9 @@ def test_old_artifact_without_joint_layout_says_re_register():
 
 def _grid_generate(monkeypatch, capsys, *argv):
     from grid_codegen import cli
+    # These cases must fail; if one ever succeeds, the header lands here.
+    if argv:
+        monkeypatch.chdir(Path(argv[0]).parent)
     monkeypatch.setattr(sys, "argv", ["grid-generate", *map(str, argv)])
     with pytest.raises(SystemExit) as ei:
         cli.main()

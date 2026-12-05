@@ -37,7 +37,7 @@ import pytest
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_REPO_ROOT))
 sys.path.insert(0, str(_REPO_ROOT / "bindings"))
-from grid_assets import robot_urdf, ROBOT_ASSETS_DIR  # noqa: E402
+from grid_assets import robot_urdf  # noqa: E402
 
 
 # ─── skip preconditions ─────────────────────────────────────────────────────
@@ -114,7 +114,7 @@ def perturbed(rt):
 
 
 @pytest.fixture(scope="module")
-def recodegen(rt, perturbed):
+def recodegen(rt, perturbed, tmp_path_factory):
     """A robot codegen'd from a URDF whose joint <origin>s ARE the perturbed params."""
     with contextlib.redirect_stdout(io.StringIO()):
         robot = __import__("URDFParser", fromlist=["URDFParser"]).URDFParser().parse(
@@ -132,16 +132,14 @@ def recodegen(rt, perturbed):
                 origin = ET.SubElement(joint, "origin")
             origin.set("xyz", f"{x} {y} {z}")
             origin.set("rpy", f"{r} {p} {yw}")
-    pert_urdf = str(ROBOT_ASSETS_DIR / ".iiwa14_perturbed_rt_pytest.urdf")
+    # Outside the checkout: a file here would mark a concurrent shard dirty.
+    pert_urdf = str(tmp_path_factory.mktemp("runtime_transform") / "iiwa14_perturbed.urdf")
     tree.write(pert_urdf)
-    try:
-        with contextlib.redirect_stdout(io.StringIO()):
-            handle = _grid_rbd.register_robot(
-                name="iiwa_recodegen_pert_pytest", urdf_path=pert_urdf,
-                floating_base=False, max_batch_size=8)
-        yield handle
-    finally:
-        Path(pert_urdf).unlink(missing_ok=True)
+    with contextlib.redirect_stdout(io.StringIO()):
+        handle = _grid_rbd.register_robot(
+            name="iiwa_recodegen_pert_pytest", urdf_path=pert_urdf,
+            floating_base=False, max_batch_size=8)
+    yield handle
 
 
 # ─── tests ───────────────────────────────────────────────────────────────────

@@ -85,6 +85,7 @@ from __future__ import annotations
 import argparse
 import ast
 import glob
+from importlib.util import resolve_name
 import json
 import math
 import re
@@ -618,12 +619,10 @@ def plan_refresh(old_receipt: dict, cuda_ids_now: list[str],
             stale.append(s)
             continue
         paths = (s.get("fingerprint") or {}).get("included_paths") or []
-        # 2026-09-09 fingerprint-schema upgrade: wrapper shards fingerprint the
-        # bindings SOURCE too (_BINDINGS_FP at shard construction — a bindings-
-        # only change must stale the tests that import it). A wrapper shard
-        # recorded under the old test-file-only paths is stale BY DEFINITION;
-        # one re-run installs the new paths, then digest comparison resumes.
-        if _is_wrapper(s) and "bindings/grid_rbd" not in paths:
+        # The tool verified the paths recorded in the OLD receipt. A wrapper
+        # must run once whenever its current inputs grow, even if the old
+        # digest still matches. A recorded superset is safe to carry.
+        if _is_wrapper(s) and not set(wrapper_fingerprint_paths(s["name"])).issubset(paths):
             stale.append(s)
             continue
         carried.append(s)
@@ -1173,9 +1172,37 @@ WRAPPER_HELPER_PATHS = {
 }
 
 
+def _wrapper_local_imports(mod: str) -> list[str]:
+    """Direct test/tool imports. WRAPPER_HELPER_PATHS adds data and indirect inputs."""
+    source = WRAPPERS_DIR / f"{mod}.py"
+    if not source.is_file():
+        return []
+    modules = set()
+    for node in ast.walk(ast.parse(source.read_bytes(), filename=str(source))):
+        if isinstance(node, ast.Import):
+            modules.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = resolve_name("." * node.level + (node.module or ""), "test.python_wrappers")
+            modules.add(base)
+            modules.update(f"{base}.{alias.name}" for alias in node.names)
+    paths = []
+    for module in sorted(modules):
+        if module.split(".", 1)[0] in {"test", "tools", "bindings"}:
+            path = module.replace(".", "/") + ".py"
+            if (REPO_ROOT / path).is_file():
+                paths.append(path)
+    return paths
+
+
+def wrapper_helper_paths(mod: str) -> list[str]:
+    own = f"test/python_wrappers/{mod}.py"
+    paths = [*WRAPPER_HELPER_PATHS.get(mod, []), *_wrapper_local_imports(mod)]
+    return [path for path in dict.fromkeys(paths) if path != own]
+
+
 def wrapper_fingerprint_paths(mod: str) -> list[str]:
     return [f"test/python_wrappers/{mod}.py", "bindings/grid_rbd", "bindings/src",
-            "external/RBDReference", *WRAPPER_HELPER_PATHS.get(mod, [])]
+            "external/RBDReference", *wrapper_helper_paths(mod)]
 
 
 def _nvcc_version() -> str:
@@ -1195,7 +1222,7 @@ def module_fingerprint(mod: str) -> str:
     h = hashlib.sha256()
     h.update((WRAPPERS_DIR / f"{mod}.py").read_bytes())
     h.update((REPO_ROOT / "test" / "conftest.py").read_bytes())
-    for helper in WRAPPER_HELPER_PATHS.get(mod, []):
+    for helper in wrapper_helper_paths(mod):
         h.update((REPO_ROOT / helper).read_bytes())
     for e in WARM_MANIFEST.get(mod, []):
         try:
