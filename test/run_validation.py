@@ -30,9 +30,10 @@ TUNING = {'compile_slots': 'GRID_SPLIT_COMPILE_JOBS', 'build_jobs': 'GRID_RBD_BU
           'pressure_wait': 'GRID_SPLIT_PRESSURE_WAIT_MIN', 'shard_jobs': 'GRID_SPLIT_SHARD_JOBS'}
 ADAPTIVE_ONLY = ('memory_reserve', 'pressure_wait', 'shard_jobs')
 PROFILES = ('serial', 'bounded-overlap', 'adaptive')
+DEFAULT_PROFILE = 'adaptive'
 
 
-def validation_env(profile='serial', *, compile_slots=None, build_jobs=None, memory_cap=None,
+def validation_env(profile=DEFAULT_PROFILE, *, compile_slots=None, build_jobs=None, memory_cap=None,
                    memory_reserve=None, pressure_wait=None, shard_jobs=None):
     """memory_cap and memory_reserve are in GiB, pressure_wait in minutes. Serial
     takes no override. Adaptive picks slots and units itself; stated ones are
@@ -159,7 +160,7 @@ def finalize(out):
     print('Receipt verified; no collection or compilation was started.')
 
 
-def run_driver(command, *, log, lock, profile='serial', tuning=None):
+def run_driver(command, *, log, lock, profile=DEFAULT_PROFILE, tuning=None):
     """Forward cancellation to our isolated driver, keeping its lock until exit."""
     previous = signal.getsignal(signal.SIGTERM)
     def interrupt(signum, frame):
@@ -202,7 +203,8 @@ def main():
     parser.add_argument('--provisional', action='store_true', help='Separate bounded contributor evidence, never a full receipt')
     parser.add_argument('--github-user', help='Contributor signer (their own GitHub account)')
     parser.add_argument('--budget-minutes', type=int, default=30)
-    parser.add_argument('--resource-profile', choices=PROFILES, default='serial')
+    parser.add_argument('--resource-profile', choices=PROFILES,
+                        help='Fresh primary runs default to adaptive. Resume uses the recorded profile.')
     parser.add_argument('--compile-slots', type=positive(int), metavar='N',
                         help='bounded-overlap: compile pool slots (default 2); adaptive: upper bound')
     parser.add_argument('--build-jobs', type=positive(int), metavar='N',
@@ -226,6 +228,19 @@ def main():
                         help='Prior failed/paused launcher directory; start a fresh full SERIAL run with no carries')
     parser.add_argument('--finalize', type=Path, help='Verify an existing run after committing its generated evidence; no GPU work')
     args = parser.parse_args()
+    prior_state = None
+    if args.resume and args.execute and not args.print_resources:
+        prior_state_path = args.resume.resolve().parent / 'state.json'
+        if not prior_state_path.is_file():
+            raise SystemExit('Resume requires the original launcher state.json beside the shard directory.')
+        prior_state = json.loads(prior_state_path.read_text())
+    if args.resource_profile is None:
+        if args.provisional or args.fallback_from or args.finalize:
+            args.resource_profile = 'serial'
+        elif prior_state is not None:
+            args.resource_profile = prior_state.get('resource_profile', {}).get('GRID_SPLIT_RESOURCE_PROFILE', 'serial')
+        else:
+            args.resource_profile = DEFAULT_PROFILE
     tuning = {name: getattr(args, name) for name in TUNING if getattr(args, name) is not None}
     if tuning and args.resource_profile == 'serial':
         parser.error('--compile-slots, --build-jobs and --memory-cap require '
@@ -277,10 +292,6 @@ def main():
         raise SystemExit('Installed grid_rbd does not match this checkout:\n' + stale)
     env = validation_env(args.resource_profile, **tuning)
     if args.resume:
-        prior_state_path = shard_dir.parent / 'state.json'
-        if not prior_state_path.is_file():
-            raise SystemExit('Resume requires the original launcher state.json beside the shard directory.')
-        prior_state = json.loads(prior_state_path.read_text())
         if bool(prior_state.get('full', False)) != args.full:
             raise SystemExit('Resume must preserve the original full/refresh mode')
         if prior_state.get('candidate') != candidate:

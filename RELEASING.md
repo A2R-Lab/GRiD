@@ -319,7 +319,12 @@ plans, dependency scans and links have no cache decision. Each invocation,
 including a resume, keeps its own raw `cache-events-*.log` in the output
 directory. These are operational diagnostics and do not count test outcomes.
 
-The tracked launcher defaults to `GRID_SPLIT_RESOURCE_PROFILE=serial`: one prewarm
+Fresh primary refreshes and full runs default to adaptive admission with one GPU shard.
+Use `--shard-jobs 3` to request the concurrency used in the 0.7.5 recording.
+Provisional contributor runs and fresh full fallbacks use serial admission.
+Finalization verifies existing evidence without starting the driver.
+
+With `--resource-profile serial`, the driver runs one prewarm
 worker, then one GPU shard at a time, with two compiler units per wrapper build.
 The complete prewarm phase drains before any shard starts. A cap on prewarm
 workers alone does not bound memory: tests can compile additional wrappers and
@@ -330,7 +335,7 @@ artifact concurrency regression deliberately starts two builds. The whole-shard
 allowance includes descendants; the compiler-unit cap applies per build, not
 globally across those descendants.
 
-Every prewarm admission, including the first, requires its predicted process-tree
+In serial and bounded overlap, every prewarm admission, including the first, requires its predicted process-tree
 peak plus a 14 GiB host reserve to fit the live `MemAvailable` and pool budget.
 The allowance is the larger of identity-qualified measured peaks and the
 class floor in `test/resource_history.py`, before a 1.3 margin. With at most
@@ -345,14 +350,14 @@ The primary launcher's profile overrides inherited concurrency settings.
 Direct split-driver runs retain the older overlap profile unless explicitly
 configured; the secondary/Jetson recipe below is separate.
 
-Both tracked profiles disable JAX GPU preallocation and record that setting,
+All tracked profiles disable JAX GPU preallocation and record that setting,
 matching the correctness gates and pilot when JAX and PyTorch share a shard.
 The optional tracked `--resource-profile bounded-overlap` selects ceilings of
 two pool builds, one GPU shard and two compiler units per build. One atomic
 admission authority reserves memory for both the pool and the entire shard,
 including inline compilers. Only the unspent part of a reservation is deducted
 from live available memory: resident pages have already reduced that value.
-Both profiles use those same class floors and retain larger matching measured
+Serial and bounded overlap use those same class floors and retain larger matching measured
 peaks. Resource history is keyed by source bytes, recipe, toolchain,
 architecture and build options; cache-hit samples cannot lower a cold floor.
 It predicts resources only, never reuses test outcomes. The 14 GiB host reserve is unchanged. Sampled
@@ -448,7 +453,8 @@ largest receipt models; those must still fit admission or stop. Any setting
 wider than the default two slots and two units needs that same pilot at that
 setting on the machine that will record. The resource
 profile does not change collection, numerical checks or expected skips.
-Resume requires the recorded profile. To fall back, let the old run exit and
+Resume defaults to the recorded profile (serial for legacy records without a profile).
+Repeat the recorded tuning overrides. An explicitly different profile is rejected. To fall back, let the old run exit and
 use a new output directory with `--full --resource-profile serial
 --fallback-from <old-launcher-directory>`. This records the transition and runs
 the full scope without carrying outcomes; the source must still match exactly.

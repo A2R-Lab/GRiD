@@ -114,6 +114,7 @@ def test_provisional_completion_never_promotes_primary(launch, monkeypatch):
     monkeypatch.setattr(launcher, 'run_driver', run)
     launch.invoke('--execute', '--provisional', '--github-user', 'contributor')
     assert launch.status()['status'] == 'provisional-complete'
+    assert launch.status()['resource_profile']['GRID_SPLIT_RESOURCE_PROFILE'] == 'serial'
     assert launch.receipt() == original
     assert (launch.root / 'test/gpu-proof-header-keys.json').read_bytes() == keys
     assert not launch.calls
@@ -123,6 +124,25 @@ def test_provisional_rejects_release_mode_before_side_effects(launch):
     with pytest.raises(SystemExit):
         launch.invoke('--execute', '--provisional', '--full', '--github-user', 'contributor')
     assert not launch.calls and not launch.out.exists()
+
+
+def test_finalize_without_profile_only_verifies(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(launcher, 'LOCK_PATH', tmp_path / 'lock')
+    monkeypatch.setattr(launcher, 'finalize', calls.append)
+    monkeypatch.setattr(launcher, 'run_driver', lambda *a, **kw: pytest.fail('started a driver'))
+    monkeypatch.setattr('sys.argv', ['run_validation', '--finalize', str(tmp_path)])
+    launcher.main()
+    assert calls == [tmp_path]
+
+
+@pytest.mark.parametrize('mode', [[], ['--full']])
+def test_fresh_run_defaults_to_adaptive_with_one_shard(launch, mode):
+    launch.invoke('--execute', *mode)
+    profile = launch.status()['resource_profile']
+    assert profile['GRID_SPLIT_RESOURCE_PROFILE'] == 'adaptive'
+    assert profile['GRID_SPLIT_SHARD_JOBS'] == '1'
+    assert 'GRID_SPLIT_COMPILE_JOBS' not in profile and 'GRID_RBD_BUILD_JOBS' not in profile
 
 
 def test_bounded_profile_is_explicit_and_persisted(launch):
@@ -150,7 +170,9 @@ def test_bounded_tuning_reaches_the_driver_and_the_state(launch, monkeypatch):
 
 
 @pytest.mark.parametrize('options', [
-    ['--compile-slots', '4'], ['--build-jobs', '4'], ['--memory-cap', '40'],
+    ['--resource-profile', 'serial', '--compile-slots', '4'],
+    ['--resource-profile', 'serial', '--build-jobs', '4'],
+    ['--resource-profile', 'serial', '--memory-cap', '40'],
     ['--memory-cap', '40', '--provisional', '--github-user', 'contributor'],
     ['--resource-profile', 'bounded-overlap', '--compile-slots', '0'],
     ['--resource-profile', 'bounded-overlap', '--compile-slots', '1.5'],
@@ -239,8 +261,22 @@ def test_resume_cannot_silently_switch_resource_profiles(launch):
     (launch.out / 'state.json').write_text(json.dumps(dict(candidate='candidate',
         full=True, resource_profile={'GRID_SPLIT_RESOURCE_PROFILE': 'bounded-overlap'})))
     with pytest.raises(SystemExit, match='profile'):
-        launch.invoke('--execute', '--full', '--resume', str(shards))
+        launch.invoke('--execute', '--full', '--resume', str(shards), '--resource-profile', 'adaptive')
     assert not launch.calls
+
+
+@pytest.mark.parametrize('recorded,expected', [
+    ({}, 'serial'),
+    ({'resource_profile': {'GRID_SPLIT_RESOURCE_PROFILE': 'bounded-overlap'}}, 'bounded-overlap'),
+    ({'resource_profile': {'GRID_SPLIT_RESOURCE_PROFILE': 'adaptive'}}, 'adaptive'),
+])
+def test_implicit_resume_uses_recorded_profile(launch, tmp_path, recorded, expected):
+    original = tmp_path / 'original'
+    shards = original / 'shards'
+    shards.mkdir(parents=True)
+    (original / 'state.json').write_text(json.dumps(dict(candidate='candidate', **recorded)))
+    launch.invoke('--execute', '--resume', str(shards))
+    assert launch.status()['resource_profile']['GRID_SPLIT_RESOURCE_PROFILE'] == expected
 
 
 def test_serial_fallback_is_fresh_and_does_not_carry_results(launch, tmp_path):
@@ -249,6 +285,7 @@ def test_serial_fallback_is_fresh_and_does_not_carry_results(launch, tmp_path):
     (prior / 'state.json').write_text(json.dumps(dict(candidate='candidate', full=True,
         status='paused', resource_profile={'GRID_SPLIT_RESOURCE_PROFILE': 'bounded-overlap'})))
     launch.invoke('--execute', '--full', '--fallback-from', str(prior))
+    assert launch.status()['resource_profile']['GRID_SPLIT_RESOURCE_PROFILE'] == 'serial'
     assert launch.status()['fallback']['strategy'] == 'fresh-full-no-carries'
     command = launch.status()['command']
     assert '--resume' not in command and '--refresh-from' not in command
@@ -344,8 +381,7 @@ def test_resource_pause_is_not_failed_or_promoted_evidence(launch):
     assert launch.status()['status'] == 'paused'
     assert launch.receipt()['identity'] == 'original'
     assert launch.status()['resource_profile'] == {
-        'GRID_SPLIT_RESOURCE_PROFILE': 'serial', 'GRID_SPLIT_COMPILE_JOBS': '1',
-        'GRID_SPLIT_SHARD_JOBS': '1', 'GRID_RBD_BUILD_JOBS': '2',
+        'GRID_SPLIT_RESOURCE_PROFILE': 'adaptive', 'GRID_SPLIT_SHARD_JOBS': '1',
         'XLA_PYTHON_CLIENT_PREALLOCATE': 'false'}
 
 
@@ -480,7 +516,7 @@ def test_validation_env_strips_overrides_and_sets_receipt_knobs(monkeypatch):
     monkeypatch.setenv('GRID_CUDA_KIN_THREADS', '1')
     monkeypatch.setenv('PYTEST_ADDOPTS', '-x')
     monkeypatch.setenv('XLA_PYTHON_CLIENT_PREALLOCATE', 'true')
-    env = launcher.validation_env()
+    env = launcher.validation_env('serial')
     assert env['GRID_SPLIT_RESOURCE_PROFILE'] == 'serial'
     assert env['GRID_SPLIT_SHARD_JOBS'] == '1'
     assert env['GRID_SPLIT_COMPILE_JOBS'] == '1'
@@ -494,7 +530,6 @@ def test_validation_env_tuning_is_bounded_only_and_leaves_defaults_alone(monkeyp
     monkeypatch.setenv('GRID_SPLIT_MEMORY_CAP_GIB', '1')
     monkeypatch.setenv('GRID_SPLIT_COMPILE_JOBS', '9')
     serial, bounded = launcher.validation_env('serial'), launcher.validation_env('bounded-overlap')
-    assert serial == launcher.validation_env()
     assert {key: value for key, value in bounded.items() if serial.get(key) != value} == {
         'GRID_SPLIT_RESOURCE_PROFILE': 'bounded-overlap', 'GRID_SPLIT_COMPILE_JOBS': '2'}
     assert set(serial) == set(bounded) and 'GRID_SPLIT_MEMORY_CAP_GIB' not in serial

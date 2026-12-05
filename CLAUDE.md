@@ -86,16 +86,11 @@ The full launcher checks exact scope before any builds. This avoids a preliminar
 recording merely to discover IDs; the manifest remains a fingerprint path.
 
 Prefer the crash-isolated split driver for full GPU passes:
-`test/run_validation.py` (the receipt launcher) strips `GRID_*` from its env and sets its own
-(`GRID_SPLIT_RESOURCE_PROFILE=serial`, one compile-pool worker, one GPU shard,
-and `GRID_RBD_BUILD_JOBS=2`, by default). Prewarm finishes before shards start, so inline
-compiles cannot overlap the pool. Admission reserves 14 GiB plus a predicted
-whole-process allowance from identity-qualified history and conservative class
-floors (6/8/12/16 GiB, plus the 1.3 margin; see `resource_history.py`); insufficient memory
-creates a resumable PAUSE, including for the first job. This is conservative
-admission, not a hard RSS limit or protection against later external pressure.
-Tests that deliberately exercise concurrent builds retain their internal
-concurrency; the two-unit cap is per build, not a global process limit.
+`test/run_validation.py` clears inherited `GRID_*` settings. A fresh primary run
+uses the adaptive profile with one GPU shard by default. The driver sizes
+compiler work from measured build peaks and available host memory. Use
+`--shard-jobs 3` to repeat the 0.7.5 primary receipt configuration. Explicit
+`--resource-profile serial` drains prewarm before starting GPU shards.
 It refuses a dirty tree and requires HEAD
 unchanged for the whole run — the main checkout must stay BYTE-CLEAN (no edits, docs included, no
 commits) until it prints "Recording complete" (use a worktree for side work).
@@ -132,15 +127,15 @@ native test that compiles its own program does it through `cached_nvcc_run`
 (`test/cuda_equivalents/command_cache.py`), never a bare `subprocess.run([nvcc, ...])`.
 `GRID_SPLIT_COMPILE_JOBS` sizes the pool (default 5;
 `0` = legacy serial inline warm). The tracked primary receipt launcher selects
-the conservative serial profile by default. Its opt-in `--resource-profile
+adaptive admission by default. Its opt-in `--resource-profile
 bounded-overlap` uses one shared memory-admission authority for two pool builds
 and one whole shard, including inline compilation, with two compiler units per
 build. With that profile or `adaptive`, `--compile-slots N`, `--build-jobs N` and
 `--memory-cap GIB` change the slots, the units per build and a ceiling on held
 allowances (`GRID_SPLIT_MEMORY_CAP_GIB`; it lowers the budget, never raises it);
 resume must repeat them. `--print-resources` reports cores, memory, budget and
-both profiles' settings without compiling. A third profile,
-`adaptive`, charges measured per-class peaks, scales the reserve and the build
+profile settings without compiling. Adaptive admission
+charges measured per-class peaks, scales the reserve and the build
 width to the machine and waits under memory pressure (`RELEASING.md`); its
 `--shard-jobs N` runs N GPU shards at once, and it recorded the 0.7.5 release
 receipt with three. A test must not write inside the checkout: a shard that
