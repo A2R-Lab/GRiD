@@ -310,6 +310,15 @@ the current manifest. No old receipt is accepted for the expanded scope.
 
 ### Primary receipt resource profile
 
+The split driver prints cache hit, miss and bypass counts for each cache family,
+separately for prewarm workers and lookups made inside test shards. A hit reuses
+an entry, a miss starts a cacheable build, and a bypass builds directly. A
+wrapper or consumer lookup counts once even if the content store answers after
+generation. Its compilation units have separate object counts. Inspect-only
+plans, dependency scans and links have no cache decision. Each invocation,
+including a resume, keeps its own raw `cache-events-*.log` in the output
+directory. These are operational diagnostics and do not count test outcomes.
+
 The tracked launcher defaults to `GRID_SPLIT_RESOURCE_PROFILE=serial`: one prewarm
 worker, then one GPU shard at a time, with two compiler units per wrapper build.
 The complete prewarm phase drains before any shard starts. A cap on prewarm
@@ -420,6 +429,11 @@ a release remains a separate decision and needs the same cold pilot. It differs 
   builds are never killed. When nothing of the run's own is in flight and
   memory has not returned for `--pressure-wait MIN` minutes (default 30), the
   run pauses and is resumable as in the other profiles.
+
+`--shard-jobs N` runs N GPU shards at once under the adaptive profile only
+(default 1). Each shard, inline compilers included, holds a measured allowance
+from the same budget as the compile pool, so host memory bounds the overlap; the
+other profiles always run one shard. Resume must repeat the value.
 
 `--print-resources` shows the adaptive plan for the current machine.
 

@@ -67,6 +67,7 @@ def test_release_policy_requires_exact_recorded_scope():
     'bindings/examples/consumer_artifact_migration.py',
     'bindings/tests/test_mujoco_kernel.py',
     'test/diagnostics/branched_clearance.py', 'test/diagnostics/branched_clearance.cu',
+    'test/diagnostics/excluded_clearance.py', 'test/fixtures/gen3_overlap_015.json', 'test/_sphere_cover_fixture.py',
 ])
 def test_correctness_edit_changes_fingerprint(repo, path):
     before = fingerprint(repo)

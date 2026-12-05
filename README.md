@@ -36,20 +36,19 @@ repository; it does not describe the feature set or the performance of this rele
 Both entry points use the same generated CUDA.
 
 ### Python wrappers
-`load_robot(urdf)` generates, compiles and caches the robot's CUDA and exposes it as batched NumPy, JAX or PyTorch
-calls. No CUDA code is required.
-```shell
-pip install grid-rbd            # code generator + NumPy backend + grid-generate CLI
-pip install "grid-rbd[jax]"     # or "grid-rbd[torch]", "grid-rbd[all]"
+Try the [go2 quickstart](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/fast_robot_setup.html#go2-first-run). Download its URDF, Python script, and CUDA source
+into the same directory. With Python in a fresh virtual environment, inspect the fixed-base model on CPU:
+
+```sh
+python -m pip install 'grid-rbd==0.7.4'
+python go2_self_clearance.py go2.urdf --preview-only
 ```
-```python
-import numpy as np, grid_rbd
-robot = grid_rbd.load_robot("robot.urdf",      # any URDF; samples: grid_assets/robots/ in the repository
-                            algorithm_list=["forward_dynamics"], enable_mujoco_kernels=False)
-q = np.zeros((8, robot.nq), dtype=np.float32)
-qd, tau = (np.zeros((8, robot.nv), dtype=np.float32) for _ in range(2))
-print(robot.forward_dynamics(q, qd, tau).shape)  # (8, 7)
-```
+
+Expect 12 configuration coordinates, 12 velocity coordinates and 52 preview spheres.
+On a supported NVIDIA GPU with the CUDA toolkit, omit `--preview-only` to compute the minimum sphere
+clearance for two poses on the GPU. NumPy checks the result from the baked cover and world centres.
+For your own robot, `grid_rbd.load_robot(urdf)` exposes the compiled CUDA through batched Python calls.
+
 See [Python wrappers](https://a2r-lab.org/GRiD/docs/user_guide/tutorials/python_wrappers.html) and
 [installation](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/installation.html).
 Deep tutorial: [gradient descent through GRiD with plain JAX](https://a2r-lab.org/GRiD/docs/user_guide/tutorials/jax_ik_gradient_descent.html)
@@ -71,8 +70,7 @@ Deep tutorial: [fuse dynamics into your own kernel](https://a2r-lab.org/GRiD/doc
 (`examples/cuda/fused_control_step/`, checked and timed against the host-function path).
 
 Installation needs no GPU or compiler. Registering a robot compiles its CUDA on a machine with a compatible NVIDIA
-GPU, CUDA toolkit and C++17 host compiler; the first load takes minutes and later loads reuse the cache. To develop
-GRiD, or to use the sample URDFs in `grid_assets/robots/`, work from a checkout: `git clone --recursive
+GPU, CUDA toolkit and C++17 host compiler; the first load takes minutes and later loads reuse the cache. For development and the full collection of sample URDFs, work from a checkout: `git clone --recursive
 https://github.com/A2R-Lab/GRiD.git && cd GRiD && bash install/base_install.sh && source .venv/bin/activate`.
 
 A Docker image with grid-rbd, `jax[cuda12]`, a cu128 torch wheel and the generated iiwa14 header is published as
@@ -143,15 +141,8 @@ MIT; see [LICENSE](https://github.com/A2R-Lab/GRiD/blob/main/LICENSE).
       <td align="center" valign="top" width="20%"><a href="https://github.com/plancherb1"><img src="https://avatars.githubusercontent.com/plancherb1?size=100" width="100px" height="100px" alt="Brian Plancher"/><br /><sub><b>Brian Plancher</b></sub></a><br /></td>
       <td align="center" valign="top" width="20%"><a href="https://github.com/Z4KH"><img src="https://avatars.githubusercontent.com/Z4KH?size=100" width="100px" height="100px" alt="Zachary Pestrikov"/><br /><sub><b>Zachary Pestrikov</b></sub></a><br /></td>
       <td align="center" valign="top" width="20%"><a href="https://github.com/kawotwi"><img src="https://avatars.githubusercontent.com/kawotwi?size=100" width="100px" height="100px" alt="Kwamena A"/><br /><sub><b>Kwamena A</b></sub></a><br /></td>
-      <td align="center" valign="top" width="20%"><a href="https://github.com/A2R-Lab/GRiD/graphs/contributors"><img src="https://www.gravatar.com/avatar/b619b0ff13333ce2a22bb110eda8f7a9?d=identicon&s=100&size=100" width="100px" height="100px" alt="Danelle Tuchman"/><br /><sub><b>Danelle Tuchman</b></sub></a><br /></td>
       <td align="center" valign="top" width="20%"><a href="https://github.com/anncli"><img src="https://avatars.githubusercontent.com/anncli?size=100" width="100px" height="100px" alt="Ann Li"/><br /><sub><b>Ann Li</b></sub></a><br /></td>
-    </tr>
-    <tr>
-      <td align="center" valign="top" width="20%"><a href="https://github.com/the-eater"><img src="https://avatars.githubusercontent.com/the-eater?size=100" width="100px" height="100px" alt="="/><br /><sub><b>=</b></sub></a><br /></td>
       <td align="center" valign="top" width="20%"><a href="https://github.com/caelyasutake"><img src="https://avatars.githubusercontent.com/caelyasutake?size=100" width="100px" height="100px" alt="Cael Yasutake"/><br /><sub><b>Cael Yasutake</b></sub></a><br /></td>
-      <td align="center" valign="top" width="20%"><a href="https://github.com/naren-loganathan"><img src="https://avatars.githubusercontent.com/naren-loganathan?size=100" width="100px" height="100px" alt="Naren Loganathan"/><br /><sub><b>Naren Loganathan</b></sub></a><br /></td>
-      <td align="center" valign="top" width="20%"><a href="https://github.com/EmreAdabag"><img src="https://avatars.githubusercontent.com/EmreAdabag?size=100" width="100px" height="100px" alt="EmreAdabag"/><br /><sub><b>EmreAdabag</b></sub></a><br /></td>
-      <td align="center" valign="top" width="20%"><a href="https://github.com/emilyburnett2003"><img src="https://avatars.githubusercontent.com/emilyburnett2003?size=100" width="100px" height="100px" alt="emilyburnett2003"/><br /><sub><b>emilyburnett2003</b></sub></a><br /></td>
     </tr>
     <tr>
       <td align="center" valign="top" width="20%"><a href="https://github.com/pruyontrarakk"><img src="https://avatars.githubusercontent.com/pruyontrarakk?size=100" width="100px" height="100px" alt="pruyontrarakk"/><br /><sub><b>pruyontrarakk</b></sub></a><br /></td>

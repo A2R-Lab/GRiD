@@ -342,6 +342,23 @@ arch and toolchain are in the key, a roaming home directory (e.g. NFS-mounted
 between a laptop and a desktop) safely keeps separate ``.so`` files per
 machine.
 
+If your compiler environment defines ``CPATH``, ``C_INCLUDE_PATH`` or
+``CPLUS_INCLUDE_PATH``, wrapper registration recompiles every unit into a new
+store entry. Those search paths can select a different header even while their
+values stay the same. This also applies when a variable is defined as an empty
+string. The keys also cover the ordered values of ``NVCC_PREPEND_FLAGS`` and
+``NVCC_APPEND_FLAGS``. A repeated scalar define such as ``-DROWS=8`` can hit
+the cache. Injected include paths, response files, compiler-forwarding flags
+and other unrecognized options trigger a fresh registration. The string alone
+cannot identify every file such options read.
+
+A fresh registration under these settings leaves shared object files and input-key pointers untouched.
+Use ``build_plan`` to see the variables that triggered the rebuild and
+``get_robot(name)`` to load the library you already registered. Removing these
+variables restores normal reuse. On upgrading from 0.7.4, the first ordinary
+registration rebuilds once because older cached objects could contain headers
+from those search paths.
+
 Override the cache root with ``$GRID_RBD_CACHE_DIR`` or
 ``cache_dir=...`` on ``register_robot``.
 
@@ -366,7 +383,9 @@ names the robot, the unit count and cores, the rough expectation it prints
 ("typically 1–3 min for an arm or quadruped", "about 10 min for a humanoid";
 the measured numbers are in the cold/warm table on
 :doc:`../getting_started/fast_robot_setup`) and the cache location; a second
-line reports the elapsed time. ``GRID_RBD_QUIET=1`` silences both.
+line reports the elapsed time. When an implicit include path triggers a fresh
+build, the notices name the variables and give the ``get_robot(name)`` call that
+loads the result. ``GRID_RBD_QUIET=1`` silences both.
 ``get_robot(name, urdf_path=...)`` makes a miss compile and register that
 URDF under ``name`` (``floating_base=`` and the other ``register_robot``
 options are forwarded); a hit ignores the URDF. A name alone is never enough

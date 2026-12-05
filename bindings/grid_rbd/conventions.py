@@ -27,10 +27,12 @@ import numpy as np
 
 from . import _mujoco
 from ._built_geometry import built_geometry, kinematic_urdf
+from ._sphere_overlap import sphere_overlap_report
 
 __all__ = [
     "PinocchioMap",
     "built_geometry",
+    "sphere_overlap_report",
     "kinematic_urdf",
     "q_to_mujoco",
     "q_from_mujoco",

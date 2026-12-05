@@ -175,6 +175,11 @@ def run(work, urdf_dir, robot_cases=(('iiwa14',False),('go2',True)),
             for op in ('idsva_so','fdsva_so'):
                 arg = a if op=='idsva_so' else u
                 actual = getattr(h,op)(q,v,arg)
+                # Velocity axes commute in both operators. Keep this installed-wheel
+                # check independent of the checkout's test helpers.
+                vv = np.asarray(actual[1 if op == 'idsva_so' else 2])
+                np.testing.assert_allclose(vv, vv.swapaxes(-2, -1), rtol=2e-4, atol=2e-4,
+                                           err_msg=f'{name}/{op}/velocity Hessian symmetry')
                 expected = [getattr(ref,op)(q[i].astype(float),v[i].astype(float),arg[i].astype(float)) for i in range(len(q))]
                 for block in range(4):
                     compare(f'{name}/{op}/block{block}', actual[block], np.stack([e[block] for e in expected]))
@@ -192,6 +197,9 @@ def run(work, urdf_dir, robot_cases=(('iiwa14',False),('go2',True)),
                 for k in range(h.nv):
                     dx=np.zeros(h.nq);dx[k]=eps
                     numeric[i,:,:,k]=(ref.end_effector_pose_gradient(x.astype(float)+dx)[0]-ref.end_effector_pose_gradient(x.astype(float)-dx)[0])/(2*eps)
+            positions = np.arange(6 * h.num_ees) % 6 < 3
+            np.testing.assert_allclose(hess[:, positions], numeric[:, positions], rtol=5e-4,
+                                       atol=5e-4, err_msg=f'{name}/position-hessian-oracle')
             compare(f'{name}/pose-hessian-oracle',hess,numeric)
         try:
             h.inverse_dynamics(q,v[:,:-1],a)

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import pathlib
 import sys
 
@@ -95,6 +97,14 @@ def parseInputs(NO_ARG_OPTION=False):
                              "The pin-convention kernels are unaffected.")
     parser.add_argument("-o", "--output", default="grid.cuh", type=str,
                         help="Output header path (default grid.cuh in the current directory)")
+    parser.add_argument("--report-sphere-overlap", type=pathlib.Path, metavar="JSON",
+                        help="Save the CPU overlap report for the fine sphere cover (implies -c)")
+    parser.add_argument("--overlap-poses", type=pathlib.Path, metavar="JSON",
+                        help="Add named GRiD-order configurations from a JSON object to the overlap sample")
+    parser.add_argument("--overlap-margin-m", type=float, metavar="METRES",
+                        help="Also report clearances below this margin; exclusions use strict overlap only")
+    parser.add_argument("--exclude-always-overlapping", action="store_true",
+                        help="Remove fine sphere pairs overlapping in all sampled poses (implies -c)")
     parser.add_argument("--report-origins", action="store_true",
                         help="Print each baked scalar-joint placement's source difference in metres and radians")
     parser.add_argument("--warn-origin-m", type=float, metavar="METRES",
@@ -135,6 +145,18 @@ def parseInputs(NO_ARG_OPTION=False):
         parser.error('--spherized-urdf and --collision-native select different geometry models')
     if args.floating_base and args.planar_base:
         parser.error('-f/--floating-base and -p/--planar-base are mutually exclusive')
+    if args.overlap_margin_m is not None and args.report_sphere_overlap is None:
+        parser.error("--overlap-margin-m requires --report-sphere-overlap")
+    if args.overlap_poses and not (args.report_sphere_overlap or args.exclude_always_overlapping):
+        parser.error("--overlap-poses requires an overlap report or exclusion")
+    if args.report_sphere_overlap or args.exclude_always_overlapping:
+        if args.collision_native:
+            parser.error("sphere-overlap options require a sphere cover, not native capsule rows")
+        input_paths = [args.urdf_path, args.spherized_urdf, args.overlap_poses]
+        report = args.report_sphere_overlap or pathlib.Path(args.output + ".sphere-overlap.json")
+        if report.resolve() in {pathlib.Path(p).resolve() for p in [args.output, *input_paths] if p}:
+            parser.error("the sphere-overlap report needs its own JSON output path")
+        args.collision = True
     args.collision = args.collision or args.collision_native or bool(args.spherized_urdf)
     try:
         args.collision_res = [float(x) for x in str(args.collision_res).split(",") if x.strip()]
@@ -252,15 +274,33 @@ def main():
                   "kinematics, second-order (comma-separated).")
             sys.exit(1)
     include_homogenous_transforms = not args.floating_base
+    named_poses = None
+    if args.overlap_poses:
+        try:
+            named_poses = json.loads(args.overlap_poses.read_text())
+        except (ValueError, OSError) as exc:
+            sys.exit(f"Cannot read named overlap poses: {exc}")
+        if not isinstance(named_poses, dict):
+            sys.exit("Named overlap poses must be a JSON object")
     codegen.gen_all_code(
         include_homogenous_transforms=include_homogenous_transforms,
         fixed_target_name=args.fixed_target_names,
         collision_spec=collision_spec,
+        exclude_always_overlapping=args.exclude_always_overlapping,
+        overlap_named_poses=named_poses, overlap_margin_m=args.overlap_margin_m,
         algorithm_list=args.algorithm_list,
         enable_mujoco_kernels=(False if args.no_mujoco_kernels else None),
         output_path=args.output,
         emit_plant=(True if args.plant else None),
     )
+    if args.report_sphere_overlap or args.exclude_always_overlapping:
+        report_path = (args.report_sphere_overlap or
+                       pathlib.Path(str(args.output) + ".sphere-overlap.json"))
+        report = dict(codegen.sphere_overlap_report, artifact_identity={
+            "header_sha256": hashlib.sha256(pathlib.Path(args.output).read_bytes()).hexdigest(),
+            "urdf_sha256": hashlib.sha256(pathlib.Path(args.urdf_path).read_bytes()).hexdigest(),
+        })
+        report_path.write_text(json.dumps(report, allow_nan=False, indent=2) + "\n")
     print("New code generated and saved to %s!" % args.output)
 
 

@@ -7,6 +7,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from test.cuda_equivalents.hessian_checks import assert_velocity_hessian_symmetric
+
 from grid_codegen import GRiDCodeGenerator
 from test.cuda_equivalents.cuda_harness import (
     _build_cuda_samples,
@@ -521,6 +523,8 @@ def test_fixed_second_order_forced_fallback_matches_python_reference(tmp_path, r
             err_msg=f"{robot_id}-fixed {sample.name} IDSVA-SO",
         )
         if _has_invertible_project_mass_matrix(reference_model, sample.q):
+            nv = project_model.nv
+            assert_velocity_hessian_symmetric(forced_fallback["fdsva_so"].reshape(4, nv, nv, nv)[2])
             fdsva_tolerance = _fdsva_so_tolerance(robot_id)
             _assert_allclose_with_optional_norm_guard(
                 forced_fallback["fdsva_so"],
@@ -633,6 +637,8 @@ def test_floating_second_order_diagnostic_matches_python_reference(tmp_path, rob
                 ("original-wrench", sample, actual),
                 ("unactuated-base", unactuated, unactuated_actual),
             ):
+                nv = project_model.nv
+                assert_velocity_hessian_symmetric(fd_actual["fdsva_so"].reshape(4, nv, nv, nv)[2])
                 _assert_allclose_with_optional_norm_guard(
                     fd_actual["fdsva_so"],
                     _flatten_second_order_tensors(

@@ -1272,11 +1272,11 @@ A serial block with no P1/P2/P3 justification is a bug to file, not a style choi
   subject is the forced rebuild itself (`test/test_unit_object_cache.py`, `test/test_consumer_dependencies.py`).
   A test that needs a real codegen and nvcc build regardless of the shared cache should pass an empty temporary
   `cache_dir`, as the `test_subset_build*` modules do.
-- **Open wrapper-cache task (0.7.4 follow-up).** A header supplied through an implicit
-  compiler search path such as `CPATH` can change without changing the wrapper key in
-  `bindings/grid_rbd`. Reproduce an edit at a stable path, then track the selected
-  header bytes or bypass reuse for that invocation. Verify the fix at both registration
-  and per-unit object reuse. The 0.7.4 native test caches have separate keys.
+- With `CPATH`, `C_INCLUDE_PATH` or `CPLUS_INCLUDE_PATH` set, wrapper registration builds a fresh
+  library and every object in it. An unchanged directory name can select new bytes after a nested
+  header edit, a symlink update or a new earlier search match. Use `build_plan` to see which variables
+  triggered the rebuild. Name-only `get_robot` still loads the exact library last registered.
+  The native test caches have separate rules.
 - **VENDORED dependency content is a codegen INPUT — the cache key must track it (GLASS bump, 2026-06-18).**
   The CUDA-equivalence header cache (`test_cuda_executable_equivalence._header_cache_key`) hashed
   `_hash_tree(GRiDCodeGenerator, ".py")` but NOT the GLASS submodule commit — yet GLASS sources are vendored

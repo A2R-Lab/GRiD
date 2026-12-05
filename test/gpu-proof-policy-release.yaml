@@ -37,6 +37,9 @@ required_fingerprint_paths:
   - test/cuda_equivalents
   - test/python_wrappers
   - test/diagnostics/branched_clearance.py
+  - test/diagnostics/excluded_clearance.py
+  - test/fixtures/gen3_overlap_015.json
+  - test/_sphere_cover_fixture.py
   - test/diagnostics/branched_clearance.cu
   - test/conftest.py
   - test/helpers.py

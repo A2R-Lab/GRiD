@@ -10,6 +10,27 @@ Rigid Body Dynamics with Analytical Gradients*. That implementation is preserved
 in the archival [robot-acceleration/GRiD](https://github.com/robot-acceleration/GRiD)
 repository. Everything below describes the packaged A2R-Lab releases.
 
+## Unreleased
+
+## [0.7.5] — 2026-12-03
+
+Sphere generation reports eligible self-collision pairs that overlap at every
+sampled pose. The optional JSON report records the samples, link and sphere
+indices, and signed clearances. An explicit generation option can remove those
+pairs from the baked self-collision table. The default retains all pairs.
+
+GRiD 0.7.4 and earlier can return stale compiled code after a header reached
+through an implicit compiler include root changes. The wrapper build keys have
+changed, so every robot recompiles once on its first registration after the
+upgrade. With `CPATH`, `C_INCLUDE_PATH` or `CPLUS_INCLUDE_PATH` set, every
+registration compiles. Call `get_robot(name, cache_dir=...)` to reuse the
+registered library.
+
+The wrapper keys also record `NVCC_PREPEND_FLAGS` and `NVCC_APPEND_FLAGS`.
+Repeated numeric defines and other supported scalar options can reuse a build.
+Options such as `-I` or `-include` that can read untracked files trigger a
+fresh registration.
+
 ## [0.7.4] — 2026-12-01
 
 GRiD 0.7.3 and earlier releases that expose the floating-base step Hessian
@@ -923,6 +944,7 @@ update on top of that, organised here by theme:
 - Closed kinematic loops are unsupported.
 - No Windows, macOS, Jetson or precompiled-robot wheels.
 
+[0.7.5]: https://github.com/A2R-Lab/GRiD/compare/v0.7.4...v0.7.5
 [0.7.4]: https://github.com/A2R-Lab/GRiD/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/A2R-Lab/GRiD/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/A2R-Lab/GRiD/compare/v0.7.1...v0.7.2

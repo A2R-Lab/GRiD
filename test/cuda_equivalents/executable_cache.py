@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from test.receipt_cache_counts import record_cache_event
 from test.cuda_equivalents.cuda_harness import (
     _cache_enabled,
     _cacheable_compile_flags,
@@ -171,6 +172,7 @@ def cached_nvcc_executable(sources, flags, *, exe_name: str, fallback_dir: Path,
         return cmd
 
     if keyed is None:
+        record_cache_event("executable", "bypass")
         fallback_dir.mkdir(parents=True, exist_ok=True)
         cmd = _build(fallback_dir)
         return fallback_dir / exe_name, cmd
@@ -182,8 +184,10 @@ def cached_nvcc_executable(sources, flags, *, exe_name: str, fallback_dir: Path,
     with open(root / f"{key}.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if _valid_entry(final_dir, key, exe_name):
+            record_cache_event("executable", "hit")
             print(f"[cuda-cache] executable hit {what} key={key[:12]}", flush=True)
             return final_dir / exe_name, _command(final_dir)
+        record_cache_event("executable", "miss")
         if final_dir.exists():  # incomplete or corrupt entry: rebuild it
             shutil.rmtree(final_dir)
         staging = Path(tempfile.mkdtemp(prefix=f".build-{key[:12]}-", dir=root))

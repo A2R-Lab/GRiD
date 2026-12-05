@@ -31,6 +31,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from test.receipt_cache_counts import record_cache_event
 from test.cuda_equivalents.cuda_harness import (
     _cache_enabled,
     _cacheable_compile_flags,
@@ -158,6 +159,7 @@ def cached_nvcc_run(cmd, *, cwd=None, what: str = "CUDA test program", **run_kwa
                  and not set(run_kwargs) - {"capture_output", "text", "timeout"})
     keyed = command_cache_key(cmd, cwd) if cacheable else None
     if keyed is None:
+        record_cache_event("command", "bypass")
         return subprocess.run(cmd, cwd=cwd, **run_kwargs)
     key, payload, output = keyed
     root = _cache_root() / "commands"
@@ -167,12 +169,14 @@ def cached_nvcc_run(cmd, *, cwd=None, what: str = "CUDA test program", **run_kwa
         fcntl.flock(lock, fcntl.LOCK_EX)
         manifest = _valid_entry(final_dir, key)
         if manifest is not None:
+            record_cache_event("command", "hit")
             print(f"[cuda-cache] command hit {what} key={key[:12]}", flush=True)
             output.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(final_dir / _STORED_NAME, output)
             return subprocess.CompletedProcess(list(cmd), 0, manifest["stdout"], manifest["stderr"])
         if final_dir.exists():  # incomplete or corrupt entry: rebuild it
             shutil.rmtree(final_dir)
+        record_cache_event("command", "miss")
         print(f"[cuda-cache] command miss {what} key={key[:12]}", flush=True)
         started = time.time()
         result = subprocess.run(cmd, cwd=cwd, **run_kwargs)

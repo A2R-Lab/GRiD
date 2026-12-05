@@ -24,6 +24,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from test.cuda_equivalents.hessian_checks import assert_velocity_hessian_symmetric
+
 
 # Repo root is parent of `test/`.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -246,6 +248,7 @@ def test_idsva_so_honors_qdd(handle, ref, samples):
     qdd = samples["u"]  # reuse as a nonzero acceleration
     names = ("d2tau_dq", "d2tau_dqd", "d2tau_cross", "dM_dq")
     out = handle.idsva_so(q, qd, qdd)
+    assert_velocity_hessian_symmetric(out[1])
     for name, t in zip(names, out):
         for i in range(q.shape[0]):
             ref_block = np.asarray(

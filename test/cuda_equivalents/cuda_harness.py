@@ -7,12 +7,14 @@ import random
 import re
 import shutil
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
 import pytest
 
+from test.receipt_cache_counts import record_cache_event
 from grid_codegen import GRiDCodeGenerator
 from grid_codegen.env_knobs import generation_env
 from grid_codegen.nvcc_flags import CXX_STANDARD_FLAG, kernel_flags
@@ -765,6 +767,7 @@ def _generate_grid_header(
     )
     codegen_kwargs = {} if dtype == "float" else {"dtype": dtype}
     if not _cache_enabled():
+        record_cache_event("header", "bypass")
         _progress(config, f"generating header for {project_model.spec.robot_id}-{project_model.base_mode}")
         codegen = GRiDCodeGenerator(
             project_model.robot,
@@ -784,10 +787,12 @@ def _generate_grid_header(
     cached_header = cached_dir / "grid.cuh"
     with _cache_key_lock("headers", header_key):
         if cached_header.exists():
+            record_cache_event("header", "hit")
             shutil.copyfile(cached_header, header_path)
             _progress(config, f"header cache hit: {project_model.spec.robot_id}-{project_model.base_mode} key={header_key[:12]}")
             return header_path, header_key
 
+        record_cache_event("header", "miss")
         _progress(config, f"generating header for {project_model.spec.robot_id}-{project_model.base_mode} cache miss key={header_key[:12]}")
         cached_dir.mkdir(parents=True, exist_ok=True)
         codegen = GRiDCodeGenerator(
@@ -893,12 +898,15 @@ def _compile_runner(
             compile_dir = _cache_root() / "runners" / runner_key
             executable = compile_dir / "cuda_equivalence_runner.exe"
             if executable.exists():
+                record_cache_event("runner", "hit")
                 _progress(config, f"runner cache hit: arch=sm_{arch} floating={int(floating_base)} l2={l2_define} linalg={linalg_backend_note} eepose_hessian={enable_floating_eepose_hessian} key={runner_key[:12]}")
                 cmd = [str(executable)]
                 return executable, cmd
+            record_cache_event("runner", "miss")
             compile_dir.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(build_dir / "grid.cuh", compile_dir / "grid.cuh")
         else:
+            record_cache_event("runner", "bypass")
             compile_dir = build_dir
             executable = compile_dir / "cuda_equivalence_runner.exe"
 
@@ -1565,6 +1573,23 @@ def _has_invertible_project_mass_matrix(reference_model, q, min_singular_value=1
     )
 
 
+def _built_ee_hessian_oracle(spec, resolved, base_mode, build_dir):
+    """Differentiate the geometry GRiD exports using independent Pinocchio FK."""
+    from bs4 import BeautifulSoup
+    from grid_rbd.conventions import built_geometry, kinematic_urdf
+
+    # Read the same XML tree as URDFParser. Some simulator extensions (e.g.
+    # Fetch's sensor:camera) have undeclared prefixes in the source asset.
+    source = build_dir / "oracle-source.urdf"
+    source.write_text(str(BeautifulSoup(Path(resolved.urdf_path).read_bytes(), "xml")))
+    built = build_dir / "oracle-kinematics.urdf"
+    built.write_text(kinematic_urdf(built_geometry(source)))
+    # The export is the tree below the root. The adapter adds the free flyer
+    # for floating cases; the caller keeps its inertial model for dynamics.
+    return build_adapter(spec, replace(resolved, urdf_path=str(built)),
+                         base_mode=base_mode, backend="pinocchio")
+
+
 def _expected_output(reference_model, project_model, sample, name: str):
     # reference_model is the oracle (default pinocchio) for every algorithm, d2ee
     # included. EE targets are enumerated from the model-under-test `robot` so the
@@ -1762,6 +1787,12 @@ def _assert_close(
             orient = (component >= 3) & (component <= 5)
             shp = expected.shape
             orient_m = orient.reshape(shp)
+            if algorithm == "end_effector_pose_hessian":
+                # Position rows stay regular at Euler-angle gimbal lock. Compare each
+                # coefficient before any large orientation entry can scale its budget.
+                np.testing.assert_allclose(actual[~orient_m], expected[~orient_m],
+                                           rtol=tol["rtol"], atol=tol["atol"],
+                                           err_msg=f"{label} position Hessian")
             in_gimbal_leaf = np.isin(leaf_idx, list(gimbal_lock_leaves)).reshape(shp)
             if algorithm == "end_effector_pose":
                 # (b1) rpy orientation rows are angles: a difference of 2*pi (or
@@ -2000,6 +2031,9 @@ def _run_cuda_equivalence_case(
 
     build_dir = tmp_path / f"cuda_{spec.robot_id}_{base_mode}"
     build_dir.mkdir()
+    hessian_reference = reference_model
+    if "end_effector_pose_hessian" in algorithms and oracle_backend == "pinocchio":
+        hessian_reference = _built_ee_hessian_oracle(spec, resolved, base_mode, build_dir)
     # The dtype kwarg is passed only for double: the float call keeps its exact
     # historical shape (test/cuda_equivalents/conftest.py wraps this function
     # for the receipt's header-key records with that signature).
@@ -2148,7 +2182,8 @@ def _run_cuda_equivalence_case(
                     f"{spec.robot_id}-{base_mode}/{sample.name}/{name}: comparing",
                     verbose=True,
                 )
-                expected_value = _expected_output(reference_model, project_model, sample, name)
+                oracle = hessian_reference if name == "end_effector_pose_hessian" else reference_model
+                expected_value = _expected_output(oracle, project_model, sample, name)
                 # The reference quantity can be genuinely UNDEFINED at degenerate
                 # configs — e.g. baxter's q=0 puts the EE frame at an rpy/atan2
                 # gimbal-lock singularity (pitch_sqrt_term -> 0), so the
@@ -2164,7 +2199,7 @@ def _run_cuda_equivalence_case(
                     )
                     continue
                 gimbal_lock_leaves = (
-                    _ee_gimbal_lock_leaves(reference_model, project_model, sample)
+                    _ee_gimbal_lock_leaves(oracle, project_model, sample)
                     if name in _EE_POSE_ALGORITHMS
                     else frozenset()
                 )

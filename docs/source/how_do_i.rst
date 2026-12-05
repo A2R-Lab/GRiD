@@ -1,9 +1,9 @@
 How do I…?
 ==========
 
-Start with ``pip install grid-rbd`` (:doc:`installation
-<user_guide/getting_started/installation>`; a source checkout is the
-development alternative), then choose the task below.
+For a first result, :ref:`inspect the downloadable go2 model on CPU and run
+two poses on a GPU <go2-first-run>`. For other platforms and optional
+backends, see :doc:`user_guide/getting_started/installation`.
 
 .. list-table::
    :header-rows: 1

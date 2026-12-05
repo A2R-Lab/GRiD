@@ -30,6 +30,8 @@ class FakeNvcc:
 
 @pytest.fixture
 def env(monkeypatch, tmp_path):
+    for key in (*_cache._IMPLICIT_INCLUDE_ENV, *_cache._NVCC_FLAG_ENV):
+        monkeypatch.delenv(key, raising=False)
     fake = FakeNvcc()
     monkeypatch.setattr(_compile.subprocess, "run", fake)
     for fn in ("_nvcc_identity", "_host_cxx_tag", "_glass_content_hash", "_torch_abi_tag", "_jax_ffi_tag"):
@@ -69,6 +71,61 @@ def test_warm_build_links_without_compiling(env):
     _build(src, objects)
     assert fake.compiled == [] and fake.links == 2
     assert "[wrapper_kinematics] cached wrapper_kinematics-" in (src / "robot.build.log").read_text()
+
+
+@pytest.mark.parametrize("key", ["CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH"])
+def test_implicit_header_build_neither_reads_nor_populates_shared_objects(env, monkeypatch, key):
+    fake, src, objects = env
+    _build(src, objects)
+    before = {path: path.read_bytes() for path in objects.glob("*.o")}
+    monkeypatch.setenv(key, "/untracked/headers")
+    fake.compiled.clear()
+    _build(src, objects)
+    assert len(fake.compiled) == 3
+    (src / "wrapper_core.cu").write_text("// changed while using implicit includes")
+    fake.compiled.clear()
+    _build(src, objects, reuse=False)
+    assert len(fake.compiled) == 3
+    assert {path: path.read_bytes() for path in objects.glob("*.o")} == before
+    monkeypatch.delenv(key)
+    fake.compiled.clear()
+    _build(src, objects)
+    assert fake.compiled == ["wrapper_core"]
+
+
+@pytest.mark.parametrize("name", _cache._NVCC_FLAG_ENV)
+def test_nvcc_scalar_flags_reuse_and_rekey_objects(env, monkeypatch, name):
+    fake, src, objects = env
+    for value in ("-D VALUE=10", "-D VALUE=20"):
+        monkeypatch.setenv(name, value)
+        _build(src, objects)
+        assert len(fake.compiled) == 3
+        fake.compiled.clear()
+        _build(src, objects)
+        assert not fake.compiled
+
+
+@pytest.mark.parametrize("option", [
+    "-Iheaders", "--include-path=headers", "-isystem /headers", "-include cfg.h",
+    "-Xcompiler=-Iheaders", "--options-file options", "-DHEADER=cfg.h", "-DHEADER=\"cfg.h\"",
+])
+def test_file_bearing_nvcc_options_leave_shared_objects_untouched(env, monkeypatch, option):
+    fake, src, objects = env
+    monkeypatch.setenv("NVCC_APPEND_FLAGS", option)
+    _build(src, objects)
+    _build(src, objects)
+    assert len(fake.compiled) == 6
+    assert not objects.exists()
+
+
+def test_changed_build_epoch_rejects_every_prewarmed_object(env, monkeypatch):
+    fake, src, objects = env
+    with monkeypatch.context() as previous:
+        previous.setattr(_cache, "_WRAPPER_BUILD_KEY_EPOCH", b"old")
+        _build(src, objects)
+    fake.compiled.clear()
+    _build(src, objects)
+    assert len(fake.compiled) == 3 and len(list(objects.glob("*.o"))) == 6
 
 
 def test_unit_edit_recompiles_only_that_unit(env):
