@@ -342,6 +342,11 @@ arch and toolchain are in the key, a roaming home directory (e.g. NFS-mounted
 between a laptop and a desktop) safely keeps separate ``.so`` files per
 machine.
 
+.. _wrapper-compiler-environment:
+
+Compiler include paths and wrapper reuse
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
 If your compiler environment defines ``CPATH``, ``C_INCLUDE_PATH`` or
 ``CPLUS_INCLUDE_PATH``, wrapper registration recompiles every unit into a new
 store entry. Those search paths can select a different header even while their

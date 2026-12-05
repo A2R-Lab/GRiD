@@ -1,6 +1,6 @@
 # Integrating GRiD via `grid_rbd`: a guide for agents and users
 
-*Last reviewed 2026-10-14 against main `f4f72e7` (grid-rbd 0.5.1); method shapes, integrator names, precision tiers and the batch-overlay API re-checked 2026-10-31 against 0.7.0. The API surface below (entry points, `get_robot` compile-on-miss, cache layout and `gc_cache`, build knobs, method shapes) was re-checked against `bindings/grid_rbd` and `docs/source/user_guide/tutorials/python_wrappers.rst`. The measured numbers quoted inline (the 2026-10-01 host-copy timings, the iiwa14 FFI block-size figure, the CUDA-graph submit costs) were not re-measured. If the code and this guide disagree, trust the code and fix the guide.*
+*Checked against grid-rbd 0.7.5 for sampled sphere overlap and wrapper compiler settings. The broader API review covers 0.7.0. Performance figures retain their original measurements.*
 
 This guide covers how to call GRiD's GPU rigid-body dynamics from Python
 effectively. The governing rule is to place your data on the GPU once and keep it
@@ -78,7 +78,7 @@ grid_rbd.precompile("iiwa14", "/path/to/iiwa14.urdf",
                     backends=("jax", "torch"))      # warm the surfaces you'll use
 ```
 
-`precompile` is idempotent: a cached tier is an instant no-op (no `nvcc`). The `numpy` backend is
+With ordinary compiler settings, `precompile` reuses a cached tier without invoking `nvcc`. The `numpy` backend is
 warmed without a handle or a CUDA context (a GPU-less build box works with `cuda_arch=`);
 `grid_rbd.build_plan(name, urdf, cuda_arch=...)` shows what a build would key on and whether the
 cache already holds it, without building. Build times are tabulated on the
@@ -93,6 +93,12 @@ keyed apart from the single-arch build and carrying the launch configs of its
 `cuda_arch` (see the build knobs in `bindings/README.md`);
 `python -m grid_rbd.gc_cache` lists (`--execute` deletes) store entries no name
 binds any more.
+
+Defining `CPATH`, `C_INCLUDE_PATH` or `CPLUS_INCLUDE_PATH`, even as an empty
+string, makes wrapper registration rebuild every unit. A new header in one of
+those directories can change the binary while the variable keeps the same value.
+Use `grid_rbd.build_plan` to see the reason and `get_robot(name)` to use an
+already registered library. [Wrapper cache and compiler environment](https://a2r-lab.org/GRiD/docs/user_guide/tutorials/python_wrappers.html#wrapper-compiler-environment)
 
 ### Consumer artifacts: your kernels against our header, under the store's rules
 
@@ -114,6 +120,26 @@ art = grid_rbd.build_artifact(
     emit_plant=None)                             # the generator's rule: a kinematics header carries no plant block
 lib = ctypes.CDLL(str(art.path))                 # art.header is the grid.cuh it was compiled against
 ```
+
+For self-clearance, inspect the sphere cover in the prepared artifact before
+choosing a margin. This CPU query uses the same header as your consumer:
+
+```python
+from grid_rbd.conventions import sphere_overlap_report
+
+report = sphere_overlap_report("/path/to/panda.urdf", artifact=art, margin_m=0.02)
+for pair in report["always_overlapping_pairs"]:
+    print(pair["link_i"], pair["link_j"], pair["max_clearance_m"])
+```
+
+Supply task poses to `build_artifact` or `register_robot` with
+`overlap_named_poses={"ready": q_ready}` in GRiD joint order. The default keeps
+every eligible pair. With `exclude_always_overlapping=True`, the fine table
+drops pairs with negative clearance at every sampled pose, for all future
+evaluations. Sampling can miss a pose where a pair separates. The optional
+`overlap_margin_m` reports how often pairs fall below the margin and does
+not select exclusions. Inspect `excluded_pairs` and `spheres_without_active_partner`
+in the report. [Sphere overlap and no-partner results](https://a2r-lab.org/GRiD/docs/user_guide/tutorials/collisions.html#inspect-a-sphere-cover-before-choosing-a-self-clearance-margin)
 
 The identity covers the URDF, the codegen options and the codegen tree, the sources and
 headers by content, resolved source paths (including `__FILE__` expansions),

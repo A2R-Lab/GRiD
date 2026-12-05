@@ -2,8 +2,14 @@
 import ast
 import csv
 import os
+import re
 from pathlib import Path
 from types import SimpleNamespace
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10
+    import tomli as tomllib
 
 import numpy as np
 import pytest
@@ -13,6 +19,22 @@ from examples.integrator_semantics import position_error
 from examples.model_inputs import inertial_parameters, model_inputs, regressor_residual
 
 ROOT = Path(__file__).resolve().parents[1]
+PIP_PIN = r"^\s*(?:python -m )?pip install ['\"]?grid-rbd==([^'\"\s]+)"
+
+INSTALL_PINS = {
+    "README.md": PIP_PIN,
+    "docs/source/user_guide/getting_started/fast_robot_setup.rst": PIP_PIN,
+    "install/environment.yml": r"^\s*-\s+grid-rbd(?:\[[^\]]+\])?==([^\s#]+)",
+    "install/docker/Dockerfile": r"^ARG GRID_RBD_VERSION=([^\s#]+)",
+}
+
+
+@pytest.mark.parametrize(("path", "pin"), INSTALL_PINS.items(), ids=INSTALL_PINS)
+def test_install_pin_matches_package_version(path, pin):
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    pins = re.findall(pin, (ROOT / path).read_text(), re.MULTILINE)
+    assert pins, f"{path}: missing release pin"
+    assert set(pins) == {version}, f"{path}: expected {version}, found {pins}"
 
 
 def test_backend_inventory_matches_class_definitions():

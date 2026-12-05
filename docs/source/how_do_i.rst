@@ -84,9 +84,10 @@ backends, see :doc:`user_guide/getting_started/installation`.
      - One rule set per operand class, enforced natively on every surface:
        :doc:`user_guide/concepts/operand_validation`.
    * - Understand why something recompiled (or refused to)
-     - The per-robot ``.so`` cache key: :doc:`user_guide/getting_started/fast_robot_setup`;
-       the test suites' compile caches and receipt fingerprints:
-       :doc:`user_guide/tutorials/cuda_validation`.
+     - See :doc:`user_guide/getting_started/fast_robot_setup` for the per-robot
+       cache key, :ref:`wrapper-compiler-environment` for rebuilds caused by
+       ``CPATH`` and compiler flags, and :doc:`user_guide/tutorials/cuda_validation`
+       for test caches and receipt fingerprints.
    * - See what a registration would build, or warm the cache out-of-band
      - ``grid_rbd.build_plan`` / ``grid_rbd.precompile``:
        :doc:`user_guide/getting_started/fast_robot_setup`.
