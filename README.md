@@ -40,7 +40,7 @@ Try the [go2 quickstart](https://a2r-lab.org/GRiD/docs/user_guide/getting_starte
 into the same directory. With Python in a fresh virtual environment, inspect the fixed-base model on CPU:
 
 ```sh
-python -m pip install 'grid-rbd==0.7.4'
+python -m pip install 'grid-rbd==0.7.5'
 python go2_self_clearance.py go2.urdf --preview-only
 ```
 
