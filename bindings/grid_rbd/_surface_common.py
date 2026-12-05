@@ -175,7 +175,18 @@ class MujocoDerivativeViewMixin:
         return self._h.momentum_cost(qpos, qvel, h_des, W, _convention="mujoco")
 
 
-class BaseDelegateMixin:
+class ConventionMixin:
+    def _resolve_convention(self, convention=None) -> str:
+        """Per-call output convention: an explicit ``convention`` override (used by
+        the thread-safe :py:attr:`mujoco` view) wins over the handle's mutable
+        ``output_convention`` default. Validated."""
+        conv = self._output_convention if convention is None else convention
+        if conv not in ("pinocchio", "mujoco"):
+            raise ValueError(f"convention must be 'pinocchio' or 'mujoco', got {conv!r}")
+        return conv
+
+
+class BaseDelegateMixin(ConventionMixin):
     """jax/torch handle surface that pure-delegates to the underlying numpy
     ``RobotHandle`` (``self._base``): tool welding, runtime parameter tables,
     thread-count control, metadata, and the shared output-convention contract."""

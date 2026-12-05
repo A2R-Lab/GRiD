@@ -29,7 +29,7 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from grid_codegen.armature import validated_armature
-from ._surface_common import MujocoDerivativeViewMixin, MujocoViewBase
+from ._surface_common import ConventionMixin, MujocoDerivativeViewMixin, MujocoViewBase
 
 
 def _unbatch(out):
@@ -78,11 +78,8 @@ def _accept_1d(method):
 
 # ─── structured second-order return types (shared across numpy/jax/torch) ─────
 #
-# idsva_so / fdsva_so return four rank-3 tensors each shape (B, NV, NV, NV).
-# A NamedTuple gives them names while staying a plain tuple — positional
-# unpacking (`a, b, c, d = h.idsva_so(...)`) and indexing still work, so this
-# is backward-compatible. The component names match RBDReference's
-# ``idsva_so_*`` return order (d2tau_dq, d2tau_dqd, d2tau_cross, dM_dq).
+# Each result holds four slabs of shape (B, NV, NV, NV). NumPy, Torch,
+# and JAX use these same field names for the corresponding device output.
 
 
 class SecondOrderID(NamedTuple):
@@ -101,14 +98,13 @@ class SecondOrderFD(NamedTuple):
     """Second-order forward-dynamics tensors, each shape ``(B, NV, NV, NV)``:
     slab order is ``(qq, vq, vv, uq)``, matching ``RBDReference.fdsva_so``.
 
-    The historical field names below are retained for compatibility: the
-    second field holds the mixed ``vq`` block, and the third holds ``vv``.
-    Do not infer FD slab order from :class:`SecondOrderID`.
+    The mixed block indexes [output, velocity, configuration tangent].
+    The last block indexes [output, generalized force, configuration tangent].
     """
-    d2qdd_dq: Any
-    d2qdd_dqd: Any
-    d2qdd_cross: Any
-    d2qdd_du: Any
+    d2qdd_dqdq: Any
+    d2qdd_dvdq: Any
+    d2qdd_dvdv: Any
+    d2qdd_dudq: Any
 
 
 # Integrator-type name -> the int code the C ABI dispatches onto IntegratorType.
@@ -296,7 +292,7 @@ def _load_artifact(so_path: str, runner_type):
             raise
 
 
-class RobotHandle:
+class RobotHandle(ConventionMixin):
     """Opaque handle to a compiled per-robot GRiD library.
 
     Created by `grid_rbd.register_robot(...)` and `grid_rbd.get_robot(...)`.
@@ -495,15 +491,6 @@ class RobotHandle:
             view = _MujocoView(self)
             self._mujoco_view = view
         return view
-
-    def _resolve_convention(self, convention=None) -> str:
-        """Per-call output convention: an explicit ``convention`` override (used by
-        the thread-safe :py:attr:`mujoco` view) wins over the handle's mutable
-        ``output_convention`` default. Validated."""
-        conv = self._output_convention if convention is None else convention
-        if conv not in ("pinocchio", "mujoco"):
-            raise ValueError(f"convention must be 'pinocchio' or 'mujoco', got {conv!r}")
-        return conv
 
     def _mjx_active(self, convention=None) -> bool:
         """True when mjx-convention transforms should actually run (mujoco AND a

@@ -2602,44 +2602,44 @@ static void register_runner(py::module_& m, const char* cls_name) {
         .def("inverse_dynamics", &R::inverse_dynamics,
              py::arg("q"), py::arg("qd"),
              py::arg("qdd") = py::none(),
-             py::arg("gravity") = -9.81f,
+             py::arg("gravity") = -9.81,
              py::arg("f_ext") = py::none())
         .def_property_readonly("has_inverse_dynamics_mujoco", &R::has_inverse_dynamics_mujoco,
             "True if this .so exports the native MuJoCo-convention ID kernel "
             "(floating-base robots only).")
         .def("inverse_dynamics_mujoco", &R::inverse_dynamics_mujoco,
              py::arg("q"), py::arg("qd"), py::arg("qdd"),
-             py::arg("gravity") = -9.81f,
+             py::arg("gravity") = -9.81,
              py::arg("f_ext") = py::none())
         .def("minv", &R::minv,
              py::arg("q"))
         .def("forward_dynamics", &R::forward_dynamics,
              py::arg("q"), py::arg("qd"), py::arg("u"),
-             py::arg("gravity") = -9.81f,
+             py::arg("gravity") = -9.81,
              py::arg("f_ext") = py::none())
         .def("aba", &R::aba,
              py::arg("q"), py::arg("qd"), py::arg("u"),
-             py::arg("gravity") = -9.81f,
+             py::arg("gravity") = -9.81,
              py::arg("f_ext") = py::none())
         .def("crba", &R::crba,
-             py::arg("q"), py::arg("gravity") = -9.81f)
+             py::arg("q"), py::arg("gravity") = -9.81)
         .def_property_readonly("has_crba_mujoco", &R::has_crba_mujoco,
             "True if this .so exports the native MuJoCo-convention CRBA kernel "
             "(floating-base robots only).")
         .def("crba_mujoco", &R::crba_mujoco,
-             py::arg("q"), py::arg("gravity") = -9.81f)
+             py::arg("q"), py::arg("gravity") = -9.81)
         // mjx value kernels (floating base only)
         .def_property_readonly("has_forward_dynamics_mujoco", &R::has_forward_dynamics_mujoco)
         .def("forward_dynamics_mujoco", &R::forward_dynamics_mujoco,
              py::arg("q"), py::arg("qd"), py::arg("u"),
-             py::arg("gravity") = -9.81f, py::arg("f_ext") = py::none())
+             py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def_property_readonly("has_aba_mujoco", &R::has_aba_mujoco)
         .def("aba_mujoco", &R::aba_mujoco,
              py::arg("q"), py::arg("qd"), py::arg("u"),
-             py::arg("gravity") = -9.81f, py::arg("f_ext") = py::none())
+             py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def_property_readonly("has_coriolis_matrix_mujoco", &R::has_coriolis_matrix_mujoco)
         .def("coriolis_matrix_mujoco", &R::coriolis_matrix_mujoco,
-             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81f)
+             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81)
         .def_property_readonly("has_frame_jacobian_mujoco", &R::has_frame_jacobian_mujoco)
         .def("frame_jacobian_mujoco", &R::frame_jacobian_mujoco,
              py::arg("q"), py::arg("target_jid") = -1, py::arg("reference_frame") = -1)
@@ -2672,13 +2672,13 @@ static void register_runner(py::module_& m, const char* cls_name) {
         .def("ccrba_mujoco", &R::ccrba_mujoco, py::arg("q"), py::arg("qd"))
         .def_property_readonly("has_energy_mujoco", &R::has_energy_mujoco)
         .def("energy_mujoco", &R::energy_mujoco,
-             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81f)
+             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81)
         .def_property_readonly("has_kinetic_energy_regressor_mujoco", &R::has_kinetic_energy_regressor_mujoco)
         .def("kinetic_energy_regressor_mujoco", &R::kinetic_energy_regressor_mujoco,
-             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81f)
+             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81)
         .def_property_readonly("has_potential_energy_regressor_mujoco", &R::has_potential_energy_regressor_mujoco)
         .def("potential_energy_regressor_mujoco", &R::potential_energy_regressor_mujoco,
-             py::arg("q"), py::arg("gravity") = -9.81f)
+             py::arg("q"), py::arg("gravity") = -9.81)
         .def_property_readonly("has_end_effector_pose_mujoco", &R::has_end_effector_pose_mujoco)
         .def("end_effector_pose_mujoco", &R::end_effector_pose_mujoco, py::arg("q"))
         .def_property_readonly("has_end_effector_pose_gradient_mujoco", &R::has_end_effector_pose_gradient_mujoco)
@@ -2693,23 +2693,23 @@ static void register_runner(py::module_& m, const char* cls_name) {
              py::arg("q"))
         .def("inverse_dynamics_gradient", &R::inverse_dynamics_gradient,
              py::arg("q"), py::arg("qd"), py::arg("qdd") = py::none(),
-             py::arg("gravity") = -9.81f,
+             py::arg("gravity") = -9.81,
              py::arg("f_ext") = py::none(),
              py::arg("out") = py::none())
         .def_property_readonly("has_inverse_dynamics_gradient_mujoco", &R::has_inverse_dynamics_gradient_mujoco)
         .def("inverse_dynamics_gradient_mujoco", &R::inverse_dynamics_gradient_mujoco,
              py::arg("q"), py::arg("qd"), py::arg("qdd"),
-             py::arg("gravity") = -9.81f, py::arg("f_ext") = py::none(),
+             py::arg("gravity") = -9.81, py::arg("f_ext") = py::none(),
              py::arg("out") = py::none())
         .def("forward_dynamics_gradient", &R::forward_dynamics_gradient,
              py::arg("q"), py::arg("qd"), py::arg("u"),
-             py::arg("gravity") = -9.81f,
+             py::arg("gravity") = -9.81,
              py::arg("f_ext") = py::none(),
              py::arg("out") = py::none())
         .def_property_readonly("has_forward_dynamics_gradient_mujoco", &R::has_forward_dynamics_gradient_mujoco)
         .def("forward_dynamics_gradient_mujoco", &R::forward_dynamics_gradient_mujoco,
              py::arg("q"), py::arg("qd"), py::arg("u"),
-             py::arg("gravity") = -9.81f, py::arg("f_ext") = py::none(),
+             py::arg("gravity") = -9.81, py::arg("f_ext") = py::none(),
              py::arg("out") = py::none())
         .def("end_effector_pose_hessian", &R::end_effector_pose_hessian,
              py::arg("q"))
@@ -2718,49 +2718,49 @@ static void register_runner(py::module_& m, const char* cls_name) {
         .def("idsva_so", &R::idsva_so,
              py::arg("q"), py::arg("qd"), py::arg("qdd") = py::none(),
              py::arg("second_order_tensor_size"),
-             py::arg("gravity") = -9.81f,
+             py::arg("gravity") = -9.81,
              py::arg("out") = py::none())
         .def_property_readonly("has_idsva_so_mujoco", &R::has_idsva_so_mujoco)
         .def("idsva_so_mujoco", &R::idsva_so_mujoco,
              py::arg("q"), py::arg("qd"), py::arg("qdd") = py::none(),
              py::arg("second_order_tensor_size"),
-             py::arg("gravity") = -9.81f,
+             py::arg("gravity") = -9.81,
              py::arg("out") = py::none())
         .def("inverse_dynamics_regressor", &R::inverse_dynamics_regressor,
              py::arg("q"), py::arg("qd"), py::arg("qdd") = py::none(),
-             py::arg("gravity") = -9.81f)
+             py::arg("gravity") = -9.81)
         .def("forward_dynamics_armature_gradient", &R::forward_dynamics_armature_gradient,
              py::arg("q"), py::arg("qd"), py::arg("u"),
-             py::arg("gravity") = -9.81f, py::arg("f_ext") = py::none())
+             py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def_property_readonly("has_inverse_dynamics_regressor_mujoco", &R::has_inverse_dynamics_regressor_mujoco)
         .def("inverse_dynamics_regressor_mujoco", &R::inverse_dynamics_regressor_mujoco,
              py::arg("q"), py::arg("qd"), py::arg("qdd") = py::none(),
-             py::arg("gravity") = -9.81f)
+             py::arg("gravity") = -9.81)
         .def("fdsva_so", &R::fdsva_so,
              py::arg("q"), py::arg("qd"), py::arg("u"),
              py::arg("second_order_tensor_size"),
-             py::arg("gravity") = -9.81f,
+             py::arg("gravity") = -9.81,
              py::arg("out") = py::none())
         .def_property_readonly("has_fdsva_so_mujoco", &R::has_fdsva_so_mujoco)
         .def("fdsva_so_mujoco", &R::fdsva_so_mujoco,
              py::arg("q"), py::arg("qd"), py::arg("u"),
              py::arg("second_order_tensor_size"),
-             py::arg("gravity") = -9.81f,
+             py::arg("gravity") = -9.81,
              py::arg("out") = py::none())
         .def("integrator", &R::integrator,
              py::arg("q"), py::arg("qd"), py::arg("u"),
-             py::arg("dt"), py::arg("it") = 0, py::arg("gravity") = -9.81f)
+             py::arg("dt"), py::arg("it") = 0, py::arg("gravity") = -9.81)
         .def_property_readonly("has_integrator_mujoco", &R::has_integrator_mujoco)
         .def("integrator_mujoco", &R::integrator_mujoco,
              py::arg("q"), py::arg("qd"), py::arg("u"),
-             py::arg("dt"), py::arg("it") = 0, py::arg("gravity") = -9.81f)
+             py::arg("dt"), py::arg("it") = 0, py::arg("gravity") = -9.81)
         .def("integrator_gradient", &R::integrator_gradient,
              py::arg("q"), py::arg("qd"), py::arg("u"),
-             py::arg("dt"), py::arg("it") = 0, py::arg("gravity") = -9.81f)
+             py::arg("dt"), py::arg("it") = 0, py::arg("gravity") = -9.81)
         .def_property_readonly("has_integrator_gradient_mujoco", &R::has_integrator_gradient_mujoco)
         .def("integrator_gradient_mujoco", &R::integrator_gradient_mujoco,
              py::arg("q"), py::arg("qd"), py::arg("u"),
-             py::arg("dt"), py::arg("it") = 0, py::arg("gravity") = -9.81f)
+             py::arg("dt"), py::arg("it") = 0, py::arg("gravity") = -9.81)
         // ─── grid_plant surface (G1) ──────────────────────────────────────
         .def("quadratic_state_cost", &R::quadratic_state_cost,
              py::arg("x"), py::arg("x_des"), py::arg("Q"))
@@ -2777,25 +2777,25 @@ static void register_runner(py::module_& m, const char* cls_name) {
              py::arg("var"), py::arg("lower"), py::arg("upper"), py::arg("mu"))
         .def("plant_step", &R::plant_step,
              py::arg("x"), py::arg("u"), py::arg("dt"),
-             py::arg("it") = 0, py::arg("gravity") = -9.81f)
+             py::arg("it") = 0, py::arg("gravity") = -9.81)
         .def_property_readonly("has_plant_step_mujoco", &R::has_plant_step_mujoco)
         .def("plant_step_mujoco", &R::plant_step_mujoco,
              py::arg("x"), py::arg("u"), py::arg("dt"),
-             py::arg("it") = 0, py::arg("gravity") = -9.81f)
+             py::arg("it") = 0, py::arg("gravity") = -9.81)
         .def("plant_step_gradient", &R::plant_step_gradient,
              py::arg("x"), py::arg("u"), py::arg("dt"),
-             py::arg("it") = 0, py::arg("gravity") = -9.81f)
+             py::arg("it") = 0, py::arg("gravity") = -9.81)
         .def_property_readonly("has_plant_step_gradient_mujoco", &R::has_plant_step_gradient_mujoco)
         .def("plant_step_gradient_mujoco", &R::plant_step_gradient_mujoco,
              py::arg("x"), py::arg("u"), py::arg("dt"),
-             py::arg("it") = 0, py::arg("gravity") = -9.81f)
+             py::arg("it") = 0, py::arg("gravity") = -9.81)
         .def("plant_step_hessian", &R::plant_step_hessian,
              py::arg("x"), py::arg("u"), py::arg("dt"),
-             py::arg("it") = 0, py::arg("gravity") = -9.81f)
+             py::arg("it") = 0, py::arg("gravity") = -9.81)
         .def_property_readonly("has_plant_step_hessian_mujoco", &R::has_plant_step_hessian_mujoco)
         .def("plant_step_hessian_mujoco", &R::plant_step_hessian_mujoco,
              py::arg("x"), py::arg("u"), py::arg("dt"),
-             py::arg("it") = 0, py::arg("gravity") = -9.81f)
+             py::arg("it") = 0, py::arg("gravity") = -9.81)
         .def("ee_pos_cost", &R::ee_pos_cost,
              py::arg("q"), py::arg("p_des"), py::arg("W"))
         .def("com_cost", &R::com_cost,
@@ -2815,17 +2815,17 @@ static void register_runner(py::module_& m, const char* cls_name) {
         .def("com", &R::com, py::arg("q"))
         .def("ccrba", &R::ccrba, py::arg("q"), py::arg("qd"))
         .def("energy", &R::energy,
-             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81f)
+             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81)
         .def("generalized_gravity", &R::generalized_gravity,
-             py::arg("q"), py::arg("gravity") = -9.81f)
+             py::arg("q"), py::arg("gravity") = -9.81)
         .def_property_readonly("has_generalized_gravity_mujoco", &R::has_generalized_gravity_mujoco)
         .def("generalized_gravity_mujoco", &R::generalized_gravity_mujoco,
-             py::arg("q"), py::arg("gravity") = -9.81f)
+             py::arg("q"), py::arg("gravity") = -9.81)
         .def("nonlinear_effects", &R::nonlinear_effects,
-             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81f)
+             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81)
         .def_property_readonly("has_nonlinear_effects_mujoco", &R::has_nonlinear_effects_mujoco)
         .def("nonlinear_effects_mujoco", &R::nonlinear_effects_mujoco,
-             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81f)
+             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81)
         .def("frame_jacobian", &R::frame_jacobian,
              py::arg("q"), py::arg("target_jid") = -1, py::arg("reference_frame") = -1)
         .def("frame_jacobian_dot", &R::frame_jacobian_dot,
@@ -2866,11 +2866,11 @@ static void register_runner(py::module_& m, const char* cls_name) {
              py::arg("q"), py::arg("target_jid") = -1,
              py::arg("offset") = py::array_t<float>())
         .def("coriolis_matrix", &R::coriolis_matrix,
-             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81f)
+             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81)
         .def("kinetic_energy_regressor", &R::kinetic_energy_regressor,
-             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81f)
+             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81)
         .def("potential_energy_regressor", &R::potential_energy_regressor,
-             py::arg("q"), py::arg("gravity") = -9.81f)
+             py::arg("q"), py::arg("gravity") = -9.81)
         .def("dccrba", &R::dccrba, py::arg("q"))
         .def_property_readonly("has_dccrba_mujoco", &R::has_dccrba_mujoco)
         .def("dccrba_mujoco", &R::dccrba_mujoco, py::arg("q"))

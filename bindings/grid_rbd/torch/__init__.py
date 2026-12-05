@@ -596,10 +596,6 @@ class TorchRobotHandle(BaseDelegateMixin):
     # output_convention property/setter + _mjx_active come from BaseDelegateMixin
     # (numpy semantics: "mujoco" on a fixed base is a uniform-interface no-op).
 
-    def _resolve_convention(self, convention):
-        """None → the handle default; else the explicit per-call convention."""
-        return self._output_convention if convention is None else convention
-
     def _shape_out(self, key, raw, *, mjx: bool = False):
         """Apply the spec's out_layout (A3 slice 4) via the shared transform
         module — replaces the reshape chains copied verbatim from _handle.py."""

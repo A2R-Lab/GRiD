@@ -80,7 +80,7 @@ def main() -> None:
     print(f"\n[B] idsva_so -> {type(so_id).__name__}{tuple(so_id._fields)}, "
           f"each {so_id[0].shape}")
     print(f"    fdsva_so -> {type(so_fd).__name__}{tuple(so_fd._fields)}, "
-          f"each {so_fd[0].shape}")
+          f"mixed velocity/configuration block {so_fd.d2qdd_dvdq.shape}")
 
     # ── C. the autodiff idioms on the JAX fast path ──────────────────────────
     # The same analytic Jacobians, but PULLED through a cost by jax.grad — and
