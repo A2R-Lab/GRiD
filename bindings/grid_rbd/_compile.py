@@ -804,7 +804,7 @@ def _unit_order(units: list[Path]) -> list[Path]:
     return sorted(units, key=lambda p: rank.get(p.name, len(rank)))
 
 
-def _unit_object_key(unit: Path, source_dir: Path, compile_cmd: list[str]) -> str:
+def _unit_object_key(unit: Path, source_dir: Path, compile_cmd: list[str], *, host_tag=None) -> str:
     """Content key of one unit's object: exactly what nvcc sees compiling it —
     the unit text, the two headers every unit includes (grid.cuh,
     wrapper_common.cuh), the flag list with the staging dir's own -I removed
@@ -826,7 +826,9 @@ def _unit_object_key(unit: Path, source_dir: Path, compile_cmd: list[str]) -> st
         h.update((source_dir / name).read_bytes())
         h.update(b"\0")
     h.update(unit.read_bytes())
-    h.update(f"nvcc={_cache._nvcc_identity()};host_cxx={_cache._host_cxx_tag()};"
+    if host_tag is None:
+        host_tag = _cache._wrapper_host_tag(compile_cmd[1:])
+    h.update(f"nvcc={_cache._nvcc_identity()};host_cxx={host_tag};"
              f"glass={_cache._glass_content_hash()};{_cache._torch_abi_tag()};"
              f"{_cache._jax_ffi_tag()};key_schema={_cache._KEY_SCHEMA}".encode())
     return h.hexdigest()
@@ -869,8 +871,18 @@ def _build_units(cmd: list[str], source_dir: Path, out_so: Path, arch: str,
         else:
             compile_cmd.append(a)
         i += 1
+    # Forward an explicit compile-time selector to the separate nvcc link.
+    # PREPEND/APPEND are already applied by nvcc on both invocations.
+    from ._consumer_toolchain import _host_selection
+    try:
+        _, explicit_host = _host_selection(compile_cmd[1:])
+    except ValueError:
+        explicit_host = None
+        object_cache_dir = None
+    if explicit_host:
+        link_flags.append(f"-ccbin={explicit_host}")
     nvcc = compile_cmd[0]
-    from ._cache import _untracked_compiler_environment
+    from ._cache import _untracked_compiler_environment, _wrapper_host_tag
     if _untracked_compiler_environment():
         object_cache_dir = None
     jobs = _build_jobs()
@@ -892,7 +904,11 @@ def _build_units(cmd: list[str], source_dir: Path, out_so: Path, arch: str,
             + _split_compile_flags(unit.stem)
         cached = None
         if object_cache_dir is not None:
-            cached = object_cache_dir / f"{unit.stem}-{_unit_object_key(unit, source_dir, ucmd)}.o"
+            host = _wrapper_host_tag(ucmd[1:])
+            if not host.startswith("unreadable:"):
+                key = _unit_object_key(unit, source_dir, ucmd, host_tag=host)
+                cached = object_cache_dir / f"{unit.stem}-{key}.o"
+        if cached is not None:
             if reuse_objects and cached.is_file():
                 record_cache_event("wrapper-object", "hit")
                 os.utime(cached)   # a hit is a use: keeps it out of _prune_object_cache
@@ -909,6 +925,8 @@ def _build_units(cmd: list[str], source_dir: Path, out_so: Path, arch: str,
         with lock, log_path.open("a") as log:
             log.write(f"[{unit.stem}] rc={r.returncode} {secs:.1f}s\n")
         if r.returncode == 0 and cached is not None:
+            if _wrapper_host_tag(ucmd[1:]) != host:
+                raise RuntimeError("nvcc host compiler changed during compilation; object was not cached")
             # publish atomically (another build may be producing the same key)
             publish_object(obj, cached)
             obj = cached

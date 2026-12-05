@@ -357,7 +357,13 @@ the cache. Injected include paths, response files, compiler-forwarding flags
 and other unrecognized options trigger a fresh registration. The string alone
 cannot identify every file such options read.
 
-A fresh registration under these settings leaves shared object files and input-key pointers untouched.
+Plain ``-ccbin`` and ``--compiler-bindir`` selectors take precedence over
+``NVCC_CCBIN``. Wrapper registration keys the selected host driver's path and
+executable bytes, including the C++ link driver when nvcc selects a companion.
+If a compiler launcher delegates to a different tool without changing its own
+file, use ``force_rebuild=True`` to refresh the cached units.
+
+A fresh registration under untracked include settings leaves shared object files and input-key pointers untouched.
 Use ``build_plan`` to see the variables that triggered the rebuild and
 ``get_robot(name)`` to load the library you already registered. Removing these
 variables restores normal reuse. On upgrading from 0.7.4, the first ordinary

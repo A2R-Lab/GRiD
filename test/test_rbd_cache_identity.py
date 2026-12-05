@@ -157,7 +157,7 @@ def test_emission_change_rebuilds(stubs, monkeypatch):
 
 IDENTITY_KNOBS = [
     ("nvcc", lambda mp: mp.setattr(_cache, "_nvcc_identity", lambda: "/other/nvcc:99.0")),
-    ("host_cxx", lambda mp: mp.setattr(_cache, "_host_cxx_tag", lambda: "/other/c++:1.0")),
+    ("host_cxx", lambda mp: mp.setattr(_cache, "_wrapper_host_tag", lambda: "/other/c++:1.0")),
     ("glass_content", lambda mp: mp.setattr(_cache, "_glass_content_hash", lambda: "dirty" * 8)),
     ("compile_py", lambda mp: mp.setattr(_cache, "_compile_source_hash", lambda: "edited")),
     ("wrapper_template", lambda mp: mp.setattr(_cache, "_wrapper_template_hash", lambda: "edited")),
@@ -176,7 +176,7 @@ IDENTITY_KNOBS = [
 
 @pytest.fixture(autouse=True)
 def _clean_generation_env(monkeypatch):
-    for k in (*_cache.GENERATION_ENV_KNOBS, _cache.CUDA_ARCHS_ENV, *_cache._IMPLICIT_INCLUDE_ENV, *_cache._NVCC_FLAG_ENV):
+    for k in ("NVCC_CCBIN", *_cache.GENERATION_ENV_KNOBS, _cache.CUDA_ARCHS_ENV, *_cache._IMPLICIT_INCLUDE_ENV, *_cache._NVCC_FLAG_ENV):
         monkeypatch.delenv(k, raising=False)
 
 
@@ -520,3 +520,36 @@ def test_warm_collision_registration_replays_named_pose_evidence(stubs, tmp_path
     changed_key, _, changed = grid_rbd.warm_robot("gen3", src, **kwargs)
     assert changed_key != key
     assert "calibration" not in changed["sphere_overlap"]["named_poses"]
+
+def test_host_compiler_name_tracks_path_and_in_place_replacement(stubs, tmp_path, monkeypatch):
+    before = os.environ["PATH"]
+    monkeypatch.setenv("NVCC_CCBIN", "chosen")
+    hosts = [tmp_path / name / "chosen" for name in ("a", "b")]
+    for compiler in hosts:
+        compiler.parent.mkdir()
+        compiler.write_text("#!/bin/sh\nexit 0\n")
+        compiler.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{hosts[0].parent}:{before}")
+    a = _warm(stubs)[0]
+    assert _warm(stubs)[0] == a and stubs.compile_calls == 1
+    monkeypatch.setenv("PATH", f"{hosts[1].parent}:{before}")
+    b = _warm(stubs)[0]
+    assert b != a and stubs.compile_calls == 2
+
+    ts = hosts[1].stat()
+    hosts[1].write_text("#!/bin/sh\nexit 1\n")
+    os.utime(hosts[1], ns=(ts.st_atime_ns, ts.st_mtime_ns))
+    assert _warm(stubs)[0] not in (a, b) and stubs.compile_calls == 3
+
+
+def test_nvcc_relative_host_directory_tracks_both_drivers(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NVCC_CCBIN", ".")
+    for name in ("gcc", "g++"):
+        driver = tmp_path / name
+        driver.write_text(name)
+        driver.chmod(0o755)
+    recorded = json.loads(_cache._wrapper_host_tag())
+    assert [r[0] for r in recorded] == [str(tmp_path / name) for name in ("gcc", "g++")]
+    (tmp_path / "g++").write_text("replacement linker")
+    assert json.loads(_cache._wrapper_host_tag())[1] != recorded[1]

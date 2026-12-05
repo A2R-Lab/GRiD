@@ -12,6 +12,10 @@ repository. Everything below describes the packaged A2R-Lab releases.
 
 ## Unreleased
 
+- Fixed stale wrapper libraries and object files when NVCC's host compiler changes.
+  Registration now tracks the compiler selected by `NVCC_CCBIN` or an explicit
+  `-ccbin`, including changes to its executable or its resolution through `PATH`.
+
 ## [0.7.5] — 2026-12-05
 
 Sphere generation reports eligible self-collision pairs that overlap at every

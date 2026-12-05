@@ -30,11 +30,11 @@ class FakeNvcc:
 
 @pytest.fixture
 def env(monkeypatch, tmp_path):
-    for key in (*_cache._IMPLICIT_INCLUDE_ENV, *_cache._NVCC_FLAG_ENV):
+    for key in ("NVCC_CCBIN", *_cache._IMPLICIT_INCLUDE_ENV, *_cache._NVCC_FLAG_ENV):
         monkeypatch.delenv(key, raising=False)
     fake = FakeNvcc()
     monkeypatch.setattr(_compile.subprocess, "run", fake)
-    for fn in ("_nvcc_identity", "_host_cxx_tag", "_glass_content_hash", "_torch_abi_tag", "_jax_ffi_tag"):
+    for fn in ("_nvcc_identity", "_glass_content_hash", "_torch_abi_tag", "_jax_ffi_tag"):
         monkeypatch.setattr(_cache, fn, lambda fn=fn: fn)
     monkeypatch.setenv("GRID_RBD_BUILD_JOBS", "2")
     src = tmp_path / "store" / ".gen_1"
@@ -244,3 +244,50 @@ def test_split_compile_knob_targets_only_the_named_units(env, monkeypatch):
     # integrator_gradient drops back to its flag-free key, whose object is still cached
     assert sorted(fake.compiled) == ["wrapper_dyn_values", "wrapper_kinematics"]
     assert seen["wrapper_kinematics"] == ["--split-compile=8"] and "wrapper_integrator_gradient" not in seen
+
+def test_explicit_host_selector_follows_nvcc_precedence_through_link(env, tmp_path, monkeypatch):
+    fake, src, objects = env
+    hosts = [tmp_path / name for name in "abcd"]
+    for host in hosts:
+        host.write_text("driver")
+        host.chmod(0o755)
+    monkeypatch.setenv("NVCC_CCBIN", str(hosts[0]))
+    monkeypatch.setenv("NVCC_PREPEND_FLAGS", f"--compiler-bindir={hosts[1]}")
+    flags = ("-ccbin", str(hosts[2]))
+    _build(src, objects, flags=flags)
+    assert f"-ccbin={hosts[2]}" in (src / "robot.build.log").read_text().splitlines()[1]
+    fake.compiled.clear()
+    hosts[1].write_text("ignored prepend tool")
+    monkeypatch.setenv("NVCC_CCBIN", str(hosts[3]))
+    _build(src, objects, flags=flags)
+    assert not fake.compiled
+    hosts[2].write_text("changed effective command-line host")
+    _build(src, objects, flags=flags)
+    assert len(fake.compiled) == 3
+    monkeypatch.setenv("NVCC_APPEND_FLAGS", f"-ccbin {hosts[3]}")
+    _build(src, objects, flags=flags)
+    fake.compiled.clear()
+    hosts[2].write_text("ignored command-line host")
+    _build(src, objects, flags=flags)
+    assert not fake.compiled
+
+
+def test_changing_compiler_during_compilation_does_not_publish_the_object(env, tmp_path, monkeypatch):
+    fake, src, objects = env
+    host = tmp_path / "host"
+    host.write_text("original")
+    host.chmod(0o755)
+    monkeypatch.setenv("NVCC_CCBIN", str(host))
+    for unit in ("wrapper_dyn_values.cu", "wrapper_kinematics.cu"):
+        (src / unit).unlink()
+
+    def replace_while_compiling(cmd, **kw):
+        result = fake(cmd, **kw)
+        if "-c" in cmd:
+            host.write_text("replaced")
+        return result
+
+    monkeypatch.setattr(_compile.subprocess, "run", replace_while_compiling)
+    with pytest.raises(RuntimeError, match="host compiler changed"):
+        _build(src, objects)
+    assert not list(objects.glob("*.o"))

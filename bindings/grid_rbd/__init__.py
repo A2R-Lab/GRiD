@@ -29,6 +29,7 @@ import warnings
 from pathlib import Path
 from typing import Any, Iterable
 
+from . import _cache
 from ._cache import (
     has_quaternion_coordinates,
     build_identity,
@@ -905,13 +906,16 @@ def warm_robot(
         meta = generate_sources(gen_urdf_path, code_options, gen_dir)
         if gen_urdf_path.read_bytes() != urdf_bytes:
             raise RuntimeError("URDF changed during generation; retry with immutable inputs")
-        def check_collision_inputs():
+        def check_build_inputs():
+            if _cache._wrapper_host_tag() != identity["host_cxx"]:
+                raise RuntimeError("nvcc host compiler changed during the build; retry with a stable compiler")
+
             if "sphere_overlap_inputs" in code_options and overlap_input_identity() != code_options["sphere_overlap_inputs"]:
                 raise RuntimeError("sphere-overlap inputs changed during the build; retry with immutable inputs")
             if code_options.get("collision_meshes") and _collision_mesh_identity(urdf_p) != code_options["collision_meshes"]:
                 raise RuntimeError("collision meshes changed during the build; retry with immutable inputs")
 
-        check_collision_inputs()
+        check_build_inputs()
         content_key = compute_content_key(
             gen_dir, code_options, cuda_arch, max_batch_size)
         if sampling:
@@ -949,7 +953,7 @@ def warm_robot(
             if gen_urdf_path.read_bytes() != urdf_bytes:
                 raise RuntimeError("URDF changed during compilation; no artifact published")
             _build_notice_end(name, time.monotonic() - t_build, cache_dir, untracked_inputs)
-            check_collision_inputs()
+            check_build_inputs()
             write_build_inputs(gen_dir, identity)  # published with the entry
             meta = publish_entry(gen_dir, entry_dir, "robot.so", force=force_rebuild)
     finally:
