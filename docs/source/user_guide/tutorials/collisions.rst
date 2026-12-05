@@ -269,7 +269,7 @@ the reporting margin also remains eligible. Read ``excluded_pairs`` and
 A sphere with no active partner returns partner index ``-1``, distance
 ``1e30`` and a zero gradient row.
 
-This option disables each selected pair at **all future poses**. Sampling can
+This option disables each selected pair at all future poses. Sampling can
 miss a configuration where that pair separates or a later contact matters.
 Record the chosen cover and poses with your application and verify the
 clearance constraints over its operating range.

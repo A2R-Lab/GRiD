@@ -135,14 +135,18 @@ native test that compiles its own program does it through `cached_nvcc_run`
 the conservative serial profile by default. Its opt-in `--resource-profile
 bounded-overlap` uses one shared memory-admission authority for two pool builds
 and one whole shard, including inline compilation, with two compiler units per
-build. With that profile only, `--compile-slots N`, `--build-jobs N` and
+build. With that profile or `adaptive`, `--compile-slots N`, `--build-jobs N` and
 `--memory-cap GIB` change the slots, the units per build and a ceiling on held
 allowances (`GRID_SPLIT_MEMORY_CAP_GIB`; it lowers the budget, never raises it);
 resume must repeat them. `--print-resources` reports cores, memory, budget and
-both profiles' settings without compiling. An experimental third profile,
+both profiles' settings without compiling. A third profile,
 `adaptive`, charges measured per-class peaks, scales the reserve and the build
-width to the machine and waits under memory pressure (`RELEASING.md`). Require a cold pilot before choosing
-bounded overlap, or any wider setting, for a release. Pressure drains
+width to the machine and waits under memory pressure (`RELEASING.md`); its
+`--shard-jobs N` runs N GPU shards at once, and it recorded the 0.7.5 release
+receipt with three. A test must not write inside the checkout: a shard that
+finishes meanwhile records a dirty tree and the release verify refuses it
+(resume re-runs those shards). Require a cold pilot before choosing
+bounded overlap for a release. Pressure drains
 owned work, never peers. Resume preserves the profile; serial fallback starts
 a fresh full run without carried outcomes. See `RELEASING.md` for admission,
 pause/resume and fallback provenance.

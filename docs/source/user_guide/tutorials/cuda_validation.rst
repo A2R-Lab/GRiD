@@ -53,8 +53,8 @@ Main requires a receipt whose collection equals ``test/gpu-proof-tests.txt``
 exactly (the policies' ``required_test_manifest``). A smoke receipt cannot
 replace full-scope evidence. Carried shards remain permitted by the everyday
 policy; this does not require a fresh release-policy run. After a reviewed
-full collection adds, removes or renames tests, regenerate the manifest with
-``test/receipt_integrity.py --receipt <run>/gpu-proof.json --write-manifest test/gpu-proof-tests.txt``
+full collection adds, removes or renames tests, plan the manifest with
+``test/run_split_suite.py --plan-manifest test/gpu-proof-tests.txt``
 and commit it before recording; the manifest diff is reviewed in the PR.
 
 The driver and the thin wrapper
@@ -103,7 +103,9 @@ inspect that profile instead of assuming inherited environment overrides
 take effect. Its ``--print-resources`` option reports the cores, memory and
 pool budget of the current machine without compiling, and its
 ``--compile-slots``, ``--build-jobs`` and ``--memory-cap`` options adjust the
-bounded-overlap profile. Check current free RAM and disk before an approved run. A
+bounded-overlap and adaptive profiles. The adaptive profile sizes itself to
+the machine and, with ``--shard-jobs``, runs several GPU shards at once;
+``RELEASING.md`` describes its admission rules. Check current free RAM and disk before an approved run. A
 historical successful pool size is not a guarantee for a cold cache or a
 larger robot.
 
