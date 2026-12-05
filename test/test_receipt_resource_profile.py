@@ -430,6 +430,21 @@ def test_adaptive_plan_scales_with_the_machine_and_the_cap(tmp_path, monkeypatch
     assert driver.host_reserve_kb() == driver.GPU_PHASE_FLOOR_KB
 
 
+def test_adaptive_alone_runs_several_shards(monkeypatch):
+    from test import run_validation as launcher
+    monkeypatch.setenv('GRID_SPLIT_RESOURCE_PROFILE', 'adaptive')
+    monkeypatch.delenv('GRID_SPLIT_SHARD_JOBS', raising=False)
+    assert driver.shard_jobs() == 1
+    monkeypatch.setenv('GRID_SPLIT_SHARD_JOBS', '3')
+    assert driver.shard_jobs() == 3
+    assert launcher.validation_env('adaptive', shard_jobs=3)['GRID_SPLIT_SHARD_JOBS'] == '3'
+    for profile in ('serial', 'bounded-overlap'):
+        monkeypatch.setenv('GRID_SPLIT_RESOURCE_PROFILE', profile)
+        assert driver.shard_jobs() == 1
+        with pytest.raises(ValueError):
+            launcher.validation_env(profile, shard_jobs=3)
+
+
 def test_adaptive_launcher_environment_and_option_scope():
     from test import run_validation as launcher
     env = launcher.validation_env('adaptive', memory_cap=50.0, memory_reserve=8.0, pressure_wait=10)
