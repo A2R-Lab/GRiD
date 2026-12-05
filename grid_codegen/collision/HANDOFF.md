@@ -12,10 +12,10 @@ the knobs/caveats. Start by replicating your own robot with the flow below, then
 
 ```bash
 # any URDF -> grid.cuh with the grid_collision namespace baked in
-python -m GRiDCodeGenerator.cli path/to/robot.urdf --collision --collision-res 0.05
+grid-generate path/to/robot.urdf --collision --collision-res 0.05
 
 # OR multiple densities in ONE header -> a broad->fine cascade (coarsest rejects, finest confirms)
-python -m GRiDCodeGenerator.cli path/to/robot.urdf --collision --collision-res 0.10,0.05
+grid-generate path/to/robot.urdf --collision --collision-res 0.10,0.05
 ```
 
 - `--collision` turns on the collision pipeline (off by default → byte-identical to before).
@@ -42,8 +42,8 @@ Programmatic entry (what the CLI calls):
 
 ```python
 from URDFParser import URDFParser
-from GRiDCodeGenerator import GRiDCodeGenerator
-from GRiDCodeGenerator.algorithms._collision import (
+from grid_codegen import GRiDCodeGenerator
+from grid_codegen.algorithms._collision import (
     collision_spec_from_urdf, multi_tier_collision_spec_from_urdf)
 
 robot = URDFParser().parse("robot.urdf", floating_base=False)

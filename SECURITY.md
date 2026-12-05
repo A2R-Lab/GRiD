@@ -19,6 +19,5 @@ will acknowledge the report and work with you on a fix and disclosure timeline.
 
 ## Supported versions
 
-GRiD is developed on the `main` line (currently versioned 0.5.1 in
-`pyproject.toml`); only the latest release/development tip is supported —
+GRiD is developed on the `main` line (the version in `pyproject.toml`); only the latest release/development tip is supported —
 fixes land on the current development branch.

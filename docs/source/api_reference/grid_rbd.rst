@@ -40,6 +40,8 @@ of GRiD, Pinocchio and MuJoCo and the maps between them.
 .. autoclass:: grid_rbd.conventions.PinocchioMap
    :members:
 
+.. autofunction:: grid_rbd.conventions.sphere_overlap_report
+
 .. autofunction:: grid_rbd.conventions.q_to_mujoco
 
 .. autofunction:: grid_rbd.conventions.q_from_mujoco

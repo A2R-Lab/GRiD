@@ -360,10 +360,10 @@ process-tree peaks and headroom are logged in `memory-admission.jsonl`; short
 peaks between samples can still be missed. Admission is not a hard RSS limit.
 Pressure stops new work and drains owned compilers rather than killing peers.
 
-Three launcher options widen or narrow bounded overlap for the machine at hand.
-They are accepted only with `--resource-profile bounded-overlap`; with the
-serial profile they are an error, and without them bounded overlap keeps its
-two pool builds and two compiler units.
+Three launcher options widen or narrow the overlap for the machine at hand.
+They are accepted with `--resource-profile bounded-overlap` or `adaptive`; with
+the serial profile they are an error, and without them bounded overlap keeps
+its two pool builds and two compiler units.
 
 - `--compile-slots N` sets the number of pool builds that may run at once
   (`GRID_SPLIT_COMPILE_JOBS`).
@@ -382,7 +382,8 @@ two pool builds and two compiler units.
 Slots are a ceiling, not a promise: admission still decides how many builds
 run, so extra slots are used only when their allowances fit. The three values
 are recorded in `state.json` with the profile, and a resume must repeat them
-exactly. The one GPU shard at a time is not configurable.
+exactly. Bounded overlap always runs one GPU shard at a time; only the adaptive
+profile accepts `--shard-jobs`.
 
 `test/run_validation.py --print-resources` reports what the current machine
 offers: cores, `MemTotal`, `MemAvailable`, the reserve, the resulting pool
@@ -393,9 +394,9 @@ capped budget. It reads `/proc/meminfo` and the ledger only. It starts no
 compiler, uses no GPU and takes no lock, and the figures describe that moment,
 not the memory available hours into a run.
 
-`--resource-profile adaptive` is a third, experimental profile that sizes
-itself to the machine. It recorded the full receipt at `671f2fce`. Its use for
-a release remains a separate decision and needs the same cold pilot. It differs from bounded overlap in four ways.
+`--resource-profile adaptive` is a third profile that sizes itself to the
+machine. It recorded the 0.7.5 release receipt at `e9e5065d` with
+`--shard-jobs 3`. It differs from bounded overlap in four ways.
 
 - Charges are measured. Each real compile records the peak of its process tree
   and its largest single process in `test/.split_suite/compile_class.json`
@@ -433,7 +434,10 @@ a release remains a separate decision and needs the same cold pilot. It differs 
 `--shard-jobs N` runs N GPU shards at once under the adaptive profile only
 (default 1). Each shard, inline compilers included, holds a measured allowance
 from the same budget as the compile pool, so host memory bounds the overlap; the
-other profiles always run one shard. Resume must repeat the value.
+other profiles always run one shard. Resume must repeat the value. A shard
+records the state of the whole checkout, so a test that writes a file inside
+it while another shard finishes marks that shard dirty and the release verify
+refuses the receipt. Resume the run; it re-runs only the marked shards.
 
 `--print-resources` shows the adaptive plan for the current machine.
 
@@ -548,7 +552,7 @@ Per release:
 
 1. Rehearse: run the workflow by hand (`workflow_dispatch`; the receipt gate is
    skipped and only TestPyPI is reachable), approve the `testpypi` environment, then
-   download that exact version from TestPyPI with `--no-deps`. Match **every**
+   download that exact version from TestPyPI with `--no-deps`. Match every
    downloaded wheel and sdist SHA-256 to that run's artifacts, not a prior run.
    Install the exact wheel in a new virtual environment outside the checkout;
    resolve ordinary dependencies from production PyPI separately (no mixed
@@ -561,8 +565,11 @@ Per release:
    TestPyPI filenames are immutable: a corrected package needs a new version.
    An upload skipped by `skip-existing` is not evidence that new bytes were tested;
    any hash mismatch blocks the rehearsal even if the workflow is green.
-2. Release: push the tag `v<version>` at the commit that carries the fresh release
-   receipt. The `receipt` job verifies it, `build` runs, then approve `testpypi`,
+2. Release: before the freeze, set the `grid-rbd==<version>` install pins in
+   `README.md`, `docs/source/user_guide/getting_started/fast_robot_setup.rst`,
+   `install/environment.yml` and `install/docker/Dockerfile`; the README is the
+   PyPI project page and cannot change after the upload. Push the tag
+   `v<version>` at the commit that carries the fresh release receipt. The `receipt` job verifies it, `build` runs, then approve `testpypi`,
    re-check the installed package, and approve `pypi`.
 3. Write the GitHub release from `CHANGELOG.md` (the release notes; add the
    `[<version>]:` compare link at its bottom) and attach the `SHA256SUMS` files
