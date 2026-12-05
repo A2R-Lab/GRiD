@@ -68,6 +68,7 @@ def test_wrapper_fingerprints_follow_local_imports():
     assert "test/test_armature_mixed_spherical.py" in seen["test_armature_mixed_spherical"]
     assert "test/python_wrappers/test_runtime_inertia.py" in seen["test_tool"]
     assert "test/python_wrappers/_cabi_canary.py" in seen["test_numpy_host_transfer"]
+    assert "test/cuda_equivalents/cuda_harness.py" in seen["test_ee_named_target_floating_multileaf"]
     assert "test/cuda_equivalents/hessian_checks.py" in seen["test_iiwa14_smoke"]
 
 
@@ -664,8 +665,8 @@ def test_plan_refresh_stale_detection_and_repack(monkeypatch, capsys):
                         lambda r: (True, "stubbed neutral"))
     # wrapper shards fingerprint the bindings source too (2026-09-09 schema);
     # the carried/stale wrapper fixtures record the NEW-style path lists.
-    _W1 = ["test/python_wrappers/test_w1.py", "bindings/grid_rbd", "bindings/src"]
-    _W2 = ["test/python_wrappers/test_w2.py", "bindings/grid_rbd", "bindings/src"]
+    _W1 = rss.wrapper_fingerprint_paths("test_w1")
+    _W2 = rss.wrapper_fingerprint_paths("test_w2")
     now = {("a.py",): "d1", ("b.py",): "d2", tuple(_W1): "w1", tuple(_W2): "NEW"}
     clean_ids = [_fid("iiwa14", "fixed", "crba", t) for t in (1, 32)]
     stale_ids = [_fid("go2", "floating", "aba", t) for t in (1, 32)]
@@ -784,6 +785,19 @@ def test_plan_refresh_refuses_monolithic_receipt():
         rss.plan_refresh({"tests": []}, [], [], {}, 7200.0, _plan({"tests": []}, lambda p: ""))
 
 
+def test_refresh_requires_new_helper_even_when_old_fingerprint_matches():
+    mod = "test_tool"
+    helper = "test/python_wrappers/test_runtime_inertia.py"
+    current = rss.wrapper_fingerprint_paths(mod)
+    assert helper in current
+    old = {"shards": [_mk_shard(mod, [f"test/python_wrappers/{mod}.py::t"],
+                                [p for p in current if p != helper], "same")]}
+    plan = _plan(old, lambda paths: "same")
+    assert rss.plan_refresh(old, [], [mod], {}, 7200, plan) == ([mod], [], [mod], [])
+    old["shards"][0]["fingerprint"]["included_paths"] = current
+    assert rss.plan_refresh(old, [], [mod], {}, 7200, plan) == ([], [mod], [], [])
+
+
 def test_plan_refresh_bindings_fingerprint_schema_upgrade():
     """A wrapper shard recorded under the OLD test-file-only fingerprint paths
     is stale BY DEFINITION (2026-09-09: wrapper fingerprints must include the
@@ -808,7 +822,7 @@ def test_plan_refresh_cuda_carry_gate(monkeypatch):
     shadows every demoted name). Wrapper carries are never affected."""
     import codegen_neutrality
     ids = [_fid("iiwa14", "fixed", "crba", 1), _fid("go2", "fixed", "crba", 1)]
-    _W = ["test/python_wrappers/test_w.py", "bindings/grid_rbd", "bindings/src"]
+    _W = rss.wrapper_fingerprint_paths("test_w")
     old = {"repo": {"commit_sha": "deadbeef", "dirty": False}, "shards": [
         _mk_shard("cuda_00_x", [ids[0]], ["test/cuda_equivalents/a.py"], "SAME"),
         _mk_shard("cuda_01_y", [ids[1]], ["test/cuda_equivalents/b.py"], "SAME"),
@@ -1054,7 +1068,7 @@ def test_plan_refresh_dirty_old_receipt_carries_nothing(monkeypatch):
     import codegen_neutrality
     monkeypatch.setattr(codegen_neutrality, "cuda_carry_soundness",
                         lambda r: (True, "stubbed neutral"))
-    _W = ["test/python_wrappers/test_w.py", "bindings/grid_rbd", "bindings/src"]
+    _W = rss.wrapper_fingerprint_paths("test_w")
     ids = [_fid("iiwa14", "fixed", "crba", t) for t in (1, 32)]
     shards = [_mk_shard("cuda_00_x", ids, ["a.py"], "d1"),
               _mk_shard("test_w", ["test/python_wrappers/test_w.py::t"], _W, "w")]
@@ -1104,6 +1118,11 @@ def test_plan_refresh_uses_the_real_plan_carry(tmp_path, monkeypatch):
     (repo / "test/python_wrappers/test_b.py").write_text("def test_b(): pass\n")
     (repo / "bindings/grid_rbd/__init__.py").write_text("x = 1\n")
 
+    for directory in ("bindings/src", "external/RBDReference"):
+        path = repo / directory
+        path.mkdir(parents=True)
+        (path / "source").write_text("input\n")
+
     def git(*a):
         return subprocess.check_output(["git", *a], cwd=repo, text=True).strip()
     git("init", "-q"); git("config", "user.email", "t@example.invalid")
@@ -1111,7 +1130,7 @@ def test_plan_refresh_uses_the_real_plan_carry(tmp_path, monkeypatch):
     sha = git("rev-parse", "HEAD")
 
     def shard(mod):
-        paths = [f"test/python_wrappers/{mod}.py", "bindings/grid_rbd"]
+        paths = rss.wrapper_fingerprint_paths(mod)
         return {"name": mod, "node_ids": [f"test/python_wrappers/{mod}.py::t"],
                 "fingerprint": compute_fingerprint(paths, root=str(repo)),
                 "carried": None, "dirty": False}

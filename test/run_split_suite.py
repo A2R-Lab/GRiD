@@ -85,6 +85,7 @@ from __future__ import annotations
 import argparse
 import ast
 import glob
+from importlib.util import resolve_name
 import json
 import math
 import re
@@ -618,12 +619,10 @@ def plan_refresh(old_receipt: dict, cuda_ids_now: list[str],
             stale.append(s)
             continue
         paths = (s.get("fingerprint") or {}).get("included_paths") or []
-        # 2026-09-09 fingerprint-schema upgrade: wrapper shards fingerprint the
-        # bindings SOURCE too (_BINDINGS_FP at shard construction — a bindings-
-        # only change must stale the tests that import it). A wrapper shard
-        # recorded under the old test-file-only paths is stale BY DEFINITION;
-        # one re-run installs the new paths, then digest comparison resumes.
-        if _is_wrapper(s) and "bindings/grid_rbd" not in paths:
+        # The tool verified the paths recorded in the OLD receipt. A wrapper
+        # must run once whenever its current inputs grow, even if the old
+        # digest still matches. A recorded superset is safe to carry.
+        if _is_wrapper(s) and not set(wrapper_fingerprint_paths(s["name"])).issubset(paths):
             stale.append(s)
             continue
         carried.append(s)
@@ -1173,28 +1172,26 @@ WRAPPER_HELPER_PATHS = {
 }
 
 
-# A wrapper module's repo-local imports: `from test.a.b import f`,
-# `from test.a import b`, `from tools.x import f` and `from ._sibling import f`.
-# WRAPPER_HELPER_PATHS keeps what a scan cannot see (data files, runner sources
-# and helpers reached through another helper).
-_WRAPPER_LOCAL_IMPORT = re.compile(
-    r"^[ \t]*from[ \t]+((?:test|tools|bindings)(?:\.[A-Za-z0-9_]+)+|\.[A-Za-z0-9_]+)"
-    r"[ \t]+import[ \t]+\(?[ \t]*([A-Za-z0-9_]+)", re.MULTILINE)
-
-
 def _wrapper_local_imports(mod: str) -> list[str]:
-    source_path = WRAPPERS_DIR / f"{mod}.py"
-    if not source_path.exists():
+    """Direct test/tool imports. WRAPPER_HELPER_PATHS adds data and indirect inputs."""
+    source = WRAPPERS_DIR / f"{mod}.py"
+    if not source.is_file():
         return []
-    found = []
-    for dotted, first in _WRAPPER_LOCAL_IMPORT.findall(source_path.read_text(encoding="utf-8")):
-        base = (f"test/python_wrappers/{dotted[1:]}" if dotted.startswith(".")
-                else dotted.replace(".", "/"))
-        for candidate in (f"{base}.py", f"{base}/{first}.py"):
-            if (REPO_ROOT / candidate).is_file():
-                found.append(candidate)
-                break
-    return found
+    modules = set()
+    for node in ast.walk(ast.parse(source.read_bytes(), filename=str(source))):
+        if isinstance(node, ast.Import):
+            modules.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = resolve_name("." * node.level + (node.module or ""), "test.python_wrappers")
+            modules.add(base)
+            modules.update(f"{base}.{alias.name}" for alias in node.names)
+    paths = []
+    for module in sorted(modules):
+        if module.split(".", 1)[0] in {"test", "tools", "bindings"}:
+            path = module.replace(".", "/") + ".py"
+            if (REPO_ROOT / path).is_file():
+                paths.append(path)
+    return paths
 
 
 def wrapper_helper_paths(mod: str) -> list[str]:
@@ -1540,7 +1537,11 @@ def shard_jobs() -> int:
     allowance from the same budget as the compile pool."""
     if admitted_profile() and not adaptive_profile():
         return 1
-    return positive_int_env("GRID_SPLIT_SHARD_JOBS", 1)
+    raw = os.environ.get("GRID_SPLIT_SHARD_JOBS", "1")
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        raise SystemExit(f"GRID_SPLIT_SHARD_JOBS must be an integer, got {raw!r}")
 
 
 def _write_ledger(out_dir: Path, results: list[dict]) -> None:
