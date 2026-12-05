@@ -498,29 +498,12 @@ def register_robot(
     # FFI handlers are per-CORE-algo gated (#if GRID_HAS_<ALGO>), so a reduced profile
     # builds only the requested cores on those surfaces too, and the backend wrappers
     # map a missing-symbol AttributeError to the same clean subset error numpy raises.
-    if backend == "jax":
-        from . import jax as _jax_backend
-        return _jax_backend.register_robot(
-            name, urdf_path, urdf_string=urdf_string, floating_base=floating_base,
-            planar_base=planar_base,
-            ee_joint_names=ee_joint_names, max_batch_size=max_batch_size,
-            cache_dir=cache_dir, force_rebuild=force_rebuild, cuda_arch=cuda_arch,
-            output_convention=output_convention, algorithm_list=algorithm_list,
-            collision=collision, collision_res=collision_res, exclude_always_overlapping=exclude_always_overlapping,
-            overlap_named_poses=overlap_named_poses, overlap_margin_m=overlap_margin_m,
-            use_joint_dynamics=use_joint_dynamics,
-            friction_model=friction_model, friction_width=friction_width,
-            cost_frames=cost_frames,
-            runtime_joint_dynamics=runtime_joint_dynamics,
-            runtime_armature=runtime_armature, armature=armature,
-            runtime_inertia=runtime_inertia,
-            runtime_transform=runtime_transform, enable_tool=enable_tool,
-            contact_frames=contact_frames,
-            enable_mujoco_kernels=enable_mujoco_kernels,
-            assume_unit_quaternions=assume_unit_quaternions, dtype=dtype)
-    if backend == "torch":
-        from . import torch as _torch_backend
-        return _torch_backend.register_robot(
+    if backend in ("jax", "torch"):
+        if backend == "jax":
+            from . import jax as framework
+        else:
+            from . import torch as framework
+        return framework.register_robot(
             name, urdf_path, urdf_string=urdf_string, floating_base=floating_base,
             planar_base=planar_base,
             ee_joint_names=ee_joint_names, max_batch_size=max_batch_size,
@@ -704,107 +687,23 @@ def warm_robot(
         code_options["collision_meshes"] = _collision_mesh_identity(urdf_p) if urdf_p else []
         code_options["sphere_overlap_inputs"] = overlap_input_identity()
         code_options.update(sampling)
-    # Planar base: the parser adds the planar_base_joint chain at the root, so
-    # the generated code differs from the fixed-base build of the same URDF.
-    # In the cache key only when True, so every existing entry keeps its key.
-    if type(planar_base) is not bool:
-        raise TypeError("planar_base must be bool")
-    if planar_base:
-        if floating_base:
-            raise ValueError("floating_base and planar_base are mutually exclusive")
-        code_options["planar_base"] = True
-    # fp64 (Phase 8): only inject dtype into the cache key for the fp64 build so
-    # existing fp32 cache entries (keyed without a dtype field) stay valid — an
-    # fp32 register_robot is byte-identical to pre-Phase-8 and reuses its .so.
-    if dtype == "float64":
-        code_options["dtype"] = "float64"
-    # D.4 / Phase 5: runtime-mutable inertia. Only inject the flag (and thus re-key
-    # the cache) when True, so a default register_robot is byte-identical to before
-    # and reuses its existing fp32 .so. A runtime_inertia .so lands in its own entry.
-    # enable_tool (welded tool / payload): a convenience that turns on the pieces
-    # attach_tool needs in one flag — the runtime-mutable inertia table (to compose
-    # the payload) AND the runtime single-contact f_ext surface (tip forces). The
-    # runtime EE pose/gradient surfaces are already in the default build. Only inject
-    # the extra flag (re-keying the cache) when set, so a default build is unchanged.
     if enable_tool:
         runtime_inertia = True
         code_options["enable_contact_runtime"] = True
-    # Multi-contact f_ext (wrapper window 2): contact_frames names URDF FIXED
-    # joints to bake as contact frames (registration order == the contact_fext
-    # f_c column order). Injected only when set, so a default build stays
-    # byte-identical and reuses its .so; a contact_frames .so gets its own
-    # cache entry (the baked family + GRID_HAS_CONTACT_FRAMES change the header).
+    from grid_codegen.build_options import BuildOptions
+    model_options = BuildOptions(
+        floating_base=floating_base, planar_base=planar_base, algorithm_list=algorithm_list,
+        enable_mujoco_kernels=enable_mujoco_kernels, use_joint_dynamics=use_joint_dynamics,
+        friction_model=friction_model, friction_width=friction_width, runtime_inertia=runtime_inertia,
+        runtime_transform=runtime_transform, runtime_joint_dynamics=runtime_joint_dynamics,
+        runtime_armature=runtime_armature, armature=armature)
+    code_options.update(model_options.code_options())
+    if dtype == "float64":
+        code_options["dtype"] = "float64"
     if contact_frames:
         code_options["contact_frames"] = list(contact_frames)
-    # Cost frames (plant menu): named frames baked for the frame residuals; inject only
-    # when given so a default build keeps its cache entry.
     if cost_frames:
         code_options["cost_frames"] = [str(n) for n in cost_frames]
-    if runtime_inertia:
-        code_options["runtime_inertia"] = True
-    # runtime_transform (mirror of runtime_inertia): runtime-mutable joint-frame
-    # <origin>. Only inject the flag (re-keying the cache) when True so a default
-    # register_robot is byte-identical and reuses its existing .so; a
-    # runtime_transform .so lands in its own cache entry.
-    if runtime_transform:
-        code_options["runtime_transform"] = True
-    # Joint dynamics (viscous damping + Coulomb friction). Only inject the flag (and
-    # thus re-key the cache) when True, so a default register_robot is byte-identical
-    # to before and reuses its existing .so. A use_joint_dynamics .so lands in its own
-    # entry — a damped build never collides with the historical no-op build.
-    if use_joint_dynamics:
-        code_options["use_joint_dynamics"] = True
-    # Smooth friction: friction_model="tanh" (and its width) re-key the cache only
-    # when requested, so the default sign-model build reuses its existing .so.
-    if friction_model not in ("sign", "tanh"):
-        raise ValueError(f"friction_model must be 'sign' or 'tanh', got {friction_model!r}")
-    if friction_model == "tanh" or friction_width is not None:
-        if not use_joint_dynamics:
-            raise ValueError("friction_model='tanh' / friction_width require use_joint_dynamics=True")
-        if friction_model != "tanh":
-            raise ValueError("friction_width applies to friction_model='tanh' only")
-        code_options["friction_model"] = "tanh"
-        if friction_width is not None:
-            try:
-                code_options["friction_width"] = [float(w) for w in friction_width]
-            except TypeError:
-                code_options["friction_width"] = float(friction_width)
-    # runtime_joint_dynamics (C5, mirror of runtime_inertia): runtime-mutable
-    # damping/friction table (set_joint_dynamics). Inject the flag (re-keying the
-    # cache) only when True, so a default register_robot is byte-identical and reuses
-    # its existing .so; a runtime_joint_dynamics .so lands in its own cache entry.
-    if runtime_joint_dynamics:
-        code_options["runtime_joint_dynamics"] = True
-    # runtime_armature: the mutable per-v-slot armature table (set_armature);
-    # in the cache key only when True, so a default build reuses its .so.
-    if runtime_armature:
-        code_options["runtime_armature"] = True
-    if armature is not None:
-        from grid_codegen.armature import option_vector
-        code_options["armature"] = option_vector(armature)
-    # Subset-build: only inject the algorithm_list into the cache key (and thus
-    # re-key the cache) when the caller requests a non-default subset, so a default
-    # register_robot is byte-identical to before and reuses its existing full .so.
-    # A subset .so lands in its own entry, keyed by the (normalized) requested set.
-    # Normalize to a canonical list-of-strings so equivalent spellings (comma string
-    # vs list, ordering) dedupe to the same cache entry.
-    if algorithm_list is not None:
-        if isinstance(algorithm_list, str):
-            algos = [a.strip() for a in algorithm_list.replace(";", ",").split(",") if a.strip()]
-        else:
-            algos = [str(a).strip() for a in algorithm_list if str(a).strip()]
-        if not algos:
-            raise ValueError("algorithm_list must name at least one algorithm or profile")
-        code_options["algorithm_list"] = sorted(set(algos))
-    # Pin-only build: drop the mjx (MuJoCo output-convention) kernel twins. On a big
-    # floating-base non-mimic robot the second-order mjx twins are the largest kernels
-    # (idsva_so_world_frame's twin was 28x its pin kernel raw, cut to 2.42x by block-
-    # parallelizing the epilogue), still the bulk of a humanoid build. Inject-only-when-False so
-    # every existing cache entry (keyed without this field) stays valid and a default
-    # register_robot still reuses its .so. No-op on fixed-base and mimic robots, which
-    # never get mjx twins -- but still re-keys, so it is only injected when asked for.
-    if not enable_mujoco_kernels:
-        code_options["enable_mujoco_kernels"] = False
     # Quaternions (the floating base, spherical joints) are normalised inside the generated
     # code unless the caller states that every input is already unit. In the cache key only
     # when True, and only for a model that carries a quaternion, where it changes the header.

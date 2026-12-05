@@ -29,7 +29,7 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from grid_codegen.armature import validated_armature
-from ._surface_common import ConventionMixin, MujocoDerivativeViewMixin, MujocoViewBase
+from ._surface_common import ConventionMixin, MujocoDerivativeViewMixin, MujocoViewBase, prepare_external_force
 
 
 def _unbatch(out):
@@ -334,6 +334,23 @@ class RobotHandle(ConventionMixin):
     ``fd`` → :py:meth:`forward_dynamics` (``aba`` / ``crba`` / ``minv`` already
     use their field-standard names).
     """
+
+    def _direct_call(self, key, convention, *inputs, gravity=None, frame=None, shape_output=False):
+        """Call a native state-input operator through its active convention."""
+        from grid_codegen.abi_specs import ABI_SPECS, torch_tensor_args
+        scalars = _frame_args(*frame) if frame is not None else ()
+        arrays = [np.ascontiguousarray(value, dtype=self._dt) for value in inputs]
+        mujoco = self._mjx_active(convention)
+        if mujoco:
+            self._require_mjx_twin(key)
+        else:
+            for name, array in zip(torch_tensor_args(ABI_SPECS[key])[1:], arrays[1:]):
+                self._check_nv_width(array, name)
+        if ABI_SPECS[key].takes_gravity:
+            scalars += (float(gravity),)
+        method = getattr(self._runner, key + "_mujoco" if mujoco else key)
+        raw = method(*arrays, *scalars)
+        return self._shape_out(key, raw) if shape_output else raw
 
     def __init__(self, name: str, so_path: str, meta: dict[str, Any]) -> None:
         from . import _core  # pybind11 extension; built at pip install time
@@ -1387,15 +1404,7 @@ class RobotHandle(ConventionMixin):
         """
         if f_ext is None:
             return None
-        fe = np.ascontiguousarray(f_ext, dtype=self._dt)
-        nb = self.num_bodies
-        if fe.ndim != 2 or fe.shape[1] != 6 * nb:
-            raise ValueError(
-                f"f_ext must be (batch, 6*num_bodies) = (batch, {6 * nb}); "
-                f"got shape {fe.shape}. Layout is body-major, each body a "
-                f"length-6 [angular; linear] wrench in the body's local frame."
-            )
-        return fe
+        return prepare_external_force(f_ext, bodies=self.num_bodies, dtype=self._dt, arrays=np)
 
     def _check_nv_width(self, arr, kind: str):
         """Velocity-like inputs (``qd``/``qdd``/``u``) are ``nv`` wide on every
@@ -2164,19 +2173,8 @@ class RobotHandle(ConventionMixin):
         With ``output_convention="mujoco"`` (floating base) ``q`` is MuJoCo-convention;
         ``p_com`` is invariant and the ``J_com`` columns are reframed (computed
         natively in the kernel)."""
-        NV = self.num_vel
-        if self._mjx_active(_convention):
-            if not getattr(self._runner, "has_com_mujoco", False):
-                raise NotImplementedError(
-                "com(output_convention='mujoco') " + self._MJX_TWINS_ADVICE)
-            q = np.ascontiguousarray(q, dtype=self._dt)
-            raw = self._runner.com_mujoco(q)
-        else:
-            q = np.ascontiguousarray(q, dtype=self._dt)
-            raw = self._runner.com(q)  # (B, 3 + 3*NV): [p_com(3); J_com(3 x NV col-major)]
-        # [p(3); J col-major] ("vec_then_colmajor" in the shared module).
-        p_com, j_com = self._shape_out("com", raw)
-        return p_com, j_com
+        return self._direct_call(
+            "com", _convention, q, shape_output=True)
 
     def ccrba(self, q, qd, *, _convention=None):
         """Centroidal momentum matrix A (6 x NV) and momentum h = A·qd (6,).
@@ -2188,21 +2186,8 @@ class RobotHandle(ConventionMixin):
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention; ``h`` is invariant and the ``A`` columns are reframed
         (computed natively in the kernel)."""
-        NV = self.num_vel
-        if self._mjx_active(_convention):
-            if not getattr(self._runner, "has_ccrba_mujoco", False):
-                raise NotImplementedError(
-                "ccrba(output_convention='mujoco') " + self._MJX_TWINS_ADVICE)
-            q = np.ascontiguousarray(q, dtype=self._dt)
-            qd = np.ascontiguousarray(qd, dtype=self._dt)
-            raw = self._runner.ccrba_mujoco(q, qd)
-        else:
-            q = np.ascontiguousarray(q, dtype=self._dt)
-            qd = np.ascontiguousarray(qd, dtype=self._dt)
-            self._check_nv_width(qd, "qd")
-            raw = self._runner.ccrba(q, qd)  # (B, 6*NV + 6): [A(6 x NV col-major); h(6)]
-        A, h = self._shape_out("ccrba", raw)
-        return A, h
+        return self._direct_call(
+            "ccrba", _convention, q, qd, shape_output=True)
 
     def energy(self, q, qd, *, gravity: float = -9.81, _convention=None):
         """Kinetic / potential / mechanical energy. Returns ``(B, 3)`` =
@@ -2212,17 +2197,8 @@ class RobotHandle(ConventionMixin):
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention; the energies are frame-INVARIANT, so the native kernel
         only converts the inputs and the output equals the pin result."""
-        if self._mjx_active(_convention):
-            if not getattr(self._runner, "has_energy_mujoco", False):
-                raise NotImplementedError(
-                "energy(output_convention='mujoco') " + self._MJX_TWINS_ADVICE)
-            q = np.ascontiguousarray(q, dtype=self._dt)
-            qd = np.ascontiguousarray(qd, dtype=self._dt)
-            return self._runner.energy_mujoco(q, qd, float(gravity))
-        q = np.ascontiguousarray(q, dtype=self._dt)
-        qd = np.ascontiguousarray(qd, dtype=self._dt)
-        self._check_nv_width(qd, "qd")
-        return self._runner.energy(q, qd, float(gravity))
+        return self._direct_call(
+            "energy", _convention, q, qd, gravity=gravity)
 
     def generalized_gravity(self, q, *, gravity: float = -9.81, _convention=None):
         """Generalized gravity torque g(q) = RNEA(q, 0, 0). Returns ``(B, NV)``.
@@ -2270,20 +2246,8 @@ class RobotHandle(ConventionMixin):
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention and the returned ``C`` is the mjx-frame Coriolis matrix
         (congruence ``G C Gᵀ``, computed natively in the kernel)."""
-        NV = self.num_vel
-        if self._mjx_active(_convention):
-            if not getattr(self._runner, "has_coriolis_matrix_mujoco", False):
-                raise NotImplementedError(
-                "coriolis_matrix(output_convention='mujoco') " + self._MJX_TWINS_ADVICE)
-            q = np.ascontiguousarray(q, dtype=self._dt)
-            qd = np.ascontiguousarray(qd, dtype=self._dt)
-            raw = self._runner.coriolis_matrix_mujoco(q, qd, float(gravity))
-            return self._shape_out("coriolis_matrix", raw)
-        q = np.ascontiguousarray(q, dtype=self._dt)
-        qd = np.ascontiguousarray(qd, dtype=self._dt)
-        self._check_nv_width(qd, "qd")
-        raw = self._runner.coriolis_matrix(q, qd, float(gravity))  # (B, NV*NV) row-major
-        return self._shape_out("coriolis_matrix", raw)
+        return self._direct_call(
+            "coriolis_matrix", _convention, q, qd, gravity=gravity, shape_output=True)
 
     def kinetic_energy_regressor(self, q, qd, *, gravity: float = -9.81, _convention=None):
         """Link-inertia kinetic-energy regressor y_KE, length ``10*num_bodies``.
@@ -2295,15 +2259,8 @@ class RobotHandle(ConventionMixin):
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention; the regressor is frame-INVARIANT, so the native kernel
         only converts the inputs and the output equals the pin result."""
-        if self._mjx_active(_convention):
-            self._require_mjx_twin("kinetic_energy_regressor", "kinetic_energy_regressor")
-            q = np.ascontiguousarray(q, dtype=self._dt)
-            qd = np.ascontiguousarray(qd, dtype=self._dt)
-            return self._runner.kinetic_energy_regressor_mujoco(q, qd, float(gravity))
-        q = np.ascontiguousarray(q, dtype=self._dt)
-        qd = np.ascontiguousarray(qd, dtype=self._dt)
-        self._check_nv_width(qd, "qd")
-        return self._runner.kinetic_energy_regressor(q, qd, float(gravity))
+        return self._direct_call(
+            "kinetic_energy_regressor", _convention, q, qd, gravity=gravity)
 
     def potential_energy_regressor(self, q, *, gravity: float = -9.81, _convention=None):
         """Potential-energy regressor y_PE, length ``10*num_bodies``, with
@@ -2314,12 +2271,8 @@ class RobotHandle(ConventionMixin):
         With ``output_convention="mujoco"`` (floating base) ``q`` is MuJoCo-convention;
         the regressor is frame-INVARIANT, so the native kernel only converts the
         input and the output equals the pin result."""
-        if self._mjx_active(_convention):
-            self._require_mjx_twin("potential_energy_regressor", "potential_energy_regressor")
-            q = np.ascontiguousarray(q, dtype=self._dt)
-            return self._runner.potential_energy_regressor_mujoco(q, float(gravity))
-        q = np.ascontiguousarray(q, dtype=self._dt)
-        return self._runner.potential_energy_regressor(q, float(gravity))
+        return self._direct_call(
+            "potential_energy_regressor", _convention, q, gravity=gravity)
 
     def dccrba(self, q, *, _convention=None):
         """dCCRBA tensor ∂A/∂q, shape ``(B, 6, NV, NV)`` indexed
@@ -2336,17 +2289,8 @@ class RobotHandle(ConventionMixin):
         and the returned tensor is the dA/dq of the mjx CMM (double G^{-1} reframe of
         the qd-column and q-tangent indices + base-rotation frame term, baked
         in-kernel). Same ``(B, 6, NV, NV)`` layout."""
-        if self._mjx_active(_convention) and getattr(self._runner, "has_dccrba_mujoco", False):
-            q = np.ascontiguousarray(q, dtype=self._dt)
-            raw = self._runner.dccrba_mujoco(q)
-        elif self._mjx_active(_convention):
-            raise NotImplementedError(
-                "dccrba(output_convention='mujoco') " + self._MJX_TWINS_ADVICE)
-        else:
-            q = np.ascontiguousarray(q, dtype=self._dt)
-            raw = self._runner.dccrba(q)  # (B, 6*NV*NV) flat, dA[row + 6*k + 6*NV*m]
-        # flat dA[row + 6*k + 6*NV*m] -> (B, 6, NV, NV) ("dccrba" shared class).
-        return self._shape_out("dccrba", raw)
+        return self._direct_call(
+            "dccrba", _convention, q, shape_output=True)
 
     def cmm_time_variation(self, q, qd, *, _convention=None):
         """Centroidal-momentum-matrix time variation Ȧ = dA(q(t))/dt, shape
@@ -2361,18 +2305,8 @@ class RobotHandle(ConventionMixin):
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention and the returned Ȧ has its columns reframed into the mjx
         frame (computed natively in the kernel)."""
-        NV = self.num_vel
-        if self._mjx_active(_convention):
-            self._require_mjx_twin("cmm_time_variation", "cmm_time_variation")
-            q = np.ascontiguousarray(q, dtype=self._dt)
-            qd = np.ascontiguousarray(qd, dtype=self._dt)
-            raw = self._runner.cmm_time_variation_mujoco(q, qd)  # (B, 6*NV) col-major A[r + 6*c]
-            return self._shape_out("cmm_time_variation", raw)
-        q = np.ascontiguousarray(q, dtype=self._dt)
-        qd = np.ascontiguousarray(qd, dtype=self._dt)
-        self._check_nv_width(qd, "qd")
-        raw = self._runner.cmm_time_variation(q, qd)  # (B, 6*NV) col-major A[r + 6*c]
-        return self._shape_out("cmm_time_variation", raw)
+        return self._direct_call(
+            "cmm_time_variation", _convention, q, qd, shape_output=True)
 
     def frame_jacobian(self, q, *, target_jid=None, reference_frame=None, _convention=None):
         """Geometric Jacobian (6 x NV, ``[linear; angular]``) of a frame.
@@ -2387,18 +2321,8 @@ class RobotHandle(ConventionMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``q`` is MuJoCo-convention
         and the returned Jacobian is column-reframed ``J G⁻¹`` (mjx frame)."""
-        NV = self.num_vel
-        tj, rf = _frame_args(target_jid, reference_frame)
-        if self._mjx_active(_convention):
-            if not getattr(self._runner, "has_frame_jacobian_mujoco", False):
-                raise NotImplementedError(
-                "frame_jacobian(output_convention='mujoco') " + self._MJX_TWINS_ADVICE)
-            q = np.ascontiguousarray(q, dtype=self._dt)
-            raw = self._runner.frame_jacobian_mujoco(q, tj, rf)
-            return self._shape_out("frame_jacobian", raw)
-        q = np.ascontiguousarray(q, dtype=self._dt)
-        raw = self._runner.frame_jacobian(q, tj, rf)  # (B, 6*NV) col-major: J[r + 6*c]
-        return self._shape_out("frame_jacobian", raw)
+        return self._direct_call(
+            "frame_jacobian", _convention, q, frame=(target_jid, reference_frame), shape_output=True)
 
     def frame_jacobian_dot(self, q, qd, *, target_jid=None, reference_frame=None, _convention=None):
         """Time derivative Jdot of :py:meth:`frame_jacobian` along v = qd
@@ -2410,21 +2334,8 @@ class RobotHandle(ConventionMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention and Jdot is column-reframed (mjx frame)."""
-        NV = self.num_vel
-        tj, rf = _frame_args(target_jid, reference_frame)
-        if self._mjx_active(_convention):
-            if not getattr(self._runner, "has_frame_jacobian_dot_mujoco", False):
-                raise NotImplementedError(
-                "frame_jacobian_dot(output_convention='mujoco') " + self._MJX_TWINS_ADVICE)
-            q = np.ascontiguousarray(q, dtype=self._dt)
-            qd = np.ascontiguousarray(qd, dtype=self._dt)
-            raw = self._runner.frame_jacobian_dot_mujoco(q, qd, tj, rf)
-            return self._shape_out("frame_jacobian_dot", raw)
-        q = np.ascontiguousarray(q, dtype=self._dt)
-        qd = np.ascontiguousarray(qd, dtype=self._dt)
-        self._check_nv_width(qd, "qd")
-        raw = self._runner.frame_jacobian_dot(q, qd, tj, rf)  # (B, 6*NV) col-major
-        return self._shape_out("frame_jacobian_dot", raw)
+        return self._direct_call(
+            "frame_jacobian_dot", _convention, q, qd, frame=(target_jid, reference_frame), shape_output=True)
 
     def frame_velocity(self, q, qd, *, target_jid=None, reference_frame=None, _convention=None):
         """Frame twist ``v = J(q) qd`` (``[linear; angular]``) in the chosen
@@ -2438,16 +2349,8 @@ class RobotHandle(ConventionMixin):
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention inputs; the twist is a frame quantity, so it is not
         reframed."""
-        tj, rf = _frame_args(target_jid, reference_frame)
-        q = np.ascontiguousarray(q, dtype=self._dt)
-        qd = np.ascontiguousarray(qd, dtype=self._dt)
-        if self._mjx_active(_convention):
-            self._require_mjx_twin("frame_velocity")
-            raw = self._runner.frame_velocity_mujoco(q, qd, tj, rf)
-            return self._shape_out("frame_velocity", raw)
-        self._check_nv_width(qd, "qd")
-        raw = self._runner.frame_velocity(q, qd, tj, rf)
-        return self._shape_out("frame_velocity", raw)
+        return self._direct_call(
+            "frame_velocity", _convention, q, qd, frame=(target_jid, reference_frame), shape_output=True)
 
     def frame_acceleration(self, q, qd, qdd, *, target_jid=None, reference_frame=None, _convention=None):
         """Frame acceleration ``a = J(q) qdd + Jdot(q, qd) qd`` (``[linear;
@@ -2466,18 +2369,8 @@ class RobotHandle(ConventionMixin):
         it is not reframed."""
         if qdd is None:
             raise ValueError("frame_acceleration: qdd is required ((B, NV))")
-        tj, rf = _frame_args(target_jid, reference_frame)
-        q = np.ascontiguousarray(q, dtype=self._dt)
-        qd = np.ascontiguousarray(qd, dtype=self._dt)
-        qdd = np.ascontiguousarray(qdd, dtype=self._dt)
-        if self._mjx_active(_convention):
-            self._require_mjx_twin("frame_acceleration")
-            raw = self._runner.frame_acceleration_mujoco(q, qd, qdd, tj, rf)
-            return self._shape_out("frame_acceleration", raw)
-        self._check_nv_width(qd, "qd")
-        self._check_nv_width(qdd, "qdd")
-        raw = self._runner.frame_acceleration(q, qd, qdd, tj, rf)
-        return self._shape_out("frame_acceleration", raw)
+        return self._direct_call(
+            "frame_acceleration", _convention, q, qd, qdd, frame=(target_jid, reference_frame), shape_output=True)
 
     def frame_velocity_gradient(self, q, qd, *, target_jid=None, reference_frame=None, _convention=None):
         """Derivatives of :py:meth:`frame_velocity`: ``[dv/dq | dv/dqd]`` as one
@@ -2493,16 +2386,8 @@ class RobotHandle(ConventionMixin):
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention inputs and the base-linear columns of both blocks are
         reframed to the MuJoCo tangent."""
-        tj, rf = _frame_args(target_jid, reference_frame)
-        q = np.ascontiguousarray(q, dtype=self._dt)
-        qd = np.ascontiguousarray(qd, dtype=self._dt)
-        if self._mjx_active(_convention):
-            self._require_mjx_twin("frame_velocity_gradient")
-            raw = self._runner.frame_velocity_gradient_mujoco(q, qd, tj, rf)
-            return self._shape_out("frame_velocity_gradient", raw)
-        self._check_nv_width(qd, "qd")
-        raw = self._runner.frame_velocity_gradient(q, qd, tj, rf)
-        return self._shape_out("frame_velocity_gradient", raw)
+        return self._direct_call(
+            "frame_velocity_gradient", _convention, q, qd, frame=(target_jid, reference_frame), shape_output=True)
 
     def frame_acceleration_gradient(self, q, qd, qdd, *, target_jid=None, reference_frame=None, _convention=None):
         """Derivatives of :py:meth:`frame_acceleration`: ``[da/dq | da/dqd | da/dqdd]``
@@ -2520,18 +2405,8 @@ class RobotHandle(ConventionMixin):
         reframed to the MuJoCo tangent."""
         if qdd is None:
             raise ValueError("frame_acceleration_gradient: qdd is required ((B, NV))")
-        tj, rf = _frame_args(target_jid, reference_frame)
-        q = np.ascontiguousarray(q, dtype=self._dt)
-        qd = np.ascontiguousarray(qd, dtype=self._dt)
-        qdd = np.ascontiguousarray(qdd, dtype=self._dt)
-        if self._mjx_active(_convention):
-            self._require_mjx_twin("frame_acceleration_gradient")
-            raw = self._runner.frame_acceleration_gradient_mujoco(q, qd, qdd, tj, rf)
-            return self._shape_out("frame_acceleration_gradient", raw)
-        self._check_nv_width(qd, "qd")
-        self._check_nv_width(qdd, "qdd")
-        raw = self._runner.frame_acceleration_gradient(q, qd, qdd, tj, rf)
-        return self._shape_out("frame_acceleration_gradient", raw)
+        return self._direct_call(
+            "frame_acceleration_gradient", _convention, q, qd, qdd, frame=(target_jid, reference_frame), shape_output=True)
 
     def osc_inertia(self, q, *, _convention=None):
         """Operational-space (task) inertia Lambda = (J·M⁻¹·Jᵀ)⁻¹ (6 x 6) for
@@ -2541,16 +2416,8 @@ class RobotHandle(ConventionMixin):
         Lambda is frame-INVARIANT, but with ``output_convention="mujoco"`` the
         MuJoCo ``q`` (wxyz quaternion) must be reordered before the kinematics
         build — the mjx kernel does that, so mjx ``q`` routes through it."""
-        if self._mjx_active(_convention):
-            if not getattr(self._runner, "has_osc_inertia_mujoco", False):
-                raise NotImplementedError(
-                "osc_inertia(output_convention='mujoco') " + self._MJX_TWINS_ADVICE)
-            q = np.ascontiguousarray(q, dtype=self._dt)
-            raw = self._runner.osc_inertia_mujoco(q)
-            return self._shape_out("osc_inertia", raw)
-        q = np.ascontiguousarray(q, dtype=self._dt)
-        raw = self._runner.osc_inertia(q)  # (B, 36) row/col-major (symmetric)
-        return self._shape_out("osc_inertia", raw)
+        return self._direct_call(
+            "osc_inertia", _convention, q, shape_output=True)
 
     # ─── runtime arbitrary multi-EE pose / pose-gradient (target + offset) ─────
 

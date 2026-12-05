@@ -222,63 +222,63 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
     def _stamp(q):
         return torch.zeros(1, dtype=torch.int32, device=q.device)
 
-    class InverseDynamicsFn(torch.autograd.Function):
-        # forward args mirror the op schema order (q, qd, gravity, qdd, f_ext);
-        # qdd/gravity/f_ext are non-differentiated (backward returns None for them).
-        @staticmethod
-        def forward(ctx, q, qd, gravity, qdd, f_ext):
-            stamp = _stamp(q)
-            ctx.save_for_backward(q, qd, stamp)
-            ctx.gravity = gravity
-            ctx.qdd = qdd
-            ctx.f_ext = f_ext
-            ctx.nv = nv
-            return _op("inverse_dynamics")(q, qd, gravity, qdd, f_ext, stamp_out=stamp)
+    def make_vjp(key, backward):
+        """Keep the native argument order, optional tensors and model stamp in one place."""
+        from grid_codegen.abi_specs import surface_signature
 
-        @staticmethod
-        def backward(ctx, grad_c):
-            q, qd, stamp = ctx.saved_tensors
-            # f_ext is affine in RNEA (passed through for bias consistency);
-            # qdd threads into the USE_QDD grad overload so ∂(M·qdd)/∂q is
-            # included. Recipe + quaternion pull-back: the shared vjp table.
-            g = vjp_backward(ABI_SPECS["inverse_dynamics"].vjp, grad_c, {
-                "grad": lambda: apply_out_layout(
-                    _op("inverse_dynamics_gradient")(q, qd, ctx.gravity, ctx.qdd, ctx.f_ext, stamp_expect=stamp),
-                    ("grad_concat",), None, nv=nv),
-            }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout)
-            # grads for (q, qd, gravity, qdd, f_ext)
-            return g["q"], g["qd"], None, g["qdd"], g["f_ext"]
+        native = key.removesuffix("_wrt_params")
+        recipe = ABI_SPECS[key].vjp
+        signature = surface_signature(ABI_SPECS[native], "torch")
+        native_names = tuple("qdd" if n == "qdd_opt" else n
+                             for n in signature[:signature.index("ctx_id")])
+        state = tuple(n for n in recipe.residuals if n not in recipe.nondiff)
+        names = (*state, "params", "gravity", "f_ext") if recipe.param_grad_op else native_names
 
-    def _make_fd_like(fwd_op):
-        # forward_dynamics & aba share the qdd output and the fd-grad backward
-        # (∂qdd/∂(q,qd) from fd_grad; ∂qdd/∂u = M⁻¹). One factory, two ops.
-        class FDLikeFn(torch.autograd.Function):
+        class NativeVjp(torch.autograd.Function):
             @staticmethod
-            def forward(ctx, q, qd, u, gravity, f_ext):
-                stamp = _stamp(q)
-                ctx.save_for_backward(q, qd, u, stamp)
-                ctx.gravity = gravity
-                ctx.f_ext = f_ext
-                return fwd_op(q, qd, u, gravity, f_ext, stamp)
+            def forward(ctx, *args):
+                values = dict(zip(names, args, strict=True))
+                if recipe.param_grad_op and native == "inverse_dynamics":
+                    values["qdd"] = None  # bias linearization
+                for name in ("gravity", "f_ext", "qdd", "it", "dt"):
+                    if name in values:
+                        setattr(ctx, name, values[name])
+                stamp = _stamp(values["q"])
+                result = _op(native)(*(values[n] for n in native_names), stamp_out=stamp)
+                saved = tuple(values[n] for n in state) + (stamp,)
+                if native == "integrator":
+                    saved += (result,)
+                ctx.save_for_backward(*saved)
+                return result
 
-            @staticmethod
-            def backward(ctx, grad_qdd):
-                q, qd, u, stamp = ctx.saved_tensors
-                g = vjp_backward(ABI_SPECS["forward_dynamics"].vjp, grad_qdd, {
-                    "grad": lambda: apply_out_layout(
-                        _op("forward_dynamics_gradient")(q, qd, u, ctx.gravity, ctx.f_ext, stamp_expect=stamp),
-                        ("grad_concat",), None, nv=nv),
-                    # ∂qdd/∂u = M⁻¹ via the shared minv layout (pin symmetrize
-                    # / mjx full-dense — _out_transform).
-                    "minv": lambda: apply_out_layout(
-                        _op("minv")(q, stamp_expect=stamp), ("minv",), None, nv=nv, mjx=mujoco,
-                        eye=torch.eye(nv, dtype=q.dtype, device=q.device)),
-                }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout)
-                return g["q"], g["qd"], g["u"], None, g["f_ext"]
-        return FDLikeFn
+        NativeVjp.backward = staticmethod(backward)
+        return NativeVjp
 
-    FDFn = _make_fd_like(lambda q, qd, u, g, fe, s: _op("forward_dynamics")(q, qd, u, g, fe, stamp_out=s))
-    AbaFn = _make_fd_like(lambda q, qd, u, g, fe, s: _op("aba")(q, qd, u, g, fe, stamp_out=s))
+    def dynamics_vjp(key):
+        recipe = ABI_SPECS[key].vjp
+
+        def backward(ctx, ct):
+            *state, stamp = ctx.saved_tensors
+            q = state[0]
+            scalars = (ctx.gravity, ctx.f_ext) if recipe.u_via_minv else (ctx.gravity, ctx.qdd, ctx.f_ext)
+            terms = {"grad": lambda: apply_out_layout(
+                _op(recipe.grad_op)(*state, *scalars, stamp_expect=stamp),
+                ("grad_concat",), None, nv=nv)}
+            if recipe.u_via_minv:
+                terms["minv"] = lambda: apply_out_layout(
+                    _op("minv")(q, stamp_expect=stamp), ("minv",), None, nv=nv, mjx=mujoco,
+                    eye=torch.eye(nv, dtype=q.dtype, device=q.device))
+            grads = vjp_backward(recipe, ct, terms, nv=nv, nq=q.shape[1], q=q,
+                                 mjx=mujoco, configuration_layout=configuration_layout)
+            if recipe.u_via_minv:
+                return grads["q"], grads["qd"], grads["u"], None, grads["f_ext"]
+            return grads["q"], grads["qd"], None, grads["qdd"], grads["f_ext"]
+
+        return make_vjp(key, backward)
+
+    InverseDynamicsFn = dynamics_vjp("inverse_dynamics")
+    FDFn = dynamics_vjp("forward_dynamics")
+    AbaFn = dynamics_vjp("aba")
 
     # ── inertial-parameter (sysID) VJPs ──
     # The forward op is independent of the `params` (π) VALUE (the compiled .so
@@ -287,102 +287,66 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
     # model (mirrors the JAX idyn_pi / fd_pi custom_vjp). q/qd[/u] cotangents
     # flow exactly as the plain id / fd VJPs above.
 
-    class IDWrtParamsFn(torch.autograd.Function):
-        @staticmethod
-        def forward(ctx, q, qd, params, gravity, f_ext):
-            # forward value ignores `params`; baked-in inertia → c = ID(q, qd).
-            stamp = _stamp(q)
-            ctx.save_for_backward(q, qd, stamp)
-            ctx.gravity = gravity
-            ctx.f_ext = f_ext
-            return ops.inverse_dynamics(q, qd, gravity, None, f_ext, stamp_out=stamp)
+    def inverse_dynamics_wrt_params_backward(ctx, grad_c):
+        q, qd, stamp = ctx.saved_tensors
+        # sysID is the bias linearization (qdd=0): None/zeros thread into
+        # the grad op's qdd slot and the regressor.
+        g = vjp_backward(ABI_SPECS["inverse_dynamics_wrt_params"].vjp, grad_c, {
+            "grad": lambda: apply_out_layout(
+                ops.inverse_dynamics_gradient(q, qd, ctx.gravity, None, ctx.f_ext, stamp_expect=stamp),
+                ("grad_concat",), None, nv=nv),
+            "param_grad": lambda: ops.inverse_dynamics_regressor(
+                q, qd, torch.zeros_like(qd), ctx.gravity, stamp_expect=stamp).reshape(q.shape[0], nv, -1),
+        }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout)
+        return g["q"], g["qd"], g["params"], None, None
 
-        @staticmethod
-        def backward(ctx, grad_c):
-            q, qd, stamp = ctx.saved_tensors
-            # sysID is the bias linearization (qdd=0): None/zeros thread into
-            # the grad op's qdd slot and the regressor.
-            g = vjp_backward(ABI_SPECS["inverse_dynamics_wrt_params"].vjp, grad_c, {
-                "grad": lambda: apply_out_layout(
-                    ops.inverse_dynamics_gradient(q, qd, ctx.gravity, None, ctx.f_ext, stamp_expect=stamp),
-                    ("grad_concat",), None, nv=nv),
-                "param_grad": lambda: ops.inverse_dynamics_regressor(
-                    q, qd, torch.zeros_like(qd), ctx.gravity, stamp_expect=stamp).reshape(q.shape[0], nv, -1),
-            }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout)
-            return g["q"], g["qd"], g["params"], None, None
+    IDWrtParamsFn = make_vjp("inverse_dynamics_wrt_params", inverse_dynamics_wrt_params_backward)
 
-    class FDWrtParamsFn(torch.autograd.Function):
-        @staticmethod
-        def forward(ctx, q, qd, u, params, gravity, f_ext):
-            stamp = _stamp(q)
-            ctx.save_for_backward(q, qd, u, stamp)
-            ctx.gravity = gravity
-            ctx.f_ext = f_ext
-            return ops.forward_dynamics(q, qd, u, gravity, f_ext, stamp_out=stamp)
+    def forward_dynamics_wrt_params_backward(ctx, grad_qdd):
+        q, qd, u, stamp = ctx.saved_tensors
+        g = vjp_backward(ABI_SPECS["forward_dynamics_wrt_params"].vjp, grad_qdd, {
+            "grad": lambda: apply_out_layout(
+                ops.forward_dynamics_gradient(q, qd, u, ctx.gravity, ctx.f_ext, stamp_expect=stamp),
+                ("grad_concat",), None, nv=nv),
+            # wrt_params is pin-only (mjx omits it) → always the pin symmetrize.
+            "minv": lambda: apply_out_layout(
+                ops.minv(q, stamp_expect=stamp), ("minv",), None, nv=nv,
+                eye=torch.eye(nv, dtype=q.dtype, device=q.device)),
+            "param_grad": lambda: ops.forward_dynamics_parameter_gradient(
+                q, qd, u, ctx.gravity, stamp_expect=stamp).reshape(q.shape[0], nv, -1),
+        }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout)
+        return g["q"], g["qd"], g["u"], g["params"], None, None
 
-        @staticmethod
-        def backward(ctx, grad_qdd):
-            q, qd, u, stamp = ctx.saved_tensors
-            g = vjp_backward(ABI_SPECS["forward_dynamics_wrt_params"].vjp, grad_qdd, {
-                "grad": lambda: apply_out_layout(
-                    ops.forward_dynamics_gradient(q, qd, u, ctx.gravity, ctx.f_ext, stamp_expect=stamp),
-                    ("grad_concat",), None, nv=nv),
-                # wrt_params is pin-only (mjx omits it) → always the pin symmetrize.
-                "minv": lambda: apply_out_layout(
-                    ops.minv(q, stamp_expect=stamp), ("minv",), None, nv=nv,
-                    eye=torch.eye(nv, dtype=q.dtype, device=q.device)),
-                "param_grad": lambda: ops.forward_dynamics_parameter_gradient(
-                    q, qd, u, ctx.gravity, stamp_expect=stamp).reshape(q.shape[0], nv, -1),
-            }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout)
-            return g["q"], g["qd"], g["u"], g["params"], None, None
+    FDWrtParamsFn = make_vjp("forward_dynamics_wrt_params", forward_dynamics_wrt_params_backward)
 
-    class IntegratorFn(torch.autograd.Function):
-        @staticmethod
-        def forward(ctx, q, qd, u, dt, it, gravity):
-            stamp = _stamp(q)
-            out = _op("integrator")(q, qd, u, dt, it, gravity, stamp_out=stamp)
-            # x_{k+1} is a residual: on a quaternion model the state cotangent
-            # is pulled onto the gradient kernel's tangent rows at q_{k+1}.
-            ctx.save_for_backward(q, qd, u, stamp, out)
-            ctx.dt, ctx.it, ctx.gravity = dt, it, gravity
-            return out
+    def integrator_backward(ctx, grad_x):
+        q, qd, u, stamp, out = ctx.saved_tensors
+        # nq != nv (floating root or spherical joints): the (nq+nv)-wide x
+        # cotangent is chained to the tangent (2nv-wide) Jacobian through
+        # the chart's output map (2026-11-03; refused before that).
+        ct = integrator_state_cotangent(grad_x, out, nq=q.shape[1], nv=nv, mjx=mujoco,
+                                        layout=configuration_layout)
+        g = vjp_backward(ABI_SPECS["integrator"].vjp, ct, {
+            # h_dAB is (2*NV x 3*NV) column-major per ts → shared out-layout
+            # (colmajor_whole → row-major (B, 2NV, 3NV)); thirds = gq/gqd/gu.
+            "grad": lambda: apply_out_layout(
+                _op("integrator_gradient")(q, qd, u, ctx.dt, ctx.it, ctx.gravity, stamp_expect=stamp),
+                ("colmajor_whole", None), (2 * nv, 3 * nv), nv=nv),
+        }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout)
+        return g["q"], g["qd"], g["u"], None, None, None
 
-        @staticmethod
-        def backward(ctx, grad_x):
-            q, qd, u, stamp, out = ctx.saved_tensors
-            # nq != nv (floating root or spherical joints): the (nq+nv)-wide x
-            # cotangent is chained to the tangent (2nv-wide) Jacobian through
-            # the chart's output map (2026-11-03; refused before that).
-            ct = integrator_state_cotangent(grad_x, out, nq=q.shape[1], nv=nv, mjx=mujoco,
-                                            layout=configuration_layout)
-            g = vjp_backward(ABI_SPECS["integrator"].vjp, ct, {
-                # h_dAB is (2*NV x 3*NV) column-major per ts → shared out-layout
-                # (colmajor_whole → row-major (B, 2NV, 3NV)); thirds = gq/gqd/gu.
-                "grad": lambda: apply_out_layout(
-                    _op("integrator_gradient")(q, qd, u, ctx.dt, ctx.it, ctx.gravity, stamp_expect=stamp),
-                    ("colmajor_whole", None), (2 * nv, 3 * nv), nv=nv),
-            }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout)
-            return g["q"], g["qd"], g["u"], None, None, None
+    IntegratorFn = make_vjp("integrator", integrator_backward)
 
-    class EndEffectorPoseFn(torch.autograd.Function):
-        # Task-space pose (B, 6*NEE) with the EE-pose Jacobian as the backward
-        # (audit W01, 2026-09-19: the torch method was value-only — q.grad was
-        # None — while the jax surface had its custom_vjp; same shared recipe now).
-        @staticmethod
-        def forward(ctx, q):
-            stamp = _stamp(q)
-            ctx.save_for_backward(q, stamp)
-            return _op("end_effector_pose")(q, stamp_out=stamp)
+    def end_effector_pose_backward(ctx, grad_pose):
+        q, stamp = ctx.saved_tensors
+        g = vjp_backward(ABI_SPECS["end_effector_pose"].vjp, grad_pose, {
+            "grad": lambda: apply_out_layout(
+                _op("end_effector_pose_gradient")(q, stamp_expect=stamp), ("ee_grad",), (nee,), nv=nv,
+                mjx=mujoco, eye=torch.eye(nv, dtype=q.dtype, device=q.device)),
+        }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout)
+        return (g["q"],)
 
-        @staticmethod
-        def backward(ctx, grad_pose):
-            q, stamp = ctx.saved_tensors
-            g = vjp_backward(ABI_SPECS["end_effector_pose"].vjp, grad_pose, {
-                "grad": lambda: apply_out_layout(
-                    _op("end_effector_pose_gradient")(q, stamp_expect=stamp), ("ee_grad",), (nee,), nv=nv,
-                    mjx=mujoco, eye=torch.eye(nv, dtype=q.dtype, device=q.device)),
-            }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout)
-            return (g["q"],)
+    EndEffectorPoseFn = make_vjp("end_effector_pose", end_effector_pose_backward)
 
     fns = {"inverse_dynamics": InverseDynamicsFn, "fd": FDFn, "aba": AbaFn,
            "integrator": IntegratorFn, "ee_pose": EndEffectorPoseFn}
@@ -526,6 +490,15 @@ class _TorchMujocoView(MujocoDerivativeViewMixin, MujocoViewBase):
 class TorchRobotHandle(BaseDelegateMixin):
     """Torch-flavored wrapper. Methods return ``torch.Tensor`` (autograd-aware
     for inverse_dynamics / forward_dynamics / aba / integrator)."""
+
+    def _direct_call(self, key, convention, *inputs, gravity=None, frame=None, shape_output=False):
+        from grid_codegen.abi_specs import ABI_SPECS
+        from .._handle import _resolve_frame_args
+        scalars = _resolve_frame_args(self._base._meta, *frame) if frame is not None else ()
+        if ABI_SPECS[key].takes_gravity:
+            scalars += (float(gravity),)
+        raw = self._op(convention, key)(*inputs, *scalars)
+        return self._shape_out(key, raw) if shape_output else raw
 
     def __init__(self, base: RobotHandle, cache_key: str, so_path: str,
                  output_convention: str = "pinocchio"):
@@ -809,7 +782,8 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention; the energies are frame-INVARIANT (inputs converted in-kernel)."""
-        return self._op(_convention, "energy")(q, qd, float(gravity))
+        return self._direct_call(
+            "energy", _convention, q, qd, gravity=gravity)
 
     def com(self, q, *, _convention=None):
         """Center-of-mass world position p_com and CoM Jacobian J_com.
@@ -820,9 +794,8 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``p_com`` is invariant
         and the ``J_com`` columns are reframed (computed in-kernel)."""
-        nv = self.num_vel
-        raw = self._op(_convention, "com")(q)
-        return self._shape_out("com", raw)
+        return self._direct_call(
+            "com", _convention, q, shape_output=True)
 
     def ccrba(self, q, qd, *, _convention=None):
         """Centroidal momentum matrix A (6 x NV) and momentum h = A·qd (6,).
@@ -832,9 +805,8 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``h`` is invariant and
         the ``A`` columns are reframed (computed in-kernel)."""
-        nv = self.num_vel
-        raw = self._op(_convention, "ccrba")(q, qd)
-        return self._shape_out("ccrba", raw)
+        return self._direct_call(
+            "ccrba", _convention, q, qd, shape_output=True)
 
     def dccrba(self, q, *, _convention=None):
         """dCCRBA tensor ∂A/∂q, shape ``(B, 6, NV, NV)`` indexed
@@ -842,9 +814,8 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``q`` is MuJoCo-convention
         and the returned tensor is the dA/dq of the mjx CMM (same layout)."""
-        nv = self.num_vel
-        raw = self._op(_convention, "dccrba")(q)
-        return self._shape_out("dccrba", raw)
+        return self._direct_call(
+            "dccrba", _convention, q, shape_output=True)
 
     def cmm_time_variation(self, q, qd, *, _convention=None):
         """Centroidal-momentum-matrix time variation Ȧ = dA(q(t))/dt, shape
@@ -852,9 +823,8 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention and Ȧ has its columns reframed (computed in-kernel)."""
-        nv = self.num_vel
-        raw = self._op(_convention, "cmm_time_variation")(q, qd)
-        return self._shape_out("cmm_time_variation", raw)
+        return self._direct_call(
+            "cmm_time_variation", _convention, q, qd, shape_output=True)
 
     def coriolis_matrix(self, q, qd, *, gravity: float = -9.81, _convention=None):
         """Coriolis matrix C(q,qd). Returns ``(B, NV, NV)`` row-major, with
@@ -863,9 +833,8 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention and the returned ``C`` is the mjx-frame Coriolis matrix."""
-        nv = self.num_vel
-        raw = self._op(_convention, "coriolis_matrix")(q, qd, float(gravity))
-        return self._shape_out("coriolis_matrix", raw)
+        return self._direct_call(
+            "coriolis_matrix", _convention, q, qd, gravity=gravity, shape_output=True)
 
     def kinetic_energy_regressor(self, q, qd, *, gravity: float = -9.81, _convention=None):
         """Kinetic-energy regressor y_KE, length ``10*num_bodies``, with
@@ -873,7 +842,8 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention; the regressor is frame-INVARIANT (inputs converted in-kernel)."""
-        return self._op(_convention, "kinetic_energy_regressor")(q, qd, float(gravity))
+        return self._direct_call(
+            "kinetic_energy_regressor", _convention, q, qd, gravity=gravity)
 
     def potential_energy_regressor(self, q, *, gravity: float = -9.81, _convention=None):
         """Potential-energy regressor y_PE, length ``10*num_bodies``, with
@@ -881,7 +851,8 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``q`` is MuJoCo-convention;
         the regressor is frame-INVARIANT (input converted in-kernel)."""
-        return self._op(_convention, "potential_energy_regressor")(q, float(gravity))
+        return self._direct_call(
+            "potential_energy_regressor", _convention, q, gravity=gravity)
 
     def frame_jacobian(self, q, *, target_jid=None, reference_frame=None, _convention=None):
         """Geometric Jacobian (6 x NV, ``[linear; angular]``) of a frame.
@@ -894,11 +865,8 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``q`` is MuJoCo-convention
         and the returned Jacobian is column-reframed ``J G⁻¹`` (mjx frame)."""
-        from .._handle import _resolve_frame_args
-        nv = self.num_vel
-        tj, rf = _resolve_frame_args(self._base._meta, target_jid, reference_frame)
-        raw = self._op(_convention, "frame_jacobian")(q, int(tj), int(rf))
-        return self._shape_out("frame_jacobian", raw)
+        return self._direct_call(
+            "frame_jacobian", _convention, q, frame=(target_jid, reference_frame), shape_output=True)
 
     def frame_jacobian_dot(self, q, qd, *, target_jid=None, reference_frame=None, _convention=None):
         """Time derivative Jdot of :py:meth:`frame_jacobian` along v = qd
@@ -909,11 +877,8 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention and Jdot is column-reframed (mjx frame)."""
-        from .._handle import _resolve_frame_args
-        nv = self.num_vel
-        tj, rf = _resolve_frame_args(self._base._meta, target_jid, reference_frame)
-        raw = self._op(_convention, "frame_jacobian_dot")(q, qd, int(tj), int(rf))
-        return self._shape_out("frame_jacobian_dot", raw)
+        return self._direct_call(
+            "frame_jacobian_dot", _convention, q, qd, frame=(target_jid, reference_frame), shape_output=True)
 
     def frame_velocity(self, q, qd, *, target_jid=None, reference_frame=None, _convention=None):
         """Frame twist ``v = J(q) qd`` (``[linear; angular]``) in the chosen
@@ -925,10 +890,8 @@ class TorchRobotHandle(BaseDelegateMixin):
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention inputs; the twist is a frame quantity, so it is not
         reframed."""
-        from .._handle import _resolve_frame_args
-        tj, rf = _resolve_frame_args(self._base._meta, target_jid, reference_frame)
-        raw = self._op(_convention, "frame_velocity")(q, qd, int(tj), int(rf))
-        return self._shape_out("frame_velocity", raw)
+        return self._direct_call(
+            "frame_velocity", _convention, q, qd, frame=(target_jid, reference_frame), shape_output=True)
 
     def frame_acceleration(self, q, qd, qdd, *, target_jid=None, reference_frame=None, _convention=None):
         """Frame acceleration ``a = J(q) qdd + Jdot(q, qd) qd`` (``[linear;
@@ -941,10 +904,8 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd``/``qdd``
         are MuJoCo-convention inputs; the acceleration is not reframed."""
-        from .._handle import _resolve_frame_args
-        tj, rf = _resolve_frame_args(self._base._meta, target_jid, reference_frame)
-        raw = self._op(_convention, "frame_acceleration")(q, qd, qdd, int(tj), int(rf))
-        return self._shape_out("frame_acceleration", raw)
+        return self._direct_call(
+            "frame_acceleration", _convention, q, qd, qdd, frame=(target_jid, reference_frame), shape_output=True)
 
     def frame_velocity_gradient(self, q, qd, *, target_jid=None, reference_frame=None, _convention=None):
         """``[dv/dq | dv/dqd]`` of :py:meth:`frame_velocity` as ``(B, 6, 2*NV)``
@@ -953,10 +914,8 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         ``target_jid`` / ``reference_frame`` are runtime int op args (default:
         leaf-EE joint / ``LOCAL_WORLD_ALIGNED``)."""
-        from .._handle import _resolve_frame_args
-        tj, rf = _resolve_frame_args(self._base._meta, target_jid, reference_frame)
-        raw = self._op(_convention, "frame_velocity_gradient")(q, qd, int(tj), int(rf))
-        return self._shape_out("frame_velocity_gradient", raw)
+        return self._direct_call(
+            "frame_velocity_gradient", _convention, q, qd, frame=(target_jid, reference_frame), shape_output=True)
 
     def frame_acceleration_gradient(self, q, qd, qdd, *, target_jid=None, reference_frame=None, _convention=None):
         """``[da/dq | da/dqd | da/dqdd]`` of :py:meth:`frame_acceleration` as
@@ -965,10 +924,8 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         ``target_jid`` / ``reference_frame`` are runtime int op args (default:
         leaf-EE joint / ``LOCAL_WORLD_ALIGNED``)."""
-        from .._handle import _resolve_frame_args
-        tj, rf = _resolve_frame_args(self._base._meta, target_jid, reference_frame)
-        raw = self._op(_convention, "frame_acceleration_gradient")(q, qd, qdd, int(tj), int(rf))
-        return self._shape_out("frame_acceleration_gradient", raw)
+        return self._direct_call(
+            "frame_acceleration_gradient", _convention, q, qd, qdd, frame=(target_jid, reference_frame), shape_output=True)
 
     def osc_inertia(self, q, *, _convention=None):
         """Operational-space (task) inertia Lambda = (J·M⁻¹·Jᵀ)⁻¹ (6 x 6) for
@@ -976,7 +933,8 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` the MuJoCo ``q`` is reordered before the
         kinematics build (Lambda is otherwise frame-INVARIANT)."""
-        return self._shape_out("osc_inertia", self._op(_convention, "osc_inertia")(q))
+        return self._direct_call(
+            "osc_inertia", _convention, q, shape_output=True)
 
     def end_effector_pose(self, q, *, _convention=None):
         """EE pose [xyz, rpy] per EE (B, 6*NUM_EES). Differentiable w.r.t. ``q``

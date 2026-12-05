@@ -138,7 +138,10 @@ def parseInputs(NO_ARG_OPTION=False):
     # consumer's unpack).
     if args.spherized_urdf and args.collision_native:
         parser.error('--spherized-urdf and --collision-native select different geometry models')
-    if args.floating_base and args.planar_base:
+    from grid_codegen.build_options import BuildOptions, split_algorithm_list
+    try:
+        BuildOptions(floating_base=args.floating_base, planar_base=args.planar_base).validate_base()
+    except ValueError:
         parser.error('-f/--floating-base and -p/--planar-base are mutually exclusive')
     if args.overlap_margin_m is not None and args.report_sphere_overlap is None:
         parser.error("--overlap-margin-m requires --report-sphere-overlap")
@@ -162,8 +165,7 @@ def parseInputs(NO_ARG_OPTION=False):
     if args.floating_base:
         args.debug = False
     if args.algorithm_list is not None:
-        args.algorithm_list = [a.strip() for a in args.algorithm_list.replace(";", ",").split(",")
-                               if a.strip()]
+        args.algorithm_list = split_algorithm_list(args.algorithm_list)
 
     print("Running with: DEBUG_MODE = " + str(args.debug))
     print("           FLOATING_BASE = " + str(args.floating_base))

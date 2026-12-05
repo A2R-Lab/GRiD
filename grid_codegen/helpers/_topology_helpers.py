@@ -1,3 +1,4 @@
+from grid_codegen.helpers._call_arguments import call_arguments, ordered_arguments
 import numpy as np
 from ._gpu_err import legacy_wrapper_lines
 import sympy as sp
@@ -768,16 +769,8 @@ def gen_load_update_XImats_helpers_function_call(self, updated_var_names = None,
     keep the default False — they walk the root X. Has no effect on fixed-base
     robots.
     """
-    var_names = dict( \
-        s_XImats_name = "s_XImats", \
-        d_robotModel_name = "d_robotModel", \
-        s_q_name = "s_q", \
-        s_temp_name = "s_temp", \
-        s_topology_helpers_name = "s_topology_helpers", \
-    )
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
+    var_names = call_arguments(
+        updated_var_names, "s_XImats", "d_robotModel", "s_q", "s_temp", "s_topology_helpers")
     # D.4 / Phase 5: thread RUNTIME_INERTIA (3rd tparam) through every call-site
     # when self.runtime_inertia. SKIP_FLOATING_BASE_X (2nd tparam) must then be
     # spelled explicitly so the 3rd can be set. Baked default keeps the legacy
@@ -796,8 +789,8 @@ def gen_load_update_XImats_helpers_function_call(self, updated_var_names = None,
         tparams = "<T, " + skip_val + ", true>"
     else:
         tparams = "<T, true>" if (skip_floating_base_X and self.robot.floating_base) else "<T>"
-    code_start = "load_update_XImats_helpers" + tparams + "(" + var_names["s_XImats_name"] + ", " + var_names["s_q_name"] + ", "
-    code_end = var_names["d_robotModel_name"] + ", " + var_names["s_temp_name"] + ");"
+    code_start = "load_update_XImats_helpers" + tparams + "(" + ordered_arguments(var_names, "s_XImats", "s_q") + ", "
+    code_end = ordered_arguments(var_names, "d_robotModel", "s_temp") + ");"
     n = self.robot.get_num_pos()
     # Always pass s_topology_helpers (uniform signature; nullptr for serial chains).
     code_start += var_names["s_topology_helpers_name"] + ", "
@@ -1260,20 +1253,11 @@ def gen_load_update_XImats_helpers(self, include_base_inertia = False, include_h
     self.gen_add_end_function()
 
 def gen_load_update_XmatsHom_helpers_function_call(self, updated_var_names = None, include_gradients = False, include_hessians = False):
-    var_names = dict( \
-        s_XmatsHom_name = "s_XmatsHom", \
-        s_dXmatsHom_name = "s_dXmatsHom", \
-        s_d2XmatsHom_name = "s_d2XmatsHom", \
-        d_robotModel_name = "d_robotModel", \
-        s_q_name = "s_q", \
-        s_temp_name = "s_temp", \
-        s_topology_helpers_name = "s_topology_helpers", \
-    )
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
+    var_names = call_arguments(
+        updated_var_names, "s_XmatsHom", "s_dXmatsHom", "s_d2XmatsHom", "d_robotModel", "s_q", "s_temp",
+        "s_topology_helpers")
     code_start = "load_update_XmatsHom_helpers<T>(" + var_names["s_XmatsHom_name"] + ", "
-    code_end = var_names["s_q_name"] + ", " + var_names["d_robotModel_name"] + ", " + var_names["s_temp_name"] + ");"
+    code_end = ordered_arguments(var_names, "s_q", "d_robotModel", "s_temp") + ");"
     n = self.robot.get_num_pos()
     if include_gradients:
         code_start += var_names["s_dXmatsHom_name"] + ", "
@@ -1649,10 +1633,8 @@ def gen_topology_helpers_pointers_for_cpp(self, inds = None, updated_var_names =
     here long after the OFFSET plumbing landed — registry item C3, cleared
     2026-07-30.)
     """
-    var_names = dict(jid_name = "jid", s_topology_helpers_name = "s_topology_helpers")
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
+    var_names = call_arguments(
+        updated_var_names, "jid", "s_topology_helpers")
     n = self.robot.get_num_vel()
     NJ = self.robot.get_num_joints()
     # Fixed-base mimic/spherical: helper sections are built NJ-wide, but the
@@ -1755,10 +1737,8 @@ def gen_topology_helpers_pointers_for_cpp(self, inds = None, updated_var_names =
         return parent_ind, S_ind, dva_col_offset_for_jid, df_col_offset_for_jid, dva_col_offset_for_parent, df_col_offset_for_parent, dva_col_offset_for_jid_p1, df_col_that_is_jid
 
 def gen_topology_S_sign_for_cpp(self, inds = None, updated_var_names = None, OFFSET = True):
-    var_names = dict(jid_name = "jid", s_topology_helpers_name = "s_topology_helpers")
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
+    var_names = call_arguments(
+        updated_var_names, "jid", "s_topology_helpers")
     n = self.robot.get_num_vel()
     NJ = self.robot.get_num_joints()
     # FIXED-BASE MIMIC: S_inds section is NJ-wide; use NJ stride (see the matching
@@ -1789,13 +1769,8 @@ def gen_insert_helpers_function_call(self, updated_var_names = None, NO_XI_FLAG 
     # of gen_insert_helpers_func_def_params so def + call can never drift: pass
     # NO_XI_FLAG=True for inners that take s_Xhom (homogeneous transforms) instead of
     # s_XImats (e.g. the end_effector_pose family) — same as the def helper.
-    var_names = dict( \
-        s_XImats_name = "s_XImats", \
-        s_topology_helpers_name = "s_topology_helpers", \
-    )
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
+    var_names = call_arguments(
+        updated_var_names, "s_XImats", "s_topology_helpers")
     func_call = ""
     if not NO_XI_FLAG:
         func_call += var_names["s_XImats_name"] + ", "
@@ -1807,13 +1782,8 @@ def gen_insert_helpers_function_call(self, updated_var_names = None, NO_XI_FLAG 
 
 def gen_insert_helpers_func_def_params(self, func_def, func_params, param_insert_position = -1, updated_var_names = None, NO_XI_FLAG = False):
     n = self.robot.get_num_pos()
-    var_names = dict( \
-        s_XImats_name = "s_XImats", \
-        s_topology_helpers_name = "s_topology_helpers", \
-    )
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
+    var_names = call_arguments(
+        updated_var_names, "s_XImats", "s_topology_helpers")
     n = self.robot.get_num_pos()
     if not NO_XI_FLAG:
         func_def += "T *" + var_names["s_XImats_name"] + ", "

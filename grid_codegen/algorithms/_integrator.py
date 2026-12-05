@@ -12,11 +12,11 @@ each configuration from the initial configuration with the previous stage's
 velocity. RK4 has classical fourth order on Euclidean configurations; the
 base-point rotational retraction has second order, not Lie-group RK4 order.
 """
+from grid_codegen.helpers._call_arguments import call_arguments, ordered_arguments
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
+from grid_codegen.kernel_sigs import HostSpec, INTEGRATOR_TYPES as _INTEGRATOR_TYPES, kernel_definition
 from grid_codegen.helpers._code_generation_helpers import gen_workspace_repoint_line, wrap_host_single_call_timing
 
-
-# integrator name <-> codegen-side string constant
-_INTEGRATOR_TYPES = ("EULER", "SEMI_IMPLICIT_EULER", "MIDPOINT", "RK4", "TRAPEZOIDAL", "CONSTANT_ACCELERATION")
 
 # Number of forward-dynamics evaluations each integrator type requires.
 # Used at codegen time to size shared-memory buffers (per-stage qdd) and to
@@ -378,22 +378,10 @@ def _emit_q_update(self, scale_expr, dst_name, src_q_name="s_q", src_v_name="s_s
 
 
 def gen_integrator_finish_function_call(self, integrator_type="IT", updated_var_names=None):
-    var_names = dict(
-        s_x_kp1_name="s_x_kp1",
-        s_q_name="s_q",
-        s_qd_name="s_qd",
-        s_qdd_name="s_qdd",
-        dt_name="dt",
-    )
-    if updated_var_names is not None:
-        for key, value in updated_var_names.items():
-            var_names[key] = value
+    var_names = call_arguments(
+        updated_var_names, "s_x_kp1", "s_q", "s_qd", "s_qdd", "dt")
     code = ("integrator_finish<T, " + _integrator_type_token(integrator_type) + ">(" +
-            var_names["s_x_kp1_name"] + ", " +
-            var_names["s_q_name"] + ", " +
-            var_names["s_qd_name"] + ", " +
-            var_names["s_qdd_name"] + ", " +
-            var_names["dt_name"] + ");")
+            ordered_arguments(var_names, "s_x_kp1", "s_q", "s_qd", "s_qdd", "dt") + ");")
     self.gen_add_code_line(code)
 
 
@@ -465,38 +453,12 @@ def gen_integrator_finish(self):
 
 def gen_integrator_inner_function_call(self, integrator_type="IT", updated_var_names=None,
                                        minv_f_in_smem_expr="true"):
-    var_names = dict(
-        s_x_kp1_name="s_x_kp1",
-        s_q_name="s_q",
-        s_qd_name="s_qd",
-        s_u_name="s_u",
-        s_qdd_name="s_qdd",
-        s_stage_qdd_name="s_stage_qdd",
-        s_stage_point_name="s_stage_point",
-        d_robotModel_name="d_robotModel",
-        s_temp_name="s_temp",
-        d_workspace_name="nullptr",
-        d_f_ext_name="nullptr",
-        dt_name="dt",
-        gravity_name="gravity",
-    )
-    if updated_var_names is not None:
-        for key, value in updated_var_names.items():
-            var_names[key] = value
+    var_names = call_arguments(
+        updated_var_names, "s_x_kp1", "s_q", "s_qd", "s_u", "s_qdd", "s_stage_qdd", "s_stage_point", "d_robotModel",
+        "s_temp", "dt", "gravity", d_workspace="nullptr", d_f_ext="nullptr")
     code_start = ("integrator_inner<T, " + _integrator_type_token(integrator_type) + ", " + minv_f_in_smem_expr + ">(" +
-                  var_names["s_x_kp1_name"] + ", " +
-                  var_names["s_q_name"] + ", " +
-                  var_names["s_qd_name"] + ", " +
-                  var_names["s_u_name"] + ", " +
-                  var_names["s_qdd_name"] + ", " +
-                  var_names["s_stage_qdd_name"] + ", " +
-                  var_names["s_stage_point_name"] + ", ")
-    code_end = (var_names["d_robotModel_name"] + ", " +
-                var_names["s_temp_name"] + ", " +
-                var_names["d_workspace_name"] + ", " +
-                var_names["d_f_ext_name"] + ", " +
-                var_names["gravity_name"] + ", " +
-                var_names["dt_name"] + ");")
+                  ordered_arguments(var_names, "s_x_kp1", "s_q", "s_qd", "s_u", "s_qdd", "s_stage_qdd", "s_stage_point") + ", ")
+    code_end = (ordered_arguments(var_names, "d_robotModel", "s_temp", "d_workspace", "d_f_ext", "gravity", "dt") + ");")
     code_middle = self.gen_insert_helpers_function_call()
     self.gen_add_code_line(code_start + code_middle + code_end)
 
@@ -848,9 +810,7 @@ def gen_integrator_kernel(self, single_call_timing=False):
                    "gravity is the gravity constant",
                    "dt is the integration timestep",
                    "num_timesteps is the length of the trajectory (or overloaded as test_iters for timing)"]
-    func_def_start = "void integrator_kernel(T *d_x_kp1, unsigned char *d_workspace, const T *d_q_qd_u, const int stride_q_qd_u, "
-    func_def_end = "const robotModel<T> *d_robotModel, T *d_f_ext, const T gravity, const T dt, const int NUM_TIMESTEPS) {"
-    func_def = func_def_start + func_def_end
+    func_def = kernel_definition("integrator")
     if single_call_timing:
         func_def = func_def.replace("kernel(", "kernel_single_timing(")
     self.gen_add_func_doc("Computes a single integrator step per timestep (Euler by default)",
@@ -887,28 +847,15 @@ def gen_integrator_host(self, mode=0):
                    "dt is the integration timestep",
                    "num_timesteps is the length of the trajectory (or overloaded as test_iters for timing)",
                    "streams are pointers to CUDA streams for async memory transfers (if needed)"]
-    func_def_start = "void integrator(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const T gravity, const T dt, const int num_timesteps,"
-    func_def_end = "                  const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    if single_call_timing:
-        func_def_start = func_def_start.replace("(", "_single_timing(", 1)
-        func_def_end = "              " + func_def_end
-    if compute_only:
-        func_def_start = func_def_start.replace("(", "_compute_only(", 1)
-        func_def_end = "             " + func_def_end.replace(", cudaStream_t *streams", "")
+    host = HostSpec("integrator", indent=18)
     self.gen_add_func_doc("Run a single integrator step (default Euler) per timestep",
                           [], func_params, None)
     # MUJOCO_OUTPUT (floating only) host flag, LAST: forwarded to the kernel
     # launch (naming IT + the tier positionally to reach the trailing flag).
     # Default false -> byte-identical pin codegen.
     mjx_host = self.robot.floating_base
-    if mjx_host:
-        self.gen_add_code_line("template <typename T, IntegratorType IT = IntegratorType::EULER, gridDataKind KIND = GRID_DATA_ALL, bool MUJOCO_OUTPUT = false, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    else:
-        self.gen_add_code_line("template <typename T, IntegratorType IT = IntegratorType::EULER, gridDataKind KIND = GRID_DATA_ALL, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    self.gen_add_code_line("__host__")
-    self.gen_add_code_line(func_def_start)
-    self.gen_add_code_line(func_def_end, True)
-    self.gen_add_code_line("static_assert(KIND == GRID_DATA_ALL || KIND == GRID_DATA_DYNAMICS, \"integrator requires all-data or dynamics gridData\");")
+    gen_host_wrapper(self, host, single_call_timing, compute_only,
+        mujoco=mjx_host, compressed=False, extra_tparams='IntegratorType IT = IntegratorType::EULER, ')
     integrator_kernel_tmpl = "integrator_kernel<T, IT, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "integrator_kernel<T, IT, RESOURCE_TIER>"
     func_call_start = integrator_kernel_tmpl + "<<<block_dimms,thread_dimms,INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_x_kp1,hd_data->d_workspace,hd_data->d_q_qd_u,stride_q_qd_u,"
     func_call_end = "d_robotModel,hd_data->d_f_ext,gravity,dt,num_timesteps);"

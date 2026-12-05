@@ -1,4 +1,7 @@
-from grid_codegen.helpers._code_generation_helpers import gen_emit_host_result_transfer, host_mode_flags, host_std_func_params, mangle_host_func_defs, wrap_host_single_call_timing
+from grid_codegen.helpers._call_arguments import call_arguments, ordered_arguments
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
+from grid_codegen.kernel_sigs import HostSpec, kernel_definition
+from grid_codegen.helpers._code_generation_helpers import gen_emit_host_result_transfer, host_mode_flags, host_std_func_params, wrap_host_single_call_timing
 
 
 def _aba_Svec_cpp(robot, jid):
@@ -1321,26 +1324,14 @@ def gen_aba_inner_cold_mem_size(self):
 
 def gen_aba_inner_function_call(self, updated_var_names = None,
                                 temp_in_smem_expr = "true", cold_in_smem_expr = "true"):
-    var_names = dict( \
-        s_va_name = "s_va", \
-        s_q_name = "s_q", \
-        s_qd_name = "s_qd", \
-        s_qdd_name = "s_qdd", \
-        s_tau_name = "s_tau", \
-        s_temp_name = "s_temp", \
-        d_workspace_name = "nullptr", \
-        d_f_ext_name = "d_f_ext", \
-        gravity_name = "gravity", \
-        d_robotModel_name = "d_robotModel"
-    )
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
-    aba_code_start = "aba_inner<T, " + temp_in_smem_expr + ", " + cold_in_smem_expr + ">(" + var_names["s_qdd_name"] + ", " + var_names["s_va_name"] + ", " + var_names["s_q_name"] + ", " + var_names["s_qd_name"] + ", " + var_names["s_tau_name"] + ", "
+    var_names = call_arguments(
+        updated_var_names, "s_va", "s_q", "s_qd", "s_qdd", "s_tau", "s_temp", "d_f_ext", "gravity", "d_robotModel",
+        d_workspace="nullptr")
+    aba_code_start = "aba_inner<T, " + temp_in_smem_expr + ", " + cold_in_smem_expr + ">(" + ordered_arguments(var_names, "s_qdd", "s_va", "s_q", "s_qd", "s_tau") + ", "
     # runtime_joint_dynamics: forward d_robotModel into aba_inner (trailing defaulted
     # param) so the u-site bias can read the mutable table; omitted when off.
     _aba_rt_jd = (", " + var_names["d_robotModel_name"]) if self._emits_model_ptr() else ""
-    aba_code_end = var_names["s_temp_name"] + ", " + var_names["d_workspace_name"] + ", " + var_names["d_f_ext_name"] + ", " + var_names["gravity_name"] + _aba_rt_jd + ");"
+    aba_code_end = ordered_arguments(var_names, "s_temp", "d_workspace", "d_f_ext", "gravity") + _aba_rt_jd + ");"
     aba_code_middle = self.gen_insert_helpers_function_call()
     aba_code = aba_code_start + aba_code_middle + aba_code_end
     self.gen_add_code_line(aba_code)
@@ -1498,9 +1489,7 @@ def gen_aba_kernel(self, single_call_timing = False):
                     "gravity is the gravity constant", \
                     "num_timesteps is the length of the trajectory points we need to compute over (or overloaded as test_iters for timing)"]
     func_notes = []
-    func_def_start = "void aba_kernel(T *d_qdd, unsigned char *d_workspace, const T *d_q_qd_tau, const int stride_q_qd, "
-    func_def_end = "T *d_f_ext, const robotModel<T> *d_robotModel, const T gravity, const int NUM_TIMESTEPS) {"
-    func_def = func_def_start + func_def_end
+    func_def = kernel_definition("aba")
     if single_call_timing:
         func_def = func_def.replace("kernel(", "kernel_single_timing(")
     self.gen_add_func_doc("Compute the ABA (Articulated Body Algorithm)", func_notes, func_params, None)
@@ -1531,9 +1520,7 @@ def gen_aba_host(self, mode = 0):
     # define function def and params
     func_params = host_std_func_params()
     func_notes = []
-    func_def_start = "void aba(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const T gravity, const int num_timesteps,"
-    func_def_end =   "                      const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec("aba")
     # then generate the code
     self.gen_add_func_doc("Compute the ABA (Articulated Body Algorithm)",\
                           func_notes,func_params,None)
@@ -1541,14 +1528,8 @@ def gen_aba_host(self, mode = 0):
     # launch (the only mjx-capable overload). Added LAST so existing positional
     # template args are unaffected; default false -> byte-identical.
     mjx_host = self.robot.floating_base
-    if mjx_host:
-        self.gen_add_code_line("template <typename T, gridDataKind KIND = GRID_DATA_ALL, bool MUJOCO_OUTPUT = false, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    else:
-        self.gen_add_code_line("template <typename T, gridDataKind KIND = GRID_DATA_ALL, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    self.gen_add_code_line("__host__")
-    self.gen_add_code_line(func_def_start)
-    self.gen_add_code_line(func_def_end, True)
-    self.gen_add_code_line("static_assert(KIND == GRID_DATA_ALL || KIND == GRID_DATA_DYNAMICS, \"aba requires all-data or dynamics gridData\");")
+    gen_host_wrapper(self, host, single_call_timing, compute_only,
+        mujoco=mjx_host, compressed=False)
 
     # mjx-capable launch names the tier positionally to reach the trailing flag.
     aba_kernel_tmpl = "aba_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "aba_kernel<T, RESOURCE_TIER>"

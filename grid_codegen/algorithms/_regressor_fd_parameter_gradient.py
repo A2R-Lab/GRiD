@@ -1,10 +1,12 @@
 """FD parameter gradient dqdd/dpi = -Minv . Y CUDA emit (split out of _regressor.py 2026-10-03; the
 section banner below is the design note). Shares the regressor basis helpers with `_regressor`.
 """
+from grid_codegen.helpers._call_arguments import call_arguments, ordered_arguments
+from grid_codegen.kernel_sigs import HostSpec, kernel_definition
 
 from ._regressor import _emit_mjx_base_rotate_rows_rowmajor
-from grid_codegen.helpers._code_generation_helpers import gen_workspace_repoint_line, host_mode_flags, mangle_host_func_defs, wrap_host_single_call_timing
-from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper_head
+from grid_codegen.helpers._code_generation_helpers import gen_workspace_repoint_line, host_mode_flags, wrap_host_single_call_timing
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
 
 # ===========================================================================
 # FD parameter gradient  dqdd/dpi = -Minv . Y   (D.4 / differentiability §B)
@@ -31,33 +33,15 @@ def gen_forward_dynamics_parameter_gradient_inner_temp_mem_size(self):
 
 
 def gen_forward_dynamics_parameter_gradient_inner_function_call(self, updated_var_names=None):
-    var_names = dict(
-        s_dqdd_dpi_name="s_dqdd_dpi",
-        s_Minv_name="s_Minv",
-        s_Y_name="s_Y",
-        s_qdd_name="s_qdd",
-        s_vaf_name="s_vaf",
-        s_c_name="s_c",
-        s_q_name="s_q",
-        s_qd_name="s_qd",
-        s_u_name="s_u",
-        s_temp_name="s_temp",
-        gravity_name="gravity",
-        d_robotModel_name="d_robotModel",
-    )
-    if updated_var_names is not None:
-        for key, value in updated_var_names.items():
-            var_names[key] = value
-    code_start = "forward_dynamics_parameter_gradient_inner<T>(" + var_names["s_dqdd_dpi_name"] + ", " + \
-        var_names["s_Minv_name"] + ", " + var_names["s_Y_name"] + ", " + \
-        var_names["s_qdd_name"] + ", " + var_names["s_vaf_name"] + ", " + \
-        var_names["s_c_name"] + ", " + var_names["s_q_name"] + ", " + \
-        var_names["s_qd_name"] + ", " + var_names["s_u_name"] + ", "
+    var_names = call_arguments(
+        updated_var_names, "s_dqdd_dpi", "s_Minv", "s_Y", "s_qdd", "s_vaf", "s_c", "s_q", "s_qd", "s_u", "s_temp",
+        "gravity", "d_robotModel")
+    code_start = "forward_dynamics_parameter_gradient_inner<T>(" + ordered_arguments(var_names, "s_dqdd_dpi", "s_Minv", "s_Y", "s_qdd", "s_vaf", "s_c", "s_q", "s_qd", "s_u") + ", "
     code_middle = self.gen_insert_helpers_function_call()
     # runtime_joint_dynamics: forward d_robotModel into the inner (trailing defaulted
     # param) so its reused ID bias can read the mutable table; omitted when off.
     _rt_jd = (", " + var_names["d_robotModel_name"]) if self._emits_model_ptr() else ""
-    code_end = var_names["s_temp_name"] + ", " + var_names["gravity_name"] + _rt_jd + ");"
+    code_end = ordered_arguments(var_names, "s_temp", "gravity") + _rt_jd + ");"
     self.gen_add_code_line(code_start + code_middle + code_end)
 
 
@@ -198,9 +182,7 @@ def gen_forward_dynamics_parameter_gradient_kernel(self, single_call_timing=Fals
     # (default) it stays in smem and d_workspace is unused. Default TIER keeps the
     # arena byte-identical, but the extra arg changes the signature -- the host
     # wrapper passes hd_data->d_workspace.
-    func_def_start = "void forward_dynamics_parameter_gradient_kernel(T *d_dqdd_dpi, unsigned char *d_workspace, const T *d_q_qd_u, const int stride_q_qd_u, "
-    func_def_end = "const robotModel<T> *d_robotModel, const T gravity, const int NUM_TIMESTEPS) {"
-    func_def = func_def_start + func_def_end
+    func_def = kernel_definition("forward_dynamics_parameter_gradient")
     if single_call_timing:
         func_def = func_def.replace("kernel(", "kernel_single_timing(")
     # MUJOCO_OUTPUT (floating only): dqdd/dpi = -Minv.Y is a covector-row matrix
@@ -289,14 +271,12 @@ def gen_forward_dynamics_parameter_gradient_host(self, mode=0):
         "num_timesteps is the length of the trajectory points",
         "streams are pointers to CUDA streams for async memory transfers",
     ]
-    func_def_start = "void forward_dynamics_parameter_gradient(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const T gravity, const int num_timesteps,"
-    func_def_end = "                      const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec("forward_dynamics_parameter_gradient")
     # MUJOCO_OUTPUT (floating only) host template flag, forwarded to the kernel
     # launch (names RESOURCE_TIER positionally to reach the trailing flag). Added
     # LAST so existing positional call sites don't rebind.
     self.gen_add_func_doc("Compute the FD param gradient dqdd/dpi = -Minv . Y", [], func_params, None)
-    mjx_host = gen_host_wrapper_head(self, "forward_dynamics_parameter_gradient", func_def_start, func_def_end, kind_rule="dynamics")
+    mjx_host = gen_host_wrapper(self, host, single_call_timing, compute_only)
     # g1-spill: pass hd_data->d_workspace as the kernel's 2nd arg. At the spilled
     # default tier (s_Y in d_workspace) it is read; at TIER_SHARED it is unused.
     kernel_tmpl = "forward_dynamics_parameter_gradient_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "forward_dynamics_parameter_gradient_kernel<T, RESOURCE_TIER>"

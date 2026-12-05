@@ -23,6 +23,8 @@ the analytic geometric Jacobian to float64 rounding.
 Single-target kernels (like frame_jacobian); the Python binding loops them over a
 jid list for the multi-EE list API. Output 6 / 6*nv floats -> NO spill ladder.
 """
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
+from grid_codegen.kernel_sigs import HostSpec, kernel_definition
 from grid_codegen.helpers._code_generation_helpers import gen_launch_pair, wrap_host_single_call_timing
 from grid_codegen.helpers._code_generation_helpers import host_q_compressed_input_transfer_lines
 
@@ -157,10 +159,7 @@ def gen_end_effector_pose_runtime_kernel(self, single_call_timing=False):
                    "d_Xtool is the 16-float 4x4 col-major SE(3) tool/tip transform in the target frame (runtime)",
                    "d_robotModel is the pointer to the initialized model specific helpers on the GPU",
                    "num_timesteps is the length of the trajectory points (or overloaded as test_iters for timing)"]
-    func_def_start = ("void end_effector_pose_runtime_kernel(T *d_eePose, const T *d_q, const int stride_q, "
-                      "const int target_jid, const T *d_Xtool, ")
-    func_def_end = "const robotModel<T> *d_robotModel, const int NUM_TIMESTEPS) {"
-    func_def = func_def_start + func_def_end
+    func_def = kernel_definition("end_effector_pose_runtime")
     if single_call_timing:
         func_def = func_def.replace("(", "_single_timing(")
     self.gen_add_func_doc("Compute a runtime-target end-effector pose at an offset point",
@@ -233,30 +232,15 @@ def _gen_runtime_host(self, base_name, out_field, out_count, single_call_timing=
     # target_jid is a trailing defaulted param (offset is a fixed device buffer
     # initialized to zero; a runtime offset is set by the binding before the call).
     frame_args = ", int target_jid = " + str(default_tjid)
-    func_def_start = ("void " + base_name + "(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, "
-                      "const int num_timesteps,")
-    func_def_end = "                            const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams" + frame_args + ") {"
-    if single_call_timing:
-        func_def_start = func_def_start.replace("(", "_single_timing(")
-        func_def_end = "              " + func_def_end
-    if compute_only:
-        func_def_end = "                            const dim3 block_dimms, const dim3 thread_dimms" + frame_args + ") {"
-        func_def_start = func_def_start.replace("(", "_compute_only(")
-        func_def_end = "             " + func_def_end
+    host = HostSpec(base_name, indent=28, trailing=frame_args)
     self.gen_add_func_doc("Compute a runtime-target end-effector pose surface", [], func_params, None)
     # MUJOCO_OUTPUT (floating only) host flag, LAST: forwarded to the kernel launch
     # (naming the tier positionally to reach the trailing flag). The value surface is
     # frame-INVARIANT (input quat-reorder only); the gradient surface reframes its
     # base-linear columns by R^T. Default false -> byte-identical pin codegen.
     mjx_host = self.robot.floating_base
-    if mjx_host:
-        self.gen_add_code_line("template <typename T, bool USE_COMPRESSED_MEM = false, gridDataKind KIND = GRID_DATA_ALL, bool MUJOCO_OUTPUT = false, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    else:
-        self.gen_add_code_line("template <typename T, bool USE_COMPRESSED_MEM = false, gridDataKind KIND = GRID_DATA_ALL, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    self.gen_add_code_line("__host__")
-    self.gen_add_code_line(func_def_start)
-    self.gen_add_code_line(func_def_end, True)
-    self.gen_add_code_line("static_assert(KIND == GRID_DATA_ALL || KIND == GRID_DATA_KINEMATICS, \"" + base_name + " requires all-data or kinematics gridData\");")
+    gen_host_wrapper(self, host, single_call_timing, compute_only,
+        mujoco=mjx_host, kind_rule='kinematics')
     self.gen_add_code_line("if (target_jid < 0) { target_jid = " + str(default_tjid) + "; }       // -1 => leaf-EE default")
     kernel_tmpl = (base_name + "_kernel"
                    + ("<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "<T, RESOURCE_TIER>"))
@@ -482,10 +466,7 @@ def gen_end_effector_pose_gradient_runtime_kernel(self, single_call_timing=False
                    "d_Xtool is the 16-float 4x4 col-major SE(3) tool/tip transform in the target frame (runtime)",
                    "d_robotModel is the pointer to the initialized model specific helpers on the GPU",
                    "num_timesteps is the length of the trajectory points (or overloaded as test_iters for timing)"]
-    func_def_start = ("void end_effector_pose_gradient_runtime_kernel(T *d_eePoseGrad, const T *d_q, const int stride_q, "
-                      "const int target_jid, const T *d_Xtool, ")
-    func_def_end = "const robotModel<T> *d_robotModel, const int NUM_TIMESTEPS) {"
-    func_def = func_def_start + func_def_end
+    func_def = kernel_definition("end_effector_pose_gradient_runtime")
     if single_call_timing:
         func_def = func_def.replace("(", "_single_timing(")
     self.gen_add_func_doc("Compute a runtime-target end-effector pose gradient at an offset point",

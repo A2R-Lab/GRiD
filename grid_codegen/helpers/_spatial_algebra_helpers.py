@@ -1,8 +1,7 @@
+from grid_codegen.helpers._call_arguments import call_arguments, ordered_arguments
 def gen_mx_func_call_for_cpp(self, inds = None, PEQ_FLAG = False, SCALE_FLAG = False, updated_var_names = None):
-    var_names = dict(S_ind_name = "S_ind", s_dst_name = "s_dst", s_src_name = "s_src", s_scale_name = "s_scale")
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
+    var_names = call_arguments(
+        updated_var_names, "S_ind", "s_dst", "s_src", "s_scale")
     n = self.robot.get_num_pos()
     if inds == None:
         inds = list(range(n))
@@ -23,7 +22,7 @@ def gen_mx_func_call_for_cpp(self, inds = None, PEQ_FLAG = False, SCALE_FLAG = F
     else:
         func_name = "mx" + S_ind + "_peq_scaled<T>"
     # then make the code line
-    code_start = func_name + "(" + var_names["s_dst_name"] + ", " + var_names["s_src_name"]
+    code_start = func_name + "(" + ordered_arguments(var_names, "s_dst", "s_src")
     code_middle = ""
     if SCALE_FLAG:
         code_middle += ", " + var_names["s_scale_name"]

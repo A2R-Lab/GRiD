@@ -34,6 +34,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .kernel_sigs import SIGNATURES
+
 
 @dataclass(frozen=True)
 class VjpSpec:
@@ -1229,44 +1231,42 @@ ABI_SPECS["forward_dynamics_wrt_params"] = AbiSpec(
 # Launch-arg token vocabulary. OUT expands per-row from out_buffer; GRAV is
 # the one per-surface difference ((T)gravity on torch, gravity on jax — the
 # jax impl signature already types it T).
-_KERNEL_ARGS = {
-    "minv":         ("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "BATCH"),
-    "forward_dynamics": ("OUT", "WS", "QQDU", "STRIDE", "FEXT", "ROBOT", "GRAV", "BATCH"),
-    "aba":          ("OUT", "WS", "QQDU", "STRIDE", "FEXT", "ROBOT", "GRAV", "BATCH"),
-    "crba":         ("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "GRAV", "BATCH"),
-    "end_effector_pose": ("OUT", "QQDU", "STRIDE", "ROBOT", "BATCH"),
-    "end_effector_pose_gradient": ("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "BATCH"),
-    "end_effector_pose_hessian": ("OUT", "EEGRAD", "WS", "QQDU", "STRIDE", "ROBOT", "BATCH"),
-    "forward_dynamics_gradient": ("OUT", "WS", "QQDU", "STRIDE", "FEXT", "ROBOT", "GRAV", "BATCH"),
-    "fdsva_so":     ("OUT", "WS", "QQDU", "STRIDE", "IDSVA", "ROBOT", "GRAV", "BATCH"),
-    "inverse_dynamics_regressor": ("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "GRAV", "BATCH"),
-    "forward_dynamics_parameter_gradient": ("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "GRAV", "BATCH"),
-    "generalized_gravity": ("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "GRAV", "BATCH"),
-    "nonlinear_effects": ("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "GRAV", "BATCH"),
-    "coriolis_matrix": ("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "GRAV", "BATCH"),
-    "kinetic_energy_regressor": ("OUT", "QQDU", "STRIDE", "ROBOT", "GRAV", "BATCH"),
-    "potential_energy_regressor": ("OUT", "QQDU", "STRIDE", "ROBOT", "GRAV", "BATCH"),
-    "energy":       ("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "GRAV", "BATCH"),
-    "com":          ("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "BATCH"),
-    "ccrba":        ("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "BATCH"),
-    "cmm_time_variation": ("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "BATCH"),
-    "dccrba":       ("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "BATCH"),
-    "frame_jacobian": ("OUT", "QQDU", "STRIDE", "JID", "FRAME", "ROBOT", "BATCH"),
-    "frame_jacobian_dot": ("OUT", "QQDU", "STRIDE", "JID", "FRAME", "ROBOT", "BATCH"),
-    "osc_inertia":  ("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "BATCH"),
-    "frame_velocity": ("OUT", "QQDU", "STRIDE", "JID", "FRAME", "ROBOT", "BATCH"),
-    "frame_acceleration": ("OUT", "QQDU", "STRIDE", "JID", "FRAME", "ROBOT", "BATCH"),
-    "frame_velocity_gradient": ("OUT", "QQDU", "STRIDE", "JID", "FRAME", "ROBOT", "BATCH"),
-    "frame_acceleration_gradient": ("OUT", "QQDU", "STRIDE", "JID", "FRAME", "ROBOT", "BATCH"),
-}
-
-# id has qdd as 3rd kernel arg and no workspace (the torch fork's qdd branch);
-# jax always passes d_qdd (zeros when the caller omits qdd), so these two are
-# substitution-emitted on jax while staying bespoke qdd-fork bodies on torch.
-_JAX_KERNEL_ARGS = {
-    "inverse_dynamics": ("OUT", "QQDU", "STRIDE", "QDD", "FEXT", "ROBOT", "GRAV", "BATCH"),
-    "inverse_dynamics_gradient": ("OUT", "WS", "QQDU", "STRIDE", "QDD", "FEXT", "ROBOT", "GRAV", "BATCH"),
-}
+# Binding bodies with a generated direct launch. The FD gradient uses its
+# internally computed acceleration. JAX ID always supplies a qdd buffer.
+_KERNEL_ARGS = {key: SIGNATURES[key][-1].roles for key in (
+    "crba",
+    "minv",
+    "forward_dynamics",
+    "forward_dynamics_armature_gradient",
+    "aba",
+    "forward_dynamics_gradient",
+    "fdsva_so",
+    "inverse_dynamics_regressor",
+    "kinetic_energy_regressor",
+    "potential_energy_regressor",
+    "energy",
+    "end_effector_pose",
+    "end_effector_pose_gradient",
+    "end_effector_pose_hessian",
+    "frame_jacobian",
+    "frame_jacobian_dot",
+    "osc_inertia",
+    "frame_velocity",
+    "frame_acceleration",
+    "frame_velocity_gradient",
+    "frame_acceleration_gradient",
+    "generalized_gravity",
+    "nonlinear_effects",
+    "coriolis_matrix",
+    "com",
+    "ccrba",
+    "dccrba",
+    "cmm_time_variation",
+    "forward_dynamics_parameter_gradient",
+)}
+_JAX_KERNEL_ARGS = {key: SIGNATURES[key][0].roles for key in (
+    "inverse_dynamics", "inverse_dynamics_gradient",
+)}
 
 _KERNEL_SYMBOL = {
     "end_effector_pose": "GRID_RBD_EE_POSE_KERNEL",
@@ -1327,6 +1327,70 @@ def torch_tensor_args(spec: "AbiSpec") -> tuple[str, ...]:
 
 def jax_buffer_inputs_for(spec: "AbiSpec") -> tuple[str, ...]:
     return spec.jax_buffer_inputs or torch_tensor_args(spec)
+
+
+def _vjp_roles() -> tuple[frozenset[str], frozenset[str]]:
+    """W04-B B2 (K4): the ops whose native handlers get a model-version STAMP.
+    Forward-role = every op with a vjp row (the custom_vjp / autograd forward);
+    gradient-role = every op a vjp row's backward calls (grad_op, param_grad_op,
+    minv when u_via_minv). Derived from the one vjp table so a new differentiable
+    op picks up its stamps by construction."""
+    fwd = {k for k, s in ABI_SPECS.items() if s.vjp is not None}
+    grad: set[str] = set()
+    for k in fwd:
+        v = ABI_SPECS[k].vjp
+        grad.add(v.grad_op)
+        if v.param_grad_op:
+            grad.add(v.param_grad_op)
+        if v.u_via_minv:
+            grad.add("minv")
+    return frozenset(fwd), frozenset(grad)
+
+
+VJP_FORWARD_KEYS, VJP_GRAD_KEYS = _vjp_roles()
+
+def surface_signature(spec, surface, *, mujoco=False):
+    """Ordered argument names for a binding. Types and validation belong to its renderer."""
+    names = tuple(name for name, _ in spec.inputs)
+    if surface == "cabi":
+        return names
+    if surface == "torch" and spec.plant_returns:
+        return tuple(n for n, t in spec.inputs if t in ("const T*", "float")) + ("ctx_id",)
+    batch = names.index("batch")
+    state = names[:batch - 1]
+    after_batch = names[batch + 1:]
+    if surface == "pybind":
+        scalars = [name for name in after_batch if name != "gravity" or not spec.takes_dt_it]
+        if spec.takes_dt_it:
+            scalars.insert(scalars.index("it") + 1, "gravity")
+        if "second_order_tensor_size" in (spec.py_out_dims or ()):
+            scalars.insert(scalars.index("gravity"), "second_order_tensor_size")
+        inputs = ["qdd" if name == "qdd_opt" and mujoco and spec.mjx_requires_qdd
+                  else name for name in state]
+        return tuple(inputs + scalars + (["out_opt"] if spec.py_out_param else []))
+    if surface == "jax":
+        attrs = (("dt", "it") if spec.takes_dt_it else ()) + spec.trailing_runtime_args
+        if spec.takes_gravity:
+            attrs += ("gravity",)
+        return ("stream", *jax_buffer_inputs_for(spec), "out", *attrs, "ctx_id")
+    if surface == "torch":
+        args = [n for n in state if n != "qdd_opt" or spec.qdd_route != "flag_fork"]
+        if spec.takes_dt_it:
+            args.extend(("dt", "it"))
+        if spec.takes_gravity:
+            args.append("gravity")
+        args.extend(n for n in after_batch if n not in ("gravity", "f_ext", "dt", "it"))
+        if spec.qdd_route == "flag_fork":
+            args.append("qdd_opt")
+        if spec.f_ext_mode == "optional":
+            args.append("f_ext")
+        args.append("ctx_id")
+        if spec.key in VJP_FORWARD_KEYS:
+            args.append("stamp_out")
+        elif spec.key in VJP_GRAD_KEYS:
+            args.append("stamp_expect")
+        return tuple(args)
+    raise ValueError(f"unknown ABI surface {surface!r}")
 
 
 def torch_substitution_keys() -> tuple[str, ...]:

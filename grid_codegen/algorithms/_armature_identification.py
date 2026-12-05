@@ -4,6 +4,7 @@ Only requested identification builds emit these helpers. The FD inner retains
 its symmetric-upper inverse in the first nv*nv entries of its scratch arena.
 The sensitivity consumes that inverse after a block barrier, before reuse.
 """
+from grid_codegen.kernel_sigs import kernel_definition
 from grid_codegen.armature import supported_slots
 from grid_codegen.helpers._code_generation_helpers import gen_workspace_repoint_line
 
@@ -60,7 +61,7 @@ def gen_armature_identification(self):
     self.gen_add_code_lines([
         "template <typename T, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>",
         "__global__ __launch_bounds__(tier_max_threads<RESOURCE_TIER>())",
-        "void forward_dynamics_armature_gradient_kernel(T *out, unsigned char *d_workspace, const T *d_q_qd_u, int stride_q_qd_u, T *d_f_ext, const robotModel<T> *d_robotModel, T gravity, int NUM_TIMESTEPS) {",
+        kernel_definition("forward_dynamics_armature_gradient"),
     ], True)
     # Exactly the FD kernel's arena, including its existing tiered F-band spill.
     picks = self.fd_spill_tier_3way

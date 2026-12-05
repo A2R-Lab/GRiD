@@ -25,31 +25,12 @@ Emitter rules worth knowing:
 """
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
-from .abi_specs import ABI_SPECS, AbiSpec
+from .abi_specs import ABI_SPECS, AbiSpec, VJP_FORWARD_KEYS, VJP_GRAD_KEYS, surface_signature
 
-
-def _vjp_roles() -> tuple[frozenset[str], frozenset[str]]:
-    """W04-B B2 (K4): the ops whose native handlers get a model-version STAMP.
-    Forward-role = every op with a vjp row (the custom_vjp / autograd forward);
-    gradient-role = every op a vjp row's backward calls (grad_op, param_grad_op,
-    minv when u_via_minv). Derived from the one vjp table so a new differentiable
-    op picks up its stamps by construction."""
-    fwd = {k for k, s in ABI_SPECS.items() if s.vjp is not None}
-    grad: set[str] = set()
-    for k in fwd:
-        v = ABI_SPECS[k].vjp
-        grad.add(v.grad_op)
-        if v.param_grad_op:
-            grad.add(v.param_grad_op)
-        if v.u_via_minv:
-            grad.add("minv")
-    return frozenset(fwd), frozenset(grad)
-
-
-VJP_FORWARD_KEYS, VJP_GRAD_KEYS = _vjp_roles()
 
 # Increment-1 scope: the tight-style family (no sig-fork, no qdd fork, no
 # IT dispatch, no body_override).
@@ -340,7 +321,7 @@ def gen_body(spec: AbiSpec) -> str:
     gate = spec.gate_macro or ("GRID_HAS_" + spec.key.upper())
     launch = spec.launch_algo or ("GRID_ALGO_" + spec.key.upper())
     sym = spec.grid_symbol or ("grid::" + spec.key)
-    pnames = [n for n, _t in spec.inputs]
+    pnames = surface_signature(spec, "cabi")
     out_name = next(n for n in pnames if n.endswith("out") or n == "out")
     sig = ", ".join(f"{t} {n}" for (n, t) in spec.inputs)
     L = [f'extern "C" int grid_rbd_{stem}(long long ctx_id, {sig}) {{',
@@ -465,7 +446,7 @@ def _gen_expanded(spec: AbiSpec, L: list[str]) -> str:
     stem = spec.abi_stem or spec.key
     launch = spec.launch_algo or ("GRID_ALGO_" + spec.key.upper())
     sym = spec.grid_symbol or ("grid::" + spec.key)
-    pnames = [n for n, _t in spec.inputs]
+    pnames = surface_signature(spec, "cabi")
     out_name = next(n for n in pnames if n.endswith("out") or n == "out")
     tier = f"/*RESOURCE_TIER=*/grid::launch_cfg<grid::{launch}>::TIER"
 
@@ -491,8 +472,7 @@ def _gen_expanded(spec: AbiSpec, L: list[str]) -> str:
                f"grid_rbd_launch_threads_n<grid::{launch}>(g_ctx, batch), g_streams);"]
         return out
 
-    if spec.f_ext_mode == "optional":
-        L.append("    if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;")
+    L.extend(_stage_force(spec, "cabi"))
     L.append("")
     L.append(SIG_COMMENT)
     if spec.key in PRE_LAUNCH_COMMENTS:
@@ -514,7 +494,7 @@ def _gen_expanded(spec: AbiSpec, L: list[str]) -> str:
         L.append("    cudaError_t e = cudaDeviceSynchronize();")
         L.append(NO_EXIT_COMMENT)
         L.append("    if (e == cudaSuccess) e = grid_consume_last_error();")
-        L.append("    reset_f_ext(g_ctx, f_ext, batch);")
+        L.extend(_reset_force(spec, "cabi"))
         L.append("    if (e != cudaSuccess) return 100 + (int)e;")
     else:
         L.append("    if (int rc = grid_rbd_sync_consume()) return rc;")
@@ -591,7 +571,7 @@ def gen_mjx_body(spec: AbiSpec) -> str:
     gate = spec.gate_macro or ("GRID_HAS_" + spec.key.upper())
     launch = spec.launch_algo or ("GRID_ALGO_" + spec.key.upper())
     sym = spec.grid_symbol or ("grid::" + spec.key)
-    pnames = [n for n, _t in spec.inputs]
+    pnames = surface_signature(spec, "cabi")
     out_name = next(n for n in pnames if n.endswith("out") or n == "out")
     sig = ", ".join(f"{t} {n}" for (n, t) in spec.inputs)
     inner = spec.key in MJX_INNER_GATE
@@ -623,8 +603,7 @@ def gen_mjx_body(spec: AbiSpec) -> str:
     L.append(_PACK[spec.pack_mode])
     if spec.key in XTOOL_STAGING:
         L.append(XTOOL_BLOCK)
-    if spec.f_ext_mode == "optional":
-        L.append("    if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;")
+    L.extend(_stage_force(spec, "cabi"))
     if spec.mjx_requires_qdd:
         L.append(_MJX_QDD_COPY)
     if _mirror_swap(spec):
@@ -652,7 +631,7 @@ def gen_mjx_body(spec: AbiSpec) -> str:
         L.append("    cudaError_t e = cudaDeviceSynchronize();")
         L.append(NO_EXIT_COMMENT)
         L.append("    if (e == cudaSuccess) e = grid_consume_last_error();")
-        L.append("    reset_f_ext(g_ctx, f_ext, batch);")
+        L.extend(_reset_force(spec, "cabi"))
         L.append("    if (e != cudaSuccess) return 100 + (int)e;")
     else:
         L.append("    if (int rc = grid_rbd_sync_consume()) return rc;")
@@ -806,19 +785,8 @@ def emit_torch_body(key: str) -> str:
     spec = ABI_SPECS[key]
     tensors = list(torch_tensor_args(spec))
     templated = spec.has_mjx_twin
-    args = [f"torch::Tensor {n}" for n in tensors]
-    args += [f"int64_t {n}" for n in ("target_jid", "reference_frame")
-             if n in spec.trailing_runtime_args]
-    if spec.takes_gravity:
-        args.append("double gravity")
-    if spec.f_ext_mode == "optional":
-        args.append("c10::optional<torch::Tensor> f_ext")
-    args.append("int64_t ctx_id")  # W04-B B1: the context id (after it: only the B2 stamp)
+    args = [_torch_parameter(name, schema=False) for name in surface_signature(spec, "torch")]
     role = ("fwd" if key in VJP_FORWARD_KEYS else "grad" if key in VJP_GRAD_KEYS else None)
-    if role == "fwd":
-        args.append("c10::optional<torch::Tensor> stamp_out")       # B2 (K4): version stamp OUT
-    elif role == "grad":
-        args.append("c10::optional<torch::Tensor> stamp_expect")    # B2 (K4): version stamp CHECK
     prefix = ("template <bool MUJOCO>\n" if templated else "") + \
         f"static torch::Tensor torch_{key}("
     if any(a.startswith("c10::optional") for a in args):
@@ -853,8 +821,7 @@ def emit_torch_body(key: str) -> str:
     if key in TORCH_PRE_PACK_COMMENTS:
         L.append("    " + TORCH_PRE_PACK_COMMENTS[key])
     L.append(f"    grid_torch_pack(g_ctx, stream, batch, nj, nv, {', '.join(pack)});")
-    if spec.f_ext_mode == "optional":
-        L.append("    grid_torch_f_ext_apply(g_ctx, stream, batch, f_ext);")
+    L.extend(_stage_force(spec, "torch"))
     if key in TORCH_PRE_ALLOC_COMMENTS:
         L.append("    " + TORCH_PRE_ALLOC_COMMENTS[key])
     if spec.hoist_out_size:
@@ -875,8 +842,7 @@ def emit_torch_body(key: str) -> str:
     else:
         L.append(f"    cudaMemcpyAsync(out.data_ptr<T>(), {out_arg}, "
                  f"{batch_sz} * {copy_size} * sizeof(T), cudaMemcpyDeviceToDevice, stream);")
-    if spec.f_ext_mode == "optional":
-        L.append("    grid_torch_f_ext_reset(g_ctx, stream, batch, f_ext);")
+    L.extend(_reset_force(spec, "torch"))
     if role == "fwd":
         L.append("    grid_torch_stamp_write(g_ctx, stream, stamp_out);")
     L += ["    return out;", "}"]
@@ -901,6 +867,38 @@ def gen_torch_bodies_block() -> str:
     return "\n".join(parts) + "\n"
 
 
+def _stage_force(spec, surface):
+    """Use each ABI's existing transfer semantics: host copy, optional tensor, or FFI buffer."""
+    if surface == "jax":
+        if "f_ext" not in jax_buffer_inputs_for(spec):
+            return []
+        # The state batch sizes the copy. A broadcast must already have been materialized.
+        return [
+            f'    GRID_RBD_FFI_VALIDATE_2D(f_ext, "{spec.key}: f_ext", 6 * grid::NUM_BODIES);',
+            f'    if ((int)f_ext.dimensions()[0] != batch) return ffi::Error::InvalidArgument("{spec.key}: f_ext batch must equal the q batch");',
+            "    cudaMemcpyAsync(g_data->d_f_ext, f_ext.typed_data(), "
+            "(size_t)batch * 6 * grid::NUM_BODIES * sizeof(T), cudaMemcpyDeviceToDevice, stream);",
+        ]
+    if spec.f_ext_mode != "optional":
+        return []
+    line = {"cabi": "if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;",
+            "torch": "grid_torch_f_ext_apply(g_ctx, stream, batch, f_ext);"}[surface]
+    return ["    " + line]
+
+
+def _reset_force(spec, surface):
+    if surface == "jax":
+        if "f_ext" not in jax_buffer_inputs_for(spec):
+            return []
+        return ["    cudaMemsetAsync(g_data->d_f_ext, 0, "
+                "(size_t)batch * 6 * grid::NUM_BODIES * sizeof(T), stream);"]
+    if spec.f_ext_mode != "optional":
+        return []
+    line = {"cabi": "reset_f_ext(g_ctx, f_ext, batch);",
+            "torch": "grid_torch_f_ext_reset(g_ctx, stream, batch, f_ext);"}[surface]
+    return ["    " + line]
+
+
 def emit_jax_handler(key: str) -> str:
     spec = ABI_SPECS[key]
     bufs = list(jax_buffer_inputs_for(spec))
@@ -908,12 +906,10 @@ def emit_jax_handler(key: str) -> str:
     staged_qdd = "QDD" in kargs_tokens
     packed = [b for b in bufs if b != "f_ext" and not (b == "qdd" and staged_qdd)]
     templated = spec.has_mjx_twin
-    sig = ["    cudaStream_t stream"]
-    sig += [f"    ffi::Buffer<GRID_FFI_T> {b}" for b in bufs]
-    sig.append("    ffi::ResultBuffer<GRID_FFI_T> out")
-    sig += [f"    int64_t {a}" for a in spec.trailing_runtime_args]
-    if spec.takes_gravity:
-        sig.append("    T gravity")
+    signature = surface_signature(spec, "jax")
+    types = {"stream": "cudaStream_t", "out": "ffi::ResultBuffer<GRID_FFI_T>", "gravity": "T"}
+    types.update((b, "ffi::Buffer<GRID_FFI_T>") for b in bufs)
+    sig = [f"    {types.get(name, 'int64_t')} {name}" for name in signature[:-1]]
     role = ("fwd" if key in VJP_FORWARD_KEYS else "grad" if key in VJP_GRAD_KEYS else None)
     _alloc, copy_size, size_dims = _surface_size(spec)
     dims = [("grid::NUM_JOINTS", "nj")] + [
@@ -959,16 +955,7 @@ def emit_jax_handler(key: str) -> str:
     if staged_qdd:
         L.append("    cudaMemcpy2DAsync(g_data->d_qdd, q_bytes, qdd.typed_data(), "
                  "v_bytes, v_bytes, batch, cudaMemcpyDeviceToDevice, stream);")
-    if "f_ext" in bufs:
-        # Native buffer contract (audit W03, 2026-09-19): the copy below is sized by
-        # the STATE batch, so the force operand must physically be (batch, 6*NB) —
-        # a broadcast-shaped (1, 6*NB) buffer would be read 6*NB*(batch-1) elements
-        # past its end. The Python surface materializes broadcasts; this is the
-        # boundary check for traced programs and direct handler use.
-        L.append(f'    GRID_RBD_FFI_VALIDATE_2D(f_ext, "{key}: f_ext", 6 * grid::NUM_BODIES);')
-        L.append(f'    if ((int)f_ext.dimensions()[0] != batch) return ffi::Error::InvalidArgument("{key}: f_ext batch must equal the q batch");')
-        L.append("    cudaMemcpyAsync(g_data->d_f_ext, f_ext.typed_data(), "
-                 "(size_t)batch * 6 * grid::NUM_BODIES * sizeof(T), cudaMemcpyDeviceToDevice, stream);")
+    L.extend(_stage_force(spec, "jax"))
     L.append("    constexpr int stride = 3 * grid::NUM_JOINTS;")
     algo = spec.launch_algo or ("GRID_ALGO_" + key.upper())
     ksym = kernel_symbol_for(spec)
@@ -992,13 +979,11 @@ def emit_jax_handler(key: str) -> str:
     else:
         L.append(f"    cudaMemcpyAsync(out->typed_data(), {out_arg}, "
                  f"batch * {copy_size} * sizeof(T), cudaMemcpyDeviceToDevice, stream);")
-    if "f_ext" in bufs:
-        L.append("    cudaMemsetAsync(g_data->d_f_ext, 0, "
-                 "(size_t)batch * 6 * grid::NUM_BODIES * sizeof(T), stream);")
+    L.extend(_reset_force(spec, "jax"))
     L.append("    return ffi::Error::Success();")
     L.append("}")
     if role is not None:
-        names = bufs + ["out"] + list(spec.trailing_runtime_args) + (["gravity"] if spec.takes_gravity else [])
+        names = signature[1:-1]
         tmpl = "template <bool MUJOCO>\n" if templated else ""
         call = f"grid_rbd_jax_{key}_body{'<MUJOCO>' if templated else ''}(g_ctx, stream, {', '.join(names)})"
         plain = sig + ["    int64_t ctx_id"]
@@ -1035,17 +1020,23 @@ def emit_jax_handler(key: str) -> str:
 
 
 def _jax_bind(name: str, impl: str, spec: AbiSpec, stamp: str | None = None) -> str:
+    signature = surface_signature(spec, "jax")
+    out_index = signature.index("out")
+    buffers, attributes = signature[1:out_index], signature[out_index + 1:-1]
     if spec.trailing_runtime_args or stamp is not None:
         # raw registration: int64 attrs / the B2 stamp slot have no BIND_* macro shape
         args = "".join("        .Arg<ffi::Buffer<GRID_FFI_T>>()\n"
-                       for _ in jax_buffer_inputs_for(spec))
+                       for _ in buffers)
         if stamp == "arg":
             args = "        .Arg<ffi::Buffer<ffi::S32>>()\n" + args
-        attrs = "".join(f'        .Attr<int64_t>("{a}")\n' for a in spec.trailing_runtime_args)
-        if spec.takes_dt_it:
-            attrs = '        .Attr<T>("dt").Attr<int64_t>("it")\n' + attrs
-        if spec.takes_gravity:
-            attrs += '        .Attr<T>("gravity")\n'
+        attr_lines = []
+        for attr in attributes:
+            if attr == "dt":  # The dt and it attributes share one emitted line.
+                attr_lines.append('        .Attr<T>("dt").Attr<int64_t>("it")\n')
+            elif attr != "it":
+                ctype = "T" if attr == "gravity" else "int64_t"
+                attr_lines.append(f'        .Attr<{ctype}>("{attr}")\n')
+        attrs = "".join(attr_lines)
         return ("XLA_FFI_DEFINE_HANDLER_SYMBOL(\n"
                 f"    {name},\n"
                 f"    {impl},\n"
@@ -1057,9 +1048,9 @@ def _jax_bind(name: str, impl: str, spec: AbiSpec, stamp: str | None = None) -> 
                 + attrs
                 + '        .Attr<int64_t>("ctx_id")\n'
                 ");")
-    macro = (f"GRID_RBD_JAX_BIND_{len(jax_buffer_inputs_for(spec))}IN"
-             + ("_DT_IT" if spec.takes_dt_it else "")
-             + ("_GRAV" if spec.takes_gravity else ""))
+    macro = (f"GRID_RBD_JAX_BIND_{len(buffers)}IN"
+             + ("_DT_IT" if "dt" in attributes else "")
+             + ("_GRAV" if "gravity" in attributes else ""))
     return f"{macro}({name}, {impl});"
 
 
@@ -1152,10 +1143,21 @@ _TORCH_TABLE_HEADER = """\
 // -> #ifdef / defined().
 """
 
-_TORCH_SCALAR_FMT = {"gravity": "float gravity", "dt": "float dt", "it": "int it",
-                     "target_jid": "int target_jid",
-                     "reference_frame": "int reference_frame",
-                     "offset": "Tensor offset"}
+def _torch_parameter(name, *, schema):
+    types = {
+        "gravity": ("double", "float"), "dt": ("double", "float"),
+        "mu": ("double", "float"),
+        "it": ("int64_t", "int"), "target_jid": ("int64_t", "int"),
+        "reference_frame": ("int64_t", "int"), "ctx_id": ("int64_t", "int"),
+    }
+    if name in ("qdd_opt", "f_ext", "stamp_out", "stamp_expect"):
+        public_name = "qdd" if name == "qdd_opt" else name
+        if schema:
+            return f"Tensor? {public_name}=None"
+        return f"c10::optional<torch::Tensor> {public_name}"
+    native_type, schema_type = types.get(name, ("torch::Tensor", "Tensor"))
+    default = "=0" if schema and name == "ctx_id" else ""
+    return f"{schema_type if schema else native_type} {name}{default}"
 
 
 def _torch_table_gate(key: str, spec: AbiSpec) -> str:
@@ -1172,28 +1174,7 @@ def _torch_schema(spec: AbiSpec) -> str:
     flag-fork qdd_opt), then dt/it if takes_dt_it, then gravity, then the
     non-scalar trailing args, then `Tensor? qdd=None` (flag_fork) and
     `Tensor? f_ext=None` (optional f_ext)."""
-    names = [n for n, _t in spec.inputs]
-    bi = names.index("batch")
-    tensors = [n for n in names[:bi - 1]
-               if not (spec.qdd_route == "flag_fork" and n == "qdd_opt")]
-    post = [n for n in names[bi + 1:] if n not in ("gravity", "f_ext", "dt", "it")]
-    args = [f"Tensor {n}" for n in tensors]
-    if spec.takes_dt_it:
-        args += ["float dt", "int it"]
-    if spec.takes_gravity:
-        args.append("float gravity")
-    args += [_TORCH_SCALAR_FMT[n] for n in post]
-    if spec.qdd_route == "flag_fork":
-        args.append("Tensor? qdd=None")
-    if spec.f_ext_mode == "optional":
-        args.append("Tensor? f_ext=None")
-    args.append("int ctx_id=0")
-    # B2 (K4): the vjp-role ops take an optional int32 stamp (write / check).
-    key = next(k for k, s in ABI_SPECS.items() if s is spec)
-    if key in VJP_FORWARD_KEYS:
-        args.append("Tensor? stamp_out=None")
-    elif key in VJP_GRAD_KEYS:
-        args.append("Tensor? stamp_expect=None")
+    args = [_torch_parameter(name, schema=True) for name in surface_signature(spec, "torch")]
     return '"(' + ", ".join(args) + ') -> Tensor"'
 
 
@@ -1206,8 +1187,8 @@ def _torch_table_row(key: str) -> str:
     if spec.plant_returns:
         name = key.removeprefix("plant_")
         macro = "GRID_TORCH_ROW_" + name.upper()
-        tensors = [n for n, t in spec.inputs if t == "const T*"]
-        schema = '"(' + ", ".join(f"Tensor {n}" for n in tensors) + ', int ctx_id=0) -> Tensor[]"'
+        args = [_torch_parameter(n, schema=True) for n in surface_signature(spec, "torch")]
+        schema = '"(' + ", ".join(args) + ') -> Tensor[]"'
         if spec.gate_macro is None:
             return f"#define {macro}(X) X({name}, {schema})  // always emitted\n"
         return (f"#ifdef {spec.gate_macro}\n"
@@ -1424,6 +1405,50 @@ REGIONS = (
 )
 
 
+def render_specialized_signatures(text):
+    """Emit the public signatures of operators with dedicated native bodies.
+
+    The template owns comments, line wrapping and implementation. The ABI table
+    owns each argument's type and position, including the position of a stamp.
+    """
+    torch_keys = ("inverse_dynamics", "inverse_dynamics_gradient", "idsva_so",
+                  "integrator", "integrator_gradient")
+    jax_keys = ("idsva_so", "integrator", "integrator_stamped",
+                "integrator_gradient", "integrator_gradient_checked")
+    signatures = {}
+    for key in torch_keys:
+        names = surface_signature(ABI_SPECS[key], "torch")
+        signatures["torch_" + key] = [_torch_parameter(n, schema=False) for n in names]
+    for handler in jax_keys:
+        key = handler.removesuffix("_checked").removesuffix("_stamped")
+        spec = ABI_SPECS[key]
+        names = list(surface_signature(spec, "jax"))
+        output = {"integrator": "x_kp1_out", "integrator_gradient": "dAB_out"}.get(key, "out")
+        types = {"stream": "cudaStream_t", "gravity": "T", "dt": "T",
+                 "it": "int64_t", "ctx_id": "int64_t", output: "ffi::ResultBuffer<GRID_FFI_T>"}
+        names[names.index("out")] = output
+        if handler.endswith("_stamped"):
+            names.insert(names.index(output) + 1, "stamp")
+            types["stamp"] = "ffi::ResultBuffer<ffi::S32>"
+        elif handler.endswith("_checked"):
+            names.insert(1, "stamp")
+            types["stamp"] = "ffi::Buffer<ffi::S32>"
+        signatures["grid_rbd_jax_" + handler + "_impl"] = [
+            f"{types.get(n, 'ffi::Buffer<GRID_FFI_T>')} {n}" for n in names]
+
+    for symbol, declarations in signatures.items():
+        pattern = rf"(static (?:torch::Tensor|ffi::Error) {symbol}\()([^()]*)(\)\s*\{{)"
+        def replace(match):
+            spaces = [re.match(r"\s*", part)[0] for part in match[2].split(",")]
+            args = ",".join((spaces[i] if i < len(spaces) else " ") + decl
+                            for i, decl in enumerate(declarations))
+            return match[1] + args + match[3]
+        text, count = re.subn(pattern, replace, text)
+        if count != 1:
+            raise ValueError(f"expected one definition of {symbol}, found {count}")
+    return text
+
+
 def main() -> int:
     check = "--check" in sys.argv
     p = template_path()
@@ -1437,6 +1462,7 @@ def main() -> int:
         head, rest = new.split(begin, 1)
         _old, tail = rest.split(end, 1)
         new = head + gen().rstrip("\n") + tail
+    new = render_specialized_signatures(new)
     if check:
         if new != src:
             print("GENERATED BLOCK DRIFT: rerun python -m grid_codegen.wrapper_body_gen",

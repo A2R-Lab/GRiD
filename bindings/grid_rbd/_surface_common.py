@@ -22,6 +22,40 @@ surface-specific docstring wording was neutralized.
 from pathlib import Path
 
 
+def prepare_external_force(force, *, bodies, dtype, arrays, like=None):
+    """Prepare a nullable host force or a materialized JAX FFI operand.
+
+    NumPy passes a contiguous two-dimensional array through pybind. The FFI
+    requires an operand even when the force is absent, and uses q's leading
+    dimensions to determine exactly how much it can copy.
+    """
+    width = 6 * bodies
+    if like is None:
+        if force is None:
+            return None
+        fe = arrays.ascontiguousarray(force, dtype=dtype)
+        if fe.ndim != 2 or fe.shape[-1] != width:
+            raise ValueError(
+                f"f_ext must be (batch, 6*num_bodies) = (batch, {width}); "
+                f"got shape {fe.shape}. Layout is body-major, each body a "
+                f"length-6 [angular; linear] wrench in the body's local frame.")
+        return fe
+    lead = tuple(like.shape[:-1])
+    if force is None:
+        return arrays.zeros(lead + (width,), dtype=like.dtype)
+    fe = arrays.asarray(force, dtype=dtype)
+    if fe.shape[-1] != width:
+        raise ValueError(f"f_ext last dim must be 6*num_bodies = {width}; got {fe.shape}")
+    if tuple(fe.shape[:-1]) == lead:
+        return fe
+    try:
+        return arrays.broadcast_to(fe, lead + (width,))
+    except ValueError:
+        raise ValueError(
+            f"f_ext leading dims {tuple(fe.shape[:-1])} neither match the state batch "
+            f"{lead} nor broadcast to it (accepted: {lead + (width,)}, ({width},), or (1, {width}))") from None
+
+
 def _registered_artifact(base) -> tuple[str, str]:
     """Use the exact store/<key>/robot.so opened by the base handle.
 
@@ -45,13 +79,11 @@ class MujocoViewBase:
     # ── value / dynamics ──────────────────────────────────────────────────
     def inverse_dynamics(self, qpos, qvel, qacc=None, *, gravity: float = -9.81, f_ext=None):
         """RNEA in MuJoCo convention: τ = id(qpos, qvel, qacc). Returns mjx-frame τ."""
-        return self._h.inverse_dynamics(qpos, qvel, qacc, gravity=gravity, f_ext=f_ext,
-                                        _convention="mujoco")
+        return self._h.inverse_dynamics(qpos, qvel, qacc, gravity=gravity, f_ext=f_ext, _convention="mujoco")
 
     def forward_dynamics(self, qpos, qvel, qfrc, *, gravity: float = -9.81, f_ext=None):
         """Forward dynamics in MuJoCo convention: qacc = fd(qpos, qvel, qfrc)."""
-        return self._h.forward_dynamics(qpos, qvel, qfrc, gravity=gravity, f_ext=f_ext,
-                                        _convention="mujoco")
+        return self._h.forward_dynamics(qpos, qvel, qfrc, gravity=gravity, f_ext=f_ext, _convention="mujoco")
 
     def aba(self, qpos, qvel, qfrc, *, gravity: float = -9.81, f_ext=None):
         """Articulated-body forward dynamics in MuJoCo convention."""
@@ -113,19 +145,16 @@ class MujocoDerivativeViewMixin:
 
     def inverse_dynamics_regressor(self, qpos, qvel, qacc=None, *, gravity: float = -9.81):
         """Joint-torque regressor with base-linear rows in the mjx frame."""
-        return self._h.inverse_dynamics_regressor(qpos, qvel, qacc, gravity=gravity,
-                                                  _convention="mujoco")
+        return self._h.inverse_dynamics_regressor(qpos, qvel, qacc, gravity=gravity, _convention="mujoco")
 
     # ── first / second-order derivatives ──────────────────────────────────
     def inverse_dynamics_gradient(self, qpos, qvel, qacc=None, *, gravity: float = -9.81):
         """∂τ/∂(q,qd) in the mjx convention."""
-        return self._h.inverse_dynamics_gradient(qpos, qvel, qacc, gravity=gravity,
-                                                 _convention="mujoco")
+        return self._h.inverse_dynamics_gradient(qpos, qvel, qacc, gravity=gravity, _convention="mujoco")
 
     def forward_dynamics_gradient(self, qpos, qvel, qfrc, *, gravity: float = -9.81):
         """∂qacc/∂(q,qd) in the mjx convention."""
-        return self._h.forward_dynamics_gradient(qpos, qvel, qfrc, gravity=gravity,
-                                                 _convention="mujoco")
+        return self._h.forward_dynamics_gradient(qpos, qvel, qfrc, gravity=gravity, _convention="mujoco")
 
     def idsva_so(self, qpos, qvel, qacc=None, *, gravity: float = -9.81):
         """Second-order inverse dynamics (4 tensors) in the mjx convention."""
@@ -136,27 +165,21 @@ class MujocoDerivativeViewMixin:
         return self._h.fdsva_so(qpos, qvel, qfrc, gravity=gravity, _convention="mujoco")
 
     # ── integrator / plant ────────────────────────────────────────────────
-    def integrator(self, qpos, qvel, qfrc, dt, *, integrator_type: str = "euler",
-                   gravity: float = -9.81):
+    def integrator(self, qpos, qvel, qfrc, dt, *, integrator_type: str = "euler", gravity: float = -9.81):
         """One integration step in the mjx convention (global-additive retract)."""
-        return self._h.integrator(qpos, qvel, qfrc, dt, integrator_type=integrator_type,
-                                  gravity=gravity, _convention="mujoco")
+        return self._h.integrator(qpos, qvel, qfrc, dt, integrator_type=integrator_type, gravity=gravity, _convention="mujoco")
 
-    def integrator_gradient(self, qpos, qvel, qfrc, dt, *, integrator_type: str = "euler",
-                            gravity: float = -9.81):
+    def integrator_gradient(self, qpos, qvel, qfrc, dt, *, integrator_type: str = "euler", gravity: float = -9.81):
         """Integrator state-transition Jacobian in the mjx convention."""
-        return self._h.integrator_gradient(qpos, qvel, qfrc, dt, integrator_type=integrator_type,
-                                           gravity=gravity, _convention="mujoco")
+        return self._h.integrator_gradient(qpos, qvel, qfrc, dt, integrator_type=integrator_type, gravity=gravity, _convention="mujoco")
 
     def plant_step(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81):
         """Plant step x_{k+1} in the mjx convention."""
-        return self._h.plant_step(x, u, dt, integrator_type=integrator_type, gravity=gravity,
-                                  _convention="mujoco")
+        return self._h.plant_step(x, u, dt, integrator_type=integrator_type, gravity=gravity, _convention="mujoco")
 
     def plant_step_gradient(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81):
         """Plant-step state-transition Jacobian in the mjx convention."""
-        return self._h.plant_step_gradient(x, u, dt, integrator_type=integrator_type,
-                                           gravity=gravity, _convention="mujoco")
+        return self._h.plant_step_gradient(x, u, dt, integrator_type=integrator_type, gravity=gravity, _convention="mujoco")
 
     def quadratic_state_cost(self, x, x_des, Q):
         """Quadratic state cost (value/grad/GN-hess) in the mjx convention."""

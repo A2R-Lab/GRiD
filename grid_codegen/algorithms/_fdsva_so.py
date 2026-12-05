@@ -7,11 +7,14 @@ a.e.) and appear only in the FIRST-order inverse_dynamics_gradient output, which
 fdsva_so composes. Under FRICTION_MODEL="tanh" the idsva_so inner this file
 composes adds the smooth term's qd-qd triple diagonal, so fdsva_so follows.
 """
+from grid_codegen.helpers._call_arguments import call_arguments, ordered_arguments
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
+from grid_codegen.kernel_sigs import HostSpec, kernel_definition
 
 # Shared block-parallel emit primitives (also used by _idsva_so). See _mjx_blockpar.
 import os
 from ._mjx_blockpar import bpfor as _bpfor, stride_rc as _fbp
-from grid_codegen.helpers._code_generation_helpers import _gen_mjx_build_R_lines, gen_workspace_repoint_line, host_mode_flags, host_std_func_params, mangle_host_func_defs, wrap_host_single_call_timing
+from grid_codegen.helpers._code_generation_helpers import _gen_mjx_build_R_lines, gen_workspace_repoint_line, host_mode_flags, host_std_func_params, wrap_host_single_call_timing
 
 
 
@@ -278,20 +281,10 @@ def gen_fdsva_so_fd_gradient_inline(self, use_spill = False, spill_ptr_expr = "n
     
 def gen_fdsva_so_contract_function_call(self, updated_var_names = None,
                                      scratch_in_smem_expr = "true"):
-    var_names = dict( \
-        s_df2_name = "s_df2", \
-        s_idsva_so_name = "s_idsva_so", \
-        s_Minv_name = "s_Minv", \
-        s_df_du_name = "s_df_du", \
-        s_temp_name = "s_temp", \
-        d_workspace_name = "nullptr", \
-        gravity_name = "gravity"
-    )
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
-    fdsva_so_code_start = "fdsva_so_contract<T, " + scratch_in_smem_expr + ">(" + var_names["s_df2_name"] + ", " + var_names["s_idsva_so_name"] + ", " + var_names["s_Minv_name"] + ", " + var_names["s_df_du_name"] + ", "
-    fdsva_so_code_end = var_names["s_temp_name"] + ", " + var_names["d_workspace_name"] + ", " + var_names["gravity_name"] + ");"
+    var_names = call_arguments(
+        updated_var_names, "s_df2", "s_idsva_so", "s_Minv", "s_df_du", "s_temp", "gravity", d_workspace="nullptr")
+    fdsva_so_code_start = "fdsva_so_contract<T, " + scratch_in_smem_expr + ">(" + ordered_arguments(var_names, "s_df2", "s_idsva_so", "s_Minv", "s_df_du") + ", "
+    fdsva_so_code_end = ordered_arguments(var_names, "s_temp", "d_workspace", "gravity") + ");"
     fdsva_so_code_middle = self.gen_insert_helpers_function_call()
     fdsva_so_code = fdsva_so_code_start + fdsva_so_code_middle + fdsva_so_code_end
     self.gen_add_code_line(fdsva_so_code)
@@ -864,9 +857,7 @@ def gen_fdsva_so_kernel(self, single_call_timing = False):
                     "gravity is the gravity constant", \
                     "num_timesteps is the length of the trajectory points we need to compute over (or overloaded as test_iters for timing)"]
     func_notes = []
-    func_def_start = "void fdsva_so_kernel(T *d_df2, unsigned char *d_workspace, const T *d_q_qd_u, const int stride_q_qd_u, T *d_idsva_so, "
-    func_def_end = "const robotModel<T> *d_robotModel, const T gravity, const int NUM_TIMESTEPS) {"
-    func_def = func_def_start + func_def_end
+    func_def = kernel_definition("fdsva_so")
     if single_call_timing:
         func_def = func_def.replace("kernel(", "kernel_single_timing(")
     self.gen_add_func_doc("Compute the FDSVA_SO (Second Order of Forward Dynamics with Spacial Vector Algebra)", func_notes, func_params, None)
@@ -894,9 +885,7 @@ def gen_fdsva_so_host(self, mode = 0):
     # define function def and params
     func_params = host_std_func_params()
     func_notes = []
-    func_def_start = "void fdsva_so(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const T gravity, const int num_timesteps,"
-    func_def_end =   "                      const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec("fdsva_so")
     # then generate the code
     self.gen_add_func_doc("Compute the FDSVA_SO (Second Order of Forward Dynamics with Spacial Vector Algebra)",\
                           func_notes,func_params,None)
@@ -904,14 +893,8 @@ def gen_fdsva_so_host(self, mode = 0):
     # forwarded positionally to fdsva_so_kernel<T, TIER, MUJOCO_OUTPUT>. Binding
     # calls grid::fdsva_so<T, KIND, /*MUJOCO_OUTPUT=*/true>. Fixed-base unchanged.
     mjx_host = self.robot.floating_base and not (self.robot_has_mimic_joints() or self.robot.robot_has_skew_axis())
-    if mjx_host:
-        self.gen_add_code_line("template <typename T, gridDataKind KIND = GRID_DATA_ALL, bool MUJOCO_OUTPUT = false, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    else:
-        self.gen_add_code_line("template <typename T, gridDataKind KIND = GRID_DATA_ALL, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    self.gen_add_code_line("__host__")
-    self.gen_add_code_line(func_def_start)
-    self.gen_add_code_line(func_def_end, True)
-    self.gen_add_code_line("static_assert(KIND == GRID_DATA_ALL || KIND == GRID_DATA_DYNAMICS, \"fdsva_so requires all-data or dynamics gridData\");")
+    gen_host_wrapper(self, host, single_call_timing, compute_only,
+        mujoco=mjx_host, compressed=False)
 
     kernel_tmpl = "fdsva_so_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "fdsva_so_kernel<T, RESOURCE_TIER>"
     func_call_start = kernel_tmpl + "<<<block_dimms,thread_dimms,FDSVA_SO_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_df2,hd_data->d_workspace,hd_data->d_q_qd_u,stride_q_qd_qdd,hd_data->d_idsva_so,"

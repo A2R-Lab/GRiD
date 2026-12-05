@@ -1,9 +1,12 @@
 """Regressor STATE gradient dY/dx CUDA emit (split out of _regressor.py 2026-10-03; the section
 banner below is the design note). Shares `_emit_dI_times_v` with `_regressor`.
 """
+from grid_codegen.helpers._call_arguments import call_arguments, ordered_arguments
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
+from grid_codegen.kernel_sigs import HostSpec, kernel_definition
 
 from ._regressor import _emit_dI_times_v
-from grid_codegen.helpers._code_generation_helpers import gen_workspace_repoint_line, gen_workspace_cast_expr, host_mode_flags, mangle_host_func_defs, wrap_host_single_call_timing
+from grid_codegen.helpers._code_generation_helpers import gen_workspace_repoint_line, gen_workspace_cast_expr, host_mode_flags, wrap_host_single_call_timing
 
 # ===========================================================================
 # Regressor STATE gradient  dY/dx  (differentiability plan B.0 "du x pi" cell)
@@ -346,20 +349,12 @@ def gen_inverse_dynamics_regressor_gradient_inner(self):
 
 
 def gen_inverse_dynamics_regressor_gradient_inner_function_call(self, updated_var_names=None):
-    var_names = dict(
-        d_dY_dx_name="d_dY_dx",
-        s_vaf_name="s_vaf",
-        s_temp_name="s_temp",
-        d_temp_spill_name="nullptr",
-        temp_spill_flag_name="false",
-    )
-    if updated_var_names is not None:
-        for key, value in updated_var_names.items():
-            var_names[key] = value
+    var_names = call_arguments(
+        updated_var_names, "d_dY_dx", "s_vaf", "s_temp", d_temp_spill="nullptr", temp_spill_flag="false")
     code = ("inverse_dynamics_regressor_gradient_inner<T, " + var_names["temp_spill_flag_name"] + ">(" +
-            var_names["d_dY_dx_name"] + ", " + var_names["s_vaf_name"] + ", " +
+            ordered_arguments(var_names, "d_dY_dx", "s_vaf") + ", " +
             self.gen_insert_helpers_function_call() +
-            var_names["s_temp_name"] + ", " + var_names["d_temp_spill_name"] + ");")
+            ordered_arguments(var_names, "s_temp", "d_temp_spill") + ");")
     self.gen_add_code_line(code)
 
 
@@ -476,9 +471,7 @@ def gen_inverse_dynamics_regressor_gradient_kernel(self, single_call_timing=Fals
         "gravity is the gravity constant",
         "num_timesteps is the length of the trajectory points",
     ]
-    func_def_start = "void inverse_dynamics_regressor_gradient_kernel(T *d_dY_dx, unsigned char *d_workspace, const T *d_q_qd_qdd, const int stride_q_qd_qdd, "
-    func_def_end = "const robotModel<T> *d_robotModel, const T gravity, const int NUM_TIMESTEPS) {"
-    func_def = func_def_start + func_def_end
+    func_def = kernel_definition("inverse_dynamics_regressor_gradient")
     if single_call_timing:
         func_def = func_def.replace("kernel(", "kernel_single_timing(")
     self.gen_add_func_doc("Compute the joint-torque-regressor state derivative dY/dx", [], func_params, None)
@@ -515,16 +508,11 @@ def gen_inverse_dynamics_regressor_gradient_host(self, mode=0):
         "num_timesteps is the length of the trajectory points",
         "streams are pointers to CUDA streams for async memory transfers",
     ]
-    func_def_start = "void inverse_dynamics_regressor_gradient(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const T gravity, const int num_timesteps,"
-    func_def_end = "                      const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec("inverse_dynamics_regressor_gradient")
     self.gen_add_func_doc("Compute the joint-torque-regressor state derivative dY/dx (tau = Y . pi; dY_dx[c] . pi == dtau_dx[:, c])",
                           [], func_params, None)
-    self.gen_add_code_line("template <typename T, bool USE_COMPRESSED_MEM = false, gridDataKind KIND = GRID_DATA_ALL, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    self.gen_add_code_line("__host__")
-    self.gen_add_code_line(func_def_start)
-    self.gen_add_code_line(func_def_end, True)
-    self.gen_add_code_line("static_assert(KIND == GRID_DATA_ALL || KIND == GRID_DATA_DYNAMICS, \"inverse_dynamics_regressor_gradient requires all-data or dynamics gridData\");")
+    gen_host_wrapper(self, host, single_call_timing, compute_only,
+        mujoco=False)
     func_call_start = "inverse_dynamics_regressor_gradient_kernel<T, RESOURCE_TIER><<<block_dimms,thread_dimms,INVERSE_DYNAMICS_REGRESSOR_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_dY_dx,hd_data->d_workspace,hd_data->d_q_qd_u,stride_q_qd_qdd,"
     func_call_end = "d_robotModel,gravity,num_timesteps);"
     if single_call_timing:

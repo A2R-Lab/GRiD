@@ -53,7 +53,7 @@ from typing import Any
 import numpy as np
 
 from .._handle import _integrator_code, _resolve_frame_args
-from .._surface_common import BaseDelegateMixin, MujocoDerivativeViewMixin, MujocoViewBase, _registered_artifact
+from .._surface_common import BaseDelegateMixin, MujocoDerivativeViewMixin, MujocoViewBase, _registered_artifact, prepare_external_force
 
 # 2026-11-03: the MuJoCo-convention integrator_gradient twin's velocity rows
 # (d qd_{k+1} / dq, d qd_{k+1} / dqd) disagree with finite differences of the
@@ -195,6 +195,20 @@ class JaxRobotHandle(BaseDelegateMixin):
     same .so used by the plain Python wrapper) plus per-method JAX FFI
     target registrations.
     """
+
+    def _direct_call(self, key, convention, *inputs, width, gravity=None, frame=None, shape_output=False):
+        from grid_codegen.abi_specs import ABI_SPECS
+        target = self._mt(convention, key, "grid_rbd_jax_" + key)
+        attrs = {}
+        if frame is not None:
+            tj, rf = _resolve_frame_args(self._base._meta, *frame)
+            attrs.update(target_jid=np.int64(tj), reference_frame=np.int64(rf))
+        if ABI_SPECS[key].takes_gravity:
+            attrs["gravity"] = self._np_dt(gravity)
+        arrays = self._prep_2d(key, *inputs)
+        call = self._ffi(target, self._out(arrays[0], width), vmap_method="broadcast_all")
+        raw = call(*arrays, **attrs)
+        return self._shape_out(key, raw) if shape_output else raw
 
     def __init__(self, base: RobotHandle, cache_key: str, so_path: str,
                  output_convention: str = "pinocchio"):
@@ -430,95 +444,79 @@ class JaxRobotHandle(BaseDelegateMixin):
         # quaternion pull-back). Each shell below supplies SHAPED gradient-op
         # callables and maps the driver's {name: cotangent} onto its own
         # argument order.
-        from grid_codegen.abi_specs import ABI_SPECS
+        from grid_codegen.abi_specs import ABI_SPECS, jax_buffer_inputs_for
         from .._vjp_common import integrator_state_cotangent, vjp_backward
 
 
-        # ── forward_dynamics: qdd = f(q,qd,u);  ∂qdd/∂q,∂qdd/∂qd via the
-        #    analytic gradient FFI, ∂qdd/∂u = M⁻¹. ───────────────────────────
-        @functools.partial(jax.custom_vjp, nondiff_argnums=(0,))
-        def fd(gravity, q, qd, u, f_ext):
-            t = _t("forward_dynamics", "grid_rbd_jax_forward_dynamics")
-            return self._ffi(t, self._out(q, nv), vmap_method=VM)(
-                q, qd, u, f_ext, gravity=self._np_dt(gravity))
+        nb = self._base.num_bodies
+        npar = 10 * nb
 
-        def fd_fwd(gravity, q, qd, u, f_ext):
-            # f_ext is a residual: the analytic gradient is taken AT this force
-            # (audit W02, 2026-09-19 — it used to be the zero-force gradient).
-            # B2: the stamped twin also returns the model-version stamp (residual).
-            ts = _tv("forward_dynamics", "grid_rbd_jax_forward_dynamics", "_stamped")
-            out, stamp = self._ffi(ts, (self._out(q, nv), STAMP), vmap_method=VM)(
-                q, qd, u, f_ext, gravity=self._np_dt(gravity))
-            return out, (q, qd, u, f_ext, stamp)
+        def make_vjp(key, width, backward, *, scalars=()):
+            """Bind the value target and its stamped forward to one operand packer."""
+            native = key.removesuffix("_wrt_params")
+            recipe = ABI_SPECS[key].vjp
+            symbol = "grid_rbd_jax_" + native
 
-        def fd_bwd(gravity, res, ct):
-            q, qd, u, f_ext, stamp = res
-            tg = _tv("forward_dynamics_gradient", "grid_rbd_jax_forward_dynamics_gradient", "_checked")
-            tm = _tv("minv", "grid_rbd_jax_minv", "_checked")
-            g = vjp_backward(ABI_SPECS["forward_dynamics"].vjp, ct, {
-                "grad": lambda: self._shape_out(
-                    "forward_dynamics_gradient",
-                    self._ffi(tg, self._out(q, 2 * nv * nv), vmap_method=VM)(
-                        stamp, q, qd, u, f_ext, gravity=self._np_dt(gravity))),
-                # minv is gravity-independent and its FFI binding declares NO
-                # gravity attr (BIND_1IN) — do not pass one (H6 drift fix).
-                "minv": lambda: self._shape_out(
-                    "minv",
-                    self._ffi(tm, self._out(q, nv * nv), vmap_method=VM)(stamp, q),
-                    mjx=mjx),
-            }, nv=nv, nq=nj, q=q, mjx=mjx, configuration_layout=configuration_layout)
-            return (g["q"], g["qd"], g["u"], g["f_ext"])
+            def evaluate(stamped, args):
+                scalar_args = dict(zip(scalars, args[:len(scalars)], strict=True))
+                attrs = {name: (np.int64(value) if name == "it" else self._np_dt(value))
+                         for name, value in scalar_args.items()}
+                # Inertial parameters affect only the backward around the baked model.
+                buffers = args[len(scalars):]
+                saved = buffers[:-1] if recipe.param_grad_op else buffers
+                values = dict(zip(recipe.residuals, saved, strict=True))
+                q = values["q"]
+                if recipe.param_grad_op:
+                    values["f_ext"] = jnp.zeros(q.shape[:-1] + (6 * nb,), dtype=q.dtype)
+                    if native == "inverse_dynamics":
+                        values["qdd"] = jnp.zeros_like(values["qd"])
+                operands = [values[name] for name in jax_buffer_inputs_for(ABI_SPECS[native])]
+                target = _tv(native, symbol, "_stamped") if stamped else _t(native, symbol)
+                shape = self._out(q, width)
+                ffi = self._ffi(target, (shape, STAMP) if stamped else shape, vmap_method=VM)
+                result = ffi(*operands, **attrs)
+                if not stamped:
+                    return result
+                out, stamp = result
+                residual = (*saved, stamp)
+                if native == "integrator":
+                    residual += (out,)  # Pull the cotangent back at the returned configuration.
+                return out, residual
 
-        fd.defvjp(fd_fwd, fd_bwd)
+            @functools.partial(jax.custom_vjp, nondiff_argnums=tuple(range(len(scalars))))
+            def value(*args):
+                return evaluate(False, args)
 
-        # ── inverse_dynamics (RNEA): τ = M·qdd + h(q,qd) − g(q);  ∂τ/∂(q,qd) via
-        #    the analytic gradient FFI (which takes the SAME f_ext — the q/qd
-        #    gradient depends on the force). qdd and f_ext are non-differentiated
-        #    explicit buffers (the FFI has no optional-buffer support, so the
-        #    public method passes zeros when omitted — mirroring idsva_so). The
-        #    qdd VALUE is threaded into the analytic grad FFI (which now takes an
-        #    explicit qdd buffer), so the q/qd VJP includes ∂(M·qdd)/∂q for a
-        #    nonzero-qdd call (a zero qdd reduces to the bias gradient).
-        #    qdd/f_ext receive no cotangent. ────────────────────────────────────
-        @functools.partial(jax.custom_vjp, nondiff_argnums=(0,))
-        def idyn(gravity, q, qd, qdd, f_ext):
-            t = _t("inverse_dynamics", "grid_rbd_jax_inverse_dynamics")
-            return self._ffi(t, self._out(q, nv), vmap_method=VM)(
-                q, qd, qdd, f_ext, gravity=self._np_dt(gravity))
+            value.defvjp(lambda *args: evaluate(True, args), backward)
+            return value
 
-        def id_fwd(gravity, q, qd, qdd, f_ext):
-            # f_ext is a residual: the analytic gradient is taken AT this force
-            # (audit W02, 2026-09-19 — it used to be the zero-force gradient).
-            ts = _tv("inverse_dynamics", "grid_rbd_jax_inverse_dynamics", "_stamped")
-            out, stamp = self._ffi(ts, (self._out(q, nv), STAMP), vmap_method=VM)(
-                q, qd, qdd, f_ext, gravity=self._np_dt(gravity))
-            return out, (q, qd, qdd, f_ext, stamp)
+        def dynamics_vjp(key):
+            recipe = ABI_SPECS[key].vjp
 
-        def id_bwd(gravity, res, ct):
-            q, qd, qdd, f_ext, stamp = res
-            tg = _tv("inverse_dynamics_gradient", "grid_rbd_jax_inverse_dynamics_gradient", "_checked")
-            g = vjp_backward(ABI_SPECS["inverse_dynamics"].vjp, ct, {
-                "grad": lambda: self._shape_out(
-                    "inverse_dynamics_gradient",
-                    self._ffi(tg, self._out(q, 2 * nv * nv), vmap_method=VM)(
-                        stamp, q, qd, qdd, f_ext, gravity=self._np_dt(gravity))),
-            }, nv=nv, nq=nj, q=q, mjx=mjx, configuration_layout=configuration_layout)
-            return (g["q"], g["qd"], g["qdd"], g["f_ext"])
+            def backward(gravity, residual, ct):
+                *buffers, stamp = residual
+                q = buffers[0]
+                grad_key = recipe.grad_op
+                grad_target = _tv(grad_key, "grid_rbd_jax_" + grad_key, "_checked")
+                terms = {"grad": lambda: self._shape_out(grad_key,
+                    self._ffi(grad_target, self._out(q, 2 * nv * nv), vmap_method=VM)(
+                        stamp, *buffers, gravity=self._np_dt(gravity)))}
+                if recipe.u_via_minv:
+                    target = _tv("minv", "grid_rbd_jax_minv", "_checked")
+                    terms["minv"] = lambda: self._shape_out("minv",
+                        self._ffi(target, self._out(q, nv * nv), vmap_method=VM)(stamp, q),
+                        mjx=mjx)
+                grads = vjp_backward(recipe, ct, terms, nv=nv, nq=nj, q=q, mjx=mjx,
+                                     configuration_layout=configuration_layout)
+                return tuple(grads[name] for name in recipe.residuals)
 
-        idyn.defvjp(id_fwd, id_bwd)
+            return make_vjp(key, nv, backward, scalars=("gravity",))
+
+        fd = dynamics_vjp("forward_dynamics")
+        idyn = dynamics_vjp("inverse_dynamics")
 
         # ── end_effector_pose: pose(q) (6*NEE);  ∂pose/∂q via the EE-pose
         #    gradient FFI (TANGENT-space Jacobian, pinocchio convention). ─────
-        @jax.custom_vjp
-        def eepose(q):
-            t = _t("end_effector_pose", "grid_rbd_jax_end_effector_pose")
-            return self._ffi(t, self._out(q, 6 * nee), vmap_method=VM)(q)
-
-        def ee_fwd(q):
-            ts = _tv("end_effector_pose", "grid_rbd_jax_end_effector_pose", "_stamped")
-            out, stamp = self._ffi(ts, (self._out(q, 6 * nee), STAMP), vmap_method=VM)(q)
-            return out, (q, stamp)
-
         def ee_bwd(res, ct):
             q, stamp = res
             tg = _tv("end_effector_pose_gradient", "grid_rbd_jax_end_effector_pose_gradient", "_checked")
@@ -529,10 +527,8 @@ class JaxRobotHandle(BaseDelegateMixin):
             }, nv=nv, nq=nj, q=q, mjx=mjx, configuration_layout=configuration_layout)
             return (g["q"],)
 
-        eepose.defvjp(ee_fwd, ee_bwd)
+        eepose = make_vjp("end_effector_pose", 6 * nee, ee_bwd)
 
-        nb = self._base.num_bodies
-        npar = 10 * nb  # 10 standard inertial params per link
 
         # ── inverse_dynamics w.r.t. inertial params pi (sysID): the forward op
         #    is the bias c = ID(q,qd,qdd=0), which is AFFINE in pi with Jacobian
@@ -541,28 +537,6 @@ class JaxRobotHandle(BaseDelegateMixin):
         #    carries the baked-in inertia); its cotangent is Yᵀ·ct. This is the
         #    linearization around the compiled model — exactly the outer-loop
         #    sysID gradient. q/qd cotangents still flow via id_gradient. ───────
-        @functools.partial(jax.custom_vjp, nondiff_argnums=(0,))
-        def idyn_pi(gravity, q, qd, params):
-            # forward output is independent of `params` value (baked-in inertia);
-            # multiply-add by 0 keeps `params` in the trace for custom_vjp.
-            del params
-            t = _t("inverse_dynamics", "grid_rbd_jax_inverse_dynamics")
-            # ID FFI now takes explicit qdd + f_ext buffers; sysID is the bias
-            # (qdd=0) with no external force → pass zeros for both.
-            z = jnp.zeros_like(qd)
-            zfe = jnp.zeros(q.shape[:-1] + (6 * nb,), dtype=q.dtype)
-            return self._ffi(t, self._out(q, nv), vmap_method=VM)(
-                q, qd, z, zfe, gravity=self._np_dt(gravity))
-
-        def id_pi_fwd(gravity, q, qd, params):
-            del params
-            ts = _tv("inverse_dynamics", "grid_rbd_jax_inverse_dynamics", "_stamped")
-            z = jnp.zeros_like(qd)
-            zfe = jnp.zeros(q.shape[:-1] + (6 * nb,), dtype=q.dtype)
-            out, stamp = self._ffi(ts, (self._out(q, nv), STAMP), vmap_method=VM)(
-                q, qd, z, zfe, gravity=self._np_dt(gravity))
-            return out, (q, qd, stamp)
-
         def id_pi_bwd(gravity, res, ct):
             q, qd, stamp = res
             # sysID is the bias linearization (qdd=0): zeros thread into both
@@ -583,30 +557,12 @@ class JaxRobotHandle(BaseDelegateMixin):
             }, nv=nv, nq=nj, q=q, mjx=mjx, configuration_layout=configuration_layout)
             return (g["q"], g["qd"], g["params"])
 
-        idyn_pi.defvjp(id_pi_fwd, id_pi_bwd)
+        idyn_pi = make_vjp("inverse_dynamics_wrt_params", nv, id_pi_bwd, scalars=("gravity",))
 
         # ── forward_dynamics w.r.t. inertial params pi: qdd = FD(q,qd,u);
         #    ∂qdd/∂pi = -Minv · Y(q,qd,qdd_actual) (the analytic
         #    forward_dynamics_parameter_gradient kernel). q/qd/u cotangents flow
         #    exactly as the plain fd VJP. ───────────────────────────────────────
-        @functools.partial(jax.custom_vjp, nondiff_argnums=(0,))
-        def fd_pi(gravity, q, qd, u, params):
-            del params
-            t = _t("forward_dynamics", "grid_rbd_jax_forward_dynamics")
-            # FD FFI now takes an explicit f_ext buffer; sysID has no external
-            # force → pass zeros.
-            zfe = jnp.zeros(q.shape[:-1] + (6 * nb,), dtype=q.dtype)
-            return self._ffi(t, self._out(q, nv), vmap_method=VM)(
-                q, qd, u, zfe, gravity=self._np_dt(gravity))
-
-        def fd_pi_fwd(gravity, q, qd, u, params):
-            del params
-            ts = _tv("forward_dynamics", "grid_rbd_jax_forward_dynamics", "_stamped")
-            zfe = jnp.zeros(q.shape[:-1] + (6 * nb,), dtype=q.dtype)
-            out, stamp = self._ffi(ts, (self._out(q, nv), STAMP), vmap_method=VM)(
-                q, qd, u, zfe, gravity=self._np_dt(gravity))
-            return out, (q, qd, u, stamp)
-
         def fd_pi_bwd(gravity, res, ct):
             q, qd, u, stamp = res
             tg = _tv("forward_dynamics_gradient", "grid_rbd_jax_forward_dynamics_gradient", "_checked")
@@ -631,27 +587,13 @@ class JaxRobotHandle(BaseDelegateMixin):
             }, nv=nv, nq=nj, q=q, mjx=mjx, configuration_layout=configuration_layout)
             return (g["q"], g["qd"], g["u"], g["params"])
 
-        fd_pi.defvjp(fd_pi_fwd, fd_pi_bwd)
+        fd_pi = make_vjp("forward_dynamics_wrt_params", nv, fd_pi_bwd, scalars=("gravity",))
 
         # ── integrator: x_{k+1} = step(q, qd, u; dt, it). NEW 2026-09-09:
         #    torch had this VJP, jax did not — the vjp table made the
         #    asymmetry visible. Since 2026-11-03 the quaternion models go
         #    through it too: the state cotangent is pulled onto the gradient
         #    kernel's tangent rows at q_{k+1} (integrator_state_cotangent). ──
-        @functools.partial(jax.custom_vjp, nondiff_argnums=(0, 1, 2))
-        def integ(gravity, dt, it, q, qd, u):
-            t = _t("integrator", "grid_rbd_jax_integrator")
-            return self._ffi(t, self._out(q, nj + nv), vmap_method=VM)(
-                q, qd, u, dt=self._np_dt(dt), it=np.int64(it),
-                gravity=self._np_dt(gravity))
-
-        def integ_fwd(gravity, dt, it, q, qd, u):
-            ts = _tv("integrator", "grid_rbd_jax_integrator", "_stamped")
-            out, stamp = self._ffi(ts, (self._out(q, nj + nv), STAMP), vmap_method=VM)(
-                q, qd, u, dt=self._np_dt(dt), it=np.int64(it),
-                gravity=self._np_dt(gravity))
-            return out, (q, qd, u, stamp, out)
-
         def integ_bwd(gravity, dt, it, res, ct):
             q, qd, u, stamp, out = res
             tg = _tv("integrator_gradient", "grid_rbd_jax_integrator_gradient", "_checked")
@@ -666,7 +608,7 @@ class JaxRobotHandle(BaseDelegateMixin):
             }, nv=nv, nq=nj, q=q, mjx=mjx, configuration_layout=configuration_layout)
             return (g["q"], g["qd"], g["u"])
 
-        integ.defvjp(integ_fwd, integ_bwd)
+        integ = make_vjp("integrator", nj + nv, integ_bwd, scalars=("gravity", "dt", "it"))
 
         d = {"forward_dynamics": fd, "inverse_dynamics": idyn, "end_effector_pose": eepose,
              "inverse_dynamics_wrt_params": idyn_pi, "forward_dynamics_wrt_params": fd_pi,
@@ -682,26 +624,8 @@ class JaxRobotHandle(BaseDelegateMixin):
         (the no-f_ext path is then byte-identical). ``like`` is a prepped (…, NJ)
         input whose leading dims + dtype the buffer mirrors."""
         import jax.numpy as jnp
-        n = 6 * self.num_bodies
-        lead = tuple(like.shape[:-1])
-        if f_ext is None:
-            return jnp.zeros(lead + (n,), dtype=like.dtype)
-        fe = jnp.asarray(f_ext, dtype=self._np_dt)
-        if fe.shape[-1] != n:
-            raise ValueError(f"f_ext last dim must be 6*num_bodies = {n}; got {fe.shape}")
-        # The FFI handler copies batch*6*NUM_BODIES elements from the buffer it is
-        # handed (the batch comes from q), so the operand MUST physically carry the
-        # state's leading dims: a (1, 6nb) or (6nb,) force for a batch of 8 used to
-        # pass this check and read 7*6nb elements past its end (audit W03,
-        # 2026-09-19). Broadcasting is supported explicitly — materialize it.
-        if tuple(fe.shape[:-1]) != lead:
-            try:
-                fe = jnp.broadcast_to(fe, lead + (n,))
-            except ValueError:
-                raise ValueError(
-                    f"f_ext leading dims {tuple(fe.shape[:-1])} neither match the state batch "
-                    f"{lead} nor broadcast to it (accepted: {lead + (n,)}, ({n},), or (1, {n}))") from None
-        return fe
+        return prepare_external_force(f_ext, bodies=self.num_bodies, dtype=self._np_dt,
+                                      arrays=jnp, like=like)
 
     def inverse_dynamics(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None,
                          _convention=None):
@@ -944,11 +868,8 @@ class JaxRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention; the energies are frame-INVARIANT (inputs converted in-kernel)."""
-        import jax
-        target = self._mt(_convention, "energy", "grid_rbd_jax_energy")
-        (q, qd) = self._prep_2d("energy", q, qd)
-        return self._ffi(target, self._out(q, 3), vmap_method="broadcast_all")(
-            q, qd, gravity=self._np_dt(gravity))
+        return self._direct_call(
+            "energy", _convention, q, qd, gravity=gravity, width=3)
 
     def com(self, q, *, _convention=None):
         """Center-of-mass world position p_com and CoM Jacobian J_com.
@@ -959,12 +880,8 @@ class JaxRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``p_com`` is invariant
         and the ``J_com`` columns are reframed (computed in-kernel)."""
-        import jax
-        target = self._mt(_convention, "com", "grid_rbd_jax_com")
-        (q,) = self._prep_2d("com", q)
-        nv = self.num_vel
-        raw = self._ffi(target, self._out(q, 3 + 3 * nv), vmap_method="broadcast_all")(q)
-        return self._shape_out("com", raw)
+        return self._direct_call(
+            "com", _convention, q, width=3 + 3 * self.num_vel, shape_output=True)
 
     def ccrba(self, q, qd, *, _convention=None):
         """Centroidal momentum matrix A (6 x NV) and momentum h = A·qd (6,).
@@ -974,12 +891,8 @@ class JaxRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``h`` is invariant and
         the ``A`` columns are reframed (computed in-kernel)."""
-        import jax
-        target = self._mt(_convention, "ccrba", "grid_rbd_jax_ccrba")
-        (q, qd) = self._prep_2d("ccrba", q, qd)
-        nv = self.num_vel
-        raw = self._ffi(target, self._out(q, 6 * nv + 6), vmap_method="broadcast_all")(q, qd)
-        return self._shape_out("ccrba", raw)
+        return self._direct_call(
+            "ccrba", _convention, q, qd, width=6 * self.num_vel + 6, shape_output=True)
 
     def dccrba(self, q, *, _convention=None):
         """dCCRBA tensor ∂A/∂q, shape ``(B, 6, NV, NV)`` indexed
@@ -987,12 +900,8 @@ class JaxRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``q`` is MuJoCo-convention
         and the returned tensor is the dA/dq of the mjx CMM (same layout)."""
-        import jax
-        target = self._mt(_convention, "dccrba", "grid_rbd_jax_dccrba")
-        (q,) = self._prep_2d("dccrba", q)
-        nv = self.num_vel
-        raw = self._ffi(target, self._out(q, 6 * nv * nv), vmap_method="broadcast_all")(q)
-        return self._shape_out("dccrba", raw)
+        return self._direct_call(
+            "dccrba", _convention, q, width=6 * self.num_vel * self.num_vel, shape_output=True)
 
     def cmm_time_variation(self, q, qd, *, _convention=None):
         """Centroidal-momentum-matrix time variation Ȧ = dA(q(t))/dt, shape
@@ -1000,12 +909,8 @@ class JaxRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention and Ȧ has its columns reframed (computed in-kernel)."""
-        import jax
-        target = self._mt(_convention, "cmm_time_variation", "grid_rbd_jax_cmm_time_variation")
-        (q, qd) = self._prep_2d("cmm_time_variation", q, qd)
-        nv = self.num_vel
-        raw = self._ffi(target, self._out(q, 6 * nv), vmap_method="broadcast_all")(q, qd)
-        return self._shape_out("cmm_time_variation", raw)
+        return self._direct_call(
+            "cmm_time_variation", _convention, q, qd, width=6 * self.num_vel, shape_output=True)
 
     def coriolis_matrix(self, q, qd, *, gravity: float = -9.81, _convention=None):
         """Coriolis matrix C(q,qd). Returns ``(B, NV, NV)`` row-major, with
@@ -1014,13 +919,8 @@ class JaxRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention and the returned ``C`` is the mjx-frame Coriolis matrix."""
-        import jax
-        target = self._mt(_convention, "coriolis_matrix", "grid_rbd_jax_coriolis_matrix")
-        (q, qd) = self._prep_2d("coriolis_matrix", q, qd)
-        nv = self.num_vel
-        raw = self._ffi(target, self._out(q, nv * nv), vmap_method="broadcast_all")(
-            q, qd, gravity=self._np_dt(gravity))
-        return self._shape_out("coriolis_matrix", raw)
+        return self._direct_call(
+            "coriolis_matrix", _convention, q, qd, gravity=gravity, width=self.num_vel * self.num_vel, shape_output=True)
 
     def kinetic_energy_regressor(self, q, qd, *, gravity: float = -9.81, _convention=None):
         """Kinetic-energy regressor y_KE, length ``10*num_bodies``, with
@@ -1028,13 +928,8 @@ class JaxRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention; the regressor is frame-INVARIANT (inputs converted in-kernel)."""
-        import jax
-        target = self._mt(_convention,
-            "kinetic_energy_regressor", "grid_rbd_jax_kinetic_energy_regressor")
-        (q, qd) = self._prep_2d("kinetic_energy_regressor", q, qd)
-        npar = 10 * self.num_bodies
-        return self._ffi(target, self._out(q, npar), vmap_method="broadcast_all")(
-            q, qd, gravity=self._np_dt(gravity))
+        return self._direct_call(
+            "kinetic_energy_regressor", _convention, q, qd, gravity=gravity, width=10 * self.num_bodies)
 
     def potential_energy_regressor(self, q, *, gravity: float = -9.81, _convention=None):
         """Potential-energy regressor y_PE, length ``10*num_bodies``, with
@@ -1042,13 +937,8 @@ class JaxRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``q`` is MuJoCo-convention;
         the regressor is frame-INVARIANT (input converted in-kernel)."""
-        import jax
-        target = self._mt(_convention,
-            "potential_energy_regressor", "grid_rbd_jax_potential_energy_regressor")
-        (q,) = self._prep_2d("potential_energy_regressor", q)
-        npar = 10 * self.num_bodies
-        return self._ffi(target, self._out(q, npar), vmap_method="broadcast_all")(
-            q, gravity=self._np_dt(gravity))
+        return self._direct_call(
+            "potential_energy_regressor", _convention, q, gravity=gravity, width=10 * self.num_bodies)
 
     def frame_jacobian(self, q, *, target_jid=None, reference_frame=None, _convention=None):
         """Geometric Jacobian (6 x NV, ``[linear; angular]``) of a frame.
@@ -1061,14 +951,8 @@ class JaxRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``q`` is MuJoCo-convention
         and the returned Jacobian is column-reframed ``J G⁻¹`` (mjx frame)."""
-        import jax
-        target = self._mt(_convention, "frame_jacobian", "grid_rbd_jax_frame_jacobian")
-        tj, rf = _resolve_frame_args(self._base._meta, target_jid, reference_frame)
-        (q,) = self._prep_2d("frame_jacobian", q)
-        nv = self.num_vel
-        raw = self._ffi(target, self._out(q, 6 * nv), vmap_method="broadcast_all")(
-            q, target_jid=np.int64(tj), reference_frame=np.int64(rf))
-        return self._shape_out("frame_jacobian", raw)
+        return self._direct_call(
+            "frame_jacobian", _convention, q, frame=(target_jid, reference_frame), width=6 * self.num_vel, shape_output=True)
 
     def frame_jacobian_dot(self, q, qd, *, target_jid=None, reference_frame=None, _convention=None):
         """Time derivative Jdot of :py:meth:`frame_jacobian` along v = qd
@@ -1079,14 +963,8 @@ class JaxRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention and Jdot is column-reframed (mjx frame)."""
-        import jax
-        target = self._mt(_convention, "frame_jacobian_dot", "grid_rbd_jax_frame_jacobian_dot")
-        tj, rf = _resolve_frame_args(self._base._meta, target_jid, reference_frame)
-        (q, qd) = self._prep_2d("frame_jacobian_dot", q, qd)
-        nv = self.num_vel
-        raw = self._ffi(target, self._out(q, 6 * nv), vmap_method="broadcast_all")(
-            q, qd, target_jid=np.int64(tj), reference_frame=np.int64(rf))
-        return self._shape_out("frame_jacobian_dot", raw)
+        return self._direct_call(
+            "frame_jacobian_dot", _convention, q, qd, frame=(target_jid, reference_frame), width=6 * self.num_vel, shape_output=True)
 
     def frame_velocity(self, q, qd, *, target_jid=None, reference_frame=None, _convention=None):
         """Frame twist ``v = J(q) qd`` (``[linear; angular]``) in the chosen
@@ -1098,12 +976,8 @@ class JaxRobotHandle(BaseDelegateMixin):
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention inputs; the twist is a frame quantity, so it is not
         reframed."""
-        target = self._mt(_convention, "frame_velocity", "grid_rbd_jax_frame_velocity")
-        tj, rf = _resolve_frame_args(self._base._meta, target_jid, reference_frame)
-        (q, qd) = self._prep_2d("frame_velocity", q, qd)
-        raw = self._ffi(target, self._out(q, 6), vmap_method="broadcast_all")(
-            q, qd, target_jid=np.int64(tj), reference_frame=np.int64(rf))
-        return self._shape_out("frame_velocity", raw)
+        return self._direct_call(
+            "frame_velocity", _convention, q, qd, frame=(target_jid, reference_frame), width=6, shape_output=True)
 
     def frame_acceleration(self, q, qd, qdd, *, target_jid=None, reference_frame=None, _convention=None):
         """Frame acceleration ``a = J(q) qdd + Jdot(q, qd) qd`` (``[linear;
@@ -1116,12 +990,8 @@ class JaxRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd``/``qdd``
         are MuJoCo-convention inputs; the acceleration is not reframed."""
-        target = self._mt(_convention, "frame_acceleration", "grid_rbd_jax_frame_acceleration")
-        tj, rf = _resolve_frame_args(self._base._meta, target_jid, reference_frame)
-        (q, qd, qdd) = self._prep_2d("frame_acceleration", q, qd, qdd)
-        raw = self._ffi(target, self._out(q, 6), vmap_method="broadcast_all")(
-            q, qd, qdd, target_jid=np.int64(tj), reference_frame=np.int64(rf))
-        return self._shape_out("frame_acceleration", raw)
+        return self._direct_call(
+            "frame_acceleration", _convention, q, qd, qdd, frame=(target_jid, reference_frame), width=6, shape_output=True)
 
     def frame_velocity_gradient(self, q, qd, *, target_jid=None, reference_frame=None, _convention=None):
         """``[dv/dq | dv/dqd]`` of :py:meth:`frame_velocity` as ``(B, 6, 2*NV)``
@@ -1130,13 +1000,8 @@ class JaxRobotHandle(BaseDelegateMixin):
 
         ``target_jid`` / ``reference_frame`` are runtime int64 FFI attrs (default:
         leaf-EE joint / ``LOCAL_WORLD_ALIGNED``)."""
-        target = self._mt(_convention, "frame_velocity_gradient", "grid_rbd_jax_frame_velocity_gradient")
-        tj, rf = _resolve_frame_args(self._base._meta, target_jid, reference_frame)
-        (q, qd) = self._prep_2d("frame_velocity_gradient", q, qd)
-        nv = self.num_vel
-        raw = self._ffi(target, self._out(q, 12 * nv), vmap_method="broadcast_all")(
-            q, qd, target_jid=np.int64(tj), reference_frame=np.int64(rf))
-        return self._shape_out("frame_velocity_gradient", raw)
+        return self._direct_call(
+            "frame_velocity_gradient", _convention, q, qd, frame=(target_jid, reference_frame), width=12 * self.num_vel, shape_output=True)
 
     def frame_acceleration_gradient(self, q, qd, qdd, *, target_jid=None, reference_frame=None, _convention=None):
         """``[da/dq | da/dqd | da/dqdd]`` of :py:meth:`frame_acceleration` as
@@ -1145,13 +1010,8 @@ class JaxRobotHandle(BaseDelegateMixin):
 
         ``target_jid`` / ``reference_frame`` are runtime int64 FFI attrs (default:
         leaf-EE joint / ``LOCAL_WORLD_ALIGNED``)."""
-        target = self._mt(_convention, "frame_acceleration_gradient", "grid_rbd_jax_frame_acceleration_gradient")
-        tj, rf = _resolve_frame_args(self._base._meta, target_jid, reference_frame)
-        (q, qd, qdd) = self._prep_2d("frame_acceleration_gradient", q, qd, qdd)
-        nv = self.num_vel
-        raw = self._ffi(target, self._out(q, 18 * nv), vmap_method="broadcast_all")(
-            q, qd, qdd, target_jid=np.int64(tj), reference_frame=np.int64(rf))
-        return self._shape_out("frame_acceleration_gradient", raw)
+        return self._direct_call(
+            "frame_acceleration_gradient", _convention, q, qd, qdd, frame=(target_jid, reference_frame), width=18 * self.num_vel, shape_output=True)
 
     def osc_inertia(self, q, *, _convention=None):
         """Operational-space (task) inertia Lambda = (J·M⁻¹·Jᵀ)⁻¹ (6 x 6) for
@@ -1159,11 +1019,8 @@ class JaxRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` the MuJoCo ``q`` is reordered before the
         kinematics build (Lambda is otherwise frame-INVARIANT)."""
-        import jax
-        target = self._mt(_convention, "osc_inertia", "grid_rbd_jax_osc_inertia")
-        (q,) = self._prep_2d("osc_inertia", q)
-        raw = self._ffi(target, self._out(q, 36), vmap_method="broadcast_all")(q)
-        return self._shape_out("osc_inertia", raw)
+        return self._direct_call(
+            "osc_inertia", _convention, q, width=36, shape_output=True)
 
     def end_effector_pose(self, q, *, _convention=None):
         """End-effector pose [xyz, rpy] per EE. Returns (B, 6*NUM_EES).

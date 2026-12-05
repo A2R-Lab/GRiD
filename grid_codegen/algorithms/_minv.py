@@ -1,5 +1,7 @@
-from grid_codegen.helpers._code_generation_helpers import gen_emit_host_result_transfer, gen_workspace_repoint_line, host_mode_flags, host_std_func_params, mangle_host_func_defs, wrap_host_single_call_timing
-from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper_head
+from grid_codegen.helpers._call_arguments import call_arguments, ordered_arguments
+from grid_codegen.kernel_sigs import HostSpec, kernel_definition
+from grid_codegen.helpers._code_generation_helpers import gen_emit_host_result_transfer, gen_workspace_repoint_line, host_mode_flags, host_std_func_params, wrap_host_single_call_timing
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
 from grid_codegen.helpers._code_generation_helpers import host_q_compressed_input_transfer_lines
 
 
@@ -39,23 +41,16 @@ def _minv_armature_term_cpp(self, dof):
 
 def gen_minv_inner_function_call(self, updated_var_names = None,
                                         f_in_smem_expr = "true"):
-    var_names = dict( \
-        s_Minv_name = "s_Minv", \
-        s_q_name = "s_q", \
-        s_temp_name = "s_temp", \
-        d_workspace_name = "nullptr", \
-    )
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
+    var_names = call_arguments(
+        updated_var_names, "s_Minv", "s_q", "s_temp", d_workspace="nullptr")
     # Inner-controlled placement (design rollout): minv_inner is keyed on
     # bool F_IN_SMEM and decides at the top of the fn whether the 6*NV*NV F-region
     # lives in s_temp (smem) or d_workspace (L2-pinned global). The caller just
     # passes both arenas + the placement; sizes come from
     # MINV_INNER_{SMEM,WORKSPACE}_BYTES<T, F_IN_SMEM>().
-    minv_code_start = "minv_inner<T, " + f_in_smem_expr + ">(" + var_names["s_Minv_name"] + ", " + var_names["s_q_name"] + ", "
+    minv_code_start = "minv_inner<T, " + f_in_smem_expr + ">(" + ordered_arguments(var_names, "s_Minv", "s_q") + ", "
     _minv_rt = (", " + var_names.get("d_robotModel_name", "d_robotModel")) if getattr(self, "runtime_armature", False) else ""
-    minv_code_end = var_names["s_temp_name"] + ", " + var_names["d_workspace_name"] + _minv_rt + ");"
+    minv_code_end = ordered_arguments(var_names, "s_temp", "d_workspace") + _minv_rt + ");"
     minv_code_middle = self.gen_insert_helpers_function_call()
     minv_code = minv_code_start + minv_code_middle + minv_code_end
     self.gen_add_code_line(minv_code)
@@ -775,7 +770,7 @@ def gen_minv_kernel(self, single_call_timing = False):
                    "d_q is the vector of joint positions", \
                    "d_robotModel is the pointer to the initialized model specific helpers on the GPU (XImats, topology_helpers, etc.)",
                    "num_timesteps is the length of the trajectory points we need to compute over (or overloaded as test_iters for timing)"]
-    func_def = "void minv_kernel(T *d_Minv, unsigned char *d_workspace, const T *d_q, const int stride_q, const robotModel<T> *d_robotModel, const int NUM_TIMESTEPS){"
+    func_def = kernel_definition("minv")
     func_notes = ["Outputs a SYMMETRIC_UPPER triangular matrix for Minv"]
     if single_call_timing:
         func_def = func_def.replace("kernel(", "kernel_single_timing(")
@@ -802,15 +797,13 @@ def gen_minv_host(self, mode = 0):
     # define function def and params
     func_params = host_std_func_params(with_gravity=False)
     func_notes = []
-    func_def_start = "void minv(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const int num_timesteps,"
-    func_def_end =   "                 const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec("minv", indent=17)
     # then generate the code
     self.gen_add_func_doc("Compute the inverse of the mass matrix",func_notes,func_params,None)
     # MUJOCO_OUTPUT (floating only) host flag, LAST: forwarded to the kernel launch
     # (naming the tier positionally to reach the trailing flag). Default false ->
     # byte-identical pin codegen.
-    mjx_host = gen_host_wrapper_head(self, "minv", func_def_start, func_def_end, kind_rule="dynamics")
+    mjx_host = gen_host_wrapper(self, host, single_call_timing, compute_only)
     minv_kernel_tmpl = "minv_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "minv_kernel<T, RESOURCE_TIER>"
     func_call_start = minv_kernel_tmpl + "<<<block_dimms,thread_dimms,MINV_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_Minv,hd_data->d_workspace,hd_data->d_q,stride_q,"
     func_call_end = "d_robotModel,num_timesteps);"

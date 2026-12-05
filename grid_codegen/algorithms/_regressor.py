@@ -37,9 +37,11 @@ The output is shaped nv x 10*NB. R2: it is a gridData field (hd_data->d_Y, sized
 10*NB*nv*num_timesteps floats); the host launcher writes it and copies the result
 back into hd_data->h_Y (uniform `(hd_data, model, ...)` host signature).
 """
+from grid_codegen.helpers._call_arguments import call_arguments, ordered_arguments
+from grid_codegen.kernel_sigs import HostSpec, kernel_definition
 
-from grid_codegen.helpers._code_generation_helpers import _gen_mjx_build_R_lines, gen_workspace_repoint_line, host_mode_flags, mangle_host_func_defs, wrap_host_single_call_timing
-from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper_head
+from grid_codegen.helpers._code_generation_helpers import _gen_mjx_build_R_lines, gen_workspace_repoint_line, host_mode_flags, wrap_host_single_call_timing
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
 
 # The 10 basis spatial-inertia derivatives dI/dpi_k in GRiD [angular; linear]
 # 6x6 order, for pi = [m, hx, hy, hz, Ixx, Ixy, Ixz, Iyy, Iyz, Izz].
@@ -128,23 +130,11 @@ def gen_inverse_dynamics_regressor_inner_temp_mem_size(self):
 
 
 def gen_inverse_dynamics_regressor_inner_function_call(self, updated_var_names=None):
-    var_names = dict(
-        s_Y_name="s_Y",
-        s_vaf_name="s_vaf",
-        s_q_name="s_q",
-        s_qd_name="s_qd",
-        s_qdd_name="s_qdd",
-        s_temp_name="s_temp",
-        gravity_name="gravity",
-    )
-    if updated_var_names is not None:
-        for key, value in updated_var_names.items():
-            var_names[key] = value
-    code_start = "inverse_dynamics_regressor_inner<T>(" + var_names["s_Y_name"] + ", " + \
-        var_names["s_vaf_name"] + ", " + var_names["s_q_name"] + ", " + \
-        var_names["s_qd_name"] + ", " + var_names["s_qdd_name"] + ", "
+    var_names = call_arguments(
+        updated_var_names, "s_Y", "s_vaf", "s_q", "s_qd", "s_qdd", "s_temp", "gravity")
+    code_start = "inverse_dynamics_regressor_inner<T>(" + ordered_arguments(var_names, "s_Y", "s_vaf", "s_q", "s_qd", "s_qdd") + ", "
     code_middle = self.gen_insert_helpers_function_call()
-    code_end = var_names["s_temp_name"] + ", " + var_names["gravity_name"] + ");"
+    code_end = ordered_arguments(var_names, "s_temp", "gravity") + ");"
     self.gen_add_code_line(code_start + code_middle + code_end)
 
 
@@ -368,9 +358,7 @@ def gen_inverse_dynamics_regressor_kernel(self, single_call_timing=False):
     # ~277KB on h2_plus -> unlaunchable) lives in the L2-pinned d_workspace SO section
     # instead of smem, making the kernel launchable; at TIER_SHARED it stays in smem and
     # d_workspace is unused. Verbatim clone of the in-file fdpg s_Y spill.
-    func_def_start = "void inverse_dynamics_regressor_kernel(T *d_Y, unsigned char *d_workspace, const T *d_q_qd_qdd, const int stride_q_qd_qdd, "
-    func_def_end = "const robotModel<T> *d_robotModel, const T gravity, const int NUM_TIMESTEPS) {"
-    func_def = func_def_start + func_def_end
+    func_def = kernel_definition("inverse_dynamics_regressor")
     if single_call_timing:
         func_def = func_def.replace("kernel(", "kernel_single_timing(")
     # MUJOCO_OUTPUT (floating only): compile-time mjx output-convention flag. Added
@@ -451,14 +439,12 @@ def gen_inverse_dynamics_regressor_host(self, mode=0):
         "num_timesteps is the length of the trajectory points",
         "streams are pointers to CUDA streams for async memory transfers",
     ]
-    func_def_start = "void inverse_dynamics_regressor(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const T gravity, const int num_timesteps,"
-    func_def_end = "                      const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec("inverse_dynamics_regressor")
     # MUJOCO_OUTPUT (floating only) host template flag, forwarded to the kernel
     # launch (names RESOURCE_TIER positionally to reach the trailing flag). Added
     # LAST so existing positional call sites don't rebind.
     self.gen_add_func_doc("Compute the joint-torque regressor Y (tau = Y . pi)", [], func_params, None)
-    mjx_host = gen_host_wrapper_head(self, "inverse_dynamics_regressor", func_def_start, func_def_end, kind_rule="dynamics")
+    mjx_host = gen_host_wrapper(self, host, single_call_timing, compute_only)
     kernel_tmpl = "inverse_dynamics_regressor_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "inverse_dynamics_regressor_kernel<T, RESOURCE_TIER>"
     func_call_start = kernel_tmpl + "<<<block_dimms,thread_dimms,INVERSE_DYNAMICS_REGRESSOR_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_Y,hd_data->d_workspace,hd_data->d_q_qd_u,stride_q_qd_qdd,"
     func_call_end = "d_robotModel,gravity,num_timesteps);"

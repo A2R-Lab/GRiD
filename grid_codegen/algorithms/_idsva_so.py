@@ -9,10 +9,13 @@ FRICTION_MODEL="tanh" the smooth term f·tanh(qd/w) has the second derivative
 _emit_idsva_so_joint_dynamics_diag adds to the finalized public slab at the end
 of both inners (fdsva_so composes the same inner, so it follows).
 """
+from grid_codegen.helpers._call_arguments import call_arguments, ordered_arguments
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
+from grid_codegen.kernel_sigs import HostSpec, kernel_definition
 
 # Shared block-parallel emit primitives (also used by _fdsva_so). See _mjx_blockpar.
 from ._mjx_blockpar import bpfor as _bpfor, stride_rc as _bp_stride_rloop
-from grid_codegen.helpers._code_generation_helpers import _gen_mjx_build_R_lines, gen_workspace_repoint_line, host_mode_flags, host_std_func_params, mangle_host_func_defs, wrap_host_single_call_timing
+from grid_codegen.helpers._code_generation_helpers import _gen_mjx_build_R_lines, gen_workspace_repoint_line, host_mode_flags, host_std_func_params, wrap_host_single_call_timing
 
 
 def _emit_idsva_so_joint_dynamics_diag(self, out_name):
@@ -1118,19 +1121,8 @@ def gen_floating_gravity_d2tau_dq_lie_inline(self):
     self.gen_add_sync()
 
 def gen_idsva_so_body_frame_inner_function_call(self, updated_var_names = None, bc_in_smem_expr = None, scratch_in_smem_expr = None, tp_in_smem_expr = None):
-    var_names = dict( \
-        s_idsva_so_name = "s_idsva_so", \
-        s_q_name = "s_q", \
-        s_qd_name = "s_qd", \
-        s_qdd_name = "s_qdd", \
-        s_temp_name = "s_temp", \
-        d_temp_spill_name = "d_temp_spill", \
-        d_robotModel_name = "d_robotModel", \
-        gravity_name = "gravity"
-    )
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
+    var_names = call_arguments(
+        updated_var_names, "s_idsva_so", "s_q", "s_qd", "s_qdd", "s_temp", "d_temp_spill", "d_robotModel", "gravity")
     # Template args: <T> | <T, SCRATCH_IN_SMEM> | <T, SCRATCH_IN_SMEM, BC_IN_SMEM>
     #   | <T, SCRATCH_IN_SMEM, BC_IN_SMEM, TP_IN_SMEM>.
     # SCRATCH_IN_SMEM defaults true; if a caller only passes bc_in_smem_expr / tp_in_smem_expr
@@ -1146,12 +1138,12 @@ def gen_idsva_so_body_frame_inner_function_call(self, updated_var_names = None, 
         scratch_expr = scratch_in_smem_expr if scratch_in_smem_expr is not None else "true"
         bc_expr = bc_in_smem_expr if bc_in_smem_expr is not None else "true"
         template_args = "<T, " + scratch_expr + ", " + bc_expr + ", " + tp_in_smem_expr + ">"
-    id_so_code_start = "idsva_so_body_frame_inner" + template_args + "(" + var_names["s_idsva_so_name"] + ", " + var_names["s_q_name"] + ", " + var_names["s_qd_name"] + ", " + var_names["s_qdd_name"] + ", "
+    id_so_code_start = "idsva_so_body_frame_inner" + template_args + "(" + ordered_arguments(var_names, "s_idsva_so", "s_q", "s_qd", "s_qdd") + ", "
     id_so_code_middle = self.gen_insert_helpers_function_call()
     # Unified signature: both fixed and floating inners take
     # (s_temp, d_workspace, d_robotModel, gravity). `d_temp_spill` is the kernel-local
     # typed view into d_workspace; the inner loads s_XImats from d_robotModel internally.
-    id_so_code_end = var_names["s_temp_name"] + ", " + var_names["d_temp_spill_name"] + ", " + var_names["d_robotModel_name"] + ", " + var_names["gravity_name"] + ");"
+    id_so_code_end = ordered_arguments(var_names, "s_temp", "d_temp_spill", "d_robotModel", "gravity") + ");"
     id_so_code = id_so_code_start + id_so_code_middle + id_so_code_end
     self.gen_add_code_line(id_so_code)
 
@@ -3009,17 +3001,12 @@ def gen_idsva_so_body_frame_host(self, mode = 0):
     # define function def and params
     func_params = host_std_func_params()
     func_notes = []
-    func_def_start = "void idsva_so_body_frame(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const T gravity, const int num_timesteps,"
-    func_def_end =   "                      const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec("idsva_so_body_frame")
     # then generate the code
     self.gen_add_func_doc("Compute IDSVA-SO (Inverse Dynamics - Spatial Vector Algebra - Second Order)",\
                           func_notes,func_params,None)
-    self.gen_add_code_line("template <typename T, gridDataKind KIND = GRID_DATA_ALL, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    self.gen_add_code_line("__host__")
-    self.gen_add_code_line(func_def_start)
-    self.gen_add_code_line(func_def_end, True)
-    self.gen_add_code_line("static_assert(KIND == GRID_DATA_ALL || KIND == GRID_DATA_DYNAMICS, \"idsva_so_body_frame requires all-data or dynamics gridData\");")
+    gen_host_wrapper(self, host, single_call_timing, compute_only,
+        mujoco=False, compressed=False)
     func_call_start = "idsva_so_body_frame_kernel<T, RESOURCE_TIER><<<block_dimms,thread_dimms,IDSVA_SO_BODY_FRAME_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_idsva_so," + \
         "hd_data->d_workspace,hd_data->d_q_qd_u,stride_q_qd,"
     func_call_end = "d_robotModel,gravity,num_timesteps);"
@@ -4856,9 +4843,7 @@ def gen_idsva_so_world_frame_kernel(self, single_call_timing = False):
         "num_timesteps is the length of the trajectory points",
     ]
     func_notes = ["world-frame IDSVA-SO kernel: clean single-pass reference path."]
-    func_def_start = "void idsva_so_world_frame_kernel(T *d_idsva_so, unsigned char *d_workspace, const T *d_q_qd_u, const int stride_q_qd_u, "
-    func_def_end = "const robotModel<T> *d_robotModel, const T gravity, const int NUM_TIMESTEPS) {"
-    func_def = func_def_start + func_def_end
+    func_def = kernel_definition("idsva_so_world_frame")
     if single_call_timing:
         func_def = func_def.replace("kernel(", "kernel_single_timing(")
     self.gen_add_func_doc("Computes IDSVA-SO via the world-frame single-pass formulation", func_notes, func_params, None)
@@ -4889,21 +4874,13 @@ def gen_idsva_so_world_frame_host(self, mode = 0):
         "num_timesteps is the length of the trajectory points",
         "streams are pointers to CUDA streams",
     ]
-    func_def_start = "void idsva_so_world_frame(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const T gravity, const int num_timesteps,"
-    func_def_end =   "                      const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec("idsva_so_world_frame")
     self.gen_add_func_doc("Compute IDSVA-SO via the world-frame single-pass formulation", [], func_params, None)
     # MUJOCO_OUTPUT (floating non-mimic/skew): host template flag appended LAST;
     # forwarded positionally to the kernel (which names the tier to reach it).
     mjx_host = self.robot.floating_base and not (self.robot_has_mimic_joints() or self.robot.robot_has_skew_axis())
-    if mjx_host:
-        self.gen_add_code_line("template <typename T, gridDataKind KIND = GRID_DATA_ALL, bool MUJOCO_OUTPUT = false, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    else:
-        self.gen_add_code_line("template <typename T, gridDataKind KIND = GRID_DATA_ALL, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    self.gen_add_code_line("__host__")
-    self.gen_add_code_line(func_def_start)
-    self.gen_add_code_line(func_def_end, True)
-    self.gen_add_code_line("static_assert(KIND == GRID_DATA_ALL || KIND == GRID_DATA_DYNAMICS, \"idsva_so_world_frame requires all-data or dynamics gridData\");")
+    gen_host_wrapper(self, host, single_call_timing, compute_only,
+        mujoco=mjx_host, compressed=False)
     kernel_tmpl = "idsva_so_world_frame_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "idsva_so_world_frame_kernel<T, RESOURCE_TIER>"
     func_call_start = kernel_tmpl + "<<<block_dimms,thread_dimms,IDSVA_SO_WORLD_FRAME_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_idsva_so," + \
         "hd_data->d_workspace,hd_data->d_q_qd_u,stride_q_qd,"
@@ -5049,9 +5026,7 @@ def gen_idsva_so_dispatcher_host(self, mode = 0):
     frame_suffix = "world_frame" if _idsva_so_use_world_frame(self) else "body_frame"
     smem_macro = f"IDSVA_SO_{frame_suffix.upper()}_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()"
 
-    func_def_start = "void idsva_so(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const T gravity, const int num_timesteps,"
-    func_def_end =   "                      const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec("idsva_so")
 
     self.gen_add_func_doc(
         f"Dispatching IDSVA-SO wrapper (forwards to {frame_suffix} at codegen time)",
@@ -5071,13 +5046,8 @@ def gen_idsva_so_dispatcher_host(self, mode = 0):
     # a LITE-tuned thread count can exceed the default kernel's register-limited
     # thread cap and fail the launch with cudaErrorInvalidValue).
     mjx_disp = self.robot.floating_base and not (self.robot_has_mimic_joints() or self.robot.robot_has_skew_axis())
-    if mjx_disp:
-        self.gen_add_code_line("template <typename T, gridDataKind KIND = GRID_DATA_ALL, bool MUJOCO_OUTPUT = false, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    else:
-        self.gen_add_code_line("template <typename T, gridDataKind KIND = GRID_DATA_ALL, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    self.gen_add_code_line("__host__")
-    self.gen_add_code_line(func_def_start)
-    self.gen_add_code_line(func_def_end, True)
+    gen_host_wrapper(self, host, single_call_timing, compute_only,
+        mujoco=mjx_disp, compressed=False, kind_rule=None)
 
     if single_call_timing:
         # Inline our own single-timing block so the printf label is "IDSVA_SO"

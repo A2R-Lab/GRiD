@@ -1,7 +1,9 @@
+from grid_codegen.helpers._call_arguments import call_arguments, ordered_arguments
+from grid_codegen.kernel_sigs import HostSpec, kernel_definition
 import numpy as np
 
-from grid_codegen.helpers._code_generation_helpers import gen_launch_pair, gen_emit_host_result_transfer, gen_workspace_repoint_line, host_mode_flags, host_q_qd_input_transfer_lines, host_std_func_params, mangle_host_func_defs, wrap_host_single_call_timing
-from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper_head
+from grid_codegen.helpers._code_generation_helpers import gen_launch_pair, gen_emit_host_result_transfer, gen_workspace_repoint_line, host_mode_flags, host_q_qd_input_transfer_lines, host_std_func_params, wrap_host_single_call_timing
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
 
 # CRBA has a 3-rung ladder: full | s_M->d_workspace (surgical OUTPUT_SPILL of the
 # nv*nv mass matrix, the dominant write-once buffer, read only by the optional mjx
@@ -69,22 +71,13 @@ def _gen_crba_armature_epilogue(self):
 
 def gen_crba_inner_function_call(self, updated_var_names = None,
                                  temp_in_smem_expr = "true"):
-    var_names = dict( \
-        s_M_name = "s_M", \
-        s_q_name = "s_q", \
-        s_qd_name = "s_qd", \
-        s_temp_name = "s_temp", \
-        d_workspace_name = "nullptr", \
-        gravity_name = "gravity"
-    )
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
-    crba_code_start = "crba_inner<T, " + temp_in_smem_expr + ">(" + var_names["s_M_name"] + ", " +  var_names["s_q_name"] + ", " + var_names["s_qd_name"] + ", "
+    var_names = call_arguments(
+        updated_var_names, "s_M", "s_q", "s_qd", "s_temp", "gravity", d_workspace="nullptr")
+    crba_code_start = "crba_inner<T, " + temp_in_smem_expr + ">(" + ordered_arguments(var_names, "s_M", "s_q", "s_qd") + ", "
     # runtime_armature: forward d_robotModel (trailing defaulted param) so the
     # epilogue can add diag(a); omitted when off.
     _crba_rt = (", " + var_names.get("d_robotModel_name", "d_robotModel")) if getattr(self, "runtime_armature", False) else ""
-    crba_code_end = var_names["s_temp_name"] + ", " + var_names["d_workspace_name"] + ", " + var_names["gravity_name"] + _crba_rt + ");"
+    crba_code_end = ordered_arguments(var_names, "s_temp", "d_workspace", "gravity") + _crba_rt + ");"
     crba_code_middle = self.gen_insert_helpers_function_call()
     crba_code = crba_code_start + crba_code_middle + crba_code_end
     self.gen_add_code_line(crba_code)
@@ -990,9 +983,7 @@ def gen_crba_kernel(self, single_call_timing = False):
                     "gravity is the gravity constant", \
                     "num_timesteps is the length of the trajectory points we need to compute over (or overloaded as test_iters for timing)"]
     func_notes = []
-    func_def_start = "void crba_kernel(T *d_M, unsigned char *d_workspace, const T *d_q_qd, const int stride_q_qd, "
-    func_def_end = "const robotModel<T> *d_robotModel, const T gravity, const int NUM_TIMESTEPS) {"
-    func_def = func_def_start + func_def_end
+    func_def = kernel_definition("crba")
     if single_call_timing:
         func_def = func_def.replace("kernel(", "kernel_single_timing(")
 
@@ -1024,16 +1015,14 @@ def gen_crba_host(self, mode = 0):
     # define function def and params
     func_params = host_std_func_params()
     func_notes = []
-    func_def_start = "void crba(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const T gravity, const int num_timesteps,"
-    func_def_end =   "                      const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec("crba")
     # then generate the code
     self.gen_add_func_doc("Compute the CRBA (Composite Rigid Body Algorithm)",\
                           func_notes,func_params,None)
     # MUJOCO_OUTPUT (floating only) host flag, LAST: forwarded to the kernel launch
     # (naming the tier positionally to reach the trailing flag). Default false ->
     # byte-identical pin codegen.
-    mjx_host = gen_host_wrapper_head(self, "crba", func_def_start, func_def_end, kind_rule="dynamics")
+    mjx_host = gen_host_wrapper(self, host, single_call_timing, compute_only)
     crba_kernel_tmpl = "crba_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "crba_kernel<T, RESOURCE_TIER>"
     func_call_start = crba_kernel_tmpl + "<<<block_dimms,thread_dimms,CRBA_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_M,hd_data->d_workspace,hd_data->d_q_qd,stride_q_qd,"
     func_call_end = "d_robotModel,gravity,num_timesteps);"

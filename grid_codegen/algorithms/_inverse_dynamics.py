@@ -1,5 +1,7 @@
-from grid_codegen.helpers._code_generation_helpers import gen_launch_pair, gen_emit_host_result_transfer, host_mode_flags, host_q_qd_input_transfer_lines, host_std_func_params, mangle_host_func_defs, wrap_host_single_call_timing
-from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper_head
+from grid_codegen.helpers._call_arguments import call_arguments, ordered_arguments
+from grid_codegen.kernel_sigs import HostSpec, kernel_definition
+from grid_codegen.helpers._code_generation_helpers import gen_launch_pair, gen_emit_host_result_transfer, host_mode_flags, host_q_qd_input_transfer_lines, host_std_func_params, wrap_host_single_call_timing
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
 
 
 def _id_S_row_coeff(S_desc, row):
@@ -30,20 +32,9 @@ def gen_inverse_dynamics_inner_temp_mem_size(self):
         return 6*n
 
 def gen_inverse_dynamics_inner_function_call(self, compute_c = False, use_qdd_input = False, updated_var_names = None):
-    var_names = dict( \
-        s_c_name = "s_c", \
-        s_vaf_name = "s_vaf", \
-        s_q_name = "s_q", \
-        s_qd_name = "s_qd", \
-        s_qdd_name = "s_qdd", \
-        s_temp_name = "s_temp", \
-        d_f_ext_name = "d_f_ext", \
-        gravity_name = "gravity"
-    )
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
-    id_code_start = "inverse_dynamics_inner<T>(" + var_names["s_vaf_name"] + ", " + var_names["s_q_name"] + ", " + var_names["s_qd_name"] + ", "
+    var_names = call_arguments(
+        updated_var_names, "s_c", "s_vaf", "s_q", "s_qd", "s_qdd", "s_temp", "d_f_ext", "gravity")
+    id_code_start = "inverse_dynamics_inner<T>(" + ordered_arguments(var_names, "s_vaf", "s_q", "s_qd") + ", "
     # runtime_joint_dynamics: pass d_robotModel as the trailing arg ONLY on the
     # compute_c path (the only one that emits the table-reading bias) AND only when
     # the caller's inner has d_robotModel in scope (it opts in via
@@ -54,7 +45,7 @@ def gen_inverse_dynamics_inner_function_call(self, compute_c = False, use_qdd_in
     _id_rt_jd = ""
     if compute_c and self._emits_model_ptr():
         _id_rt_jd = ", " + var_names.get("d_robotModel_name", "d_robotModel")
-    id_code_end = var_names["s_temp_name"] + ", " + var_names["d_f_ext_name"] + ", " + var_names["gravity_name"] + _id_rt_jd + ");"
+    id_code_end = ordered_arguments(var_names, "s_temp", "d_f_ext", "gravity") + _id_rt_jd + ");"
     if compute_c:
         id_code_start = id_code_start.replace("(", "(" + var_names["s_c_name"] + ", ")
     else:
@@ -953,14 +944,11 @@ def gen_inverse_dynamics_kernel(self, use_qdd_input = False, single_call_timing 
                    "gravity is the gravity constant,"
                    "num_timesteps is the length of the trajectory points we need to compute over (or overloaded as test_iters for timing)"]
     func_notes = []
-    func_def_start = "void inverse_dynamics_kernel(T *d_c, const T *d_q_qd, const int stride_q_qd, "
-    func_def_end = "T *d_f_ext, const robotModel<T> *d_robotModel, const T gravity, const int NUM_TIMESTEPS) {"
     if use_qdd_input:
-        func_def_start += "const T *d_qdd, "
         func_params.insert(-3,"d_qdd is the vector of joint accelerations")
     else:
         func_notes.append("optimized for qdd = 0")
-    func_def = func_def_start + func_def_end
+    func_def = kernel_definition("inverse_dynamics", overload=0 if use_qdd_input else 1)
     if single_call_timing:
         func_def = func_def.replace("kernel(", "kernel_single_timing(")
     # then generate the code
@@ -1038,16 +1026,15 @@ def gen_inverse_dynamics_host(self, mode = 0):
     # define function def and params
     func_params = host_std_func_params()
     func_notes = []
-    func_def_start = "void inverse_dynamics(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const T gravity, const int num_timesteps,"
-    func_def_end =   "                      const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec("inverse_dynamics")
     # then generate the code
     self.gen_add_func_doc("Compute the RNEA (Recursive Newton-Euler Algorithm)",\
                           func_notes,func_params,None)
     # MUJOCO_OUTPUT (floating only) host template flag: forwarded to the with-qdd
     # kernel launch (the only mjx-capable overload). Added LAST so existing
     # positional template args are unaffected; default false -> byte-identical.
-    mjx_host = gen_host_wrapper_head(self, "inverse_dynamics", func_def_start, func_def_end, kind_rule="dynamics", extra_tparams="bool USE_QDD_FLAG = false, ")
+    mjx_host = gen_host_wrapper(self, host, single_call_timing, compute_only,
+        extra_tparams='bool USE_QDD_FLAG = false, ')
     func_call_start = "inverse_dynamics_kernel<T, RESOURCE_TIER><<<block_dimms,thread_dimms,INVERSE_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T>()>>>(hd_data->d_c,hd_data->d_q_qd,stride_q_qd,"
     # the with-qdd launch is the mjx-capable overload: forward MUJOCO_OUTPUT (and
     # the caller-chosen tier, which it must name positionally to reach the trailing flag).

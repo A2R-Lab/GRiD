@@ -31,10 +31,12 @@ help:
 gen:
 	$(PY) -m grid_codegen.wrapper_body_gen
 	$(PY) -m grid_codegen.core_body_gen
+	$(PY) -m grid_codegen.mujoco_view_gen
 
 gen-check:
 	$(PY) -m grid_codegen.wrapper_body_gen --check
 	$(PY) -m grid_codegen.core_body_gen --check
+	$(PY) -m grid_codegen.mujoco_view_gen --check
 
 # build DEPENDS on gen: rebuilding _core against a stale generated region is
 # the silent-trap this Makefile exists to kill.

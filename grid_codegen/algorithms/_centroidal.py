@@ -25,11 +25,13 @@ Families emitted (each: device + kernel(timing + batch) + host(0/1/2)):
   ccrba                 A (6 x NUM_VEL) + h (6)              -> d_ccrba (6*NV + 6)
   energy                {KE, PE, mechanical}                 -> d_energy (3)
 """
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
+from grid_codegen.kernel_sigs import HostSpec, kernel_definition
 
 from ._frame_jacobian import _emit_world_transform_chainup, _root_translation_chain
 import numpy as np
 
-from grid_codegen.helpers._code_generation_helpers import host_q_input_transfer_lines, gen_emit_host_result_transfer, gen_workspace_repoint_line, host_q_qd_input_transfer_lines, mangle_host_func_defs, wrap_host_single_call_timing
+from grid_codegen.helpers._code_generation_helpers import host_q_input_transfer_lines, gen_emit_host_result_transfer, gen_workspace_repoint_line, host_q_qd_input_transfer_lines, wrap_host_single_call_timing
 
 
 __all__ = [
@@ -188,9 +190,7 @@ def _emit_id_bias_kernel_body(self, gravity_only, single_call_timing, mjx_kernel
 
 def gen_id_bias_kernel(self, gravity_only, single_call_timing=False):
     name = "generalized_gravity" if gravity_only else "nonlinear_effects"
-    func_def = ("void " + name + "_kernel(T *d_out, unsigned char *d_workspace, "
-                "const T *d_q_qd, const int stride_q_qd, "
-                "const robotModel<T> *d_robotModel, const T gravity, const int NUM_TIMESTEPS) {")
+    func_def = kernel_definition(name)
     if single_call_timing:
         func_def = func_def.replace("kernel(", "kernel_single_timing(")
     self.gen_add_func_doc("Compute " + name + " (RNEA bias) per timestep", [], [], None)
@@ -218,24 +218,15 @@ def gen_id_bias_host(self, gravity_only, mode=0):
     macro = "INVERSE_DYNAMICS_BIAS_DYNAMIC_SHARED_MEM_BYTES<T>()"
     single_call_timing = (mode == 1)
     compute_only = (mode == 2)
-    func_def_start = ("void " + name + "(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, "
-                      "const T gravity, const int num_timesteps,")
-    func_def_end = "                      const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec(name)
     self.gen_add_func_doc("Compute " + name + " (RNEA bias)", [], [], None)
     # MUJOCO_OUTPUT (floating-base both bias kernels) host template flag:
     # forwarded to the kernel launch. The kernel template is <T, RESOURCE_TIER, MUJOCO_OUTPUT>
     # so the flag must be named positionally (tier defaulted explicitly). Added LAST so
     # existing positional template args are unaffected; default false -> byte-identical.
     mjx_host = self.robot.floating_base
-    if mjx_host:
-        self.gen_add_code_line("template <typename T, bool USE_COMPRESSED_MEM = false, gridDataKind KIND = GRID_DATA_ALL, bool MUJOCO_OUTPUT = false>")
-    else:
-        self.gen_add_code_line("template <typename T, bool USE_COMPRESSED_MEM = false, gridDataKind KIND = GRID_DATA_ALL>")
-    self.gen_add_code_line("__host__")
-    self.gen_add_code_line(func_def_start)
-    self.gen_add_code_line(func_def_end, True)
-    self.gen_add_code_line("static_assert(KIND == GRID_DATA_ALL || KIND == GRID_DATA_DYNAMICS, \"" + name + " requires all-data or dynamics gridData\");")
+    gen_host_wrapper(self, host, single_call_timing, compute_only,
+        mujoco=mjx_host, tier=False)
     kbase = name + ("_kernel_single_timing" if single_call_timing else "_kernel")
     kname = (kbase + "<T, GRID_DEFAULT_RESOURCE_TIER, MUJOCO_OUTPUT>") if mjx_host else (kbase + "<T>")
     func_call = (kname + "<<<block_dimms,thread_dimms," + macro + ">>>(hd_data->d_c,hd_data->d_workspace,"
@@ -718,14 +709,12 @@ def _gen_kin_centroidal_kernel(self, name, out_size, has_qd, has_gravity, single
     nv = self.robot.get_num_vel()
     input_count = (2 * n) if has_qd else n
     in_name = "q_qd" if has_qd else "q"
-    grav = ", const T gravity" if has_gravity else ""
     NB = self.robot.get_num_bodies()
     sJ = 6 * nv * NB
     PRED = name.upper() + "_J_IN_SMEM"
     SMEM = name.upper() + "_J_SMEM"
     SLOT = name.upper() + "_J_SLOT"
-    func_def = ("void " + name + "_kernel(T *d_out, unsigned char *d_workspace, const T *d_" + in_name + ", const int stride_" + in_name + ", "
-                "const robotModel<T> *d_robotModel" + grav + ", const int NUM_TIMESTEPS) {")
+    func_def = kernel_definition(name)
     if single_call_timing:
         func_def = func_def.replace("kernel(", "kernel_single_timing(")
     self.gen_add_func_doc("Compute " + name + " per timestep", [], [], None)
@@ -847,25 +836,15 @@ def _gen_kin_centroidal_host(self, name, out_buf, out_size, has_qd, has_gravity,
     single_call_timing = (mode == 1)
     compute_only = (mode == 2)
     in_name = "q_qd" if has_qd else "q"
-    grav_param = "const T gravity, " if has_gravity else ""
     grav_arg = "gravity," if has_gravity else ""
-    func_def_start = ("void " + name + "(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, " + grav_param +
-                      "const int num_timesteps,")
-    func_def_end = "                      const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec(name)
     self.gen_add_func_doc("Compute " + name, [], [], None)
     # MUJOCO_OUTPUT (floating only) host flag, LAST: forwarded to the kernel launch
     # naming the tier positionally (<T, GRID_DEFAULT_RESOURCE_TIER, MUJOCO_OUTPUT>) to
     # reach the trailing flag. Default false -> byte-identical pin codegen.
     mjx_host = self.robot.floating_base
-    if mjx_host:
-        self.gen_add_code_line("template <typename T, bool USE_COMPRESSED_MEM = false, gridDataKind KIND = GRID_DATA_ALL, bool MUJOCO_OUTPUT = false, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    else:
-        self.gen_add_code_line("template <typename T, bool USE_COMPRESSED_MEM = false, gridDataKind KIND = GRID_DATA_ALL, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    self.gen_add_code_line("__host__")
-    self.gen_add_code_line(func_def_start)
-    self.gen_add_code_line(func_def_end, True)
-    self.gen_add_code_line("static_assert(KIND == GRID_DATA_ALL || KIND == GRID_DATA_KINEMATICS, \"" + name + " requires all-data or kinematics gridData\");")
+    gen_host_wrapper(self, host, single_call_timing, compute_only,
+        mujoco=mjx_host, kind_rule='kinematics')
     if mjx_host:
         ktmpl = "<T, RESOURCE_TIER, MUJOCO_OUTPUT>"
         kname = name + ("_kernel_single_timing" if single_call_timing else "_kernel") + ktmpl
