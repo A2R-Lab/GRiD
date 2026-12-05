@@ -467,9 +467,9 @@ class JaxRobotHandle(BaseDelegateMixin):
                 values = dict(zip(recipe.residuals, saved, strict=True))
                 q = values["q"]
                 if recipe.param_grad_op:
-                    values["f_ext"] = jnp.zeros(q.shape[:-1] + (6 * nb,), dtype=q.dtype)
                     if native == "inverse_dynamics":
                         values["qdd"] = jnp.zeros_like(values["qd"])
+                    values["f_ext"] = jnp.zeros(q.shape[:-1] + (6 * nb,), dtype=q.dtype)
                 operands = [values[name] for name in jax_buffer_inputs_for(ABI_SPECS[native])]
                 target = _tv(native, symbol, "_stamped") if stamped else _t(native, symbol)
                 shape = self._out(q, width)
