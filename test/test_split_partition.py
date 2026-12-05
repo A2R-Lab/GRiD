@@ -51,6 +51,34 @@ def test_branched_clearance_oracle_and_device_caller_are_shard_inputs():
     assert "test/diagnostics/branched_clearance.cu" in paths
 
 
+def test_wrapper_fingerprints_follow_local_imports():
+    """Every repo-local module a wrapper test imports is in its shard paths
+    and in the receipt-level lists, so an edit to a helper stales its users."""
+    listed = (rss.REPO_ROOT / "pyproject.toml").read_text()
+    release = (rss.REPO_ROOT / "test/gpu-proof-policy-release.yaml").read_text()
+    seen = {}
+    for source in sorted(rss.WRAPPERS_DIR.glob("test_*.py")):
+        helpers = rss._wrapper_local_imports(source.stem)
+        assert set(helpers) <= set(rss.wrapper_fingerprint_paths(source.stem))
+        seen[source.stem] = helpers
+        for path in helpers:
+            covered = any(path == root or path.startswith(root + "/")
+                          for root in ("test/cuda_equivalents", "test/python_wrappers"))
+            assert covered or (path in listed and path in release), path
+    assert "test/test_armature_mixed_spherical.py" in seen["test_armature_mixed_spherical"]
+    assert "test/python_wrappers/test_runtime_inertia.py" in seen["test_tool"]
+    assert "test/python_wrappers/_cabi_canary.py" in seen["test_numpy_host_transfer"]
+    assert "test/cuda_equivalents/hessian_checks.py" in seen["test_iiwa14_smoke"]
+
+
+def test_cpu_lane_file_list_matches_the_makefile():
+    make = (rss.REPO_ROOT / "Makefile").read_text()
+    line = next(row for row in make.splitlines() if row.startswith("CPU_TESTS = "))
+    workflow = (rss.REPO_ROOT / ".github/workflows/verify-gpu-proof.yml").read_text()
+    block = workflow.split("python -m pytest \\\n", 1)[1].split("-q", 1)[0]
+    assert line.removeprefix("CPU_TESTS = ").split() == block.replace("\\", " ").split()
+
+
 def test_consumer_migration_example_is_fingerprinted():
     path = "bindings/examples/consumer_artifact_migration.py"
     assert path in rss.wrapper_fingerprint_paths("test_consumer_artifact")

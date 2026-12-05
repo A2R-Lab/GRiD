@@ -35,8 +35,6 @@ from URDFParser import URDFParser
 from URDFParser.errors import URDFParseError
 from test.python_wrappers import planar_root_model as model
 
-VARIANTS = ("declared", "option")
-
 
 def _quiet(function, *args, **kwargs):
     with warnings.catch_warnings(), contextlib.redirect_stdout(io.StringIO()):

@@ -1173,9 +1173,39 @@ WRAPPER_HELPER_PATHS = {
 }
 
 
+# A wrapper module's repo-local imports: `from test.a.b import f`,
+# `from test.a import b`, `from tools.x import f` and `from ._sibling import f`.
+# WRAPPER_HELPER_PATHS keeps what a scan cannot see (data files, runner sources
+# and helpers reached through another helper).
+_WRAPPER_LOCAL_IMPORT = re.compile(
+    r"^[ \t]*from[ \t]+((?:test|tools|bindings)(?:\.[A-Za-z0-9_]+)+|\.[A-Za-z0-9_]+)"
+    r"[ \t]+import[ \t]+\(?[ \t]*([A-Za-z0-9_]+)", re.MULTILINE)
+
+
+def _wrapper_local_imports(mod: str) -> list[str]:
+    source_path = WRAPPERS_DIR / f"{mod}.py"
+    if not source_path.exists():
+        return []
+    found = []
+    for dotted, first in _WRAPPER_LOCAL_IMPORT.findall(source_path.read_text(encoding="utf-8")):
+        base = (f"test/python_wrappers/{dotted[1:]}" if dotted.startswith(".")
+                else dotted.replace(".", "/"))
+        for candidate in (f"{base}.py", f"{base}/{first}.py"):
+            if (REPO_ROOT / candidate).is_file():
+                found.append(candidate)
+                break
+    return found
+
+
+def wrapper_helper_paths(mod: str) -> list[str]:
+    own = f"test/python_wrappers/{mod}.py"
+    paths = [*WRAPPER_HELPER_PATHS.get(mod, []), *_wrapper_local_imports(mod)]
+    return [path for path in dict.fromkeys(paths) if path != own]
+
+
 def wrapper_fingerprint_paths(mod: str) -> list[str]:
     return [f"test/python_wrappers/{mod}.py", "bindings/grid_rbd", "bindings/src",
-            "external/RBDReference", *WRAPPER_HELPER_PATHS.get(mod, [])]
+            "external/RBDReference", *wrapper_helper_paths(mod)]
 
 
 def _nvcc_version() -> str:
@@ -1195,7 +1225,7 @@ def module_fingerprint(mod: str) -> str:
     h = hashlib.sha256()
     h.update((WRAPPERS_DIR / f"{mod}.py").read_bytes())
     h.update((REPO_ROOT / "test" / "conftest.py").read_bytes())
-    for helper in WRAPPER_HELPER_PATHS.get(mod, []):
+    for helper in wrapper_helper_paths(mod):
         h.update((REPO_ROOT / helper).read_bytes())
     for e in WARM_MANIFEST.get(mod, []):
         try:
@@ -1510,11 +1540,7 @@ def shard_jobs() -> int:
     allowance from the same budget as the compile pool."""
     if admitted_profile() and not adaptive_profile():
         return 1
-    raw = os.environ.get("GRID_SPLIT_SHARD_JOBS", "1")
-    try:
-        return max(1, int(raw))
-    except ValueError:
-        raise SystemExit(f"GRID_SPLIT_SHARD_JOBS must be an integer, got {raw!r}")
+    return positive_int_env("GRID_SPLIT_SHARD_JOBS", 1)
 
 
 def _write_ledger(out_dir: Path, results: list[dict]) -> None:

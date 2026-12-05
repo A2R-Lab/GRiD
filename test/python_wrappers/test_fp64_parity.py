@@ -43,7 +43,6 @@ if shutil.which("nvcc") is None:
 
 pytestmark = pytest.mark.python_wrappers
 
-_FP64_TOL = 1e-12   # fp64 vs float64 oracle: value + first-order surfaces on iiwa14
 
 
 @pytest.fixture(scope="module")
