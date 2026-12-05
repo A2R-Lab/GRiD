@@ -430,6 +430,11 @@ a release remains a separate decision and needs the same cold pilot. It differs 
   memory has not returned for `--pressure-wait MIN` minutes (default 30), the
   run pauses and is resumable as in the other profiles.
 
+`--shard-jobs N` runs N GPU shards at once under the adaptive profile only
+(default 1). Each shard, inline compilers included, holds a measured allowance
+from the same budget as the compile pool, so host memory bounds the overlap; the
+other profiles always run one shard. Resume must repeat the value.
+
 `--print-resources` shows the adaptive plan for the current machine.
 
 Select bounded overlap only after a cold-build, inline-cache-miss pilot on the

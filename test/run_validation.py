@@ -27,24 +27,24 @@ MEMORY_CAP_ENV = 'GRID_SPLIT_MEMORY_CAP_GIB'
 # Launcher option -> the environment value it sets for the split driver.
 TUNING = {'compile_slots': 'GRID_SPLIT_COMPILE_JOBS', 'build_jobs': 'GRID_RBD_BUILD_JOBS',
           'memory_cap': MEMORY_CAP_ENV, 'memory_reserve': 'GRID_SPLIT_MEMORY_RESERVE_GIB',
-          'pressure_wait': 'GRID_SPLIT_PRESSURE_WAIT_MIN'}
-ADAPTIVE_ONLY = ('memory_reserve', 'pressure_wait')
+          'pressure_wait': 'GRID_SPLIT_PRESSURE_WAIT_MIN', 'shard_jobs': 'GRID_SPLIT_SHARD_JOBS'}
+ADAPTIVE_ONLY = ('memory_reserve', 'pressure_wait', 'shard_jobs')
 PROFILES = ('serial', 'bounded-overlap', 'adaptive')
 
 
 def validation_env(profile='serial', *, compile_slots=None, build_jobs=None, memory_cap=None,
-                   memory_reserve=None, pressure_wait=None):
+                   memory_reserve=None, pressure_wait=None, shard_jobs=None):
     """memory_cap and memory_reserve are in GiB, pressure_wait in minutes. Serial
     takes no override. Adaptive picks slots and units itself; stated ones are
     upper bounds."""
     if profile not in PROFILES:
         raise ValueError(f'Unsupported receipt profile: {profile}')
     tuning = dict(compile_slots=compile_slots, build_jobs=build_jobs, memory_cap=memory_cap,
-                  memory_reserve=memory_reserve, pressure_wait=pressure_wait)
+                  memory_reserve=memory_reserve, pressure_wait=pressure_wait, shard_jobs=shard_jobs)
     if profile == 'serial' and any(value is not None for value in tuning.values()):
         raise ValueError('The serial profile takes no slot, unit or memory-cap override')
     if profile != 'adaptive' and any(tuning[name] is not None for name in ADAPTIVE_ONLY):
-        raise ValueError('The reserve and pressure-wait overrides are for the adaptive profile')
+        raise ValueError('The reserve, pressure-wait and shard-jobs overrides are for the adaptive profile')
     env = dict(os.environ)
     # Scope/numerical/cache overrides belong in a reviewed test configuration,
     # not inherited accidentally from an unrelated experiment.
@@ -217,6 +217,9 @@ def main():
     parser.add_argument('--pressure-wait', type=positive(int), metavar='MIN',
                         help='adaptive only: minutes to wait for memory with nothing running '
                              'before a resumable pause (default 30)')
+    parser.add_argument('--shard-jobs', type=positive(int), metavar='N',
+                        help='adaptive only: GPU shards run at once (default 1); each holds a '
+                             'measured memory allowance from the shared budget')
     parser.add_argument('--print-resources', action='store_true',
                         help='Print what this host offers the profiles and exit; no GPU, compile or lock')
     parser.add_argument('--fallback-from', type=Path,
@@ -228,7 +231,7 @@ def main():
         parser.error('--compile-slots, --build-jobs and --memory-cap require '
                      '--resource-profile bounded-overlap or adaptive')
     if any(name in tuning for name in ADAPTIVE_ONLY) and args.resource_profile != 'adaptive':
-        parser.error('--memory-reserve and --pressure-wait require --resource-profile adaptive')
+        parser.error('--memory-reserve, --pressure-wait and --shard-jobs require --resource-profile adaptive')
     if tuning or args.print_resources:
         from test import run_split_suite as driver
         cap_kb = int(args.memory_cap * 1024 * 1024) if args.memory_cap else None

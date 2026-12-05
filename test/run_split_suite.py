@@ -1505,8 +1505,10 @@ def shard_jobs() -> int:
     build of a key instead of racing it. Host RAM is the practical bound: a
     shard's INLINE nvcc builds are NOT pool-admitted. The primary receipt
     therefore selects the serial resource profile: one shard, no overlap with
-    prewarming, and a separate memory admission before each shard."""
-    if admitted_profile():
+    prewarming, and a separate memory admission before each shard. Adaptive
+    may run several: each shard, inline compilers included, holds a measured
+    allowance from the same budget as the compile pool."""
+    if admitted_profile() and not adaptive_profile():
         return 1
     raw = os.environ.get("GRID_SPLIT_SHARD_JOBS", "1")
     try:
@@ -2416,7 +2418,7 @@ def _main(cleanup: ExitStack) -> int:
         slots, units, largest, budget = plan_adaptive()
         os.environ['GRID_SPLIT_COMPILE_JOBS'] = str(slots)
         os.environ['GRID_RBD_BUILD_JOBS'] = str(units)
-        os.environ['GRID_SPLIT_SHARD_JOBS'] = '1'
+        os.environ['GRID_SPLIT_SHARD_JOBS'] = str(positive_int_env('GRID_SPLIT_SHARD_JOBS', 1))
         gib = 1024 * 1024
         print(f"Adaptive plan: budget {budget / gib:.1f} GiB, {units} units per build, "
               f"up to {slots} pool jobs, largest single charge {largest / gib:.1f} GiB", flush=True)
