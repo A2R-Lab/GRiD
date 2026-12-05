@@ -12,7 +12,7 @@ repository. Everything below describes the packaged A2R-Lab releases.
 
 ## Unreleased
 
-## [0.7.5] — 2026-12-03
+## [0.7.5] — 2026-12-05
 
 Sphere generation reports eligible self-collision pairs that overlap at every
 sampled pose. The optional JSON report records the samples, link and sphere
@@ -30,6 +30,14 @@ The wrapper keys also record `NVCC_PREPEND_FLAGS` and `NVCC_APPEND_FLAGS`.
 Repeated numeric defines and other supported scalar options can reuse a build.
 Options such as `-I` or `-include` that can read untracked files trigger a
 fresh registration.
+
+JAX and PyTorch handles bind to the compiled artifact that their base handle
+opened, so a later registration under the same name cannot redirect them.
+
+The second-order tests compare every entry of the end-effector position
+Hessian to Pinocchio on the built kinematic model. The development pins move
+to pytest-gpu-proof 0.5.3 and GLASS `e0654132`; the GLASS headers are
+unchanged.
 
 ## [0.7.4] — 2026-12-01
 
