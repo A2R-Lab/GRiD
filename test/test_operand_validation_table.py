@@ -16,7 +16,7 @@ OPERAND_CLASSES = {
     "q": "configuration", "qd": "configuration", "qdd": "configuration",
     "qdd_opt": "configuration", "u": "configuration", "var": "configuration",
     "lower": "configuration", "upper": "configuration", "u_des": "configuration",
-    "f_ext": "force",
+    "f_ext": "force", "xfrc": "force",
     "x": "state", "x_des": "state",
     "p_des": "plant operand", "W": "plant operand", "Q": "plant operand",
     "R": "plant operand", "h_des": "plant operand",

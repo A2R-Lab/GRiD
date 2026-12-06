@@ -53,4 +53,7 @@ def test_generated_methods_cover_all_specced_rows():
                     if s.py_out_dims and k not in EXCLUDE and s.surface_class != "cabi"}
     assert hand_written == {"plant_step", "plant_step_gradient",
                             "plant_step_hessian",
-                            "forward_dynamics_parameter_gradient"}
+                            "forward_dynamics_parameter_gradient",
+                            # world-fixed MuJoCo wrench family (surface_class "world_wrench")
+                            "xfrc_to_link_wrench", "world_wrench_gradient",
+                            "integrator_world_wrench"}

@@ -1469,6 +1469,135 @@ extern "C" int grid_rbd_contact_fext(const T*, const T*, T*, int) { return 3; }
 
 
 // ────────────────────────────────────────────────────────────────────────────
+// World-fixed MuJoCo wrench (xfrc_applied) on the MuJoCo interfaces
+// ────────────────────────────────────────────────────────────────────────────
+//
+// xfrc rows are per body [force; torque], world-aligned, acting at the body
+// centre of mass (a point baked per body at generation) and held fixed in the
+// world. xfrc_to_link_wrench(q, xfrc) converts them on the GPU, at q, into the
+// (batch, 6*NUM_BODIES) link-frame [angular; linear] rows every f_ext input reads.
+// ── BEGIN GENERATED WORLD-WRENCH BODIES (grid_codegen/wrapper_body_gen.py — do not hand-edit) ──
+// Regenerate: .venv/bin/python -m grid_codegen.wrapper_body_gen
+// Tables: grid_codegen/abi_specs.py (ABI_SPECS) and grid_codegen/kernel_sigs.py
+// (WORLD_WRENCH_SIGNATURES).
+
+// [[unit: dyn_values]]
+extern "C" int grid_rbd_xfrc_to_link_wrench(long long ctx_id, const T* q, const T* xfrc, T* out, int batch) {
+#ifdef GRID_HAS_WORLD_WRENCH
+    GRID_RBD_CTX_OR_RETURN(ctx_id);
+    if (batch < 1) return 1;
+    if (batch > kMaxBatch) return 2;
+    if (!xfrc) return 4;
+    pack_q_qd_u(g_ctx, q, /*qd=*/q, /*u=*/nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);
+    const int stride_q = 3 * grid::NUM_JOINTS;
+    if (cudaMemcpy(g_data->d_q_qd_u, g_data->h_q_qd_u, (size_t)batch * stride_q * sizeof(T),
+                   cudaMemcpyHostToDevice) != cudaSuccess) return 5;
+    // the world rows are staged into the force buffer and converted there, in place
+    if (int rc = apply_f_ext(g_ctx, xfrc, batch)) return rc;
+    auto kernel = static_cast<void (*)(T *, const T *, const int, const grid::robotModel<T> *, const int)>(&grid::xfrc_to_link_wrench_kernel<T>);
+    const size_t smem = grid::XFRC_TO_LINK_WRENCH_DYNAMIC_SHARED_MEM_BYTES<T>();
+    cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem>>>(
+        g_data->d_f_ext, g_data->d_q_qd_u, stride_q, g_robot, batch);
+    cudaError_t e = cudaGetLastError();
+    if (e == cudaSuccess) e = cudaDeviceSynchronize();
+    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = cudaMemcpy(out, g_data->d_f_ext, (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T),
+                                         cudaMemcpyDeviceToHost);
+    reset_f_ext(g_ctx, xfrc, batch);
+    return e == cudaSuccess ? 0 : 100 + (int)e;
+#else
+    (void)ctx_id; (void)q; (void)xfrc; (void)out; (void)batch;
+    return 3;  // xfrc_to_link_wrench not built into this .so
+#endif
+}
+// [[unit: end]]
+
+// [[unit: dyn_gradients]]
+extern "C" int grid_rbd_world_wrench_gradient(long long ctx_id, const T* q, const T* xfrc, T* out, int batch) {
+#ifdef GRID_HAS_WORLD_WRENCH_GRADIENT
+    GRID_RBD_CTX_OR_RETURN(ctx_id);
+    if (batch < 1) return 1;
+    if (batch > kMaxBatch) return 2;
+    if (!xfrc) return 4;
+    pack_q_qd_u(g_ctx, q, /*qd=*/q, /*u=*/nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);
+    const int stride_q = 3 * grid::NUM_JOINTS;
+    const size_t out_bytes = (size_t)batch * grid::NUM_VEL * grid::NUM_VEL * sizeof(T);
+    if (cudaMemcpy(g_data->d_q_qd_u, g_data->h_q_qd_u, (size_t)batch * stride_q * sizeof(T),
+                   cudaMemcpyHostToDevice) != cudaSuccess) return 5;
+    T *d_C = nullptr;
+    if (cudaMalloc(&d_C, out_bytes) != cudaSuccess) return 6;
+    // the world rows ride the force buffer as a read-only input
+    if (int rc = apply_f_ext(g_ctx, xfrc, batch)) { cudaFree(d_C); return rc; }
+    auto kernel = static_cast<void (*)(T *, const T *, const int, const T *, const grid::robotModel<T> *, const int)>(&grid::world_wrench_gradient_kernel<T>);
+    const size_t smem = grid::WORLD_WRENCH_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>();
+    cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem>>>(
+        d_C, g_data->d_q_qd_u, stride_q, g_data->d_f_ext, g_robot, batch);
+    cudaError_t e = cudaGetLastError();
+    if (e == cudaSuccess) e = cudaDeviceSynchronize();
+    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = cudaMemcpy(out, d_C, out_bytes, cudaMemcpyDeviceToHost);
+    reset_f_ext(g_ctx, xfrc, batch);
+    cudaFree(d_C);
+    return e == cudaSuccess ? 0 : 100 + (int)e;
+#else
+    (void)ctx_id; (void)q; (void)xfrc; (void)out; (void)batch;
+    return 3;  // world_wrench_gradient not built into this .so
+#endif
+}
+// [[unit: end]]
+
+// [[unit: integrator]]
+#ifdef GRID_HAS_INTEGRATOR_WORLD_WRENCH
+template <grid::IntegratorType IT>
+static void launch_integrator_world_wrench(GridCtx *ctx, int batch, const T *d_xfrc, T gravity, T dt) {
+    GRID_RBD_CTX_LOCALS(ctx);
+    auto kernel = static_cast<void (*)(T *, unsigned char *, const T *, const int, const grid::robotModel<T> *, T *, const T *, const T, const T, const int)>(&grid::integrator_world_wrench_kernel<T, IT, grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR>::TIER>);
+    const size_t smem = grid::INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR>::TIER>();
+    cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_INTEGRATOR>(g_ctx, batch)), smem>>>(
+        g_data->d_x_kp1, g_data->d_workspace, g_data->d_q_qd_u, 3 * grid::NUM_JOINTS, g_robot,
+        g_data->d_f_ext, d_xfrc, gravity, dt, batch);
+}
+#endif
+extern "C" int grid_rbd_integrator_world_wrench(long long ctx_id, const T* q, const T* qd, const T* u, T* x_kp1_out, int batch, const T* xfrc, T gravity, T dt, int it) {
+#ifdef GRID_HAS_INTEGRATOR_WORLD_WRENCH
+    GRID_RBD_CTX_OR_RETURN(ctx_id);
+    if (batch < 1) return 1;
+    if (batch > kMaxBatch) return 2;
+    if (!xfrc) return 4;
+    if (it < 0 || it > 5) return 3;
+    pack_q_qd_u(g_ctx, q, qd, u, batch, grid::NUM_JOINTS, grid::NUM_VEL);
+    const size_t force_bytes = (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T);
+    if (cudaMemcpy(g_data->d_q_qd_u, g_data->h_q_qd_u, (size_t)batch * 3 * grid::NUM_JOINTS * sizeof(T),
+                   cudaMemcpyHostToDevice) != cudaSuccess) return 5;
+    T *d_xfrc = nullptr;
+    if (cudaMalloc(&d_xfrc, force_bytes) != cudaSuccess) return 6;
+    // the force buffer is the per-stage link-frame scratch; leave it zero for later calls
+    GridForceOutput restore(g_data->d_f_ext, batch);
+    cudaError_t e = cudaMemcpy(d_xfrc, xfrc, force_bytes, cudaMemcpyHostToDevice);
+    if (e == cudaSuccess) {
+        GRID_RBD_IT_DISPATCH(it, launch_integrator_world_wrench, batch, d_xfrc, gravity, dt);
+        e = cudaGetLastError();
+    }
+    if (e == cudaSuccess) e = cudaDeviceSynchronize();
+    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = cudaMemcpy(x_kp1_out, g_data->d_x_kp1,
+                                         (size_t)batch * (grid::NUM_POS + grid::NUM_VEL) * sizeof(T), cudaMemcpyDeviceToHost);
+    cudaFree(d_xfrc);
+    return e == cudaSuccess ? 0 : 100 + (int)e;
+#else
+    (void)ctx_id; (void)q; (void)qd; (void)u; (void)x_kp1_out; (void)batch; (void)xfrc; (void)gravity; (void)dt; (void)it;
+    return 3;  // integrator_world_wrench not built into this .so
+#endif
+}
+// [[unit: end]]
+
+// ── END GENERATED WORLD-WRENCH BODIES ──
+
+
+// ────────────────────────────────────────────────────────────────────────────
 // Time integrator (value + gradient)
 // ────────────────────────────────────────────────────────────────────────────
 //

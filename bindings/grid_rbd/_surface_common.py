@@ -38,6 +38,12 @@ def _external_force_rows(force, bodies, state_shape, broadcast_to):
         raise ValueError(f"f_ext leading dims {force.shape[:-1]} cannot broadcast to state batch {shape[:-1]}") from exc
 
 
+# External-force layouts of the MuJoCo interfaces (``handle.mujoco`` and
+# ``output_convention="mujoco"``). The selector also decides what is held
+# constant when the configuration changes inside an integrator or a derivative.
+WRENCH_CONVENTIONS = ("mujoco_world_com", "grid_link_origin")
+
+
 def _registered_artifact(base) -> tuple[str, str]:
     """Use the exact store/<key>/robot.so opened by the base handle.
 
@@ -59,17 +65,17 @@ class MujocoViewBase:
         self._h = handle
 
     # ── value / dynamics ──────────────────────────────────────────────────
-    def inverse_dynamics(self, qpos, qvel, qacc=None, *, gravity: float = -9.81, f_ext=None):
+    def inverse_dynamics(self, qpos, qvel, qacc=None, *, gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com"):
         """RNEA in MuJoCo convention: τ = id(qpos, qvel, qacc). Returns mjx-frame τ."""
-        return self._h.inverse_dynamics(qpos, qvel, qacc, gravity=gravity, f_ext=f_ext, _convention="mujoco")
+        return self._h.inverse_dynamics(qpos, qvel, qacc, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, _convention="mujoco")
 
-    def forward_dynamics(self, qpos, qvel, qfrc, *, gravity: float = -9.81, f_ext=None):
+    def forward_dynamics(self, qpos, qvel, qfrc, *, gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com"):
         """Forward dynamics in MuJoCo convention: qacc = fd(qpos, qvel, qfrc)."""
-        return self._h.forward_dynamics(qpos, qvel, qfrc, gravity=gravity, f_ext=f_ext, _convention="mujoco")
+        return self._h.forward_dynamics(qpos, qvel, qfrc, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, _convention="mujoco")
 
-    def aba(self, qpos, qvel, qfrc, *, gravity: float = -9.81, f_ext=None):
+    def aba(self, qpos, qvel, qfrc, *, gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com"):
         """Articulated-body forward dynamics in MuJoCo convention."""
-        return self._h.aba(qpos, qvel, qfrc, gravity=gravity, f_ext=f_ext, _convention="mujoco")
+        return self._h.aba(qpos, qvel, qfrc, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, _convention="mujoco")
 
     def crba(self, qpos):
         """Mass matrix M(qpos) in the mjx frame (G M G^T)."""
@@ -147,17 +153,17 @@ class MujocoDerivativeViewMixin:
         return self._h.fdsva_so(qpos, qvel, qfrc, gravity=gravity, _convention="mujoco")
 
     # ── integrator / plant ────────────────────────────────────────────────
-    def integrator(self, qpos, qvel, qfrc, dt, *, integrator_type: str = "euler", gravity: float = -9.81):
+    def integrator(self, qpos, qvel, qfrc, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com"):
         """One integration step in the mjx convention (global-additive retract)."""
-        return self._h.integrator(qpos, qvel, qfrc, dt, integrator_type=integrator_type, gravity=gravity, _convention="mujoco")
+        return self._h.integrator(qpos, qvel, qfrc, dt, integrator_type=integrator_type, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, _convention="mujoco")
 
     def integrator_gradient(self, qpos, qvel, qfrc, dt, *, integrator_type: str = "euler", gravity: float = -9.81):
         """Integrator state-transition Jacobian in the mjx convention."""
         return self._h.integrator_gradient(qpos, qvel, qfrc, dt, integrator_type=integrator_type, gravity=gravity, _convention="mujoco")
 
-    def plant_step(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81):
+    def plant_step(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com"):
         """Plant step x_{k+1} in the mjx convention."""
-        return self._h.plant_step(x, u, dt, integrator_type=integrator_type, gravity=gravity, _convention="mujoco")
+        return self._h.plant_step(x, u, dt, integrator_type=integrator_type, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, _convention="mujoco")
 
     def plant_step_gradient(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81):
         """Plant-step state-transition Jacobian in the mjx convention."""
@@ -189,6 +195,37 @@ class ConventionMixin:
         if conv not in ("pinocchio", "mujoco"):
             raise ValueError(f"convention must be 'pinocchio' or 'mujoco', got {conv!r}")
         return conv
+
+    def _resolve_wrench_convention(self, wrench_convention=None, convention=None) -> str:
+        """The external-force layout of this call. The MuJoCo interfaces default
+        to MuJoCo's own ``xfrc_applied`` (``"mujoco_world_com"``); the standard
+        interface takes link-frame wrenches only. Validated."""
+        mujoco = self._resolve_convention(convention) == "mujoco"
+        if wrench_convention is None:
+            return "mujoco_world_com" if mujoco else "grid_link_origin"
+        if wrench_convention not in WRENCH_CONVENTIONS:
+            raise ValueError(
+                f"wrench_convention must be one of {WRENCH_CONVENTIONS}, got {wrench_convention!r}")
+        if wrench_convention == "mujoco_world_com" and not mujoco:
+            raise ValueError(
+                "wrench_convention='mujoco_world_com' belongs to the MuJoCo interfaces "
+                "(handle.mujoco, or output_convention='mujoco'). The standard interface takes "
+                "link-frame wrenches: convert once with xfrc_to_link_wrench(q, xfrc), or call "
+                "the MuJoCo interface so the force stays fixed in the world.")
+        return wrench_convention
+
+    def _refuse_world_wrench(self, key: str, f_ext, wrench_convention=None, convention=None) -> None:
+        """Refuse a world-fixed wrench on a method that has no world-fixed
+        implementation, instead of applying it as a link-frame wrench."""
+        if self._resolve_wrench_convention(wrench_convention, convention) != "mujoco_world_com":
+            return
+        if f_ext is None:
+            return
+        raise NotImplementedError(
+            f"{key} does not implement wrench_convention='mujoco_world_com' (a force held fixed "
+            "in the world) yet. Pass wrench_convention='grid_link_origin' to apply f_ext as a "
+            "link-frame wrench held fixed in the link, which is what this method computed before "
+            "the selector existed.")
 
     def _refuse_mjx_f_ext(self, key: str, f_ext, convention=None) -> None:
         """Refuse a caller ``f_ext`` under the ACTIVE mjx convention for every
@@ -234,6 +271,44 @@ class BaseDelegateMixin(ConventionMixin):
                 "enable_mujoco_kernels=False, or the robot is mimic/skew) — "
                 "re-register with enable_mujoco_kernels=True.")
         self._output_convention = value
+
+    def _world_wrench_rows(self, key: str, q, f_ext, wrench_convention=None, convention=None):
+        """The link-frame rows a value op reads, for a load given in either layout
+        (``wrench_convention``, see the numpy handle's ``inverse_dynamics``). A
+        world-fixed load is converted on the GPU at ``q`` through the numpy handle,
+        on concrete arrays only: the result is not differentiated in ``q``, so a
+        traced or gradient-carrying call is refused by the surface."""
+        selected = self._resolve_wrench_convention(wrench_convention, convention)
+        if f_ext is None or selected == "grid_link_origin":
+            return f_ext
+        if self._mjx_active(convention):
+            # floating base: these surfaces dispatch the mjx kernel twins, which take no load
+            self._refuse_mjx_f_ext(key, f_ext, convention)
+            raise NotImplementedError(
+                f"{key} does not take a world-fixed wrench on a floating base on this surface; "
+                "use the numpy handle.")
+        return self._xfrc_rows_to_link(key, q, f_ext)
+
+    def _world_wrench_step(self, key, arrays, f_ext, wrench_convention, convention, call):
+        """A world-fixed step on the jax/torch surfaces: None when the call is not
+        a world-fixed load (the surface's own op then runs); otherwise the numpy
+        handle's stage-wise kernel on concrete arrays, returned as a surface array.
+        Not differentiated: ``_concrete`` refuses traced or gradient-carrying inputs."""
+        selected = self._resolve_wrench_convention(wrench_convention, convention)
+        if f_ext is None or selected == "grid_link_origin":
+            return None
+        if self._mjx_active(convention):
+            self._refuse_mjx_f_ext(key, f_ext, convention)
+            raise NotImplementedError(
+                f"{key} does not take a world-fixed wrench on a floating base on this surface.")
+        concrete = self._concrete(key, *arrays, f_ext)
+        return self._surface_array(call(*concrete[:-1], concrete[-1]), arrays[0])
+
+    def xfrc_to_link_wrench(self, q, xfrc):
+        """MuJoCo ``xfrc_applied`` rows -> standard link-frame wrenches at ``q``,
+        ``(B, num_bodies, 6)``. Delegates to the base handle (returns a numpy array).
+        See :py:meth:`grid_rbd.RobotHandle.xfrc_to_link_wrench`."""
+        return self._base.xfrc_to_link_wrench(q, xfrc)
 
     def _mjx_active(self, convention=None) -> bool:
         """True when mjx-convention IO should actually engage: the resolved

@@ -646,13 +646,40 @@ class TorchRobotHandle(BaseDelegateMixin):
 
     # ─── differentiable algorithms ───────────────────────────────────────
 
+    def _concrete(self, key, *arrays):
+        torch = _require_torch()
+        tensors = [torch.as_tensor(a) for a in arrays]
+        if any(t.requires_grad for t in tensors):
+            raise NotImplementedError(
+                f"{key}: autograd through a world-fixed wrench (wrench_convention='mujoco_world_com') "
+                "is not implemented: the force turns in the link frame with q, and that term is "
+                "not in the backward pass. Detach the inputs, or pass wrench_convention='grid_link_origin'.")
+        return [t.detach().cpu().numpy() for t in tensors]
+
+    def _surface_array(self, value, like):
+        torch = _require_torch()
+        return torch.as_tensor(value, dtype=like.dtype, device=like.device)
+
+    def _xfrc_rows_to_link(self, key, q, xfrc):
+        torch = _require_torch()
+        xfrc = torch.as_tensor(xfrc, dtype=q.dtype, device=q.device)
+        if q.requires_grad or xfrc.requires_grad:
+            raise NotImplementedError(
+                f"{key}: autograd through a world-fixed wrench (wrench_convention='mujoco_world_com') "
+                "is not implemented: the force turns in the link frame with q, and that term is "
+                "not in the backward pass. Detach the inputs, or pass wrench_convention='grid_link_origin'.")
+        rows = self._base.xfrc_to_link_wrench(q.detach().reshape(-1, q.shape[-1]).cpu().numpy(),
+                                              xfrc.detach().cpu().numpy())
+        rows = torch.as_tensor(rows, dtype=q.dtype, device=q.device)
+        return rows.reshape(*q.shape[:-1], self.num_bodies, 6)
+
     def _prep_f_ext(self, q, f_ext):
         if f_ext is None:
             return None
         torch = _require_torch()
         return _external_force_rows(f_ext, self.num_bodies, q.shape, torch.broadcast_to).contiguous()
 
-    def inverse_dynamics(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None,
+    def inverse_dynamics(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None, wrench_convention=None,
                          _convention=None):
         """Inverse dynamics (RNEA) τ = M·qdd + h − g, returned (B, NV). Autograd-aware wrt (q, qd).
 
@@ -669,13 +696,23 @@ class TorchRobotHandle(BaseDelegateMixin):
         numpy handle and ``RBDReference.inverse_dynamics(..., f_ext=...)``).
 
         With ``output_convention="mujoco"`` (floating base) inputs/outputs are
-        MuJoCo-convention and the autograd VJP uses the mjx-convention Jacobian."""
+        MuJoCo-convention and the autograd VJP uses the mjx-convention Jacobian.
+
+        ``wrench_convention`` (keyword-only; MuJoCo interfaces, i.e. ``handle.mujoco`` or
+        ``output_convention="mujoco"``): ``"mujoco_world_com"`` (the default there) reads
+        ``f_ext`` as MuJoCo ``xfrc_applied`` rows, per body ``[force; torque]``,
+        world-aligned at the body centre of mass (a point baked at generation) and held
+        fixed in the world; ``"grid_link_origin"`` is the link-frame layout above. A
+        world-fixed load is converted through the numpy handle on concrete inputs and is
+        not differentiated: a traced or gradient-carrying call raises. Fixed base only on
+        this surface."""
+        f_ext = self._world_wrench_rows("inverse_dynamics", q, f_ext, wrench_convention, _convention)
         f_ext = self._prep_f_ext(q, f_ext)
         self._refuse_mjx_f_ext("inverse_dynamics", f_ext, _convention)
         return self._fns_for(_convention)["inverse_dynamics"].apply(
             q, qd, float(gravity), qdd, f_ext)
 
-    def forward_dynamics(self, q, qd, u, *, gravity: float = -9.81, f_ext=None,
+    def forward_dynamics(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, wrench_convention=None,
                          _convention=None):
         """qdd = M⁻¹(τ − c), returned (B, NV); ``qd``/``u`` are (B, NV). Autograd-aware wrt (q, qd, u).
 
@@ -683,24 +720,32 @@ class TorchRobotHandle(BaseDelegateMixin):
         CUDA float32 (see :py:meth:`inverse_dynamics`).
 
         With ``output_convention="mujoco"`` (floating base) inputs/outputs are
-        MuJoCo-convention and the autograd VJP uses the mjx-convention Jacobian."""
+        MuJoCo-convention and the autograd VJP uses the mjx-convention Jacobian.
+
+        ``wrench_convention``: layout of ``f_ext`` on the MuJoCo interfaces, as in
+        :py:meth:`inverse_dynamics` (world-fixed ``xfrc_applied`` rows by default there)."""
+        f_ext = self._world_wrench_rows("forward_dynamics", q, f_ext, wrench_convention, _convention)
         f_ext = self._prep_f_ext(q, f_ext)
         self._refuse_mjx_f_ext("forward_dynamics", f_ext, _convention)
         return self._fns_for(_convention)["fd"].apply(q, qd, u, float(gravity), f_ext)
 
-    def aba(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, _convention=None):
+    def aba(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, _convention=None):
         """qdd via ABA, returned (B, NV); ``qd``/``u`` are (B, NV). Autograd-aware wrt (q, qd, u).
 
         ``f_ext`` (optional): per-body external forces ``(B, 6*num_bodies)``
         CUDA float32 (see :py:meth:`inverse_dynamics`).
 
         With ``output_convention="mujoco"`` (floating base) inputs/outputs are
-        MuJoCo-convention."""
+        MuJoCo-convention.
+
+        ``wrench_convention``: layout of ``f_ext`` on the MuJoCo interfaces, as in
+        :py:meth:`inverse_dynamics` (world-fixed ``xfrc_applied`` rows by default there)."""
+        f_ext = self._world_wrench_rows("aba", q, f_ext, wrench_convention, _convention)
         f_ext = self._prep_f_ext(q, f_ext)
         self._refuse_mjx_f_ext("aba", f_ext, _convention)
         return self._fns_for(_convention)["aba"].apply(q, qd, u, float(gravity), f_ext)
 
-    def inverse_dynamics_wrt_params(self, q, qd, params, *, gravity: float = -9.81, f_ext=None):
+    def inverse_dynamics_wrt_params(self, q, qd, params, *, gravity: float = -9.81, f_ext=None, wrench_convention=None):
         """Inverse-dynamics bias c = ID(q, qd, qdd=0) (B, NV), differentiable wrt
         the per-link inertial parameters ``params`` (π) AND ``q``/``qd``.
 
@@ -712,10 +757,11 @@ class TorchRobotHandle(BaseDelegateMixin):
         (regressor) to ``params`` — the outer-loop system-ID gradient.
         ``q``/``qd`` gradients are unchanged. Mirrors the JAX
         ``inverse_dynamics_wrt_params`` custom_vjp."""
+        self._refuse_world_wrench("inverse_dynamics_wrt_params", f_ext, wrench_convention, None)
         f_ext = self._prep_f_ext(q, f_ext)
         return self._fns["id_wrt_params"].apply(q, qd, params, float(gravity), f_ext)
 
-    def forward_dynamics_wrt_params(self, q, qd, u, params, *, gravity: float = -9.81, f_ext=None):
+    def forward_dynamics_wrt_params(self, q, qd, u, params, *, gravity: float = -9.81, f_ext=None, wrench_convention=None):
         """Forward dynamics qdd = FD(q, qd, u) (B, NV), differentiable wrt the
         per-link inertial parameters ``params`` (π) AND ``q``/``qd``/``u``.
 
@@ -725,15 +771,27 @@ class TorchRobotHandle(BaseDelegateMixin):
         ``forward_dynamics_parameter_gradient`` kernel) to ``params``.
         ``q``/``qd``/``u`` gradients are unchanged. Mirrors the JAX
         ``forward_dynamics_wrt_params`` custom_vjp."""
+        self._refuse_world_wrench("forward_dynamics_wrt_params", f_ext, wrench_convention, None)
         f_ext = self._prep_f_ext(q, f_ext)
         return self._fns["fd_wrt_params"].apply(q, qd, u, params, float(gravity), f_ext)
 
     def integrator(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81,
-                   f_ext=None, _convention=None):
+                   f_ext=None, wrench_convention=None, _convention=None):
         """x_{k+1} (B, NP+NV). Autograd-aware wrt (q, qd, u).
 
         With ``output_convention="mujoco"`` (floating base) inputs/outputs are
-        MuJoCo-convention (global-additive base retract + reframed base velocity)."""
+        MuJoCo-convention (global-additive base retract + reframed base velocity).
+
+        ``wrench_convention``: layout of ``f_ext`` on the MuJoCo interfaces, as in
+        :py:meth:`inverse_dynamics`. A world-fixed load is converted again at every
+        stage configuration (the numpy handle's stage-wise kernel, concrete inputs
+        only, not differentiated)."""
+        _world = self._world_wrench_step(
+            "integrator", (q, qd, u), f_ext, wrench_convention, _convention,
+            lambda *a: self._base.integrator(*a[:-1], dt, integrator_type=integrator_type, gravity=gravity,
+                                       f_ext=a[-1], wrench_convention="mujoco_world_com", _convention="mujoco"))
+        if _world is not None:
+            return _world
         self._refuse_mjx_f_ext("integrator", f_ext, _convention)
         it = _integrator_code(integrator_type)
         return self._fns_for(_convention)["integrator"].apply(
@@ -782,11 +840,12 @@ class TorchRobotHandle(BaseDelegateMixin):
         and the returned g is in the mjx frame (base rows rotated in-kernel)."""
         return self._op(_convention, "generalized_gravity")(q, float(gravity))
 
-    def nonlinear_effects(self, q, qd, *, gravity: float = -9.81, f_ext=None, _convention=None):
+    def nonlinear_effects(self, q, qd, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, _convention=None):
         """Nonlinear (bias) effects c(q,qd) = RNEA(q, qd, 0). Returns (B, NV).
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention and the returned bias matches MuJoCo's ``qfrc_bias``."""
+        f_ext = self._world_wrench_rows("nonlinear_effects", q, f_ext, wrench_convention, _convention)
         self._refuse_mjx_f_ext("nonlinear_effects", f_ext, _convention)
         return self._op(_convention, "nonlinear_effects")(q, qd, float(gravity), self._prep_f_ext(q, f_ext))
 
@@ -1026,7 +1085,7 @@ class TorchRobotHandle(BaseDelegateMixin):
             per_ee.append(self._shape_out("end_effector_pose_gradient_runtime", raw))
         return torch.stack(per_ee, dim=1)  # (B, NUM_EE, 6, NV)
 
-    def inverse_dynamics_gradient(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None,
+    def inverse_dynamics_gradient(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None, wrench_convention=None,
                                   _convention=None):
         """∂c/∂(q,qd) (B, NV, 2*NV) = [dc_dq | dc_dqd], tangent-space (pinocchio)
         convention. FIXED base: NV == NJ (unchanged); FLOATING base: NV < NJ.
@@ -1039,14 +1098,25 @@ class TorchRobotHandle(BaseDelegateMixin):
         affine in f_ext so a constant f_ext leaves this Jacobian unchanged.
 
         With ``output_convention="mujoco"`` (floating base) the gradient is the
-        mjx-convention Jacobian (rows base-rotated, columns base-reframed)."""
+        mjx-convention Jacobian (rows base-rotated, columns base-reframed).
+
+        ``wrench_convention``: layout of ``f_ext`` on the MuJoCo interfaces. Under the
+        default ``"mujoco_world_com"`` there the load is held fixed in the world and the
+        configuration block is the numpy handle's world-fixed gradient (fixed base,
+        concrete inputs)."""
+        _world = self._world_wrench_step(
+            "inverse_dynamics_gradient", (q, qd) if qdd is None else (q, qd, qdd), f_ext, wrench_convention, _convention,
+            lambda *a: self._base.inverse_dynamics_gradient(*a[:-1], gravity=gravity, f_ext=a[-1],
+                                                            wrench_convention="mujoco_world_com", _convention="mujoco"))
+        if _world is not None:
+            return _world
         f_ext = self._prep_f_ext(q, f_ext)
         self._refuse_mjx_f_ext("inverse_dynamics_gradient", f_ext, _convention)
         nv = self.num_vel
         raw = self._op(_convention, "inverse_dynamics_gradient")(q, qd, float(gravity), qdd, f_ext)
         return self._shape_out("inverse_dynamics_gradient", raw)
 
-    def forward_dynamics_gradient(self, q, qd, u, *, gravity: float = -9.81, f_ext=None,
+    def forward_dynamics_gradient(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, wrench_convention=None,
                                   _convention=None):
         """∂qdd/∂(q,qd) (B, NV, 2*NV), tangent-space (pinocchio) convention.
         FIXED base: NV == NJ (unchanged); FLOATING base: NV < NJ.
@@ -1055,7 +1125,16 @@ class TorchRobotHandle(BaseDelegateMixin):
         affine in f_ext so a constant f_ext leaves this Jacobian unchanged.
 
         With ``output_convention="mujoco"`` (floating base) the gradient is the
-        mjx-convention Jacobian."""
+        mjx-convention Jacobian.
+
+        ``wrench_convention``: layout of ``f_ext`` on the MuJoCo interfaces, as in
+        :py:meth:`inverse_dynamics_gradient`."""
+        _world = self._world_wrench_step(
+            "forward_dynamics_gradient", (q, qd, u), f_ext, wrench_convention, _convention,
+            lambda *a: self._base.forward_dynamics_gradient(*a[:-1], gravity=gravity, f_ext=a[-1],
+                                                            wrench_convention="mujoco_world_com", _convention="mujoco"))
+        if _world is not None:
+            return _world
         f_ext = self._prep_f_ext(q, f_ext)
         self._refuse_mjx_f_ext("forward_dynamics_gradient", f_ext, _convention)
         nv = self.num_vel
@@ -1079,9 +1158,10 @@ class TorchRobotHandle(BaseDelegateMixin):
         return self._op(_convention, "inverse_dynamics_regressor")(
             q, qd, qdd, float(gravity)).reshape(-1, nv, npar)
 
-    def forward_dynamics_parameter_gradient(self, q, qd, u, *, gravity: float = -9.81, f_ext=None):
+    def forward_dynamics_parameter_gradient(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, wrench_convention=None):
         """FD inertial-parameter gradient ∂qdd/∂π = -M⁻¹·Y. Returns
         (B, NV, 10*num_bodies), row-major (NV, 10*NB) per sample."""
+        self._refuse_world_wrench("forward_dynamics_parameter_gradient", f_ext, wrench_convention, None)
         return self._shape_out("forward_dynamics_parameter_gradient",
                                self._ops.forward_dynamics_parameter_gradient(q, qd, u, float(gravity), self._prep_f_ext(q, f_ext)))
 
@@ -1093,18 +1173,19 @@ class TorchRobotHandle(BaseDelegateMixin):
         selection = torch.eye(self.num_vel, dtype=qdd.dtype, device=qdd.device)[:, list(self.armature_slots)]
         return qdd[..., :, None] * selection
 
-    def forward_dynamics_armature_gradient(self, q, qd, u, *, gravity=-9.81, f_ext=None):
+    def forward_dynamics_armature_gradient(self, q, qd, u, *, gravity=-9.81, f_ext=None, wrench_convention=None):
         """Explicit pin-frame dqdd/dalpha, (B,nv,n_a), one admitted model version.
 
         Higher derivatives through this explicit sensitivity are not provided.
         """
+        self._refuse_world_wrench("forward_dynamics_armature_gradient", f_ext, wrench_convention, None)
         f_ext = self._prep_f_ext(q, f_ext)
         if self._mjx_active(None):
             raise NotImplementedError("armature sensitivity requires pinocchio convention")
         flat = self._ops.forward_dynamics_armature_gradient(q, qd, u, float(gravity), f_ext)
         return flat.reshape(flat.shape[0], self.num_vel, self.num_armature_params)
 
-    def idsva_so(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None, _convention=None):
+    def idsva_so(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, _convention=None):
         """Second-order ID at joint acceleration ``qdd``. Returns a
         :class:`grid_rbd.SecondOrderID` NamedTuple of 4 tensors each
         (B, NV, NV, NV) (a plain tuple — positional unpacking / indexing work).
@@ -1114,6 +1195,7 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) all four tensors are in
         the mjx convention (the kernel transforms every slab)."""
+        self._refuse_world_wrench("idsva_so", f_ext, wrench_convention, _convention)
         import torch
         nv = self.num_vel
         if qdd is None:
@@ -1123,12 +1205,13 @@ class TorchRobotHandle(BaseDelegateMixin):
         flat = self._op(_convention, "idsva_so")(q, qd, qdd, float(gravity), self._prep_f_ext(q, f_ext))
         return SecondOrderID(*self._shape_out("idsva_so", flat))
 
-    def fdsva_so(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, _convention=None):
+    def fdsva_so(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, _convention=None):
         """Second-order FD. Returns a :class:`grid_rbd.SecondOrderFD` NamedTuple
         of 4 tensors each (B, NV, NV, NV) (a plain tuple, positional-compatible).
 
         With ``output_convention="mujoco"`` (floating base) all four tensors are in
         the mjx convention."""
+        self._refuse_world_wrench("fdsva_so", f_ext, wrench_convention, _convention)
         nv = self.num_vel
         # mjx fdsva_so LANDED: _op routes to fdsva_so_mujoco (MUJOCO_OUTPUT=true kernel;
         # epilogue recomputes Minv/qdd/dqdd_du fresh into a disjoint scratch band — the
@@ -1138,11 +1221,12 @@ class TorchRobotHandle(BaseDelegateMixin):
         return SecondOrderFD(*self._shape_out("fdsva_so", flat))
 
     def integrator_gradient(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81,
-                            f_ext=None, _convention=None):
+                            f_ext=None, wrench_convention=None, _convention=None):
         """dAB (B, 2*NV, 3*NV) = [d/dq | d/dqd | d/du] tangent.
 
         With ``output_convention="mujoco"`` (floating base) the state-transition
         Jacobian is in the mjx convention (retract tangent + reframed velocity)."""
+        self._refuse_world_wrench("integrator_gradient", f_ext, wrench_convention, _convention)
         self._refuse_mjx_f_ext("integrator_gradient", f_ext, _convention)
         nv = self.num_vel
         it = _integrator_code(integrator_type)
@@ -1196,22 +1280,32 @@ class TorchRobotHandle(BaseDelegateMixin):
         return out[:, 0], grad, hdiag
 
     def plant_step(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81,
-                   f_ext=None, _convention=None):
+                   f_ext=None, wrench_convention=None, _convention=None):
         """x_{k+1} = integrator(x_k, u_k, dt). x (B, NX); u (B, NV). Returns (B, NX).
 
         With ``output_convention="mujoco"`` (floating base) ``x`` is MuJoCo-convention
-        and the returned next state is mjx-convention (global-additive base retract)."""
+        and the returned next state is mjx-convention (global-additive base retract).
+
+        ``wrench_convention``: layout of ``f_ext`` on the MuJoCo interfaces, as in
+        :py:meth:`integrator`."""
+        _world = self._world_wrench_step(
+            "plant_step", (x, u), f_ext, wrench_convention, _convention,
+            lambda *a: self._base.plant_step(*a[:-1], dt, integrator_type=integrator_type, gravity=gravity,
+                                       f_ext=a[-1], wrench_convention="mujoco_world_com", _convention="mujoco"))
+        if _world is not None:
+            return _world
         self._refuse_mjx_f_ext("plant_step", f_ext, _convention)
         it = _integrator_code(integrator_type)
         return self._op(_convention, "plant_step")(x, u, float(dt), it, float(gravity), self._prep_f_ext(x, f_ext))
 
     def plant_step_gradient(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81,
-                            f_ext=None, _convention=None):
+                            f_ext=None, wrench_convention=None, _convention=None):
         """[A|B] = d x_{k+1}/d(x,u). x (B, NX); u (B, NV). Returns (B, 2*NV, 3*NV)
         with column blocks [d/dq | d/dqd | d/du] (tangent space).
 
         With ``output_convention="mujoco"`` (floating base) the state-transition
         Jacobian is in the mjx convention."""
+        self._refuse_world_wrench("plant_step_gradient", f_ext, wrench_convention, _convention)
         self._refuse_mjx_f_ext("plant_step_gradient", f_ext, _convention)
         nv = self.num_vel
         it = _integrator_code(integrator_type)
