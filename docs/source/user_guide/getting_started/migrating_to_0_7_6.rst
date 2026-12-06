@@ -122,13 +122,21 @@ point; the reference adapters in ``RBDReference/equivalents/mujoco_wrench.py``
 take ``point=`` for that case and map rows from a MuJoCo model by body name
 (``xfrc_from_mujoco``). The GPU handles do not yet take a runtime point.
 
-In this release a world-fixed load is implemented for ``inverse_dynamics``,
-``forward_dynamics``, ``aba`` and ``nonlinear_effects`` on both bases, and for
-``integrator``, ``plant_step``, ``inverse_dynamics_gradient`` and
-``forward_dynamics_gradient`` on a fixed base. Every other method raises
-``NotImplementedError`` under ``"mujoco_world_com"`` and names itself; none
-falls back to the link-frame meaning. On jax and torch the world-fixed load
-gives values only and refuses differentiation.
+In this release a world-fixed load is implemented for:
+
+- ``inverse_dynamics``, ``forward_dynamics``, ``aba``, ``nonlinear_effects``,
+  ``inverse_dynamics_gradient`` and ``forward_dynamics_gradient`` on both
+  bases (the floating-base gradients need an explicit ``qdd``);
+- ``integrator`` and ``plant_step`` on a fixed base for every scheme, and on a
+  floating base for Euler and semi-implicit Euler;
+- ``idsva_so``, ``fdsva_so``, ``integrator_gradient`` and
+  ``plant_step_gradient`` on a fixed base (multistage step gradients are
+  refused for a robot with a spherical joint).
+
+Every other combination, ``plant_step_hessian`` included, raises
+``NotImplementedError`` under ``"mujoco_world_com"`` and names the method;
+none falls back to the link-frame meaning. On jax and torch the world-fixed
+load gives values only and refuses differentiation.
 
 ``f_ext`` is now accepted by ``idsva_so``, ``fdsva_so``, ``nonlinear_effects``,
 ``integrator``, ``integrator_gradient``, ``plant_step``, ``plant_step_gradient``
