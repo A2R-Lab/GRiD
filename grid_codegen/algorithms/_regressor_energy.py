@@ -88,7 +88,7 @@ def gen_kinetic_energy_regressor_inner(self):
     # 1) RNEA forward sweep -> s_vaf v|a (we only consume v). qdd is irrelevant to
     #    v, so reuse the bias variant (compute_c=True, use_qdd_input=False).
     self.gen_add_code_line("// forward RNEA sweep: populate s_vaf v (reuse RNEA vaf inner; qdd irrelevant to v)")
-    _ke_vn = dict(s_c_name="s_temp", d_f_ext_name="nullptr")
+    _ke_vn = dict(s_c_name="s_temp", d_f_ext_name="nullptr", gravity_name="T(0)")
     if self._emits_model_ptr():
         _ke_vn["d_robotModel_name"] = "d_robotModel"
     self.gen_inverse_dynamics_inner_function_call(
