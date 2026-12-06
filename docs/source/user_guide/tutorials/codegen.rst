@@ -32,13 +32,20 @@ profile names (hyphenated). A profile is a curated set; whatever you name is
 expanded with its dependencies before emission. The profiles, from
 ``grid_codegen/_algo_profiles.py``:
 
+Omitting ``--algorithm-list`` uses the same selection as Python registration.
+It extends the ``all`` profile with the frame, runtime end-effector and
+step-Hessian operations exposed by the binding. Passing a profile or a list
+selects only those operations and their prerequisites. The ``--dtype``
+option accepts ``float32`` (default) or ``float64`` and sizes the generated
+scratch for that scalar type.
+
 .. list-table::
    :header-rows: 1
    :widths: 26 74
 
    * - Profile
      - Selects
-   * - ``all`` (default)
+   * - ``all`` (explicit profile)
      - every default algorithm: dynamics, gradients, second order, kinematics,
        integrators, regressors, centroidal and energy terms (the opt-in keys
        ``frame_jacobian``, ``frame_jacobian_dot``, ``osc_inertia``,

@@ -759,7 +759,7 @@ wrong shape/dtype/contiguity is refused with a clear error.
    h = grid_rbd.get_robot("g1")
    out = h.pinned_empty((B, 4 * h.num_vel ** 3))          # once
    for q, qd, qdd in trajectory:                           # many
-       d2tau_dq, d2tau_dqd, d2tau_cross, dM_dq = h.idsva_so(q, qd, qdd, out=out)
+       d2tau_dqdq, d2tau_dvdq, d2tau_dvdv, dM_dq = h.idsva_so(q, qd, qdd, out=out)
 
 Measured (g1 ``idsva_so`` @1024): ~40 ms with a pinned ``out``
 versus 120 ms through a fresh array; see the torch/JAX sections below for the
@@ -939,7 +939,7 @@ same route: ``torch.from_numpy(a).pin_memory().to("cuda", non_blocking=True)``.
    host = grid_rbd.torch.pinned_host_like(g.static_out)   # once
    for q_new in trajectory:                                # many
        g.static_in[0].copy_(q_new)
-       d2tau_dq, d2tau_dqd, d2tau_cross, dM_dq = g.replay_into(host)
+       d2tau_dqdq, d2tau_dvdq, d2tau_dvdv, dM_dq = g.replay_into(host)
 
 .. note::
 
@@ -971,9 +971,9 @@ All take/return 2D arrays with axis 0 = batch; cost methods return
    * - ``quadratic_input_cost(u, u_des, R)``
      - ``value (B,)``, ``grad (B, NV)``, ``hess (B, NV, NV)``
    * - ``ee_pos_cost(q, p_des, W)``
-     - ``value (B,)``, ``grad (B, NX)``, Gauss-Newton ``hess (B, NX, NX)``
+     - ``value (B,)``, ``grad (B, 2*NV)``, Gauss-Newton ``hess (B, 2*NV, 2*NV)``
    * - ``com_cost(q, p_des, W)``
-     - ``value (B,)``, ``grad (B, NX)``, Gauss-Newton ``hess (B, NX, NX)`` (CoM tracking)
+     - ``value (B,)``, ``grad (B, 2*NV)``, Gauss-Newton ``hess (B, 2*NV, 2*NV)`` (CoM tracking)
    * - ``momentum_cost(q, qd, h_des, W)``
      - ``value (B,)``, ``grad (B, 2*NV)``, Gauss-Newton ``hess (B, 2*NV, 2*NV)``
        in tangent ``[dq | dv]`` order, configuration and cross blocks included

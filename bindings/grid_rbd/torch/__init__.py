@@ -1221,7 +1221,7 @@ class TorchRobotHandle(BaseDelegateMixin):
 
     def ee_pos_cost(self, q, p_des, W, *, _convention=None):
         """End-effector position cost (EE 0). q (B, NQ); p_des/W (B, 3). Returns
-        (value (B,), grad_x (B, NX), GN hess_x (B, NX, NX)).
+        (value (B,), grad_x (B, 2*NV), GN hess_x (B, 2*NV, 2*NV)).
 
         With ``output_convention="mujoco"`` (floating base) ``q`` is MuJoCo-convention;
         value invariant, grad covector-rotated, GN hess the mjx congruence."""
@@ -1231,7 +1231,7 @@ class TorchRobotHandle(BaseDelegateMixin):
 
     def com_cost(self, q, p_des, W, *, _convention=None):
         """Center-of-mass tracking cost. q (B, NQ); p_des/W (B, 3). Returns
-        (value (B,), grad_x (B, NX), GN hess_x (B, NX, NX)).
+        (value (B,), grad_x (B, 2*NV), GN hess_x (B, 2*NV, 2*NV)).
 
         With ``output_convention="mujoco"`` (floating base) ``q`` is MuJoCo-convention;
         value invariant, grad covector-rotated, GN hess the mjx congruence."""

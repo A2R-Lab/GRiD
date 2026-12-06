@@ -247,7 +247,8 @@ def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path) 
     # may as well include the methods.
     #
     from grid_codegen.build_options import DEFAULT_ALGORITHMS
-    algorithm_list = list(options.get("algorithm_list", DEFAULT_ALGORITHMS))
+    requested_algorithms = options.get("algorithm_list")
+    algorithm_list = list(DEFAULT_ALGORITHMS if requested_algorithms is None else requested_algorithms)
     # enable_mujoco_kernels=False builds a PIN-ONLY .so: the mjx (MuJoCo
     # output-convention) C-ABI entry points are dropped and, crucially, the mjx
     # kernel twins are never instantiated. On a big floating-base humanoid those
