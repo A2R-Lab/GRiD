@@ -288,6 +288,7 @@ _PY_DEFAULTS = {
 _NATIVE_ALIASES = {
     "fn_dyn_t": "inverse_dynamics", "fn_dyn_no_fext_t": "inverse_dynamics_regressor",
     "fn_q_out_grav_t": "crba", "fn_q_qd_out_grav_t": "energy",
+    "fn_loaded_bias_t": "nonlinear_effects",
     "fn_integrator_t": "integrator", "fn_q_out_t": "minv", "fn_q_qd_out_t": "ccrba",
     "fn_fk_batched_t": "fk_batched", "fn_frame_jac_t": "frame_jacobian",
     "fn_frame_jac_dot_t": "frame_jacobian_dot", "fn_frame_acc_t": "frame_acceleration",

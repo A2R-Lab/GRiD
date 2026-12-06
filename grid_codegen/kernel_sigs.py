@@ -121,7 +121,7 @@ SIGNATURES = {
     "integrator_with_gradient": (_sig(STEP_PAIR, "d_dAB", "d_q_qd_u"),),
     "end_effector_pose_hessian": (_sig(POSE_HESSIAN, "d_end_effector_pose_hessian", "d_q"),),
     "generalized_gravity": (_sig(GRAVITY, "d_out", "d_q_qd"),),
-    "nonlinear_effects": (_sig(GRAVITY, "d_out", "d_q_qd"),),
+    "nonlinear_effects": (_sig(LOADED_SECOND_ORDER, "d_out", "d_q_qd"),),
     "coriolis_matrix": (_sig(GRAVITY, "d_coriolis", "d_q_qd"),),
     "cmm_time_variation": (_sig(WORKSPACE, "d_out", "d_q_qd"),),
     "dccrba": (_sig(WORKSPACE, "d_dccrba", "d_q"),),

@@ -2224,26 +2224,27 @@ class RobotHandle(ConventionMixin):
         q = np.ascontiguousarray(q, dtype=self._dt)
         return self._runner.generalized_gravity(q, float(gravity))
 
-    def nonlinear_effects(self, q, qd, *, gravity: float = -9.81, _convention=None):
-        """Nonlinear (bias) effects c(q,qd) = RNEA(q, qd, 0) = C(q,qd)·qd + g(q).
+    def nonlinear_effects(self, q, qd, *, gravity: float = -9.81, f_ext=None, _convention=None):
+        """Bias torque from inverse dynamics at zero acceleration under the supplied link wrenches.
         Returns ``(B, NV)``. Matches ``RBDReference.nonlinear_effects(q, qd,
-        GRAVITY=gravity)``.
+        gravity=gravity, f_ext=f_ext)``.
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention and the returned bias matches MuJoCo's ``qfrc_bias`` (the
         floating-root accel-couple −ω×v is injected and the base rows rotated
         in-kernel). Output shape is invariant ``(B, NV)``."""
+        self._refuse_mjx_f_ext("nonlinear_effects", f_ext, _convention)
         if self._mjx_active(_convention) and getattr(self._runner, "has_nonlinear_effects_mujoco", False):
             q = np.ascontiguousarray(q, dtype=self._dt)
             qd = np.ascontiguousarray(qd, dtype=self._dt)
-            return self._runner.nonlinear_effects_mujoco(q, qd, float(gravity))
+            return self._runner.nonlinear_effects_mujoco(q, qd, float(gravity), self._prep_f_ext(q, f_ext))
         if self._mjx_active(_convention):
             raise NotImplementedError(
                 "nonlinear_effects(output_convention='mujoco') " + self._MJX_TWINS_ADVICE)
         q = np.ascontiguousarray(q, dtype=self._dt)
         qd = np.ascontiguousarray(qd, dtype=self._dt)
         self._check_nv_width(qd, "qd")
-        return self._runner.nonlinear_effects(q, qd, float(gravity))
+        return self._runner.nonlinear_effects(q, qd, float(gravity), self._prep_f_ext(q, f_ext))
 
     def coriolis_matrix(self, q, qd, *, gravity: float = -9.81, _convention=None):
         """Coriolis matrix C(q,qd). Returns ``(B, NV, NV)`` row-major, with

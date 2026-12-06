@@ -99,7 +99,7 @@ __global__ void centroidal_kernel(const T *g_q, const T *g_qd,
 
     grid::generalized_gravity_device<T>(s_grav, s_q, s_qd, d_robotModel, gravity);
     __syncthreads();
-    grid::nonlinear_effects_device<T>(s_nle, s_q, s_qd, d_robotModel, gravity);
+    grid::nonlinear_effects_device<T>(s_nle, s_q, s_qd, d_robotModel, nullptr, gravity);
     __syncthreads();
     grid::com_device<T>(s_com, s_q, d_robotModel);
     __syncthreads();

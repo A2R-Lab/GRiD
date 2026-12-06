@@ -782,12 +782,13 @@ class TorchRobotHandle(BaseDelegateMixin):
         and the returned g is in the mjx frame (base rows rotated in-kernel)."""
         return self._op(_convention, "generalized_gravity")(q, float(gravity))
 
-    def nonlinear_effects(self, q, qd, *, gravity: float = -9.81, _convention=None):
+    def nonlinear_effects(self, q, qd, *, gravity: float = -9.81, f_ext=None, _convention=None):
         """Nonlinear (bias) effects c(q,qd) = RNEA(q, qd, 0). Returns (B, NV).
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention and the returned bias matches MuJoCo's ``qfrc_bias``."""
-        return self._op(_convention, "nonlinear_effects")(q, qd, float(gravity))
+        self._refuse_mjx_f_ext("nonlinear_effects", f_ext, _convention)
+        return self._op(_convention, "nonlinear_effects")(q, qd, float(gravity), self._prep_f_ext(q, f_ext))
 
     def energy(self, q, qd, *, gravity: float = -9.81, _convention=None):
         """Kinetic / potential / mechanical energy. Returns (B, 3) = [KE, PE, KE+PE].

@@ -62,8 +62,9 @@ def gen_id_bias_device(self, gravity_only):
                    "s_qd is the vector of joint velocities (ignored for gravity)",
                    "d_robotModel is the GPU model helpers",
                    "gravity is the gravity constant"]
+    force_arg = "" if gravity_only else "T *d_f_ext, "
     func_def = ("void " + name + "_device(T *s_out, const T *s_q, const T *s_qd, "
-                "const robotModel<T> *d_robotModel, const T gravity) {")
+                "const robotModel<T> *d_robotModel, " + force_arg + "const T gravity) {")
     desc = ("Compute the generalized gravity g(q) = RNEA(q, 0, 0)" if gravity_only
             else "Compute the nonlinear (bias) effects c(q,qd) = RNEA(q, qd, 0)")
     # s_vaf is consumed by inverse_dynamics_inner, which writes it body-indexed by
@@ -93,7 +94,7 @@ def gen_id_bias_device(self, gravity_only):
         self.gen_inverse_dynamics_inner_function_call(
             compute_c=True, use_qdd_input=use_qdd,
             updated_var_names=dict(s_c_name="s_out", s_qd_name=qd_arg,
-                                   s_qdd_name="s_qdd", d_f_ext_name="nullptr"))
+                                   s_qdd_name="s_qdd", d_f_ext_name="nullptr" if gravity_only else "d_f_ext"))
 
     self.gen_device_wrapper(
         desc, func_def, _id_bias_inner_temp_mem_size(self), _inner,
@@ -132,7 +133,7 @@ def _emit_id_bias_kernel_body(self, gravity_only, single_call_timing, mjx_kernel
         # non-base entries [3:] stay 0.
         self.gen_add_code_line("glass::set_const<T, " + str(nv) + ">(static_cast<T>(0), s_qdd);")
 
-    def _compute():
+    def _compute(force):
         self.gen_load_update_XImats_helpers_function_call()
         if gravity_only:
             self.gen_add_code_line("glass::set_const<T, " + str(nv) + ">(static_cast<T>(0), s_qd0);")
@@ -140,7 +141,7 @@ def _emit_id_bias_kernel_body(self, gravity_only, single_call_timing, mjx_kernel
         self.gen_inverse_dynamics_inner_function_call(
             compute_c=True, use_qdd_input=use_qdd,
             updated_var_names=dict(s_c_name="s_out", s_qd_name=qd_arg,
-                                   s_qdd_name="s_qdd", d_f_ext_name="nullptr"))
+                                   s_qdd_name="s_qdd", d_f_ext_name=force))
 
     if not single_call_timing:
         self.gen_add_parallel_loop("k", "NUM_TIMESTEPS", block_level=True)
@@ -162,7 +163,7 @@ def _emit_id_bias_kernel_body(self, gravity_only, single_call_timing, mjx_kernel
                 self.gen_mjx_quat_reorder(q_name="s_q")
             self.gen_add_end_control_flow()
         self.gen_add_code_line("// compute")
-        _compute()
+        _compute("nullptr" if gravity_only else "(d_f_ext ? d_f_ext + size_t(k)*6*NUM_BODIES : nullptr)")
         self.gen_add_sync()
         # mjx output: the bias is a covector -> base-linear rows rotate by R
         # (base_rotate). For nonlinear_effects the omega x v acceleration coupling is
@@ -182,7 +183,7 @@ def _emit_id_bias_kernel_body(self, gravity_only, single_call_timing, mjx_kernel
             _zero_qdd()
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
         self.gen_anti_licm_input_reload("q_qd", str(input_count), feedback_from="out")
-        _compute()
+        _compute("nullptr" if gravity_only else "d_f_ext")
         self.gen_anti_licm_output_write("out")
         self.gen_add_end_control_flow()
         self.gen_kernel_save_result("out", str(nv))
@@ -229,8 +230,9 @@ def gen_id_bias_host(self, gravity_only, mode=0):
         mujoco=mjx_host, tier=False)
     kbase = name + ("_kernel_single_timing" if single_call_timing else "_kernel")
     kname = (kbase + "<T, GRID_DEFAULT_RESOURCE_TIER, MUJOCO_OUTPUT>") if mjx_host else (kbase + "<T>")
+    load = "" if gravity_only else "d_f_ext,"
     func_call = (kname + "<<<block_dimms,thread_dimms," + macro + ">>>(hd_data->d_c,hd_data->d_workspace,"
-                 "hd_data->d_q_qd,stride_q_qd,d_robotModel,gravity,num_timesteps);")
+                 "hd_data->d_q_qd,stride_q_qd,d_robotModel," + load + "gravity,num_timesteps);")
     if not compute_only:
         self.gen_add_code_lines(host_q_qd_input_transfer_lines(single_call_timing))
     else:

@@ -754,9 +754,9 @@ ABI_SPECS: dict[str, AbiSpec] = {
     "nonlinear_effects": AbiSpec(
         "nonlinear_effects",
         inputs=(("q", "const T*"), ("qd", "const T*"), ("out", "T*"),
-                ("batch", "int"), ("gravity", "T")),
+                ("batch", "int"), ("gravity", "T"), ("f_ext", "const T*")),
         pack_mode="q_qd_null",
-        takes_gravity=True,
+        takes_gravity=True, f_ext_mode="optional", mjx_rejects_f_ext=True,
         out_buffer="h_c", out_copy="memcpy_h",
         out_size_expr="grid::NUM_VEL",
         has_mjx_twin=True, mjx_omits_tier=True,
@@ -1282,6 +1282,7 @@ _KERNEL_SYMBOL = {
 # zero-force gradient; a fixed body-local wrench still has q-dependent effects),
 # and id/id_grad take a required qdd buffer.
 _JAX_BUFFER_INPUTS = {
+    "nonlinear_effects": ("q", "qd", "f_ext"),
     "fdsva_so": ("q", "qd", "u", "f_ext"),
     "idsva_so": ("q", "qd", "qdd", "f_ext"),
     "forward_dynamics_parameter_gradient": ("q", "qd", "u", "f_ext"),

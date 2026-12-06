@@ -355,7 +355,7 @@ void with_mem(KernelCtx &c, int op, T gravity, int n, dim3 thr) {
         case OP_CRBA: grid::crba<KB_CRBA_ARGS>(c.data, c.model, gravity, n, blocks, thr, c.streams); break;
 #endif
 #if GRID_HAS_NONLINEAR_EFFECTS
-        case OP_NLE: grid::nonlinear_effects<T>(c.data, c.model, gravity, n, blocks, thr, c.streams); break;
+        case OP_NLE: grid::nonlinear_effects<T>(c.data, c.model, nullptr, gravity, n, blocks, thr, c.streams); break;
 #endif
 #if GRID_HAS_GENERALIZED_GRAVITY
         case OP_GRAVITY: grid::generalized_gravity<T>(c.data, c.model, gravity, n, blocks, thr, c.streams); break;
@@ -407,7 +407,7 @@ void compute_only(KernelCtx &c, int op, T gravity, int n, dim3 thr) {
         case OP_CRBA: grid::crba_compute_only<KB_CRBA_ARGS>(c.data, c.model, gravity, n, blocks, thr); break;
 #endif
 #if GRID_HAS_NONLINEAR_EFFECTS
-        case OP_NLE: grid::nonlinear_effects_compute_only<T>(c.data, c.model, gravity, n, blocks, thr); break;
+        case OP_NLE: grid::nonlinear_effects_compute_only<T>(c.data, c.model, nullptr, gravity, n, blocks, thr); break;
 #endif
 #if GRID_HAS_GENERALIZED_GRAVITY
         case OP_GRAVITY: grid::generalized_gravity_compute_only<T>(c.data, c.model, gravity, n, blocks, thr); break;

@@ -122,6 +122,7 @@ struct CAbi {
     using fn_dyn_no_fext_t = int (*)(long long, const CT*, const CT*, const CT*,
                                       CT*, int, CT);
     using fn_fk_batched_t   = int (*)(long long, const CT*, CT*, int, int);
+    using fn_loaded_bias_t = int (*)(long long, const CT*, const CT*, CT*, int, CT, const CT*);
     using fn_integrator_t   = int (*)(long long, const CT*, const CT*, const CT*,
                                       CT*, int, const CT*, CT, CT, int);
     using fn_plant_cost_t   = int (*)(long long, const CT*, const CT*, const CT*,
@@ -179,6 +180,7 @@ class RunnerT {
     using fn_dyn_t = typename CAbi<CT>::fn_dyn_t;
     using fn_dyn_no_fext_t = typename CAbi<CT>::fn_dyn_no_fext_t;
     using fn_fk_batched_t = typename CAbi<CT>::fn_fk_batched_t;
+    using fn_loaded_bias_t = typename CAbi<CT>::fn_loaded_bias_t;
     using fn_integrator_t = typename CAbi<CT>::fn_integrator_t;
     using fn_plant_cost_t = typename CAbi<CT>::fn_plant_cost_t;
     using fn_plant_barrier_t = typename CAbi<CT>::fn_plant_barrier_t;
@@ -344,8 +346,8 @@ public:
         fn_energy_             = reinterpret_cast<fn_q_qd_out_grav_t>(require_sym("grid_rbd_energy"));
         fn_generalized_gravity_ = reinterpret_cast<fn_q_out_grav_t>(require_sym("grid_rbd_generalized_gravity"));
         fn_generalized_gravity_mujoco_ = reinterpret_cast<fn_q_out_grav_t>(opt_sym("grid_rbd_generalized_gravity_mujoco"));  // floating only
-        fn_nonlinear_effects_  = reinterpret_cast<fn_q_qd_out_grav_t>(require_sym("grid_rbd_nonlinear_effects"));
-        fn_nonlinear_effects_mujoco_ = reinterpret_cast<fn_q_qd_out_grav_t>(opt_sym("grid_rbd_nonlinear_effects_mujoco"));  // floating only
+        fn_nonlinear_effects_  = reinterpret_cast<fn_loaded_bias_t>(require_sym("grid_rbd_nonlinear_effects"));
+        fn_nonlinear_effects_mujoco_ = reinterpret_cast<fn_loaded_bias_t>(opt_sym("grid_rbd_nonlinear_effects_mujoco"));  // floating only
         fn_frame_jacobian_     = reinterpret_cast<fn_frame_jac_t>(require_sym("grid_rbd_frame_jacobian"));
         fn_frame_jacobian_dot_ = reinterpret_cast<fn_frame_jac_dot_t>(require_sym("grid_rbd_frame_jacobian_dot"));
         fn_frame_velocity_     = reinterpret_cast<fn_frame_jac_dot_t>(require_sym("grid_rbd_frame_velocity"));
@@ -1532,26 +1534,30 @@ public:
         return out;
     }
 
-    // nonlinear_effects(q, qd, gravity) -> (batch, num_vel_)
-    py::array_t<CT> nonlinear_effects(arr_t q, arr_t qd, CT gravity)
+    // nonlinear_effects(q, qd, gravity, f_ext_opt) -> (batch, num_vel_)
+    py::array_t<CT> nonlinear_effects(arr_t q, arr_t qd, CT gravity, py::object f_ext_opt)
     {
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
+        arr_t fe_hold;
+        const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out({batch, num_vel_});
-        int rc = fn_nonlinear_effects_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, gravity);
+        int rc = fn_nonlinear_effects_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "nonlinear_effects",
             nullptr));
         return out;
     }
 
     bool has_nonlinear_effects_mujoco() const { return fn_nonlinear_effects_mujoco_ != nullptr; }
-    // nonlinear_effects_mujoco(q, qd, gravity) -> (batch, num_vel_)
-    py::array_t<CT> nonlinear_effects_mujoco(arr_t q, arr_t qd, CT gravity)
+    // nonlinear_effects_mujoco(q, qd, gravity, f_ext_opt) -> (batch, num_vel_)
+    py::array_t<CT> nonlinear_effects_mujoco(arr_t q, arr_t qd, CT gravity, py::object f_ext_opt)
     {
         if (!fn_nonlinear_effects_mujoco_) throw std::runtime_error(
             "nonlinear_effects_mujoco unavailable: floating-base .so only");
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
+        arr_t fe_hold;
+        const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out({batch, num_vel_});
-        int rc = fn_nonlinear_effects_mujoco_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, gravity);
+        int rc = fn_nonlinear_effects_mujoco_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "nonlinear_effects_mujoco",
             nullptr));
         return out;
@@ -2495,8 +2501,8 @@ private:
     fn_q_qd_out_grav_t fn_energy_              = nullptr;
     fn_q_out_grav_t    fn_generalized_gravity_ = nullptr;
     fn_q_out_grav_t    fn_generalized_gravity_mujoco_ = nullptr;  // floating mjx (optional)
-    fn_q_qd_out_grav_t fn_nonlinear_effects_   = nullptr;
-    fn_q_qd_out_grav_t fn_nonlinear_effects_mujoco_ = nullptr;  // floating mjx (optional)
+    fn_loaded_bias_t fn_nonlinear_effects_   = nullptr;
+    fn_loaded_bias_t fn_nonlinear_effects_mujoco_ = nullptr;  // floating mjx (optional)
     fn_frame_jac_t     fn_frame_jacobian_      = nullptr;
     fn_frame_jac_dot_t fn_frame_jacobian_dot_  = nullptr;
     fn_frame_jac_dot_t fn_frame_velocity_      = nullptr;
@@ -2844,10 +2850,10 @@ static void register_runner(py::module_& m, const char* cls_name) {
         .def("generalized_gravity_mujoco", &R::generalized_gravity_mujoco,
              py::arg("q"), py::arg("gravity") = -9.81)
         .def("nonlinear_effects", &R::nonlinear_effects,
-             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81)
+             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def_property_readonly("has_nonlinear_effects_mujoco", &R::has_nonlinear_effects_mujoco)
         .def("nonlinear_effects_mujoco", &R::nonlinear_effects_mujoco,
-             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81)
+             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def("frame_jacobian", &R::frame_jacobian,
              py::arg("q"), py::arg("target_jid") = -1, py::arg("reference_frame") = -1)
         .def("frame_jacobian_dot", &R::frame_jacobian_dot,

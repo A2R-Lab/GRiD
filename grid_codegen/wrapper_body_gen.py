@@ -346,13 +346,16 @@ def gen_body(spec: AbiSpec) -> str:
         return _gen_expanded(spec, L)
     if spec.key in BODY_COMMENTS:
         L.append(BODY_COMMENTS[spec.key])
+    load = ""
+    if spec.f_ext_mode == "optional":
+        L.append("    T *force = f_ext ? g_data->d_f_ext : nullptr;")
+        L.append("    GridForceOutput restore(force, batch);")
+        L.extend(_stage_force(spec, "cabi"))
+        load = "force, "
     if spec.it_dispatch:
         # the gradient names only the single-stage cases on a model whose gradient
         # kernels support no multi-stage scheme (GRID_RBD_IT_DISPATCH_GRAD)
         macro = "GRID_RBD_IT_DISPATCH_GRAD" if spec.key == "integrator_gradient" else "GRID_RBD_IT_DISPATCH"
-        L.extend(_stage_force(spec, "cabi"))
-        L.append("    T *force = f_ext ? g_data->d_f_ext : nullptr;")
-        L.append("    GridForceOutput restore(force, batch);")
         L.append(f"    {macro}(it, {IT_LAUNCHER[spec.key]}, batch, force, gravity, dt);")
     else:
         grav = "gravity, " if spec.takes_gravity else ""
@@ -360,7 +363,7 @@ def gen_body(spec: AbiSpec) -> str:
         dims = f"grid_rbd_launch_threads_n<grid::{launch}>(g_ctx, batch)"
         if spec.clamp_kernel:
             dims = f"grid_clamp_threads_for({spec.clamp_kernel}, {dims})"
-        L.append(f"    {sym}<T>(g_data, g_robot, {grav}batch, "
+        L.append(f"    {sym}<T>(g_data, g_robot, {load}{grav}batch, "
                  f"dim3((unsigned)batch, 1, 1), {dims}, g_streams{trail});")
     if spec.pre_launch_check:
         L.append("    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }")

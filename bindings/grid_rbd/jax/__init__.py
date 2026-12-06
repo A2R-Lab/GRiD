@@ -847,17 +847,18 @@ class JaxRobotHandle(BaseDelegateMixin):
         return self._ffi(target, self._out(q, nv), vmap_method="broadcast_all")(
             q, gravity=self._np_dt(gravity))
 
-    def nonlinear_effects(self, q, qd, *, gravity: float = -9.81, _convention=None):
+    def nonlinear_effects(self, q, qd, *, gravity: float = -9.81, f_ext=None, _convention=None):
         """Nonlinear (bias) effects c(q,qd) = RNEA(q, qd, 0). Returns (B, NV).
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention and the returned bias matches MuJoCo's ``qfrc_bias``."""
+        self._refuse_mjx_f_ext("nonlinear_effects", f_ext, _convention)
         import jax
         target = self._mt(_convention, "nonlinear_effects", "grid_rbd_jax_nonlinear_effects")
         (q, qd) = self._prep_2d("nonlinear_effects", q, qd)
         nv = self.num_vel
         return self._ffi(target, self._out(q, nv), vmap_method="broadcast_all")(
-            q, qd, gravity=self._np_dt(gravity))
+            q, qd, self._f_ext_or_zeros(q, f_ext), gravity=self._np_dt(gravity))
 
     def energy(self, q, qd, *, gravity: float = -9.81, _convention=None):
         """Kinetic / potential / mechanical energy. Returns (B, 3) = [KE, PE, KE+PE].
