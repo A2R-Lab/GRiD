@@ -320,13 +320,9 @@ def gen_plant_step(self):
     # byte-identical pin codegen. Fixed-base never emits it (no base block).
     self.gen_add_code_line("template <typename T, grid::IntegratorType IT = grid::IntegratorType::EULER, bool MUJOCO_OUTPUT = false>")
     self.gen_add_code_line("__device__")
-    # d_f_ext is threaded straight through to the integrator (which has always accepted it) and
-    # defaults to nullptr, so every existing call site is unchanged and the force-free path is
-    # behaviorally identical. Contact forces reach this as JOINT-LOCAL body wrenches; build them
-    # from contact-frame forces with grid_plant::f_ext_body (GATO ask 1).
+    # Contact wrenches are supplied in the link frame at the link origin.
     self.gen_add_code_line("void plant_step(T *s_x_kp1, const T *s_x, const T *s_u, "
-                           "const grid::robotModel<T> *d_robotModel, const T gravity, const T dt, "
-                           "T *d_f_ext = nullptr) {", True)
+                           "const grid::robotModel<T> *d_robotModel, T *d_f_ext, const T gravity, const T dt) {", True)
     self.gen_add_code_line("const T *s_q  = s_x;")
     self.gen_add_code_line("const T *s_qd = &s_x[" + str(nq) + "];")
     self.gen_add_code_line("grid::integrator_device<T, IT>(s_x_kp1, s_q, s_qd, s_u, d_robotModel, d_f_ext, gravity, dt);")
@@ -425,8 +421,7 @@ def gen_plant_step_gradient(self, with_value=False):
                   "T *s_dInt_q_6x6, T *s_dInt_v_6x6, ")
     sig_middle, func_params = self.gen_insert_helpers_func_def_params(sig_middle, func_params, -1)
     sig_end = ("T *s_temp, T *d_workspace, T *d_temp_spill, "
-               "const grid::robotModel<T> *d_robotModel, const T gravity, const T dt, "
-               "T *d_f_ext = nullptr) {")
+               "const grid::robotModel<T> *d_robotModel, T *d_f_ext, const T gravity, const T dt) {")
     self.gen_add_code_line(sig + sig_middle + sig_end, True)
     self.gen_add_code_line("T *s_q  = s_x;")
     self.gen_add_code_line("T *s_qd = &s_x[" + str(nq) + "];")
@@ -439,8 +434,6 @@ def gen_plant_step_gradient(self, with_value=False):
                     "s_q_orig, s_qd_orig, s_stage_grad_qdd, s_D_qdd_stage, "
                     "s_dInt_q_6x6, s_dInt_v_6x6, ")
     inner_helpers = self.gen_insert_helpers_function_call()
-    # d_f_ext threaded straight through (the integrator gradient has always accepted it); defaults to
-    # nullptr so existing call sites and the force-free path are unchanged.
     inner_end = ("s_temp, d_workspace, d_temp_spill, d_robotModel, d_f_ext, gravity, dt);")
     self.gen_add_code_line(inner + inner_middle + inner_helpers + inner_end)
     self.gen_add_end_function()
@@ -495,7 +488,7 @@ def gen_plant_step_hessian(self):
     # straight to the device fn. FIXED-BASE OMITS it -> byte-identical pin codegen.
     mjx_ws_param = ("T *d_mjx_ws, " if mjx_wrapper else "")
     sig_end = ("T *s_temp, T *d_workspace, T *d_fd_grad_spill, T *s_fdsva_temp, " + mjx_ws_param
-               + "const grid::robotModel<T> *d_robotModel, const T gravity, const T dt) {")
+               + "const grid::robotModel<T> *d_robotModel, T *d_f_ext, const T gravity, const T dt) {")
     self.gen_add_code_line(sig + sig_middle + sig_end, True)
     self.gen_add_code_line("const T *s_q  = s_x;")
     self.gen_add_code_line("const T *s_qd = &s_x[" + str(nq) + "];")
@@ -505,7 +498,7 @@ def gen_plant_step_hessian(self):
              + "(s_d2AB, s_df2, s_idsva_so, s_Minv, s_df_du, s_qdd, s_q, s_qd, s_u, ")
     inner_helpers = self.gen_insert_helpers_function_call()
     mjx_ws_arg = ("d_mjx_ws, " if mjx_wrapper else "")
-    inner_end = ("s_temp, d_workspace, d_fd_grad_spill, s_fdsva_temp, " + mjx_ws_arg + "d_robotModel, gravity, dt);")
+    inner_end = ("s_temp, d_workspace, d_fd_grad_spill, s_fdsva_temp, " + mjx_ws_arg + "d_robotModel, d_f_ext, gravity, dt);")
     self.gen_add_code_line(inner + inner_helpers + inner_end)
     self.gen_add_end_function()
 
@@ -1972,13 +1965,14 @@ def gen_plant_step_kernel(self):
     self.gen_add_code_line("__global__")
     self.gen_add_code_line("void plant_step_kernel(T *d_x_kp1, const T *d_x, const T *d_u, "
                            "const int stride_x, const int stride_u, "
-                           "const grid::robotModel<T> *d_robotModel, const T gravity, const T dt, const int NUM_TIMESTEPS) {", True)
+                           "const grid::robotModel<T> *d_robotModel, T *d_f_ext, const T gravity, const T dt, const int NUM_TIMESTEPS) {", True)
     if mjx_kernel:
         # Small static-smem state buffer for the in-place q-only input convert (the
         # integrator_device owns the separate dynamic RBD arena). On the pin path we
         # bypass staging and call straight on global, keeping that path byte-identical.
         self.gen_add_code_line("__shared__ T s_x_mjx[" + str(nx) + "]; __shared__ T s_u_mjx[" + str(self.robot.get_num_vel()) + "];")
         self.gen_add_parallel_loop("k", "NUM_TIMESTEPS", block_level=True)
+        self.gen_add_code_line("T *sample_force = d_f_ext ? d_f_ext + static_cast<size_t>(k)*6*grid::NUM_BODIES : nullptr;")
         self.gen_add_code_line("if constexpr (MUJOCO_OUTPUT) {", True)
         # stage x and u into mutable smem and convert them to the pin frame (the
         # base quaternion wxyz->xyzw, the base-linear velocity and force R^T), so
@@ -1993,16 +1987,17 @@ def gen_plant_step_kernel(self):
         self.gen_add_end_control_flow()
         self.gen_add_sync()
         self.gen_mjx_input_convert(q_name="s_x_mjx", qd_name="(s_x_mjx + " + str(nq) + ")", u_name="s_u_mjx")
-        self.gen_add_code_line("plant_step<T, IT, true>(&d_x_kp1[k*" + str(nx) + "], s_x_mjx, s_u_mjx, d_robotModel, gravity, dt);")
+        self.gen_add_code_line("plant_step<T, IT, true>(&d_x_kp1[k*" + str(nx) + "], s_x_mjx, s_u_mjx, d_robotModel, sample_force, gravity, dt);")
         self.gen_add_end_control_flow()
         self.gen_add_code_line("else {", True)
-        self.gen_add_code_line("plant_step<T, IT, false>(&d_x_kp1[k*" + str(nx) + "], &d_x[k*stride_x], &d_u[k*stride_u], d_robotModel, gravity, dt);")
+        self.gen_add_code_line("plant_step<T, IT, false>(&d_x_kp1[k*" + str(nx) + "], &d_x[k*stride_x], &d_u[k*stride_u], d_robotModel, sample_force, gravity, dt);")
         self.gen_add_end_control_flow()
         self.gen_add_sync()
         self.gen_add_end_control_flow()
     else:
         self.gen_add_parallel_loop("k", "NUM_TIMESTEPS", block_level=True)
-        self.gen_add_code_line("plant_step<T, IT>(&d_x_kp1[k*" + str(nx) + "], &d_x[k*stride_x], &d_u[k*stride_u], d_robotModel, gravity, dt);")
+        self.gen_add_code_line("T *sample_force = d_f_ext ? d_f_ext + static_cast<size_t>(k)*6*grid::NUM_BODIES : nullptr;")
+        self.gen_add_code_line("plant_step<T, IT>(&d_x_kp1[k*" + str(nx) + "], &d_x[k*stride_x], &d_u[k*stride_u], d_robotModel, sample_force, gravity, dt);")
         self.gen_add_sync()
         self.gen_add_end_control_flow()
     self.gen_add_end_function()
@@ -2101,7 +2096,7 @@ def gen_plant_step_gradient_kernel(self):
     self.gen_add_code_line("__launch_bounds__(grid::MAX_PERF_LEVEL_THREADS)")
     self.gen_add_code_line("void plant_step_gradient_kernel(T *d_dAB, const T *d_x, const T *d_u, "
                            "const int stride_x, const int stride_u, "
-                           "const grid::robotModel<T> *d_robotModel, const T gravity, const T dt, const int NUM_TIMESTEPS) {", True)
+                           "const grid::robotModel<T> *d_robotModel, T *d_f_ext, const T gravity, const T dt, const int NUM_TIMESTEPS) {", True)
     # The shared-arena machinery (grid_align_up / grid_arena_ptr / the *_BYTES
     # helpers) + IntegratorType / robotModel live in `namespace grid`; this
     # kernel is in the sibling `grid_plant`, so pull them into scope. The only
@@ -2116,6 +2111,7 @@ def gen_plant_step_gradient_kernel(self):
     self.gen_XImats_helpers_temp_shared_memory_code(
         inner_temp_full, extra_t_buffers=extra_t_buffers)
     self.gen_add_parallel_loop("k", "NUM_TIMESTEPS", block_level=True)
+    self.gen_add_code_line("T *sample_force = d_f_ext ? d_f_ext + static_cast<size_t>(k)*6*grid::NUM_BODIES : nullptr;")
     # stage x (q;qd) + u into smem (plant_step_gradient mutates q/qd across stages).
     self.gen_add_parallel_loop("ind", str(nx))
     self.gen_add_code_line("s_x[ind] = d_x[k*stride_x + ind];")
@@ -2137,7 +2133,7 @@ def gen_plant_step_gradient_kernel(self):
                            "s_q_orig, s_qd_orig, s_stage_grad_qdd, s_D_qdd_stage, "
                            "s_dInt_q_6x6, s_dInt_v_6x6, "
                            + self.gen_insert_helpers_function_call()
-                           + "s_temp, nullptr, nullptr, d_robotModel, gravity, dt);")
+                           + "s_temp, nullptr, nullptr, d_robotModel, sample_force, gravity, dt);")
     self.gen_add_sync()
     self.gen_add_serial_ops()
     self.gen_add_code_line("for (int ind = 0; ind < " + str(2 * n * 3 * n) + "; ++ind) d_dAB[k*" + str(2 * n * 3 * n) + " + ind] = s_dAB[ind];")
@@ -2262,9 +2258,9 @@ def gen_plant_step_hessian_arena(self):
             "    }",
             "    // Block collective. Caller initializes s_x/s_u and fences input/output reuse.",
             "    template <grid::IntegratorType IT = grid::IntegratorType::EULER>",
-            "    __device__ void evaluate(const grid::robotModel<T> *model, T gravity, T dt) const {",
+            "    __device__ void evaluate(const grid::robotModel<T> *model, T *f_ext, T gravity, T dt) const {",
             '        static_assert(IT == grid::IntegratorType::EULER || IT == grid::IntegratorType::SEMI_IMPLICIT_EULER, "Hessian composition supports Euler and SI-Euler");',
-            f"        plant_step_hessian<T, IT, {flag}, false, {flag}>(this->s_d2AB, this->s_x, this->s_u, this->s_df2, this->s_idsva_so, this->s_Minv, this->s_df_du, this->s_qdd, this->s_XImats, " + topology + "this->s_temp, this->s_fdsva_pool, nullptr, this->s_fdsva_pool, model, gravity, dt);",
+            f"        plant_step_hessian<T, IT, {flag}, false, {flag}>(this->s_d2AB, this->s_x, this->s_u, this->s_df2, this->s_idsva_so, this->s_Minv, this->s_df_du, this->s_qdd, this->s_XImats, " + topology + "this->s_temp, this->s_fdsva_pool, nullptr, this->s_fdsva_pool, model, f_ext, gravity, dt);",
             "    }",
             "};",
         ])
@@ -2293,6 +2289,7 @@ def _emit_plant_step_hessian_kernel_body_for_flags(self, n, nx, d2ab_count,
     if not needs_workspace:
         self.gen_add_code_line("(void)d_workspace;")
     self.gen_add_parallel_loop("k", "NUM_TIMESTEPS", block_level=True)
+    self.gen_add_code_line("T *sample_force = d_f_ext ? d_f_ext + static_cast<size_t>(k)*6*grid::NUM_BODIES : nullptr;")
     self.gen_add_parallel_loop("ind", str(nx))
     self.gen_add_code_line("s_x[ind] = d_x[k*stride_x + ind];")
     self.gen_add_end_control_flow()
@@ -2341,7 +2338,7 @@ def _emit_plant_step_hessian_kernel_body_for_flags(self, n, nx, d2ab_count,
     self.gen_add_code_line("plant_step_hessian<T, IT, " + scratch_in_smem + ", false, " + contract_in_smem + mjx_flag + ">("
                            "s_d2AB, s_x, s_u, s_df2, s_idsva_so, s_Minv, s_df_du, s_qdd, "
                            + self.gen_insert_helpers_function_call()
-                           + "s_temp, " + pool_arg + ", nullptr, " + pool_arg + ", " + mjx_ws_arg + "d_robotModel, gravity, dt);")
+                           + "s_temp, " + pool_arg + ", nullptr, " + pool_arg + ", " + mjx_ws_arg + "d_robotModel, sample_force, gravity, dt);")
     self.gen_add_sync()
     # Scatter s_d2AB to the global output. When d2AB is already in workspace (spill)
     # the device fn wrote straight into the global band, but the public d_d2AB output
@@ -2415,7 +2412,7 @@ def gen_plant_step_hessian_kernel(self):
     self.gen_add_code_line("__launch_bounds__(grid::tier_max_threads<RESOURCE_TIER>())")
     self.gen_add_code_line("void plant_step_hessian_kernel(T *d_d2AB, unsigned char *d_workspace, const T *d_x, const T *d_u, "
                            "const int stride_x, const int stride_u, "
-                           "const grid::robotModel<T> *d_robotModel, const T gravity, const T dt, const int NUM_TIMESTEPS) {", True)
+                           "const grid::robotModel<T> *d_robotModel, T *d_f_ext, const T gravity, const T dt, const int NUM_TIMESTEPS) {", True)
     self.gen_add_code_line("using namespace grid;")
     picks = getattr(self, "plant_step_hessian_spill_tier_3way", (0, 0, 0))
 

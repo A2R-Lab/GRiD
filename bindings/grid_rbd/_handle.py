@@ -1828,8 +1828,7 @@ class RobotHandle(ConventionMixin):
         qdd_in = qdd if qdd is not None else np.zeros_like(qd)
         qdd_arr = np.ascontiguousarray(qdd_in, dtype=self._dt)
         NV = self.num_vel
-        if self._mjx_active(_convention) and f_ext is not None:
-            raise NotImplementedError("World-fixed force Hessians require the MuJoCo force adapter")
+        self._refuse_mjx_f_ext("idsva_so", f_ext, _convention)
         if self._mjx_active(_convention) and getattr(self._runner, "has_idsva_so_mujoco", False):
             flat = self._runner.idsva_so_mujoco(q, qd, qdd_arr, 4 * NV ** 3, gravity, self._prep_f_ext(q, f_ext), out)
         elif self._mjx_active(_convention):
@@ -1884,8 +1883,7 @@ class RobotHandle(ConventionMixin):
         qd = np.ascontiguousarray(qd, dtype=self._dt)
         u  = np.ascontiguousarray(u,  dtype=self._dt)
         NV = self.num_vel
-        if self._mjx_active(_convention) and f_ext is not None:
-            raise NotImplementedError("World-fixed force Hessians require the MuJoCo force adapter")
+        self._refuse_mjx_f_ext("fdsva_so", f_ext, _convention)
         if self._mjx_active(_convention) and getattr(self._runner, "has_fdsva_so_mujoco", False):
             # The fdsva_so mjx epilogue recomputes Minv / qdd / dqdd_du FRESH into a
             # disjoint d_mjx_scratch band (mirrors idsva_so) so it never reads the
@@ -2033,7 +2031,7 @@ class RobotHandle(ConventionMixin):
         upper = np.ascontiguousarray(upper, dtype=self._dt)
         return getattr(self._runner, method)(var, lower, upper, float(mu))
 
-    def plant_step(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, _convention=None):
+    def plant_step(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, _convention=None):
         """x_{k+1} = integrator(x_k, u_k, dt). Thin wrapper over grid::integrator.
 
         x is (B, NUM_POS + NUM_VEL); u is (B, NUM_VEL). Returns (B, NX).
@@ -2043,17 +2041,18 @@ class RobotHandle(ConventionMixin):
         With ``output_convention="mujoco"`` (floating base, EULER/SI-EULER) ``x``/``u``
         are MuJoCo-convention and the returned next state uses the mjx global-add
         retract (base position) + reordered quaternion."""
+        self._refuse_mjx_f_ext("plant_step", f_ext, _convention)
         x = np.ascontiguousarray(x, dtype=self._dt)
         u = np.ascontiguousarray(u, dtype=self._dt)
         it = _integrator_code(integrator_type)
         if self._mjx_active(_convention) and getattr(self._runner, "has_plant_step_mujoco", False):
-            return self._runner.plant_step_mujoco(x, u, float(dt), it, float(gravity))
+            return self._runner.plant_step_mujoco(x, u, float(dt), it, float(gravity), self._prep_f_ext(x, f_ext))
         if self._mjx_active(_convention):
             raise NotImplementedError(
                 "plant_step(output_convention='mujoco') " + self._MJX_TWINS_ADVICE)
-        return self._runner.plant_step(x, u, float(dt), it, float(gravity))
+        return self._runner.plant_step(x, u, float(dt), it, float(gravity), self._prep_f_ext(x, f_ext))
 
-    def plant_step_gradient(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, _convention=None):
+    def plant_step_gradient(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, _convention=None):
         """[A | B] = d x_{k+1}/d(x,u) = the integrator-gradient s_dAB surface.
 
         x is (B, NUM_POS + NUM_VEL); u is (B, NUM_VEL). Returns (B, 2*NV, 3*NV)
@@ -2063,20 +2062,21 @@ class RobotHandle(ConventionMixin):
         (= ``integrator_gradient``). ``integrator_type`` is one of euler /
         semi_implicit_euler / constant_acceleration / trapezoidal / midpoint / rk4.
         """
+        self._refuse_mjx_f_ext("plant_step_gradient", f_ext, _convention)
         x = np.ascontiguousarray(x, dtype=self._dt)
         u = np.ascontiguousarray(u, dtype=self._dt)
         it = _integrator_code(integrator_type)
         if self._mjx_active(_convention) and getattr(self._runner, "has_plant_step_gradient_mujoco", False):
-            raw = self._runner.plant_step_gradient_mujoco(x, u, float(dt), it, float(gravity))
+            raw = self._runner.plant_step_gradient_mujoco(x, u, float(dt), it, float(gravity), self._prep_f_ext(x, f_ext))
         elif self._mjx_active(_convention):
             raise NotImplementedError(
                 "plant_step_gradient(output_convention='mujoco') " + self._MJX_TWINS_ADVICE)
         else:
-            raw = self._runner.plant_step_gradient(x, u, float(dt), it, float(gravity))
+            raw = self._runner.plant_step_gradient(x, u, float(dt), it, float(gravity), self._prep_f_ext(x, f_ext))
         # (2*NV x 3*NV) column-major dAB → shared out-layout (colmajor_whole).
         return self._shape_out("plant_step_gradient", raw)
 
-    def plant_step_hessian(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, _convention=None):
+    def plant_step_hessian(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, _convention=None):
         """Second-order sensitivity of the integrator step x_{k+1} = [q; v].
 
         x is (B, NUM_POS + NUM_VEL); u is (B, NUM_VEL). Returns the s_d2AB
@@ -2099,16 +2099,17 @@ class RobotHandle(ConventionMixin):
         Other integrators return rc=3; this NumPy method does not imply a
         JAX/Torch second-derivative handle method or general manifold support.
         """
+        self._refuse_mjx_f_ext("plant_step_hessian", f_ext, _convention)
         x = np.ascontiguousarray(x, dtype=self._dt)
         u = np.ascontiguousarray(u, dtype=self._dt)
         it = _integrator_code(integrator_type)
         if self._mjx_active(_convention) and getattr(self._runner, "has_plant_step_hessian_mujoco", False):
-            raw = self._runner.plant_step_hessian_mujoco(x, u, float(dt), it, float(gravity))
+            raw = self._runner.plant_step_hessian_mujoco(x, u, float(dt), it, float(gravity), self._prep_f_ext(x, f_ext))
         elif self._mjx_active(_convention):
             raise NotImplementedError(
                 "plant_step_hessian(output_convention='mujoco') " + self._MJX_TWINS_ADVICE)
         else:
-            raw = self._runner.plant_step_hessian(x, u, float(dt), it, float(gravity))
+            raw = self._runner.plant_step_hessian(x, u, float(dt), it, float(gravity), self._prep_f_ext(x, f_ext))
         # row-major per timestep (C-order, no transpose) → shared out-layout
         # (reshape (2*NV, 3*NV, 3*NV)).
         return self._shape_out("plant_step_hessian", raw)

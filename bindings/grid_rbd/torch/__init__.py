@@ -1193,24 +1193,26 @@ class TorchRobotHandle(BaseDelegateMixin):
         return out[:, 0], grad, hdiag
 
     def plant_step(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81,
-                   _convention=None):
+                   f_ext=None, _convention=None):
         """x_{k+1} = integrator(x_k, u_k, dt). x (B, NX); u (B, NV). Returns (B, NX).
 
         With ``output_convention="mujoco"`` (floating base) ``x`` is MuJoCo-convention
         and the returned next state is mjx-convention (global-additive base retract)."""
+        self._refuse_mjx_f_ext("plant_step", f_ext, _convention)
         it = _integrator_code(integrator_type)
-        return self._op(_convention, "plant_step")(x, u, float(dt), it, float(gravity))
+        return self._op(_convention, "plant_step")(x, u, float(dt), it, float(gravity), self._prep_f_ext(x, f_ext))
 
     def plant_step_gradient(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81,
-                            _convention=None):
+                            f_ext=None, _convention=None):
         """[A|B] = d x_{k+1}/d(x,u). x (B, NX); u (B, NV). Returns (B, 2*NV, 3*NV)
         with column blocks [d/dq | d/dqd | d/du] (tangent space).
 
         With ``output_convention="mujoco"`` (floating base) the state-transition
         Jacobian is in the mjx convention."""
+        self._refuse_mjx_f_ext("plant_step_gradient", f_ext, _convention)
         nv = self.num_vel
         it = _integrator_code(integrator_type)
-        raw = self._op(_convention, "plant_step_gradient")(x, u, float(dt), it, float(gravity))
+        raw = self._op(_convention, "plant_step_gradient")(x, u, float(dt), it, float(gravity), self._prep_f_ext(x, f_ext))
         # (2*NV x 3*NV) column-major per timestep → shared out-layout.
         return self._shape_out("plant_step_gradient", raw)
 

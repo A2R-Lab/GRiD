@@ -129,7 +129,7 @@ struct CAbi {
     using fn_plant_barrier_t = int (*)(long long, const CT*, const CT*, const CT*, float,
                                        CT*, CT*, CT*, int);
     using fn_plant_step_t   = int (*)(long long, const CT*, const CT*, CT*,
-                                      int, CT, CT, int);
+                                      int, const CT*, CT, CT, int);
     using fn_plant_mom_t    = int (*)(long long, const CT*, const CT*, const CT*, const CT*,
                                       CT*, CT*, CT*, int);
     using fn_q_out_t        = int (*)(long long, const CT*, CT*, int);
@@ -1860,7 +1860,7 @@ public:
     // trailing...). `rc3_msg`, when non-null, maps rc==3 to a clear
     // integrator-support error (the mjx twins only implement EULER/SI-EULER).
     py::array_t<CT> plant_step_call(fn_plant_step_t fn, const char* name,
-                                    arr_t x, arr_t u, CT dt, int it, CT gravity,
+                                    arr_t x, arr_t u, CT dt, int it, CT gravity, py::object f_ext_opt,
                                     std::vector<py::ssize_t> trailing,
                                     const char* rc3_msg = nullptr)
     {
@@ -1870,7 +1870,9 @@ public:
         check_array_2d(u, batch, num_vel_, "u");
         trailing.insert(trailing.begin(), batch);
         py::array_t<CT> out(trailing);
-        int rc = fn(ctx_id_, x.data(), u.data(), out.mutable_data(), batch, gravity, dt, it);
+        arr_t fe_hold;
+        const CT* force = f_ext_ptr(f_ext_opt, fe_hold, batch);
+        int rc = fn(ctx_id_, x.data(), u.data(), out.mutable_data(), batch, force, gravity, dt, it);
         if (rc == 3 && rc3_msg)
             throw std::runtime_error(std::string(name) + ": " + rc3_msg);
         if (rc != 0) throw std::runtime_error(rc_message(rc, name, nullptr));
@@ -1880,17 +1882,17 @@ public:
     py::array_t<CT> plant_step(
         arr_t x,
         arr_t u,
-        CT dt, int it, CT gravity)
+        CT dt, int it, CT gravity, py::object f_ext_opt)
     {
-        return plant_step_call(fn_plant_step_, "plant_step", x, u, dt, it, gravity,
+        return plant_step_call(fn_plant_step_, "plant_step", x, u, dt, it, gravity, f_ext_opt,
                                {num_joints_ + num_vel_});
     }
 
     // MuJoCo-convention plant_step -> (batch, NX). Floating-base only; EULER/SI-EULER.
     bool has_plant_step_mujoco() const { return fn_plant_step_mujoco_ != nullptr; }
-    py::array_t<CT> plant_step_mujoco(arr_t x, arr_t u, CT dt, int it, CT gravity)
+    py::array_t<CT> plant_step_mujoco(arr_t x, arr_t u, CT dt, int it, CT gravity, py::object f_ext_opt)
     {
-        return plant_step_call(fn_plant_step_mujoco_, "plant_step_mujoco", x, u, dt, it, gravity,
+        return plant_step_call(fn_plant_step_mujoco_, "plant_step_mujoco", x, u, dt, it, gravity, f_ext_opt,
                                {num_joints_ + num_vel_}, "only EULER/SI-EULER supported");
     }
 
@@ -1983,17 +1985,17 @@ public:
     py::array_t<CT> plant_step_gradient(
         arr_t x,
         arr_t u,
-        CT dt, int it, CT gravity)
+        CT dt, int it, CT gravity, py::object f_ext_opt)
     {
-        return plant_step_call(fn_plant_step_grad_, "plant_step_gradient", x, u, dt, it, gravity,
+        return plant_step_call(fn_plant_step_grad_, "plant_step_gradient", x, u, dt, it, gravity, f_ext_opt,
                                {2 * num_vel_, 3 * num_vel_});
     }
 
     // MuJoCo-convention plant_step_gradient -> (batch, 2*NV, 3*NV). Floating; EULER/SI.
     bool has_plant_step_gradient_mujoco() const { return fn_plant_step_grad_mujoco_ != nullptr; }
-    py::array_t<CT> plant_step_gradient_mujoco(arr_t x, arr_t u, CT dt, int it, CT gravity)
+    py::array_t<CT> plant_step_gradient_mujoco(arr_t x, arr_t u, CT dt, int it, CT gravity, py::object f_ext_opt)
     {
-        return plant_step_call(fn_plant_step_grad_mujoco_, "plant_step_gradient_mujoco", x, u, dt, it, gravity,
+        return plant_step_call(fn_plant_step_grad_mujoco_, "plant_step_gradient_mujoco", x, u, dt, it, gravity, f_ext_opt,
                                {2 * num_vel_, 3 * num_vel_}, "only EULER/SI-EULER supported");
     }
 
@@ -2004,17 +2006,17 @@ public:
     py::array_t<CT> plant_step_hessian(
         arr_t x,
         arr_t u,
-        CT dt, int it, CT gravity)
+        CT dt, int it, CT gravity, py::object f_ext_opt)
     {
-        return plant_step_call(fn_plant_step_hess_, "plant_step_hessian", x, u, dt, it, gravity,
+        return plant_step_call(fn_plant_step_hess_, "plant_step_hessian", x, u, dt, it, gravity, f_ext_opt,
                                {2 * num_vel_, 3 * num_vel_ * 3 * num_vel_});
     }
 
     // MuJoCo-convention plant_step_hessian -> (batch, 2*NV, 3*NV*3*NV). Floating; EULER/SI.
     bool has_plant_step_hessian_mujoco() const { return fn_plant_step_hess_mujoco_ != nullptr; }
-    py::array_t<CT> plant_step_hessian_mujoco(arr_t x, arr_t u, CT dt, int it, CT gravity)
+    py::array_t<CT> plant_step_hessian_mujoco(arr_t x, arr_t u, CT dt, int it, CT gravity, py::object f_ext_opt)
     {
-        return plant_step_call(fn_plant_step_hess_mujoco_, "plant_step_hessian_mujoco", x, u, dt, it, gravity,
+        return plant_step_call(fn_plant_step_hess_mujoco_, "plant_step_hessian_mujoco", x, u, dt, it, gravity, f_ext_opt,
                                {2 * num_vel_, 3 * num_vel_ * 3 * num_vel_}, "only EULER/SI-EULER supported");
     }
 
@@ -2789,25 +2791,25 @@ static void register_runner(py::module_& m, const char* cls_name) {
              py::arg("var"), py::arg("lower"), py::arg("upper"), py::arg("mu"))
         .def("plant_step", &R::plant_step,
              py::arg("x"), py::arg("u"), py::arg("dt"),
-             py::arg("it") = 0, py::arg("gravity") = -9.81)
+             py::arg("it") = 0, py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def_property_readonly("has_plant_step_mujoco", &R::has_plant_step_mujoco)
         .def("plant_step_mujoco", &R::plant_step_mujoco,
              py::arg("x"), py::arg("u"), py::arg("dt"),
-             py::arg("it") = 0, py::arg("gravity") = -9.81)
+             py::arg("it") = 0, py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def("plant_step_gradient", &R::plant_step_gradient,
              py::arg("x"), py::arg("u"), py::arg("dt"),
-             py::arg("it") = 0, py::arg("gravity") = -9.81)
+             py::arg("it") = 0, py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def_property_readonly("has_plant_step_gradient_mujoco", &R::has_plant_step_gradient_mujoco)
         .def("plant_step_gradient_mujoco", &R::plant_step_gradient_mujoco,
              py::arg("x"), py::arg("u"), py::arg("dt"),
-             py::arg("it") = 0, py::arg("gravity") = -9.81)
+             py::arg("it") = 0, py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def("plant_step_hessian", &R::plant_step_hessian,
              py::arg("x"), py::arg("u"), py::arg("dt"),
-             py::arg("it") = 0, py::arg("gravity") = -9.81)
+             py::arg("it") = 0, py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def_property_readonly("has_plant_step_hessian_mujoco", &R::has_plant_step_hessian_mujoco)
         .def("plant_step_hessian_mujoco", &R::plant_step_hessian_mujoco,
              py::arg("x"), py::arg("u"), py::arg("dt"),
-             py::arg("it") = 0, py::arg("gravity") = -9.81)
+             py::arg("it") = 0, py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def("ee_pos_cost", &R::ee_pos_cost,
              py::arg("q"), py::arg("p_des"), py::arg("W"))
         .def("com_cost", &R::com_cost,

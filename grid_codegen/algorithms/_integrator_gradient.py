@@ -1618,6 +1618,7 @@ def gen_integrator_hessian_device_floating(self):
     # fdsva_so (D2qdd blocks in s_df2; first-order s_df_du=[fd_dq|fd_dqd], s_Minv,
     # s_qdd). Same composition + flags as the fixed-base path.
     self.gen_fdsva_so_device_function_call(
+        force_expr="d_f_ext",
         scratch_in_smem_expr="SCRATCH_IN_SMEM",
         fd_grad_use_spill_expr="FD_GRAD_USE_SPILL",
         contract_in_smem_expr="CONTRACT_IN_SMEM",
@@ -2141,6 +2142,7 @@ def _gen_integrator_hessian_spherical_body(self):
     # _plant_hessian_pool_size owns this floor for shared and spilled storage.
     add = self.gen_add_code_line
     self.gen_fdsva_so_device_function_call(
+        force_expr="d_f_ext",
         scratch_in_smem_expr='SCRATCH_IN_SMEM', fd_grad_use_spill_expr='FD_GRAD_USE_SPILL',
         contract_in_smem_expr='CONTRACT_IN_SMEM', d_workspace_pool_name='d_workspace',
         d_fd_grad_spill_name='d_fd_grad_spill', s_fdsva_temp_name='s_fdsva_temp')
@@ -2262,7 +2264,7 @@ def gen_integrator_hessian_device(self):
     # FIXED-BASE OMITS this param entirely -> byte-identical pin codegen.
     mjx_ws_param = ("T *d_mjx_ws, " if self.robot.floating_base else "")
     func_def_end = ("T *s_temp, T *d_workspace, T *d_fd_grad_spill, T *s_fdsva_temp, " + mjx_ws_param
-                    + "const robotModel<T> *d_robotModel, const T gravity, const T dt) {")
+                    + "const robotModel<T> *d_robotModel, T *d_f_ext, const T gravity, const T dt) {")
     func_def_middle, func_params = self.gen_insert_helpers_func_def_params(func_def_middle, func_params, -2)
     func_def = func_def_start + func_def_middle + func_def_end
     self.gen_add_func_doc("integrator hessian (plant_step_hessian s_d2AB surface): composes fdsva_so + dt-scaled assembly",
@@ -2296,6 +2298,7 @@ def gen_integrator_hessian_device(self):
         return
     # The four 2nd-order forward-dynamics blocks (fdsva_so output), each nv^3.
     self.gen_fdsva_so_device_function_call(
+        force_expr="d_f_ext",
         scratch_in_smem_expr="SCRATCH_IN_SMEM",
         fd_grad_use_spill_expr="FD_GRAD_USE_SPILL",
         contract_in_smem_expr="CONTRACT_IN_SMEM",

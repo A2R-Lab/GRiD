@@ -258,7 +258,7 @@ __global__ void plant_step_kernel(const T *g_q, const T *g_qd, const T *g_u, T d
     for (int i = tid; i < NU; i += nth) s_u[i] = g_u[i];
     __syncthreads();
 
-    grid_plant::plant_step<T, grid::IntegratorType::EULER>(s_xkp1, s_x, s_u, d_robotModel, gravity, dt);
+    grid_plant::plant_step<T, grid::IntegratorType::EULER>(s_xkp1, s_x, s_u, d_robotModel, nullptr, gravity, dt);
     __syncthreads();
     for (int i = tid; i < NX; i += nth) o_plant_xkp1[i] = s_xkp1[i];
     __syncthreads();
@@ -268,7 +268,7 @@ __global__ void plant_step_kernel(const T *g_q, const T *g_qd, const T *g_u, T d
         s_q_orig, s_qd_orig, s_stage_grad_qdd, s_D_qdd_stage,
         s_dInt_q_6x6, s_dInt_v_6x6, s_XImats, /*s_topology_helpers*/ nullptr,
         s_temp, /*d_workspace*/ nullptr, /*d_temp_spill*/ nullptr,
-        d_robotModel, gravity, dt);
+        d_robotModel, nullptr, gravity, dt);
     __syncthreads();
     for (int i = tid; i < 2 * NV * 3 * NV; i += nth) o_plant_dAB[i] = s_dAB[i];
     __syncthreads();
@@ -1005,10 +1005,10 @@ void run() {
         cudaFuncSetAttribute(grid_plant::plant_step_hessian_kernel<T, grid::IntegratorType::SEMI_IMPLICIT_EULER>,
                              cudaFuncAttributeMaxDynamicSharedMemorySize, (int)h2_smem);
         grid_plant::plant_step_hessian_kernel<T, grid::IntegratorType::EULER><<<1, nthreads, h2_smem>>>(
-            o_h2_eu, g_h2_ws, g_x, g_u, NX, NU, d_robotModel, gravity, dt, 1);
+            o_h2_eu, g_h2_ws, g_x, g_u, NX, NU, d_robotModel, nullptr, gravity, dt, 1);
         gpuErrchkKernel();
         grid_plant::plant_step_hessian_kernel<T, grid::IntegratorType::SEMI_IMPLICIT_EULER><<<1, nthreads, h2_smem>>>(
-            o_h2_si, g_h2_ws, g_x, g_u, NX, NU, d_robotModel, gravity, dt, 1);
+            o_h2_si, g_h2_ws, g_x, g_u, NX, NU, d_robotModel, nullptr, gravity, dt, 1);
         gpuErrchkKernel();
         if (g_h2_ws) cudaFree(g_h2_ws);
         cudaFree(g_x);

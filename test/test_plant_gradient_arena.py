@@ -40,7 +40,7 @@ def test_plant_step_cabi_scalars_match_precision(suffix, convention):
     wrapper = (root / 'bindings/grid_rbd/wrapper_template.cu').read_text()
     name = f'grid_plant_step{suffix}{convention}'
     signature = re.search(r'extern "C" int ' + name + r'\(([^)]*)\)', wrapper).group(1)
-    assert 'T gravity, T dt' in signature
+    assert 'int batch, const T* f_ext, T gravity, T dt, int it' in signature
     core = (root / 'bindings/src/_core.cpp').read_text()
     pointer = core.split('using fn_plant_step_t', 1)[1].split(';', 1)[0]
-    assert 'int, CT, CT, int)' in pointer
+    assert 'int, const CT*, CT, CT, int)' in pointer

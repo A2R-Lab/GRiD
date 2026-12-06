@@ -46,7 +46,7 @@ if not _IIWA.exists():
 
 pytestmark = pytest.mark.python_wrappers
 _ALGOS = ["inverse_dynamics", "inverse_dynamics_gradient", "forward_dynamics",
-          "forward_dynamics_gradient", "minv"]
+          "forward_dynamics_gradient", "minv", "aba"]
 _EPS = 1e-6
 _NP = {"float32": np.float32, "float64": np.float64}
 # Gradient-vs-oracle tolerances as (rtol, atol per unit of the oracle's scale).
@@ -135,7 +135,7 @@ def _reference_loss(ref, nb, w, method, u, f_ext):
     return loss
 
 
-@pytest.mark.parametrize("method", ["inverse_dynamics", "forward_dynamics"])
+@pytest.mark.parametrize("method", ["inverse_dynamics", "forward_dynamics", "aba"])
 def test_jax_gradient_is_taken_at_the_external_force(jax_iiwa, ref, dtype, method):
     import jax, jax.numpy as jnp
     h = jax_iiwa
@@ -147,7 +147,7 @@ def test_jax_gradient_is_taken_at_the_external_force(jax_iiwa, ref, dtype, metho
         if method == "inverse_dynamics":
             out = h.inverse_dynamics(qq, qqd, f_ext=fe)
         else:
-            out = h.forward_dynamics(qq, qqd, u, f_ext=fe)
+            out = getattr(h, method)(qq, qqd, u, f_ext=fe)
         return jnp.sum(jnp.asarray(w) * out)
 
     if dtype == "float64":

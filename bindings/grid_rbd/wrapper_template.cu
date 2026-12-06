@@ -3493,7 +3493,7 @@ extern "C" int grid_plant_joint_torque_barrier(long long ctx_id,
 // out (batch, NX). Gated on GRID_PLANT_HAS_STEP (emitted only when the
 // integrator algorithm is generated). Integrator type via the same int code.
 template <grid::IntegratorType IT>
-static void launch_plant_step(GridCtx *ctx, int batch, T gravity, T dt) {
+static void launch_plant_step(GridCtx *ctx, int batch, T *force, T gravity, T dt) {
     GRID_RBD_CTX_LOCALS(ctx);
     const int nx = grid::NUM_POS + grid::NUM_VEL;
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
@@ -3506,11 +3506,11 @@ static void launch_plant_step(GridCtx *ctx, int batch, T gravity, T dt) {
     grid_plant::plant_step_kernel<T, IT><<<grid_dim, thr,
         smem, g_streams[0]>>>(
             g_plant.d_grad /*reuse as d_x_kp1, size NX*/, g_plant.d_in_a, g_plant.d_in_b,
-            nx, grid::NUM_VEL, g_robot, gravity, dt, batch);
+            nx, grid::NUM_VEL, g_robot, force, gravity, dt, batch);
 }
 
 extern "C" int grid_plant_step(long long ctx_id, 
-    const T* x, const T* u, T* x_kp1, int batch, T gravity, T dt, int it) {
+    const T* x, const T* u, T* x_kp1, int batch, const T* f_ext, T gravity, T dt, int it) {
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
@@ -3519,7 +3519,10 @@ extern "C" int grid_plant_step(long long ctx_id,
     const int nv = grid::NUM_VEL;
     cudaMemcpy(g_plant.d_in_a, x, batch * nx * sizeof(T), cudaMemcpyHostToDevice);
     cudaMemcpy(g_plant.d_in_b, u, batch * nv * sizeof(T), cudaMemcpyHostToDevice);
-    GRID_RBD_IT_DISPATCH(it, launch_plant_step, batch, (T)gravity, (T)dt);
+    T *force = f_ext ? g_data->d_f_ext : nullptr;
+    GridForceOutput restore(force, batch);
+    if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;
+    GRID_RBD_IT_DISPATCH(it, launch_plant_step, batch, force, (T)gravity, (T)dt);
     { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
     if (int rc = grid_rbd_sync_consume()) return rc;
     cudaMemcpy(x_kp1, g_plant.d_grad, batch * nx * sizeof(T), cudaMemcpyDeviceToHost);
@@ -3531,7 +3534,7 @@ extern "C" int grid_plant_step(long long ctx_id,
 // (MUJOCO_OUTPUT=true) input-converts the stacked state + does the global-add retract.
 // EULER/SI-EULER only. Register-heavy -> launch-clamp + post-launch error check.
 template <grid::IntegratorType IT>
-static void launch_plant_step_mujoco(GridCtx *ctx, int batch, T gravity, T dt) {
+static void launch_plant_step_mujoco(GridCtx *ctx, int batch, T *force, T gravity, T dt) {
     GRID_RBD_CTX_LOCALS(ctx);
     const int nx = grid::NUM_POS + grid::NUM_VEL;
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
@@ -3541,10 +3544,10 @@ static void launch_plant_step_mujoco(GridCtx *ctx, int batch, T gravity, T dt) {
     grid_plant::plant_step_kernel<T, IT, /*MUJOCO_OUTPUT=*/true><<<grid_dim, thr,
         smem, g_streams[0]>>>(
             g_plant.d_grad, g_plant.d_in_a, g_plant.d_in_b,
-            nx, grid::NUM_VEL, g_robot, gravity, dt, batch);
+            nx, grid::NUM_VEL, g_robot, force, gravity, dt, batch);
 }
 extern "C" int grid_plant_step_mujoco(long long ctx_id, 
-    const T* x, const T* u, T* x_kp1, int batch, T gravity, T dt, int it) {
+    const T* x, const T* u, T* x_kp1, int batch, const T* f_ext, T gravity, T dt, int it) {
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
@@ -3552,7 +3555,10 @@ extern "C" int grid_plant_step_mujoco(long long ctx_id,
     const int nx = grid::NUM_POS + grid::NUM_VEL;
     cudaMemcpy(g_plant.d_in_a, x, batch * nx * sizeof(T), cudaMemcpyHostToDevice);
     cudaMemcpy(g_plant.d_in_b, u, batch * grid::NUM_VEL * sizeof(T), cudaMemcpyHostToDevice);
-    GRID_RBD_IT_DISPATCH_HESSIAN(it, launch_plant_step_mujoco, batch, (T)gravity, (T)dt);
+    T *force = f_ext ? g_data->d_f_ext : nullptr;
+    GridForceOutput restore(force, batch);
+    if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;
+    GRID_RBD_IT_DISPATCH_HESSIAN(it, launch_plant_step_mujoco, batch, force, (T)gravity, (T)dt);
     { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
     if (int rc = grid_rbd_sync_consume()) return rc;
     cudaMemcpy(x_kp1, g_plant.d_grad, batch * nx * sizeof(T), cudaMemcpyDeviceToHost);
@@ -3796,7 +3802,7 @@ extern "C" int grid_rbd_momentum_cost_mujoco(long long ctx_id,
 // binding only stages x/u and reads dAB. Gated on GRID_PLANT_HAS_STEP_GRADIENT
 // (integrator_gradient generated). IT via the same int code.
 template <grid::IntegratorType IT>
-static void launch_plant_step_gradient(GridCtx *ctx, int batch, T gravity, T dt) {
+static void launch_plant_step_gradient(GridCtx *ctx, int batch, T *force, T gravity, T dt) {
     GRID_RBD_CTX_LOCALS(ctx);
     const int nx = grid::NUM_POS + grid::NUM_VEL;
     const int nv = grid::NUM_VEL;
@@ -3811,11 +3817,11 @@ static void launch_plant_step_gradient(GridCtx *ctx, int batch, T gravity, T dt)
     grid_plant::plant_step_gradient_kernel<T, IT><<<grid_dim, thr,
         smem, g_streams[0]>>>(
             g_plant.d_grad /*reuse as d_dAB, size 2*NV*3*NV*/, g_plant.d_in_a, g_plant.d_in_b,
-            nx, nv, g_robot, gravity, dt, batch);
+            nx, nv, g_robot, force, gravity, dt, batch);
 }
 
 extern "C" int grid_plant_step_gradient(long long ctx_id, 
-    const T* x, const T* u, T* dAB, int batch, T gravity, T dt, int it) {
+    const T* x, const T* u, T* dAB, int batch, const T* f_ext, T gravity, T dt, int it) {
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
@@ -3826,7 +3832,10 @@ extern "C" int grid_plant_step_gradient(long long ctx_id,
     const int dab = 2 * nv * 3 * nv;
     cudaMemcpy(g_plant.d_in_a, x, batch * nx * sizeof(T), cudaMemcpyHostToDevice);
     cudaMemcpy(g_plant.d_in_b, u, batch * nv * sizeof(T), cudaMemcpyHostToDevice);
-    GRID_RBD_IT_DISPATCH_GRAD(it, launch_plant_step_gradient, batch, (T)gravity, (T)dt);
+    T *force = f_ext ? g_data->d_f_ext : nullptr;
+    GridForceOutput restore(force, batch);
+    if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;
+    GRID_RBD_IT_DISPATCH_GRAD(it, launch_plant_step_gradient, batch, force, (T)gravity, (T)dt);
     { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
     if (int rc = grid_rbd_sync_consume()) return rc;
     cudaMemcpy(dAB, g_plant.d_grad, batch * dab * sizeof(T), cudaMemcpyDeviceToHost);
@@ -3838,7 +3847,7 @@ extern "C" int grid_plant_step_gradient(long long ctx_id,
 // (MUJOCO_OUTPUT=true) input-converts the stacked state + forwards to the mjx
 // integrator_gradient_device (state-transition Jacobian). EULER/SI-EULER only.
 template <grid::IntegratorType IT>
-static void launch_plant_step_gradient_mujoco(GridCtx *ctx, int batch, T gravity, T dt) {
+static void launch_plant_step_gradient_mujoco(GridCtx *ctx, int batch, T *force, T gravity, T dt) {
     GRID_RBD_CTX_LOCALS(ctx);
     const int nx = grid::NUM_POS + grid::NUM_VEL;
     const int nv = grid::NUM_VEL;
@@ -3851,10 +3860,10 @@ static void launch_plant_step_gradient_mujoco(GridCtx *ctx, int batch, T gravity
     grid_plant::plant_step_gradient_kernel<T, IT, /*MUJOCO_OUTPUT=*/true><<<grid_dim, thr,
         smem, g_streams[0]>>>(
             g_plant.d_grad, g_plant.d_in_a, g_plant.d_in_b,
-            nx, nv, g_robot, gravity, dt, batch);
+            nx, nv, g_robot, force, gravity, dt, batch);
 }
 extern "C" int grid_plant_step_gradient_mujoco(long long ctx_id, 
-    const T* x, const T* u, T* dAB, int batch, T gravity, T dt, int it) {
+    const T* x, const T* u, T* dAB, int batch, const T* f_ext, T gravity, T dt, int it) {
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
@@ -3864,7 +3873,10 @@ extern "C" int grid_plant_step_gradient_mujoco(long long ctx_id,
     const int nv = grid::NUM_VEL;
     cudaMemcpy(g_plant.d_in_a, x, batch * nx * sizeof(T), cudaMemcpyHostToDevice);
     cudaMemcpy(g_plant.d_in_b, u, batch * nv * sizeof(T), cudaMemcpyHostToDevice);
-    GRID_RBD_IT_DISPATCH_HESSIAN(it, launch_plant_step_gradient_mujoco, batch, (T)gravity, (T)dt);
+    T *force = f_ext ? g_data->d_f_ext : nullptr;
+    GridForceOutput restore(force, batch);
+    if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;
+    GRID_RBD_IT_DISPATCH_HESSIAN(it, launch_plant_step_gradient_mujoco, batch, force, (T)gravity, (T)dt);
     { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
     if (int rc = grid_rbd_sync_consume()) return rc;
     cudaMemcpy(dAB, g_plant.d_grad, batch * (2 * nv * 3 * nv) * sizeof(T), cudaMemcpyDeviceToHost);
@@ -3886,7 +3898,7 @@ extern "C" int grid_plant_step_gradient_mujoco(long long ctx_id,
 // launch. Gated on GRID_PLANT_HAS_STEP_HESSIAN (integrator_hessian generated);
 // only EULER / SI-EULER (the composed device fn static_asserts the rest out).
 template <grid::IntegratorType IT>
-static void launch_plant_step_hessian(GridCtx *ctx, int batch, T gravity, T dt) {
+static void launch_plant_step_hessian(GridCtx *ctx, int batch, T *force, T gravity, T dt) {
     GRID_RBD_CTX_LOCALS(ctx);
     const int nx = grid::NUM_POS + grid::NUM_VEL;
     const int nv = grid::NUM_VEL;
@@ -3900,11 +3912,11 @@ static void launch_plant_step_hessian(GridCtx *ctx, int batch, T gravity, T dt) 
                          cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
     grid_plant::plant_step_hessian_kernel<T, IT><<<grid_dim, grid_clamp_threads_for(grid_plant::plant_step_hessian_kernel<T, IT>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem, g_streams[0]>>>(
-        g_plant.d_d2AB, g_plant.d_d2AB_workspace, g_plant.d_in_a, g_plant.d_in_b, nx, nv, g_robot, gravity, dt, batch);
+        g_plant.d_d2AB, g_plant.d_d2AB_workspace, g_plant.d_in_a, g_plant.d_in_b, nx, nv, g_robot, force, gravity, dt, batch);
 }
 
 extern "C" int grid_plant_step_hessian(long long ctx_id, 
-    const T* x, const T* u, T* d2AB, int batch, T gravity, T dt, int it) {
+    const T* x, const T* u, T* d2AB, int batch, const T* f_ext, T gravity, T dt, int it) {
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
@@ -3931,7 +3943,10 @@ extern "C" int grid_plant_step_hessian(long long ctx_id,
     }
     cudaMemcpy(g_plant.d_in_a, x, batch * nx * sizeof(T), cudaMemcpyHostToDevice);
     cudaMemcpy(g_plant.d_in_b, u, batch * nv * sizeof(T), cudaMemcpyHostToDevice);
-    GRID_RBD_IT_DISPATCH_HESSIAN(it, launch_plant_step_hessian, batch, (T)gravity, (T)dt);
+    T *force = f_ext ? g_data->d_f_ext : nullptr;
+    GridForceOutput restore(force, batch);
+    if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;
+    GRID_RBD_IT_DISPATCH_HESSIAN(it, launch_plant_step_hessian, batch, force, (T)gravity, (T)dt);
     { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
     if (int rc = grid_rbd_sync_consume()) return rc;
     cudaMemcpy(d2AB, g_plant.d_d2AB, batch * d2ab * sizeof(T), cudaMemcpyDeviceToHost);
@@ -3944,7 +3959,7 @@ extern "C" int grid_plant_step_hessian(long long ctx_id,
 // state-transition tensor to the mjx tangent (reuses fdsva_so SO tensors + a dedicated
 // mjx workspace band carved from d_workspace). EULER/SI-EULER only. Register/smem-heavy.
 template <grid::IntegratorType IT>
-static void launch_plant_step_hessian_mujoco(GridCtx *ctx, int batch, T gravity, T dt) {
+static void launch_plant_step_hessian_mujoco(GridCtx *ctx, int batch, T *force, T gravity, T dt) {
     GRID_RBD_CTX_LOCALS(ctx);
     const int nx = grid::NUM_POS + grid::NUM_VEL;
     const int nv = grid::NUM_VEL;
@@ -3955,10 +3970,10 @@ static void launch_plant_step_hessian_mujoco(GridCtx *ctx, int batch, T gravity,
     dim3 thr = grid_clamp_threads_for(
         grid_plant::plant_step_hessian_kernel<T, IT, grid::GRID_DEFAULT_RESOURCE_TIER, true>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));
     grid_plant::plant_step_hessian_kernel<T, IT, grid::GRID_DEFAULT_RESOURCE_TIER, /*MUJOCO_OUTPUT=*/true><<<grid_dim, thr, smem, g_streams[0]>>>(
-        g_plant.d_d2AB, g_plant.d_d2AB_workspace, g_plant.d_in_a, g_plant.d_in_b, nx, nv, g_robot, gravity, dt, batch);
+        g_plant.d_d2AB, g_plant.d_d2AB_workspace, g_plant.d_in_a, g_plant.d_in_b, nx, nv, g_robot, force, gravity, dt, batch);
 }
 extern "C" int grid_plant_step_hessian_mujoco(long long ctx_id, 
-    const T* x, const T* u, T* d2AB, int batch, T gravity, T dt, int it) {
+    const T* x, const T* u, T* d2AB, int batch, const T* f_ext, T gravity, T dt, int it) {
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
@@ -3980,7 +3995,10 @@ extern "C" int grid_plant_step_hessian_mujoco(long long ctx_id,
     }
     cudaMemcpy(g_plant.d_in_a, x, batch * nx * sizeof(T), cudaMemcpyHostToDevice);
     cudaMemcpy(g_plant.d_in_b, u, batch * nv * sizeof(T), cudaMemcpyHostToDevice);
-    GRID_RBD_IT_DISPATCH_HESSIAN(it, launch_plant_step_hessian_mujoco, batch, (T)gravity, (T)dt);
+    T *force = f_ext ? g_data->d_f_ext : nullptr;
+    GridForceOutput restore(force, batch);
+    if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;
+    GRID_RBD_IT_DISPATCH_HESSIAN(it, launch_plant_step_hessian_mujoco, batch, force, (T)gravity, (T)dt);
     { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
     if (int rc = grid_rbd_sync_consume()) return rc;
     cudaMemcpy(d2AB, g_plant.d_d2AB, batch * d2ab * sizeof(T), cudaMemcpyDeviceToHost);
@@ -6800,7 +6818,7 @@ GRID_RBD_JAX_PLANT_BARRIER_BIND(grid_rbd_jax_plant_joint_torque_barrier,
 // plant_step(x, u; dt, it) → x_kp1  (B, NX). Reuses g_plant.d_grad as x_kp1
 // (size NX), matching the C-ABI launch_plant_step.
 template <grid::IntegratorType IT, bool MUJOCO>
-static void launch_plant_step_jax(GridCtx *ctx, cudaStream_t stream, int batch, T gravity, T dt) {
+static void launch_plant_step_jax(GridCtx *ctx, cudaStream_t stream, int batch, T *force, T gravity, T dt) {
     GRID_RBD_CTX_LOCALS(ctx);
     const int nx = grid::NUM_POS + grid::NUM_VEL;
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
@@ -6810,14 +6828,14 @@ static void launch_plant_step_jax(GridCtx *ctx, cudaStream_t stream, int batch, 
     grid_plant::plant_step_kernel<T, IT, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_dim, thr,
         smem, stream>>>(
             g_plant.d_grad, g_plant.d_in_a, g_plant.d_in_b,
-            nx, grid::NUM_VEL, g_robot, (T)gravity, (T)dt, batch);
+            nx, grid::NUM_VEL, g_robot, force, (T)gravity, (T)dt, batch);
 }
 
 // MUJOCO=true launches the plant_step kernel with MUJOCO_OUTPUT=true (floating only).
 template <bool MUJOCO>
 static ffi::Error grid_rbd_jax_plant_step_impl(
     cudaStream_t stream,
-    ffi::Buffer<GRID_FFI_T> x, ffi::Buffer<GRID_FFI_T> u,
+    ffi::Buffer<GRID_FFI_T> x, ffi::Buffer<GRID_FFI_T> u, ffi::Buffer<GRID_FFI_T> f_ext,
     ffi::ResultBuffer<GRID_FFI_T> x_kp1,
     T dt, int64_t it, T gravity, int64_t ctx_id)
 {
@@ -6831,23 +6849,24 @@ static ffi::Error grid_rbd_jax_plant_step_impl(
     int batch = (int)dims[0];
     if (batch < 1) return ffi::Error::InvalidArgument("plant_step: batch must be >= 1");
     if (batch > kMaxBatch) return ffi::Error::InvalidArgument("plant_step: batch > max_batch");
+    GRID_RBD_FFI_VALIDATE_ROWS(f_ext, "plant_step: f_ext", 6 * grid::NUM_BODIES, batch);
     GRID_RBD_FFI_VALIDATE_ROWS(u, "plant_step: u", nv, batch);
     cudaMemcpyAsync(g_plant.d_in_a, x.typed_data(), (size_t)batch * nx * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     cudaMemcpyAsync(g_plant.d_in_b, u.typed_data(), (size_t)batch * nv * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     // mjx gradient is single-stage (euler/si) only; pin supports all integrator types.
     if constexpr (MUJOCO) {
-        GRID_RBD_IT_DISPATCH_FFI_MJX_SS((int)it, launch_plant_step_jax, true, stream, batch, gravity, dt);
+        GRID_RBD_IT_DISPATCH_FFI_MJX_SS((int)it, launch_plant_step_jax, true, stream, batch, f_ext.typed_data(), gravity, dt);
     } else {
-        GRID_RBD_IT_DISPATCH_FFI_MJX((int)it, launch_plant_step_jax, false, stream, batch, gravity, dt);
+        GRID_RBD_IT_DISPATCH_FFI_MJX((int)it, launch_plant_step_jax, false, stream, batch, f_ext.typed_data(), gravity, dt);
     }
     GRID_RBD_FFI_CHECK_LAUNCH("plant_step_kernel");
     cudaMemcpyAsync(x_kp1->typed_data(), g_plant.d_grad, (size_t)batch * nx * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     return ffi::Error::Success();
 }
 
-GRID_RBD_JAX_BIND_2IN_DT_IT_GRAV(grid_rbd_jax_plant_step, grid_rbd_jax_plant_step_impl<false>);
+GRID_RBD_JAX_BIND_3IN_DT_IT_GRAV(grid_rbd_jax_plant_step, grid_rbd_jax_plant_step_impl<false>);
 #ifdef GRID_RBD_WITH_MUJOCO
-GRID_RBD_JAX_BIND_2IN_DT_IT_GRAV(grid_rbd_jax_plant_step_mujoco, grid_rbd_jax_plant_step_impl<true>);
+GRID_RBD_JAX_BIND_3IN_DT_IT_GRAV(grid_rbd_jax_plant_step_mujoco, grid_rbd_jax_plant_step_impl<true>);
 #endif  // GRID_RBD_WITH_MUJOCO
 #endif  // GRID_PLANT_HAS_STEP
 // [[unit: end]]
@@ -6857,7 +6876,7 @@ GRID_RBD_JAX_BIND_2IN_DT_IT_GRAV(grid_rbd_jax_plant_step_mujoco, grid_rbd_jax_pl
 // plant_step_gradient(x, u; dt, it) → dAB  (B, 2*NV*3*NV col-major). Reuses
 // g_plant.d_grad as the dAB output (size 2*NV*3*NV), matching the C-ABI.
 template <grid::IntegratorType IT, bool MUJOCO>
-static void launch_plant_step_gradient_jax(GridCtx *ctx, cudaStream_t stream, int batch, T gravity, T dt) {
+static void launch_plant_step_gradient_jax(GridCtx *ctx, cudaStream_t stream, int batch, T *force, T gravity, T dt) {
     GRID_RBD_CTX_LOCALS(ctx);
     const int nx = grid::NUM_POS + grid::NUM_VEL;
     const int nv = grid::NUM_VEL;
@@ -6868,14 +6887,14 @@ static void launch_plant_step_gradient_jax(GridCtx *ctx, cudaStream_t stream, in
     grid_plant::plant_step_gradient_kernel<T, IT, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_dim, thr,
         smem, stream>>>(
             g_plant.d_grad, g_plant.d_in_a, g_plant.d_in_b,
-            nx, nv, g_robot, (T)gravity, (T)dt, batch);
+            nx, nv, g_robot, force, (T)gravity, (T)dt, batch);
 }
 
 // MUJOCO=true launches the plant_step_gradient kernel with MUJOCO_OUTPUT=true (floating only).
 template <bool MUJOCO>
 static ffi::Error grid_rbd_jax_plant_step_gradient_impl(
     cudaStream_t stream,
-    ffi::Buffer<GRID_FFI_T> x, ffi::Buffer<GRID_FFI_T> u,
+    ffi::Buffer<GRID_FFI_T> x, ffi::Buffer<GRID_FFI_T> u, ffi::Buffer<GRID_FFI_T> f_ext,
     ffi::ResultBuffer<GRID_FFI_T> dAB,
     T dt, int64_t it, T gravity, int64_t ctx_id)
 {
@@ -6891,23 +6910,24 @@ static ffi::Error grid_rbd_jax_plant_step_gradient_impl(
     int batch = (int)dims[0];
     if (batch < 1) return ffi::Error::InvalidArgument("plant_step_gradient: batch must be >= 1");
     if (batch > kMaxBatch) return ffi::Error::InvalidArgument("plant_step_gradient: batch > max_batch");
+    GRID_RBD_FFI_VALIDATE_ROWS(f_ext, "plant_step_gradient: f_ext", 6 * grid::NUM_BODIES, batch);
     GRID_RBD_FFI_VALIDATE_ROWS(u, "plant_step_gradient: u", nv, batch);
     cudaMemcpyAsync(g_plant.d_in_a, x.typed_data(), (size_t)batch * nx * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     cudaMemcpyAsync(g_plant.d_in_b, u.typed_data(), (size_t)batch * nv * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     // mjx gradient is single-stage (euler/si) only; pin supports all integrator types.
     if constexpr (MUJOCO) {
-        GRID_RBD_IT_DISPATCH_FFI_MJX_SS((int)it, launch_plant_step_gradient_jax, true, stream, batch, gravity, dt);
+        GRID_RBD_IT_DISPATCH_FFI_MJX_SS((int)it, launch_plant_step_gradient_jax, true, stream, batch, f_ext.typed_data(), gravity, dt);
     } else {
-        GRID_RBD_IT_DISPATCH_FFI_MJX_GRAD((int)it, launch_plant_step_gradient_jax, false, stream, batch, gravity, dt);
+        GRID_RBD_IT_DISPATCH_FFI_MJX_GRAD((int)it, launch_plant_step_gradient_jax, false, stream, batch, f_ext.typed_data(), gravity, dt);
     }
     GRID_RBD_FFI_CHECK_LAUNCH("plant_step_gradient_kernel");
     cudaMemcpyAsync(dAB->typed_data(), g_plant.d_grad, (size_t)batch * dab * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     return ffi::Error::Success();
 }
 
-GRID_RBD_JAX_BIND_2IN_DT_IT_GRAV(grid_rbd_jax_plant_step_gradient, grid_rbd_jax_plant_step_gradient_impl<false>);
+GRID_RBD_JAX_BIND_3IN_DT_IT_GRAV(grid_rbd_jax_plant_step_gradient, grid_rbd_jax_plant_step_gradient_impl<false>);
 #ifdef GRID_RBD_WITH_MUJOCO
-GRID_RBD_JAX_BIND_2IN_DT_IT_GRAV(grid_rbd_jax_plant_step_gradient_mujoco, grid_rbd_jax_plant_step_gradient_impl<true>);
+GRID_RBD_JAX_BIND_3IN_DT_IT_GRAV(grid_rbd_jax_plant_step_gradient_mujoco, grid_rbd_jax_plant_step_gradient_impl<true>);
 #endif  // GRID_RBD_WITH_MUJOCO
 #endif  // GRID_PLANT_HAS_STEP_GRADIENT
 // [[unit: end]]
@@ -8323,7 +8343,7 @@ static std::vector<torch::Tensor> torch_joint_torque_barrier(torch::Tensor v, to
 // [[unit: plant_step; surface: torch]]
 #ifdef GRID_PLANT_HAS_STEP
 template <grid::IntegratorType IT, bool MUJOCO>
-static void torch_launch_plant_step(GridCtx *ctx, cudaStream_t stream, int batch, double gravity, double dt) {
+static void torch_launch_plant_step(GridCtx *ctx, cudaStream_t stream, int batch, T *force, double gravity, double dt) {
     GRID_RBD_CTX_LOCALS(ctx);
     const int nx = grid::NUM_POS + grid::NUM_VEL;
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
@@ -8333,17 +8353,18 @@ static void torch_launch_plant_step(GridCtx *ctx, cudaStream_t stream, int batch
     grid_plant::plant_step_kernel<T, IT, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_dim, thr,
         smem, stream>>>(
             g_plant.d_grad, g_plant.d_in_a, g_plant.d_in_b,
-            nx, grid::NUM_VEL, g_robot, (T)gravity, (T)dt, batch);
+            nx, grid::NUM_VEL, g_robot, force, (T)gravity, (T)dt, batch);
 }
 
 template <bool MUJOCO>
-static torch::Tensor torch_plant_step(torch::Tensor x, torch::Tensor u, double dt, int64_t it, double gravity, int64_t ctx_id) {
+static torch::Tensor torch_plant_step(torch::Tensor x, torch::Tensor u, double dt, int64_t it, double gravity, c10::optional<torch::Tensor> f_ext, int64_t ctx_id) {
     GRID_RBD_CTX_OR_THROW(ctx_id);
     grid_torch_plant_init(g_ctx);
     const int nx = grid::NUM_POS + grid::NUM_VEL, nv = grid::NUM_VEL;
     grid_torch_check_n(x, "plant_step: x", nx);
     grid_torch_check_n(u, "plant_step: u", nv);
     int batch = grid_torch_batch(x);
+    T *force = grid_torch_force_ptr(batch, f_ext);
     grid_torch_check_rows(u, batch, "plant_step: u");
     cudaStream_t stream = at::cuda::getCurrentCUDAStream();
     cudaMemcpyAsync(g_plant.d_in_a, x.data_ptr<T>(), (size_t)batch * nx * sizeof(T), cudaMemcpyDeviceToDevice, stream);
@@ -8351,9 +8372,9 @@ static torch::Tensor torch_plant_step(torch::Tensor x, torch::Tensor u, double d
     auto out = grid_torch_empty(batch, nx, x);
     // mjx gradient is single-stage (euler/si) only; pin supports all integrator types.
     if constexpr (MUJOCO) {
-        GRID_RBD_IT_DISPATCH_TORCH_MJX_SS((int)it, torch_launch_plant_step, true, stream, batch, gravity, dt);
+        GRID_RBD_IT_DISPATCH_TORCH_MJX_SS((int)it, torch_launch_plant_step, true, stream, batch, force, gravity, dt);
     } else {
-        GRID_RBD_IT_DISPATCH_TORCH_MJX((int)it, torch_launch_plant_step, false, stream, batch, gravity, dt);
+        GRID_RBD_IT_DISPATCH_TORCH_MJX((int)it, torch_launch_plant_step, false, stream, batch, force, gravity, dt);
     }
     grid_torch_check_launch("plant_step_kernel");
     cudaMemcpyAsync(out.data_ptr<T>(), g_plant.d_grad, (size_t)batch * nx * sizeof(T), cudaMemcpyDeviceToDevice, stream);
@@ -8365,7 +8386,7 @@ static torch::Tensor torch_plant_step(torch::Tensor x, torch::Tensor u, double d
 // [[unit: plant_step_gradient; surface: torch]]
 #ifdef GRID_PLANT_HAS_STEP_GRADIENT
 template <grid::IntegratorType IT, bool MUJOCO>
-static void torch_launch_plant_step_gradient(GridCtx *ctx, cudaStream_t stream, int batch, double gravity, double dt) {
+static void torch_launch_plant_step_gradient(GridCtx *ctx, cudaStream_t stream, int batch, T *force, double gravity, double dt) {
     GRID_RBD_CTX_LOCALS(ctx);
     const int nx = grid::NUM_POS + grid::NUM_VEL, nv = grid::NUM_VEL;
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
@@ -8375,11 +8396,11 @@ static void torch_launch_plant_step_gradient(GridCtx *ctx, cudaStream_t stream, 
     grid_plant::plant_step_gradient_kernel<T, IT, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_dim, thr,
         smem, stream>>>(
             g_plant.d_grad, g_plant.d_in_a, g_plant.d_in_b,
-            nx, nv, g_robot, (T)gravity, (T)dt, batch);
+            nx, nv, g_robot, force, (T)gravity, (T)dt, batch);
 }
 
 template <bool MUJOCO>
-static torch::Tensor torch_plant_step_gradient(torch::Tensor x, torch::Tensor u, double dt, int64_t it, double gravity, int64_t ctx_id) {
+static torch::Tensor torch_plant_step_gradient(torch::Tensor x, torch::Tensor u, double dt, int64_t it, double gravity, c10::optional<torch::Tensor> f_ext, int64_t ctx_id) {
     GRID_RBD_CTX_OR_THROW(ctx_id);
     grid_torch_plant_init(g_ctx);
     const int nx = grid::NUM_POS + grid::NUM_VEL, nv = grid::NUM_VEL;
@@ -8388,6 +8409,7 @@ static torch::Tensor torch_plant_step_gradient(torch::Tensor x, torch::Tensor u,
     grid_torch_check_n(x, "plant_step_gradient: x", nx);
     grid_torch_check_n(u, "plant_step_gradient: u", nv);
     int batch = grid_torch_batch(x);
+    T *force = grid_torch_force_ptr(batch, f_ext);
     grid_torch_check_rows(u, batch, "plant_step_gradient: u");
     cudaStream_t stream = at::cuda::getCurrentCUDAStream();
     cudaMemcpyAsync(g_plant.d_in_a, x.data_ptr<T>(), (size_t)batch * nx * sizeof(T), cudaMemcpyDeviceToDevice, stream);
@@ -8395,9 +8417,9 @@ static torch::Tensor torch_plant_step_gradient(torch::Tensor x, torch::Tensor u,
     auto out = grid_torch_empty(batch, dab, x);
     // mjx gradient is single-stage (euler/si) only; pin supports all integrator types.
     if constexpr (MUJOCO) {
-        GRID_RBD_IT_DISPATCH_TORCH_MJX_SS((int)it, torch_launch_plant_step_gradient, true, stream, batch, gravity, dt);
+        GRID_RBD_IT_DISPATCH_TORCH_MJX_SS((int)it, torch_launch_plant_step_gradient, true, stream, batch, force, gravity, dt);
     } else {
-        GRID_RBD_IT_DISPATCH_TORCH_MJX_GRAD((int)it, torch_launch_plant_step_gradient, false, stream, batch, gravity, dt);
+        GRID_RBD_IT_DISPATCH_TORCH_MJX_GRAD((int)it, torch_launch_plant_step_gradient, false, stream, batch, force, gravity, dt);
     }
     grid_torch_check_launch("plant_step_gradient_kernel");
     cudaMemcpyAsync(out.data_ptr<T>(), g_plant.d_grad, (size_t)batch * dab * sizeof(T), cudaMemcpyDeviceToDevice, stream);
@@ -8709,12 +8731,12 @@ static std::vector<torch::Tensor> torch_momentum_cost(torch::Tensor q, torch::Te
 #endif
 #define GRID_TORCH_ROW_QUADRATIC_STATE_COST(X) X(quadratic_state_cost, "(Tensor x, Tensor x_des, Tensor Q, int ctx_id=0) -> Tensor[]")  // always emitted
 #ifdef GRID_PLANT_HAS_STEP
-#define GRID_TORCH_ROW_PLANT_STEP(X) X(plant_step, "(Tensor x, Tensor u, float dt, int it, float gravity, int ctx_id=0) -> Tensor")
+#define GRID_TORCH_ROW_PLANT_STEP(X) X(plant_step, "(Tensor x, Tensor u, float dt, int it, float gravity, Tensor? f_ext=None, int ctx_id=0) -> Tensor")
 #else
 #define GRID_TORCH_ROW_PLANT_STEP(X)
 #endif
 #ifdef GRID_PLANT_HAS_STEP_GRADIENT
-#define GRID_TORCH_ROW_PLANT_STEP_GRADIENT(X) X(plant_step_gradient, "(Tensor x, Tensor u, float dt, int it, float gravity, int ctx_id=0) -> Tensor")
+#define GRID_TORCH_ROW_PLANT_STEP_GRADIENT(X) X(plant_step_gradient, "(Tensor x, Tensor u, float dt, int it, float gravity, Tensor? f_ext=None, int ctx_id=0) -> Tensor")
 #else
 #define GRID_TORCH_ROW_PLANT_STEP_GRADIENT(X)
 #endif

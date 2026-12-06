@@ -253,7 +253,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         return type(self)(self._base.context(workspace_slots=workspace_slots), self._cache_key,
                           str(self._so_path), output_convention=self.output_convention)
 
-    def _ffi(self, target, out, *, vmap_method):
+    def _ffi(self, target, out, *, vmap_method=None):
         import jax
         call = jax.ffi.ffi_call(target, out, vmap_method=vmap_method)
         cid = np.int64(self._base.ctx_id)
@@ -612,7 +612,7 @@ class JaxRobotHandle(BaseDelegateMixin):
 
         d = {"forward_dynamics": fd, "inverse_dynamics": idyn, "end_effector_pose": eepose,
              "inverse_dynamics_wrt_params": idyn_pi, "forward_dynamics_wrt_params": fd_pi,
-             "integrator": integ}
+             "integrator": integ, "aba": dynamics_vjp("aba")}
         cache[convention] = d
         return d
 
@@ -804,15 +804,10 @@ class JaxRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd``/``u`` are
         MuJoCo-convention and the returned ``qdd`` is in the mjx frame."""
-        import jax
-        import jax.numpy as jnp
-        target = self._mt(_convention, "aba", "grid_rbd_jax_aba")
         (q, qd, u) = self._prep_2d("aba", q, qd, u)
         self._refuse_mjx_f_ext("aba", f_ext, _convention)
-        fe = self._f_ext_or_zeros(q, f_ext)
-        out_type = self._out(q, self.num_vel)
-        return self._ffi(target, out_type, vmap_method="broadcast_all")(
-            q, qd, u, fe, gravity=self._np_dt(gravity))
+        return self._differentiable(self._resolve_convention(_convention))["aba"](
+            gravity, q, qd, u, self._f_ext_or_zeros(q, f_ext))
 
     def crba(self, q, *, gravity: float = -9.81, _convention=None):
         """Mass matrix M(q) via composite rigid body algorithm. Returns (B, NV, NV).
@@ -1396,11 +1391,12 @@ class JaxRobotHandle(BaseDelegateMixin):
                              var, lower, upper, mu, self.num_vel)
 
     def plant_step(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81,
-                   _convention=None):
+                   f_ext=None, _convention=None):
         """x_{k+1} = integrator(x_k, u_k, dt). x (B, NX); u (B, NV). Returns (B, NX).
 
         With ``output_convention="mujoco"`` (floating base) ``x`` is MuJoCo-convention
         and the returned next state is mjx-convention (global-additive base retract)."""
+        self._refuse_mjx_f_ext("plant_step", f_ext, _convention)
         import jax
         import jax.numpy as jnp
         target = self._mt(_convention, "plant_step", "grid_rbd_jax_plant_step")
@@ -1408,16 +1404,17 @@ class JaxRobotHandle(BaseDelegateMixin):
         nx = self.num_joints + self.num_vel
         out_type = jax.ShapeDtypeStruct((B, nx), self._np_dt)
         return self._ffi(target, out_type)(
-            cast["x"], cast["u"], dt=self._np_dt(dt),
+            cast["x"], cast["u"], self._f_ext_or_zeros(cast["x"], f_ext), dt=self._np_dt(dt),
             it=np.int64(_integrator_code(integrator_type)), gravity=self._np_dt(gravity))
 
     def plant_step_gradient(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81,
-                            _convention=None):
+                            f_ext=None, _convention=None):
         """[A|B] = d x_{k+1}/d(x,u). x (B, NX); u (B, NV). Returns (B, 2*NV, 3*NV)
         with column blocks [d/dq | d/dqd | d/du] (tangent space).
 
         With ``output_convention="mujoco"`` (floating base) the state-transition
         Jacobian is in the mjx convention."""
+        self._refuse_mjx_f_ext("plant_step_gradient", f_ext, _convention)
         import jax
         import jax.numpy as jnp
         target = self._mt(_convention,
@@ -1426,7 +1423,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         nv = self.num_vel
         out_type = jax.ShapeDtypeStruct((B, 2 * nv * 3 * nv), self._np_dt)
         flat = self._ffi(target, out_type)(
-            cast["x"], cast["u"], dt=self._np_dt(dt),
+            cast["x"], cast["u"], self._f_ext_or_zeros(cast["x"], f_ext), dt=self._np_dt(dt),
             it=np.int64(_integrator_code(integrator_type)), gravity=self._np_dt(gravity))
         # (2*NV x 3*NV) column-major per timestep → shared out-layout.
         return self._shape_out("plant_step_gradient", flat)

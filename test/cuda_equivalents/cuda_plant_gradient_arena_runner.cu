@@ -25,7 +25,7 @@ __global__ void probe(T*out,const T*z,const grid::robotModel<T>*model,int*bad) {
             a.s_dAB,a.s_x,a.s_u,a.s_df_du,a.s_dc_du,a.s_vaf,a.s_Minv,a.s_qdd,
             a.s_q_orig,a.s_qd_orig,a.s_stage_grad_qdd,a.s_D_qdd_stage,
             a.s_dInt_q_6x6,a.s_dInt_v_6x6,a.s_XImats,a.s_topology_helpers,
-            a.s_temp,nullptr,nullptr,model,T(-9.81),T(.01));
+            a.s_temp,nullptr,nullptr,model,nullptr,T(-9.81),T(.01));
         __syncthreads();
         for(int i=t;i<COUNT;i+=nt) {
             if(repeat && out[b*COUNT+i]!=a.s_dAB[i]) atomicAdd(bad,1);
