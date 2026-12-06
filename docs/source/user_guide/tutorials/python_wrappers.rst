@@ -201,7 +201,8 @@ pass the same value to both for cross-validation.
        gradients are composed in the standard coordinates and then mapped to
        MuJoCo coordinates on the host. The step Jacobians
        (``integrator_gradient``, ``plant_step_gradient``) take the same load on
-       a fixed base.
+       a fixed base for every scheme and on a floating base for Euler and
+       semi-implicit Euler.
    * - ``world_wrench_hessian(q, xfrc)``
      - ``(B, NV, NV, NV)``
      - ``H = ∂C/∂q`` of world-fixed ``xfrc`` rows, entry ``[k, m, l]`` the
@@ -209,8 +210,11 @@ pass the same value to both for cross-validation.
        ``wrench_convention="mujoco_world_com"`` on a fixed base ``idsva_so``
        returns the unloaded configuration block minus ``H`` and ``fdsva_so``
        composes its configuration block from it; the other second-order blocks
-       do not depend on how the force is held. ``H`` is not symmetric in its
-       last two indices on a robot with spherical joints.
+       do not depend on how the force is held. On a floating base the tensors
+       composed this way are mapped to MuJoCo coordinates on the host.
+       ``plant_step_hessian`` takes the same load for Euler and semi-implicit
+       Euler on both bases. ``H`` is not symmetric in its last two indices on
+       a robot with spherical joints or a floating base.
    * - ``set_inertia_params(t)`` / ``set_transform_params(t)`` /
        ``set_joint_dynamics(damping=, friction=, friction_width=)`` /
        ``set_armature(a)``

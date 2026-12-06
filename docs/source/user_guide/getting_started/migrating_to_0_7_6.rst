@@ -155,21 +155,33 @@ point; the reference adapters in ``RBDReference/equivalents/mujoco_wrench.py``
 take ``point=`` for that case and map rows from a MuJoCo model by body name
 (``xfrc_from_mujoco``). The GPU handles do not yet take a runtime point.
 
-In this release a world-fixed load is implemented for:
+In this release the NumPy handle implements a world-fixed load for:
 
 - ``inverse_dynamics``, ``forward_dynamics``, ``aba``, ``nonlinear_effects``,
-  ``inverse_dynamics_gradient`` and ``forward_dynamics_gradient`` on both
-  bases;
-- ``integrator`` and ``plant_step`` on a fixed base for every scheme, and on a
-  floating base for Euler and semi-implicit Euler;
-- ``idsva_so``, ``fdsva_so``, ``integrator_gradient`` and
-  ``plant_step_gradient`` on a fixed base (multistage step gradients are
-  refused for a robot with a spherical joint).
+  ``inverse_dynamics_gradient``, ``forward_dynamics_gradient``, ``idsva_so``
+  and ``fdsva_so`` on both bases;
+- ``integrator``, ``plant_step``, ``integrator_gradient`` and
+  ``plant_step_gradient`` on a fixed base for every scheme (multistage step
+  gradients are refused for a robot with a spherical joint, with or without a
+  load), and on a floating base for Euler and semi-implicit Euler, the two
+  schemes the MuJoCo free-joint step is defined for;
+- ``plant_step_hessian`` on both bases for Euler and semi-implicit Euler, the
+  two schemes it supports without a load.
 
-Every other combination, ``plant_step_hessian`` included, raises
-``NotImplementedError`` under ``"mujoco_world_com"`` and names the method;
-none falls back to the link-frame meaning. On jax and torch the world-fixed
-load gives values only and refuses differentiation.
+On a floating base the derivatives are composed in the standard coordinates
+and mapped to MuJoCo coordinates on the host. They need the standard kernels
+they are composed from in the build (``idsva_so``, ``fdsva_so``, ``crba``,
+``minv``, the first-order gradients, ``integrator`` and
+``integrator_gradient``), not the MuJoCo kernel twins.
+
+Every other combination raises ``NotImplementedError`` under
+``"mujoco_world_com"`` and names the method; none falls back to the link-frame
+meaning. ``world_wrench_gradient`` and ``world_wrench_hessian`` return their
+terms in the standard coordinates only. On jax and torch a world-fixed load is
+taken on a fixed base by the value methods, the integrators and the two
+first-order gradient methods, through the NumPy handle on concrete arrays; the
+other derivative methods, a floating base, and differentiation through a
+loaded call raise.
 
 ``f_ext`` is now accepted by ``idsva_so``, ``fdsva_so``, ``nonlinear_effects``,
 ``integrator``, ``integrator_gradient``, ``plant_step``, ``plant_step_gradient``

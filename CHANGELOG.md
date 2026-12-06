@@ -29,6 +29,15 @@ for the ordered checklist.
 - External force `f_ext` is accepted by the second-order methods, nonlinear
   effects, the integrators, the plant step and its derivatives, and the
   parameter gradients, with one validated layout.
+- The MuJoCo interfaces take MuJoCo's `xfrc_applied` rows as `f_ext`
+  (`wrench_convention="mujoco_world_com"`, their default) and hold the force
+  fixed in the world. The NumPy handle implements it for the value methods, the
+  first- and second-order dynamics derivatives, the integrators, the step
+  Jacobians and the step Hessian on fixed and floating bases. On a floating
+  base the steps and their derivatives cover Euler and semi-implicit Euler.
+  The PyTorch and JAX handles take such a load on a fixed base for values,
+  integrators and first-order gradients on concrete arrays and refuse the
+  rest. The migration guide lists what raises.
 - Fixed: under the MuJoCo convention a ball joint's quaternion is read and
   returned in MuJoCo's order (`wxyz`) on fixed and floating bases, on the NumPy,
   PyTorch and JAX handles. Through 0.7.5 only the free root was reordered, so a
