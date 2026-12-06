@@ -215,7 +215,7 @@ class GRiDCodeGenerator:
         self._code_parts.append(text)
         self._code_cache = None
 
-    def __init__(self, robotObj, DEBUG_MODE = False, NEED_PRINT_MAT = False, FILE_NAMESPACE = "grid", USE_JOINT_DYNAMICS = False, dtype = "float", MUJOCO_OUTPUT = False, LAUNCH_CONFIG_ROBOT = None, LAUNCH_CONFIG_PROFILE = "host", runtime_joint_dynamics = False, LAUNCH_CONFIG_GPU = None, FRICTION_MODEL = "sign", FRICTION_WIDTH = 0.03, runtime_armature = False, armature = None):
+    def __init__(self, robotObj, DEBUG_MODE = False, NEED_PRINT_MAT = False, FILE_NAMESPACE = "grid", USE_JOINT_DYNAMICS = False, dtype = "float32", MUJOCO_OUTPUT = False, LAUNCH_CONFIG_ROBOT = None, LAUNCH_CONFIG_PROFILE = "host", runtime_joint_dynamics = False, LAUNCH_CONFIG_GPU = None, FRICTION_MODEL = "sign", FRICTION_WIDTH = 0.03, runtime_armature = False, armature = None):
         self.robot = robotObj
         # runtime_joint_dynamics: when True, the id/fd/aba/*_gradient bias reads
         # the per-DOF damping/friction coefficients from a mutable device table
@@ -338,13 +338,14 @@ class GRiDCodeGenerator:
         # are already sizeof(T)-correct, so this is the ONLY codegen byte constant to flip.
         # The env var still overrides (e.g. to force a spill tier on a small robot); dtype
         # sets the default. ints stay 32-bit regardless (int_count term is *4 below).
-        if dtype not in ("float", "double"):
-            raise ValueError(f"GRiDCodeGenerator dtype must be 'float' or 'double', got {dtype!r}")
-        self.armature_dtype = "float64" if dtype == "double" else "float32"
+        # Existing direct C++ emitter callers may also pass a CUDA scalar spelling.
+        self.armature_dtype = {"float": "float32", "double": "float64"}.get(dtype, dtype)
+        if self.armature_dtype not in ("float32", "float64"):
+            raise ValueError(f"GRiDCodeGenerator dtype must be 'float32' or 'float64', got {dtype!r}")
         self.initial_armature = validated_armature(
             [0] * self.robot.get_num_vel() if armature is None else armature,
             self.robot.get_num_vel(), supported_slots(self.robot), self.armature_dtype).tolist()
-        _default_t_bytes = "8" if dtype == "double" else "4"
+        _default_t_bytes = "8" if self.armature_dtype == "float64" else "4"
         self.cuda_shared_mem_type_size_bytes = int(os.environ.get("GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES", _default_t_bytes))
 
     def get_joint_dynamics_baked(self):

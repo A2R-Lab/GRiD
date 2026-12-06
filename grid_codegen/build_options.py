@@ -3,6 +3,14 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 
+# Both public build paths expose the plant Hessian and frame operations by default.
+DEFAULT_ALGORITHMS = (
+    "all", "frame_jacobian", "frame_jacobian_dot", "osc_inertia", "frame_velocity",
+    "frame_acceleration", "frame_velocity_gradient", "frame_acceleration_gradient",
+    "end_effector_pose_runtime", "end_effector_pose_gradient_runtime", "integrator_hessian",
+)
+
+
 def split_algorithm_list(selection):
     if isinstance(selection, str):
         selection = selection.replace(";", ",").split(",")

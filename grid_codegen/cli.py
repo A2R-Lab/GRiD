@@ -35,14 +35,33 @@ def validateFile(FILE_PATH, NO_ARG_OPTION=False):
         sys.exit(1)
 
 
+def _scalar_or_vector(raw):
+    try:
+        values = [float(item) for item in raw.split(",")]
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected a scalar or comma-separated vector") from exc
+    return values[0] if len(values) == 1 else values
+
+
 def _argument_parser(NO_ARG_OPTION):
     parser = argparse.ArgumentParser(
         description="Process a URDF file and Generate Optimized CUDA Kinematics and Dynamics Code."
     )
     parser.add_argument("urdf_path", nargs="?" if NO_ARG_OPTION else None,
                         help="The path to the URDF file")
-    parser.add_argument("-t", "--fixed-target-names", default="", type=str,
+    parser.add_argument("-t", "--fixed-target-names", "--ee-joint-names", default="", type=str,
                         help="Fixed joint kinematic target names")
+    parser.add_argument("--dtype", choices=("float32", "float64"), default="float32")
+    parser.add_argument("--use-joint-dynamics", action="store_true")
+    parser.add_argument("--friction-model", choices=("sign", "tanh"), default="sign")
+    parser.add_argument("--friction-width", type=_scalar_or_vector)
+    parser.add_argument("--armature", type=_scalar_or_vector)
+    for table in ("inertia", "transform", "joint-dynamics", "armature"):
+        parser.add_argument(f"--runtime-{table}", action="store_true")
+    parser.add_argument("--assume-unit-quaternions", action="store_true")
+    parser.add_argument("--enable-contact-runtime", action="store_true")
+    parser.add_argument("--contact-frames", nargs="+", metavar="JOINT")
+    parser.add_argument("--cost-frames", nargs="+", metavar="FRAME")
     parser.add_argument("-n", "--namespace", default="grid", type=str,
                         help="File namespace name")
     parser.add_argument("-d", "--debug", default=False, action="store_true",
@@ -79,7 +98,7 @@ def _argument_parser(NO_ARG_OPTION):
     parser.add_argument("--algorithm-list", default=None, type=str,
                         help="Comma-separated algorithm/profile subset to emit (e.g. "
                              "'dynamics' or 'inverse_dynamics,minv,forward_dynamics'). "
-                             "Default: the full 'all' profile. Subsetting is how "
+                             "Default: the same full profile and opt-in operations as the Python binding. Subsetting is how "
                              "big-robot (humanoid) builds stay inside RAM.")
     parser.add_argument("--no-mujoco-kernels", default=False, action="store_true",
                         help="Skip instantiating the MuJoCo-convention (mjx) kernel twins "
@@ -89,7 +108,7 @@ def _argument_parser(NO_ARG_OPTION):
                         help="Output header path (default grid.cuh in the current directory)")
     parser.add_argument("--report-sphere-overlap", type=pathlib.Path, metavar="JSON",
                         help="Save the CPU overlap report for the fine sphere cover (implies -c)")
-    parser.add_argument("--overlap-poses", type=pathlib.Path, metavar="JSON",
+    parser.add_argument("--overlap-poses", "--overlap-named-poses", type=pathlib.Path, metavar="JSON",
                         help="Add named GRiD-order configurations from a JSON object to the overlap sample")
     parser.add_argument("--overlap-margin-m", type=float, metavar="METRES",
                         help="Also report clearances below this margin; exclusions use strict overlap only")
@@ -138,7 +157,7 @@ def parseInputs(NO_ARG_OPTION=False):
     # consumer's unpack).
     if args.spherized_urdf and args.collision_native:
         parser.error('--spherized-urdf and --collision-native select different geometry models')
-    from grid_codegen.build_options import BuildOptions, split_algorithm_list
+    from grid_codegen.build_options import BuildOptions, DEFAULT_ALGORITHMS, split_algorithm_list
     try:
         BuildOptions(floating_base=args.floating_base, planar_base=args.planar_base).validate_base()
     except ValueError:
@@ -164,8 +183,13 @@ def parseInputs(NO_ARG_OPTION=False):
         sys.exit(1)
     if args.floating_base:
         args.debug = False
-    if args.algorithm_list is not None:
-        args.algorithm_list = split_algorithm_list(args.algorithm_list)
+    args.algorithm_list = (list(DEFAULT_ALGORITHMS) if args.algorithm_list is None
+                           else split_algorithm_list(args.algorithm_list))
+    try:
+        BuildOptions(algorithm_list=args.algorithm_list, use_joint_dynamics=args.use_joint_dynamics,
+                     friction_model=args.friction_model, friction_width=args.friction_width).code_options()
+    except ValueError as exc:
+        parser.error(str(exc))
 
     print("Running with: DEBUG_MODE = " + str(args.debug))
     print("           FLOATING_BASE = " + str(args.floating_base))
@@ -258,7 +282,17 @@ def main():
               "--spherized-urdf with a sphere model you already have.")
         sys.exit(1)
 
-    codegen = GRiDCodeGenerator(robot, args.debug, True, FILE_NAMESPACE=args.namespace)
+    codegen = GRiDCodeGenerator(
+        robot, args.debug, True, FILE_NAMESPACE=args.namespace, dtype=args.dtype,
+        USE_JOINT_DYNAMICS=args.use_joint_dynamics, FRICTION_MODEL=args.friction_model,
+        FRICTION_WIDTH=0.03 if args.friction_width is None else args.friction_width,
+        armature=args.armature, runtime_joint_dynamics=args.runtime_joint_dynamics,
+        runtime_armature=args.runtime_armature,
+    )
+    contact_frames = None
+    if args.contact_frames:
+        from grid_codegen.algorithms._f_ext_contact import contact_frames_from_urdf
+        contact_frames = contact_frames_from_urdf(robot, args.contact_frames)
     if args.algorithm_list is not None:
         # The same check gen_all_code runs, done first so a typo exits with a
         # message instead of a traceback from inside the generator.
@@ -286,7 +320,12 @@ def main():
         exclude_always_overlapping=args.exclude_always_overlapping,
         overlap_named_poses=named_poses, overlap_margin_m=args.overlap_margin_m,
         algorithm_list=args.algorithm_list,
-        enable_mujoco_kernels=(False if args.no_mujoco_kernels else None),
+        enable_mujoco_kernels=not args.no_mujoco_kernels,
+        assume_unit_quaternions=args.assume_unit_quaternions,
+        runtime_inertia=args.runtime_inertia, runtime_transform=args.runtime_transform,
+        runtime_joint_dynamics=args.runtime_joint_dynamics, runtime_armature=args.runtime_armature,
+        enable_contact_runtime=args.enable_contact_runtime, contact_frames=contact_frames,
+        cost_frames=args.cost_frames,
         output_path=args.output,
         emit_plant=(True if args.plant else None),
     )
