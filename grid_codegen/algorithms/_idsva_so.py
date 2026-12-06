@@ -1400,7 +1400,7 @@ def gen_idsva_so_body_frame_floating_reference_inner(self):
     func_params.insert(-1, "d_workspace is a pointer to global-memory scratch (per-timestep) of size = " + \
                             str(gen_floating_gravity_d2tau_dq_spill_count(self)) + " floats")
     # Signature parity with the fixed inner: take d_robotModel and load XImats internally.
-    func_def_end = "T *s_temp, T *d_workspace, const robotModel<T> *d_robotModel, const T *d_f_ext, const T gravity) {"
+    func_def_end = "T *s_temp, T *d_workspace, const robotModel<T> *d_robotModel, T *d_f_ext, const T gravity) {"
     func_params.insert(-1, "d_robotModel holds XImats/topology (the inner loads s_XImats internally)")
     func_def_start, func_params = self.gen_insert_helpers_func_def_params(func_def_start, func_params, -2)
     func_notes = [
@@ -1848,7 +1848,7 @@ def gen_idsva_so_body_frame_inner(self):
     # The inner now loads/updates XImats internally, so it takes d_robotModel (mirrors
     # fdsva_so_device). It still receives s_XImats/s_topology_helpers (the smem dest
     # buffers) via gen_insert_helpers_func_def_params.
-    func_def_end = "T *s_temp, T *d_workspace, const robotModel<T> *d_robotModel, const T *d_f_ext, const T gravity) {"
+    func_def_end = "T *s_temp, T *d_workspace, const robotModel<T> *d_robotModel, T *d_f_ext, const T gravity) {"
     func_params.insert(-1, "d_robotModel holds XImats/topology (the inner loads s_XImats internally)")
     func_def_start, func_params = self.gen_insert_helpers_func_def_params(func_def_start, func_params, -2)
     # Inner-owns-placement: the whole s_temp pool placement (and the XImats helper's
@@ -3203,10 +3203,10 @@ def gen_idsva_so_world_frame_inner(self):
     # The kernel converts its local inputs before calling the shared inner.
     func_def_start = "void idsva_so_world_frame_inner(T *s_idsva_so, const T *s_q, const T *s_qd, const T *s_qdd, "
     if mjx_inner:
-        func_def_end = "T *s_temp, T *d_workspace, const robotModel<T> *d_robotModel, const T *d_f_ext, const T gravity, T *d_mjx_scratch = nullptr) {"
+        func_def_end = "T *s_temp, T *d_workspace, const robotModel<T> *d_robotModel, T *d_f_ext, const T gravity, T *d_mjx_scratch = nullptr) {"
         func_params.append("d_mjx_scratch is the mjx-epilogue scratch arena (SO-temp region of d_workspace; only read when MUJOCO_OUTPUT)")
     else:
-        func_def_end = "T *s_temp, T *d_workspace, const robotModel<T> *d_robotModel, const T *d_f_ext, const T gravity) {"
+        func_def_end = "T *s_temp, T *d_workspace, const robotModel<T> *d_robotModel, T *d_f_ext, const T gravity) {"
     func_def_start, func_params = self.gen_insert_helpers_func_def_params(func_def_start, func_params, -2)
     func_notes = [
         "world-frame propagation, gravity baked into main sweep.",
@@ -4984,7 +4984,7 @@ def gen_idsva_so_device(self):
                    "gravity is the gravity constant", \
                    "d_workspace is the global scratch buffer; size IDSVA_SO_DEVICE_INLINE_WORKSPACE_BYTES<T, RESOURCE_TIER>() bytes (= 0 at TIER_SHARED, " + str(inner_temp_size) + "*sizeof(T) at TIER_LITE+). Pass nullptr at TIER_SHARED"]
     func_def_start = "void idsva_so_device(T *s_idsva_so, const T *s_q, const T *s_qd, const T *s_qdd, "
-    func_def_end = "const robotModel<T> *d_robotModel, const T *d_f_ext, const T gravity, T *d_workspace = nullptr) {"
+    func_def_end = "const robotModel<T> *d_robotModel, T *d_f_ext, const T gravity, T *d_workspace = nullptr) {"
     if use_world:
         _frame_reason = "world for floating-base" if self.robot.floating_base else "world for spherical"
     else:
