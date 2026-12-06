@@ -595,7 +595,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         #    through it too: the state cotangent is pulled onto the gradient
         #    kernel's tangent rows at q_{k+1} (integrator_state_cotangent). ──
         def integ_bwd(gravity, dt, it, res, ct):
-            q, qd, u, stamp, out = res
+            q, qd, u, fe, stamp, out = res
             tg = _tv("integrator_gradient", "grid_rbd_jax_integrator_gradient", "_checked")
             ct = integrator_state_cotangent(ct, out, nq=nj, nv=nv, mjx=mjx,
                                             layout=configuration_layout)
@@ -603,10 +603,10 @@ class JaxRobotHandle(BaseDelegateMixin):
                 "grad": lambda: self._shape_out(
                     "integrator_gradient",
                     self._ffi(tg, self._out(q, 2 * nv * 3 * nv), vmap_method=VM)(
-                        stamp, q, qd, u, dt=self._np_dt(dt), it=np.int64(it),
+                        stamp, q, qd, u, fe, dt=self._np_dt(dt), it=np.int64(it),
                         gravity=self._np_dt(gravity))),
             }, nv=nv, nq=nj, q=q, mjx=mjx, configuration_layout=configuration_layout)
-            return (g["q"], g["qd"], g["u"])
+            return (g["q"], g["qd"], g["u"], None)
 
         integ = make_vjp("integrator", nj + nv, integ_bwd, scalars=("gravity", "dt", "it"))
 
@@ -1245,7 +1245,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         return SecondOrderFD(*self._shape_out("fdsva_so", flat))
 
     def integrator(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81,
-                   _convention=None):
+                   f_ext=None, _convention=None):
         """One integration step. Returns (B, NUM_POS + NUM_VEL).
 
         ``dt`` and the integrator type are passed as FFI attributes (runtime
@@ -1254,6 +1254,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         With ``output_convention="mujoco"`` (floating base) inputs/outputs are
         MuJoCo-convention (global-additive base retract + reframed base velocity).
         """
+        self._refuse_mjx_f_ext("integrator", f_ext, _convention)
         import jax
         import jax.numpy as jnp
         (q, qd, u) = self._prep_2d("integrator", q, qd, u)
@@ -1261,15 +1262,16 @@ class JaxRobotHandle(BaseDelegateMixin):
         # analytic integrator_gradient, on every base (the floating and
         # spherical charts since 2026-11-03). Primal path = the same FFI call.
         return self._differentiable(self._resolve_convention(_convention))["integrator"](
-            float(gravity), float(dt), int(_integrator_code(integrator_type)), q, qd, u)
+            float(gravity), float(dt), int(_integrator_code(integrator_type)), q, qd, u, self._f_ext_or_zeros(q, f_ext))
 
     def integrator_gradient(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81,
-                            _convention=None):
+                            f_ext=None, _convention=None):
         """Gradient of the integrator step. Returns (B, 2*NV, 3*NV) — column
         blocks [d/dq | d/dqd | d/du] in tangent space.
 
         With ``output_convention="mujoco"`` (floating base) the state-transition
         Jacobian is in the mjx convention (retract tangent + reframed velocity)."""
+        self._refuse_mjx_f_ext("integrator_gradient", f_ext, _convention)
         import jax
         import jax.numpy as jnp
         target = self._mt(_convention,
@@ -1279,7 +1281,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         # vmap-able since 2026-09-09 (was a hard-coded 2-D ShapeDtypeStruct).
         out_type = self._out(q, 2 * nv * 3 * nv)
         flat = self._ffi(target, out_type, vmap_method="broadcast_all")(
-            q, qd, u, dt=self._np_dt(dt), it=np.int64(_integrator_code(integrator_type)),
+            q, qd, u, self._f_ext_or_zeros(q, f_ext), dt=self._np_dt(dt), it=np.int64(_integrator_code(integrator_type)),
             gravity=self._np_dt(gravity))
         # h_dAB is (2*NV x 3*NV) column-major per timestep → shared out-layout.
         return self._shape_out("integrator_gradient", flat)

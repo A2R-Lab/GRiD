@@ -255,10 +255,10 @@ ABI_SPECS: dict[str, AbiSpec] = {
         "integrator",
         cabi_direct=True,
         inputs=(("q", "const T*"), ("qd", "const T*"), ("u", "const T*"),
-                ("x_kp1_out", "T*"), ("batch", "int"), ("gravity", "T"),
+                ("x_kp1_out", "T*"), ("batch", "int"), ("f_ext", "const T*"), ("gravity", "T"),
                 ("dt", "T"), ("it", "int")),
         pack_mode="q_qd_u",
-        takes_gravity=True,
+        takes_gravity=True, f_ext_mode="optional", mjx_rejects_f_ext=True,
         takes_dt_it=True, it_dispatch="FULL",
         pre_launch_check=True,
         # Consumed by the hand-written launch_integrator_host sig fork (NOT by
@@ -474,10 +474,10 @@ ABI_SPECS: dict[str, AbiSpec] = {
     "integrator_gradient": AbiSpec(
         "integrator_gradient",
         inputs=(("q", "const T*"), ("qd", "const T*"), ("u", "const T*"),
-                ("dAB_out", "T*"), ("batch", "int"), ("gravity", "T"),
+                ("dAB_out", "T*"), ("batch", "int"), ("f_ext", "const T*"), ("gravity", "T"),
                 ("dt", "T"), ("it", "int")),
         pack_mode="q_qd_u",
-        takes_gravity=True,
+        takes_gravity=True, f_ext_mode="optional", mjx_rejects_f_ext=True,
         takes_dt_it=True, it_dispatch="FULL",   # GRID_RBD_IT_DISPATCH cases 0-5
                                   # (no TIER, no SIG_MJX fork — UNLIKE the integrator's
                                   # launcher, which passes TIER and forks on
@@ -1182,7 +1182,8 @@ _VJPS = {
         wrt=("q",),
     ),
     "integrator": VjpSpec(
-        residuals=("q", "qd", "u"),
+        residuals=("q", "qd", "u", "f_ext"),
+        nondiff=("f_ext",),
         grad_op="integrator_gradient",     # (2NV, 3NV) dAB → thirds (gq, gqd, gu)
         wrt=("q", "qd", "u"),              # the state cotangent is pulled onto the
                                            # tangent rows first (integrator_state_cotangent)
@@ -1289,6 +1290,8 @@ _JAX_BUFFER_INPUTS = {
     "forward_dynamics": ("q", "qd", "u", "f_ext"),
     "forward_dynamics_gradient": ("q", "qd", "u", "f_ext"),
     "aba": ("q", "qd", "u", "f_ext"),
+    "integrator": ("q", "qd", "u", "f_ext"),
+    "integrator_gradient": ("q", "qd", "u", "f_ext"),
 }
 
 _GATE_REQUIRES = {
@@ -1366,6 +1369,9 @@ def surface_signature(spec, surface, *, mujoco=False):
         scalars = [name for name in after_batch if name != "gravity" or not spec.takes_dt_it]
         if spec.takes_dt_it:
             scalars.insert(scalars.index("it") + 1, "gravity")
+            if "f_ext" in scalars:
+                scalars.remove("f_ext")
+                scalars.append("f_ext")
         if "second_order_tensor_size" in (spec.py_out_dims or ()):
             scalars.insert(scalars.index("gravity"), "second_order_tensor_size")
         inputs = ["qdd" if name == "qdd_opt" and mujoco and spec.mjx_requires_qdd

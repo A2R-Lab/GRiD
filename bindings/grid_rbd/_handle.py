@@ -1898,7 +1898,7 @@ class RobotHandle(ConventionMixin):
             flat = self._runner.fdsva_so(q, qd, u, 4 * NV ** 3, gravity, self._prep_f_ext(q, f_ext), out)
         return SecondOrderFD(*self._shape_out("fdsva_so", flat))
 
-    def integrator(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, _convention=None):
+    def integrator(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, _convention=None):
         """One integration step x_{k+1} = integrator(x_k, u, dt).
 
         Returns shape (B, NUM_POS + NUM_VEL) — concatenated [q_new, v_new].
@@ -1910,18 +1910,19 @@ class RobotHandle(ConventionMixin):
         position takes a GLOBAL additive step (the MuJoCo retract) rather than
         pinocchio's SE(3) update; ``q``/``qd`` are MuJoCo-convention and the returned
         ``q_new`` is in the mjx frame (quaternion wxyz). Baked into the kernel."""
+        self._refuse_mjx_f_ext("integrator", f_ext, _convention)
         q  = np.ascontiguousarray(q,  dtype=self._dt)
         qd = np.ascontiguousarray(qd, dtype=self._dt)
         u  = np.ascontiguousarray(u,  dtype=self._dt)
         it = _integrator_code(integrator_type)
         if self._mjx_active(_convention):
             self._require_mjx_twin("integrator", "integrator")
-            return self._runner.integrator_mujoco(q, qd, u, float(dt), it, gravity=float(gravity))
+            return self._runner.integrator_mujoco(q, qd, u, float(dt), it, gravity=float(gravity), f_ext=self._prep_f_ext(q, f_ext))
         self._check_nv_width(qd, "qd")
         self._check_nv_width(u, "u")
-        return self._runner.integrator(q, qd, u, float(dt), it, gravity=float(gravity))
+        return self._runner.integrator(q, qd, u, float(dt), it, gravity=float(gravity), f_ext=self._prep_f_ext(q, f_ext))
 
-    def integrator_gradient(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, _convention=None):
+    def integrator_gradient(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, _convention=None):
         """Gradient of the integrator step. Returns shape (B, 2*NV, 3*NV) —
         column blocks [d/dq | d/dqd | d/du] in tangent space.
 
@@ -1930,19 +1931,20 @@ class RobotHandle(ConventionMixin):
         With ``output_convention="mujoco"`` (floating base, EULER/SI-EULER) ``q``/``qd``/``u``
         are MuJoCo-convention and the returned state-transition Jacobian is in the mjx
         tangent (global-add retract rows + G velocity reframe + input couplings, in-kernel)."""
+        self._refuse_mjx_f_ext("integrator_gradient", f_ext, _convention)
         q  = np.ascontiguousarray(q,  dtype=self._dt)
         qd = np.ascontiguousarray(qd, dtype=self._dt)
         u  = np.ascontiguousarray(u,  dtype=self._dt)
         it = _integrator_code(integrator_type)
         if self._mjx_active(_convention) and getattr(self._runner, "has_integrator_gradient_mujoco", False):
-            raw = self._runner.integrator_gradient_mujoco(q, qd, u, float(dt), it, gravity=float(gravity))
+            raw = self._runner.integrator_gradient_mujoco(q, qd, u, float(dt), it, gravity=float(gravity), f_ext=self._prep_f_ext(q, f_ext))
         elif self._mjx_active(_convention):
             raise NotImplementedError(
                 "integrator_gradient(output_convention='mujoco') " + self._MJX_TWINS_ADVICE)
         else:
             self._check_nv_width(qd, "qd")
             self._check_nv_width(u, "u")
-            raw = self._runner.integrator_gradient(q, qd, u, float(dt), it, gravity=float(gravity))
+            raw = self._runner.integrator_gradient(q, qd, u, float(dt), it, gravity=float(gravity), f_ext=self._prep_f_ext(q, f_ext))
         # (2NV x 3NV) col-major dAB ("colmajor_whole" in the shared module).
         return self._shape_out("integrator_gradient", raw)
 
@@ -1989,7 +1991,7 @@ class RobotHandle(ConventionMixin):
         """End-effector position cost over the 3 position axes (EE 0).
 
         q is (B, NUM_POS); p_des / W are (B, 3). Returns:
-          value (B,), grad_x (B, NX) = [J_p^T (W·r); 0], GN hess_x (B, NX, NX)
+          value (B,), grad_x (B, 2*NV) = [J_p^T (W·r); 0], GN hess_x (B, 2*NV, 2*NV)
           with the top-left NV×NV q-block = J_p^T diag(W) J_p.
 
         The hessian is returned in the kernel's column-major layout; since the
@@ -2118,7 +2120,7 @@ class RobotHandle(ConventionMixin):
         """Center-of-mass tracking cost over the 3 CoM axes.
 
         q is (B, NUM_POS); p_des / W are (B, 3). Returns:
-          value (B,), grad_x (B, NX) = [J_com^T (W·r); 0], GN hess_x (B, NX, NX)
+          value (B,), grad_x (B, 2*NV) = [J_com^T (W·r); 0], GN hess_x (B, 2*NV, 2*NV)
           with the top-left NV×NV q-block = J_com^T diag(W) J_com.
 
         Matches ``RBDReference.com_cost(q, p_des, W)``.

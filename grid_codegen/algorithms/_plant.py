@@ -2745,9 +2745,7 @@ def gen_plant_kernels(self, algorithms):
     if ("end_effector_pose" in algorithms) and ("end_effector_pose_gradient" in algorithms):
         gen_ee_pos_cost_kernel(self)
         self.gen_add_code_line("#define GRID_PLANT_HAS_EE_COST 1")
-        # tracking_cost preset (fixed-base only) is emitted alongside the EE cost in
-        # gen_grid_plant; flag it so the smoke runner can guard its preset==composition
-        # check (the preset references grid_plant::tracking_cost, absent on floating).
+        # The smoke runner uses this flag for both Euclidean and quaternion presets.
         if self.robot.using_quaternion or (not self.robot.floating_base and self.robot.get_num_pos() == self.robot.get_num_vel()):
             self.gen_add_code_line("#define GRID_PLANT_HAS_TRACKING_COST 1")
     # CoM / centroidal-momentum cost kernels emit whenever their device fns do

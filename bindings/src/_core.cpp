@@ -123,7 +123,7 @@ struct CAbi {
                                       CT*, int, CT);
     using fn_fk_batched_t   = int (*)(long long, const CT*, CT*, int, int);
     using fn_integrator_t   = int (*)(long long, const CT*, const CT*, const CT*,
-                                      CT*, int, CT, CT, int);
+                                      CT*, int, const CT*, CT, CT, int);
     using fn_plant_cost_t   = int (*)(long long, const CT*, const CT*, const CT*,
                                       CT*, CT*, CT*, int);
     using fn_plant_barrier_t = int (*)(long long, const CT*, const CT*, const CT*, float,
@@ -758,13 +758,15 @@ public:
         return out;
     }
 
-    // integrator(q, qd, u, it, gravity) -> (batch, num_joints_ + num_vel_)
-    py::array_t<CT> integrator(arr_t q, arr_t qd, arr_t u, CT dt, int it, CT gravity)
+    // integrator(q, qd, u, it, gravity, f_ext_opt) -> (batch, num_joints_ + num_vel_)
+    py::array_t<CT> integrator(arr_t q, arr_t qd, arr_t u, CT dt, int it, CT gravity, py::object f_ext_opt)
     {
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         check_array_2d(u, batch, num_vel_, "u");
+        arr_t fe_hold;
+        const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out({batch, num_joints_ + num_vel_});
-        int rc = fn_integrator_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, dt, it);
+        int rc = fn_integrator_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, fe_ptr, gravity, dt, it);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "integrator",
             "integrator not built into this robot .so — add 'integrator' to "
             "algorithm_list in register_robot() and rebuild"));
@@ -772,15 +774,17 @@ public:
     }
 
     bool has_integrator_mujoco() const { return fn_integrator_mujoco_ != nullptr; }
-    // integrator_mujoco(q, qd, u, it, gravity) -> (batch, num_joints_ + num_vel_)
-    py::array_t<CT> integrator_mujoco(arr_t q, arr_t qd, arr_t u, CT dt, int it, CT gravity)
+    // integrator_mujoco(q, qd, u, it, gravity, f_ext_opt) -> (batch, num_joints_ + num_vel_)
+    py::array_t<CT> integrator_mujoco(arr_t q, arr_t qd, arr_t u, CT dt, int it, CT gravity, py::object f_ext_opt)
     {
         if (!fn_integrator_mujoco_) throw std::runtime_error(
             "integrator_mujoco unavailable: floating-base .so only");
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         check_array_2d(u, batch, num_vel_, "u");
+        arr_t fe_hold;
+        const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out({batch, num_joints_ + num_vel_});
-        int rc = fn_integrator_mujoco_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, dt, it);
+        int rc = fn_integrator_mujoco_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, fe_ptr, gravity, dt, it);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "integrator_mujoco",
             "integrator_mujoco: unsupported integrator_type for this build"));
         return out;
@@ -1082,13 +1086,15 @@ public:
         return out;
     }
 
-    // integrator_gradient(q, qd, u, it, gravity) -> (batch, 2 * num_vel_ * 3 * num_vel_)
-    py::array_t<CT> integrator_gradient(arr_t q, arr_t qd, arr_t u, CT dt, int it, CT gravity)
+    // integrator_gradient(q, qd, u, it, gravity, f_ext_opt) -> (batch, 2 * num_vel_ * 3 * num_vel_)
+    py::array_t<CT> integrator_gradient(arr_t q, arr_t qd, arr_t u, CT dt, int it, CT gravity, py::object f_ext_opt)
     {
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         check_array_2d(u, batch, num_vel_, "u");
+        arr_t fe_hold;
+        const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out({batch, 2 * num_vel_ * 3 * num_vel_});
-        int rc = fn_integrator_grad_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, dt, it);
+        int rc = fn_integrator_grad_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, fe_ptr, gravity, dt, it);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "integrator_gradient",
             "integrator_gradient not built into this robot .so — add "
             "'integrator_gradient' to algorithm_list in register_robot() and "
@@ -1097,15 +1103,17 @@ public:
     }
 
     bool has_integrator_gradient_mujoco() const { return fn_integrator_grad_mujoco_ != nullptr; }
-    // integrator_gradient_mujoco(q, qd, u, it, gravity) -> (batch, 2 * num_vel_ * 3 * num_vel_)
-    py::array_t<CT> integrator_gradient_mujoco(arr_t q, arr_t qd, arr_t u, CT dt, int it, CT gravity)
+    // integrator_gradient_mujoco(q, qd, u, it, gravity, f_ext_opt) -> (batch, 2 * num_vel_ * 3 * num_vel_)
+    py::array_t<CT> integrator_gradient_mujoco(arr_t q, arr_t qd, arr_t u, CT dt, int it, CT gravity, py::object f_ext_opt)
     {
         if (!fn_integrator_grad_mujoco_) throw std::runtime_error(
             "integrator_gradient_mujoco unavailable: floating-base .so only");
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         check_array_2d(u, batch, num_vel_, "u");
+        arr_t fe_hold;
+        const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out({batch, 2 * num_vel_ * 3 * num_vel_});
-        int rc = fn_integrator_grad_mujoco_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, dt, it);
+        int rc = fn_integrator_grad_mujoco_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, fe_ptr, gravity, dt, it);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "integrator_gradient_mujoco",
             "integrator_gradient_mujoco: only EULER/SI-EULER supported"));
         return out;
@@ -2763,18 +2771,18 @@ static void register_runner(py::module_& m, const char* cls_name) {
              py::arg("out") = py::none())
         .def("integrator", &R::integrator,
              py::arg("q"), py::arg("qd"), py::arg("u"),
-             py::arg("dt"), py::arg("it") = 0, py::arg("gravity") = -9.81)
+             py::arg("dt"), py::arg("it") = 0, py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def_property_readonly("has_integrator_mujoco", &R::has_integrator_mujoco)
         .def("integrator_mujoco", &R::integrator_mujoco,
              py::arg("q"), py::arg("qd"), py::arg("u"),
-             py::arg("dt"), py::arg("it") = 0, py::arg("gravity") = -9.81)
+             py::arg("dt"), py::arg("it") = 0, py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def("integrator_gradient", &R::integrator_gradient,
              py::arg("q"), py::arg("qd"), py::arg("u"),
-             py::arg("dt"), py::arg("it") = 0, py::arg("gravity") = -9.81)
+             py::arg("dt"), py::arg("it") = 0, py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def_property_readonly("has_integrator_gradient_mujoco", &R::has_integrator_gradient_mujoco)
         .def("integrator_gradient_mujoco", &R::integrator_gradient_mujoco,
              py::arg("q"), py::arg("qd"), py::arg("u"),
-             py::arg("dt"), py::arg("it") = 0, py::arg("gravity") = -9.81)
+             py::arg("dt"), py::arg("it") = 0, py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         // ─── grid_plant surface (G1) ──────────────────────────────────────
         .def("quadratic_state_cost", &R::quadratic_state_cost,
              py::arg("x"), py::arg("x_des"), py::arg("Q"))

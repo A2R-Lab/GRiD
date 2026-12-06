@@ -1489,7 +1489,7 @@ extern "C" int grid_rbd_contact_fext(const T*, const T*, T*, int) { return 3; }
 // [[unit: integrator]]
 #if GRID_HAS_INTEGRATOR
 template <grid::IntegratorType IT>
-static void launch_integrator_host(GridCtx *ctx, int batch, T gravity, T dt) {
+static void launch_integrator_host(GridCtx *ctx, int batch, T *force, T gravity, T dt) {
     GRID_RBD_CTX_LOCALS(ctx);
 // signature switch (same rule as fdsva_so): floating builds carry MUJOCO_OUTPUT.
 // Tier must match the per-algo autotuned thread count (see idsva_so above).
@@ -1498,15 +1498,15 @@ static void launch_integrator_host(GridCtx *ctx, int batch, T gravity, T dt) {
 #else
     grid::integrator<T, IT, /*KIND=*/grid::GRID_DATA_ALL, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR>::TIER>(
 #endif
-        g_data, g_robot, nullptr, /*gravity=*/gravity,
+        g_data, g_robot, force, /*gravity=*/gravity,
         dt, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_INTEGRATOR>(g_ctx, batch), g_streams);
 }
 #ifdef GRID_RBD_WITH_MUJOCO
 template <grid::IntegratorType IT>
-static void launch_integrator_host_mujoco(GridCtx *ctx, int batch, T gravity, T dt) {
+static void launch_integrator_host_mujoco(GridCtx *ctx, int batch, T *force, T gravity, T dt) {
     GRID_RBD_CTX_LOCALS(ctx);
     grid::integrator<T, IT, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/true, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR>::TIER>(
-        g_data, g_robot, nullptr, /*gravity=*/gravity,
+        g_data, g_robot, force, /*gravity=*/gravity,
         dt, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_INTEGRATOR>(g_ctx, batch), g_streams);
 }
 #endif
@@ -1515,17 +1515,17 @@ static void launch_integrator_host_mujoco(GridCtx *ctx, int batch, T gravity, T 
 // [[unit: integrator_gradient]]
 #if GRID_HAS_INTEGRATOR_GRADIENT
 template <grid::IntegratorType IT>
-static void launch_integrator_grad_host(GridCtx *ctx, int batch, T gravity, T dt) {
+static void launch_integrator_grad_host(GridCtx *ctx, int batch, T *force, T gravity, T dt) {
     GRID_RBD_CTX_LOCALS(ctx);
-    grid::integrator_gradient<T, IT>(g_data, g_robot, nullptr, /*gravity=*/gravity,
+    grid::integrator_gradient<T, IT>(g_data, g_robot, force, /*gravity=*/gravity,
                                      dt, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_INTEGRATOR_GRADIENT>(g_ctx, batch), g_streams);
 }
 #ifdef GRID_RBD_WITH_MUJOCO
 template <grid::IntegratorType IT>
-static void launch_integrator_grad_host_mujoco(GridCtx *ctx, int batch, T gravity, T dt) {
+static void launch_integrator_grad_host_mujoco(GridCtx *ctx, int batch, T *force, T gravity, T dt) {
     GRID_RBD_CTX_LOCALS(ctx);
     grid::integrator_gradient<T, IT, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/true, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR_GRADIENT>::TIER>(
-        g_data, g_robot, nullptr, /*gravity=*/gravity,
+        g_data, g_robot, force, /*gravity=*/gravity,
         dt, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_INTEGRATOR_GRADIENT>(g_ctx, batch), g_streams);
 }
 #endif
@@ -2371,7 +2371,7 @@ extern "C" int grid_rbd_forward_dynamics_gradient(long long ctx_id, const T* q, 
 // [[unit: end]]
 
 // [[unit: integrator]]
-extern "C" int grid_rbd_integrator(long long ctx_id, const T* q, const T* qd, const T* u, T* x_kp1_out, int batch, T gravity, T dt, int it) {
+extern "C" int grid_rbd_integrator(long long ctx_id, const T* q, const T* qd, const T* u, T* x_kp1_out, int batch, const T* f_ext, T gravity, T dt, int it) {
 #if GRID_HAS_INTEGRATOR
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
@@ -2380,31 +2380,37 @@ extern "C" int grid_rbd_integrator(long long ctx_id, const T* q, const T* qd, co
     // D2H straight into the caller's buffer: the host wrapper copies into g_data->h_x_kp1;
     // retarget it at `x_kp1_out` for this call (scope-restored). See _mirror_swap.
     GridMirrorRetarget _retarget_h_x_kp1(&g_data->h_x_kp1, x_kp1_out);  // (size_t)batch * (grid::NUM_POS + grid::NUM_VEL) elements
-    GRID_RBD_IT_DISPATCH(it, launch_integrator_host, batch, gravity, dt);
+    if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;
+    T *force = f_ext ? g_data->d_f_ext : nullptr;
+    GridForceOutput restore(force, batch);
+    GRID_RBD_IT_DISPATCH(it, launch_integrator_host, batch, force, gravity, dt);
     { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
     if (int rc = grid_rbd_sync_consume()) return rc;
     return 0;
 #else
-    (void)q; (void)qd; (void)u; (void)x_kp1_out; (void)batch; (void)gravity; (void)dt; (void)it;
+    (void)q; (void)qd; (void)u; (void)x_kp1_out; (void)batch; (void)f_ext; (void)gravity; (void)dt; (void)it;
     return 3;  // integrator not built into this .so (subset profile)
 #endif
 }
 // [[unit: end]]
 
 // [[unit: integrator_gradient]]
-extern "C" int grid_rbd_integrator_gradient(long long ctx_id, const T* q, const T* qd, const T* u, T* dAB_out, int batch, T gravity, T dt, int it) {
+extern "C" int grid_rbd_integrator_gradient(long long ctx_id, const T* q, const T* qd, const T* u, T* dAB_out, int batch, const T* f_ext, T gravity, T dt, int it) {
 #if GRID_HAS_INTEGRATOR_GRADIENT
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
     pack_q_qd_u(g_ctx, q, qd, u, batch, grid::NUM_JOINTS, grid::NUM_VEL);
-    GRID_RBD_IT_DISPATCH_GRAD(it, launch_integrator_grad_host, batch, gravity, dt);
+    if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;
+    T *force = f_ext ? g_data->d_f_ext : nullptr;
+    GridForceOutput restore(force, batch);
+    GRID_RBD_IT_DISPATCH_GRAD(it, launch_integrator_grad_host, batch, force, gravity, dt);
     { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
     if (int rc = grid_rbd_sync_consume()) return rc;
     std::memcpy(dAB_out, g_data->h_dAB, (size_t)batch * (2 * grid::NUM_VEL) * (3 * grid::NUM_VEL) * sizeof(T));
     return 0;
 #else
-    (void)q; (void)qd; (void)u; (void)dAB_out; (void)batch; (void)gravity; (void)dt; (void)it;
+    (void)q; (void)qd; (void)u; (void)dAB_out; (void)batch; (void)f_ext; (void)gravity; (void)dt; (void)it;
     return 3;  // integrator_gradient not built into this .so (subset profile)
 #endif
 }
@@ -3161,15 +3167,18 @@ extern "C" int grid_rbd_forward_dynamics_gradient_mujoco(long long ctx_id, const
 // takes a GLOBAL additive step (mjx retract) instead of pin's SE(3) V(phi); the
 // base quaternion + joints integrate normally. q/qd raw mjx in (q wxyz, qd global),
 // x_kp1 raw mjx out (q wxyz). Baked into the kernel (MUJOCO_OUTPUT=true).
-extern "C" int grid_rbd_integrator_mujoco(long long ctx_id, const T* q, const T* qd, const T* u, T* x_kp1_out, int batch, T gravity, T dt, int it) {
+extern "C" int grid_rbd_integrator_mujoco(long long ctx_id, const T* q, const T* qd, const T* u, T* x_kp1_out, int batch, const T* f_ext, T gravity, T dt, int it) {
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
     pack_q_qd_u(g_ctx, q, qd, u, batch, grid::NUM_JOINTS, grid::NUM_VEL);
+    if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;
     // D2H straight into the caller's buffer: the host wrapper copies into g_data->h_x_kp1;
     // retarget it at `x_kp1_out` for this call (scope-restored). See _mirror_swap.
     GridMirrorRetarget _retarget_h_x_kp1(&g_data->h_x_kp1, x_kp1_out);  // (size_t)batch * (grid::NUM_POS + grid::NUM_VEL) elements
-    GRID_RBD_IT_DISPATCH_SS(it, launch_integrator_host_mujoco, batch, gravity, dt);   // MuJoCo: Euler / SI only
+    T *force = f_ext ? g_data->d_f_ext : nullptr;
+    GridForceOutput restore(force, batch);
+    GRID_RBD_IT_DISPATCH_SS(it, launch_integrator_host_mujoco, batch, force, gravity, dt);   // MuJoCo: Euler / SI only
     { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
     if (int rc = grid_rbd_sync_consume()) return rc;
     return 0;
@@ -3184,12 +3193,15 @@ extern "C" int grid_rbd_integrator_mujoco(long long ctx_id, const T* q, const T*
 // transforms the discrete state-transition Jacobian to the mjx tangent (global-add
 // retract rows + G velocity reframe + input-conversion column couplings). EULER/SI-EULER
 // only (multistage static_asserts out). Register-heavy; post-launch error check.
-extern "C" int grid_rbd_integrator_gradient_mujoco(long long ctx_id, const T* q, const T* qd, const T* u, T* dAB_out, int batch, T gravity, T dt, int it) {
+extern "C" int grid_rbd_integrator_gradient_mujoco(long long ctx_id, const T* q, const T* qd, const T* u, T* dAB_out, int batch, const T* f_ext, T gravity, T dt, int it) {
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
     pack_q_qd_u(g_ctx, q, qd, u, batch, grid::NUM_JOINTS, grid::NUM_VEL);
-    GRID_RBD_IT_DISPATCH_SS(it, launch_integrator_grad_host_mujoco, batch, gravity, dt);   // MuJoCo: Euler / SI only
+    if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;
+    T *force = f_ext ? g_data->d_f_ext : nullptr;
+    GridForceOutput restore(force, batch);
+    GRID_RBD_IT_DISPATCH_SS(it, launch_integrator_grad_host_mujoco, batch, force, gravity, dt);   // MuJoCo: Euler / SI only
     { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
     if (int rc = grid_rbd_sync_consume()) return rc;
     std::memcpy(dAB_out, g_data->h_dAB, (size_t)batch * (2 * grid::NUM_VEL) * (3 * grid::NUM_VEL) * sizeof(T));
@@ -4088,6 +4100,10 @@ namespace ffi = xla::ffi;
 #define GRID_RBD_JAX_BIND_2IN_DT_IT_GRAV(name, impl) \
     XLA_FFI_DEFINE_HANDLER_SYMBOL(name, impl, ffi::Ffi::Bind() \
         GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_ \
+        .Attr<T>("dt").Attr<int64_t>("it").Attr<T>("gravity").Attr<int64_t>("ctx_id"))
+#define GRID_RBD_JAX_BIND_4IN_DT_IT_GRAV(name, impl) \
+    XLA_FFI_DEFINE_HANDLER_SYMBOL(name, impl, ffi::Ffi::Bind() \
+        GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_ \
         .Attr<T>("dt").Attr<int64_t>("it").Attr<T>("gravity").Attr<int64_t>("ctx_id"))
 #define GRID_RBD_JAX_BIND_3IN_DT_IT_GRAV(name, impl) \
     XLA_FFI_DEFINE_HANDLER_SYMBOL(name, impl, ffi::Ffi::Bind() \
@@ -6421,28 +6437,28 @@ GRID_RBD_JAX_BIND_4IN_GRAV(grid_rbd_jax_idsva_so_mujoco, grid_rbd_jax_idsva_so_i
 // [[unit: integrator; surface: jax]]
 #if GRID_HAS_INTEGRATOR
 template <grid::IntegratorType IT, bool MUJOCO>
-static void launch_integrator_kernel_jax(GridCtx *ctx, cudaStream_t stream, int batch, T dt, T gravity) {
+static void launch_integrator_kernel_jax(GridCtx *ctx, cudaStream_t stream, int batch, T *force, T gravity, T dt) {
     GRID_RBD_CTX_LOCALS(ctx);
     constexpr int stride = 3 * grid::NUM_JOINTS;
     grid::integrator_kernel<T, IT, grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO><<<
         grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(grid::integrator_kernel<T, IT, grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_INTEGRATOR>(g_ctx, batch)),
         grid::INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR>::TIER>(), stream>>>(
             g_data->d_x_kp1, g_data->d_workspace, g_data->d_q_qd_u, stride,
-            g_robot, g_data->d_f_ext, /*gravity=*/static_cast<T>(gravity), static_cast<T>(dt), batch);
+            g_robot, force, /*gravity=*/static_cast<T>(gravity), static_cast<T>(dt), batch);
 }
 #endif  // GRID_HAS_INTEGRATOR
 // [[unit: end]]
 // [[unit: integrator_gradient; surface: jax]]
 #if GRID_HAS_INTEGRATOR_GRADIENT
 template <grid::IntegratorType IT, bool MUJOCO>
-static void launch_integrator_grad_kernel_jax(GridCtx *ctx, cudaStream_t stream, int batch, T dt, T gravity) {
+static void launch_integrator_grad_kernel_jax(GridCtx *ctx, cudaStream_t stream, int batch, T *force, T gravity, T dt) {
     GRID_RBD_CTX_LOCALS(ctx);
     constexpr int stride = 3 * grid::NUM_JOINTS;
     grid::integrator_gradient_kernel<T, IT, grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR_GRADIENT>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO><<<
         grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(grid::integrator_gradient_kernel<T, IT, grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR_GRADIENT>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_INTEGRATOR_GRADIENT>(g_ctx, batch)),
         grid::INTEGRATOR_DU_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR_GRADIENT>::TIER>(), stream>>>(
             g_data->d_dAB, g_data->d_workspace, g_data->d_q_qd_u, stride,
-            g_robot, g_data->d_f_ext, /*gravity=*/static_cast<T>(gravity), static_cast<T>(dt), batch);
+            g_robot, force, /*gravity=*/static_cast<T>(gravity), static_cast<T>(dt), batch);
 }
 #endif  // GRID_HAS_INTEGRATOR_GRADIENT
 // [[unit: end]]
@@ -6501,7 +6517,7 @@ static ffi::Error grid_rbd_jax_pack_qqdu(GridCtx *ctx, cudaStream_t stream, int 
 template <bool MUJOCO>
 static ffi::Error grid_rbd_jax_integrator_body(
     GridCtx *ctx, cudaStream_t stream,
-    ffi::Buffer<GRID_FFI_T> q, ffi::Buffer<GRID_FFI_T> qd, ffi::Buffer<GRID_FFI_T> u,
+    ffi::Buffer<GRID_FFI_T> q, ffi::Buffer<GRID_FFI_T> qd, ffi::Buffer<GRID_FFI_T> u, ffi::Buffer<GRID_FFI_T> f_ext,
     ffi::ResultBuffer<GRID_FFI_T> x_kp1_out,
     T dt, int64_t it, T gravity)
 {
@@ -6512,12 +6528,13 @@ static ffi::Error grid_rbd_jax_integrator_body(
     if (batch < 1) return ffi::Error::InvalidArgument("integrator: batch must be >= 1");
     if (batch > kMaxBatch) return ffi::Error::InvalidArgument("integrator: batch > max_batch");
 
+    GRID_RBD_FFI_VALIDATE_ROWS(f_ext, "integrator: f_ext", 6 * grid::NUM_BODIES, batch);
     { ffi::Error _pe = grid_rbd_jax_pack_qqdu(g_ctx, stream, batch, nj, q, qd, u); if (_pe.failure()) return _pe; }
     // MuJoCo integration values are single-stage (euler/si) only; pin supports all schemes.
     if constexpr (MUJOCO) {
-        GRID_RBD_IT_DISPATCH_FFI_MJX_SS((int)it, launch_integrator_kernel_jax, true, stream, batch, dt, gravity);
+        GRID_RBD_IT_DISPATCH_FFI_MJX_SS((int)it, launch_integrator_kernel_jax, true, stream, batch, f_ext.typed_data(), gravity, dt);
     } else {
-        GRID_RBD_IT_DISPATCH_FFI_MJX((int)it, launch_integrator_kernel_jax, false, stream, batch, dt, gravity);
+        GRID_RBD_IT_DISPATCH_FFI_MJX((int)it, launch_integrator_kernel_jax, false, stream, batch, f_ext.typed_data(), gravity, dt);
     }
     GRID_RBD_FFI_CHECK_LAUNCH("integrator_kernel");
 
@@ -6529,40 +6546,40 @@ static ffi::Error grid_rbd_jax_integrator_body(
 template <bool MUJOCO>
 static ffi::Error grid_rbd_jax_integrator_impl(
     cudaStream_t stream,
-    ffi::Buffer<GRID_FFI_T> q, ffi::Buffer<GRID_FFI_T> qd, ffi::Buffer<GRID_FFI_T> u,
+    ffi::Buffer<GRID_FFI_T> q, ffi::Buffer<GRID_FFI_T> qd, ffi::Buffer<GRID_FFI_T> u, ffi::Buffer<GRID_FFI_T> f_ext,
     ffi::ResultBuffer<GRID_FFI_T> x_kp1_out,
     T dt, int64_t it, T gravity,
     int64_t ctx_id)
 {
     GRID_RBD_CTX_OR_FFI(ctx_id);
-    return grid_rbd_jax_integrator_body<MUJOCO>(g_ctx, stream, q, qd, u, x_kp1_out, dt, it, gravity);
+    return grid_rbd_jax_integrator_body<MUJOCO>(g_ctx, stream, q, qd, u, f_ext, x_kp1_out, dt, it, gravity);
 }
 // B2 `_stamped` twin (the custom_vjp forward): value + int32 version stamp.
 template <bool MUJOCO>
 static ffi::Error grid_rbd_jax_integrator_stamped_impl(
     cudaStream_t stream,
-    ffi::Buffer<GRID_FFI_T> q, ffi::Buffer<GRID_FFI_T> qd, ffi::Buffer<GRID_FFI_T> u,
+    ffi::Buffer<GRID_FFI_T> q, ffi::Buffer<GRID_FFI_T> qd, ffi::Buffer<GRID_FFI_T> u, ffi::Buffer<GRID_FFI_T> f_ext,
     ffi::ResultBuffer<GRID_FFI_T> x_kp1_out, ffi::ResultBuffer<ffi::S32> stamp,
     T dt, int64_t it, T gravity,
     int64_t ctx_id)
 {
     GRID_RBD_CTX_OR_FFI(ctx_id);
-    ffi::Error e = grid_rbd_jax_integrator_body<MUJOCO>(g_ctx, stream, q, qd, u, x_kp1_out, dt, it, gravity);
+    ffi::Error e = grid_rbd_jax_integrator_body<MUJOCO>(g_ctx, stream, q, qd, u, f_ext, x_kp1_out, dt, it, gravity);
     if (e.failure()) return e;
     if (grid_rbd_stamp_write(g_ctx, stream, stamp->typed_data()) != cudaSuccess) return ffi::Error::Internal("integrator: stamp launch failed");
     return ffi::Error::Success();
 }
 
-GRID_RBD_JAX_BIND_3IN_DT_IT_GRAV(grid_rbd_jax_integrator, grid_rbd_jax_integrator_impl<false>);
+GRID_RBD_JAX_BIND_4IN_DT_IT_GRAV(grid_rbd_jax_integrator, grid_rbd_jax_integrator_impl<false>);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_integrator_stamped, grid_rbd_jax_integrator_stamped_impl<false>, ffi::Ffi::Bind()
-    GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_ GRID_RBD_JAX_STAMP_RET_
+    GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_ GRID_RBD_JAX_STAMP_RET_
     .Attr<T>("dt").Attr<int64_t>("it").Attr<T>("gravity").Attr<int64_t>("ctx_id"));
 
 #ifdef GRID_RBD_WITH_MUJOCO
 // MuJoCo-convention integrator (floating only): identical plumbing, kernel launched with MUJOCO_OUTPUT=true.
-GRID_RBD_JAX_BIND_3IN_DT_IT_GRAV(grid_rbd_jax_integrator_mujoco, grid_rbd_jax_integrator_impl<true>);
+GRID_RBD_JAX_BIND_4IN_DT_IT_GRAV(grid_rbd_jax_integrator_mujoco, grid_rbd_jax_integrator_impl<true>);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_integrator_mujoco_stamped, grid_rbd_jax_integrator_stamped_impl<true>, ffi::Ffi::Bind()
-    GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_ GRID_RBD_JAX_STAMP_RET_
+    GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_ GRID_RBD_JAX_STAMP_RET_
     .Attr<T>("dt").Attr<int64_t>("it").Attr<T>("gravity").Attr<int64_t>("ctx_id"));
 #endif  // GRID_RBD_WITH_MUJOCO
 #endif  // GRID_HAS_INTEGRATOR
@@ -6574,7 +6591,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_integrator_mujoco_stamped, grid_rbd_j
 template <bool MUJOCO>
 static ffi::Error grid_rbd_jax_integrator_gradient_body(
     GridCtx *ctx, cudaStream_t stream,
-    ffi::Buffer<GRID_FFI_T> q, ffi::Buffer<GRID_FFI_T> qd, ffi::Buffer<GRID_FFI_T> u,
+    ffi::Buffer<GRID_FFI_T> q, ffi::Buffer<GRID_FFI_T> qd, ffi::Buffer<GRID_FFI_T> u, ffi::Buffer<GRID_FFI_T> f_ext,
     ffi::ResultBuffer<GRID_FFI_T> dAB_out,
     T dt, int64_t it, T gravity)
 {
@@ -6586,12 +6603,13 @@ static ffi::Error grid_rbd_jax_integrator_gradient_body(
     if (batch < 1) return ffi::Error::InvalidArgument("integrator_gradient: batch must be >= 1");
     if (batch > kMaxBatch) return ffi::Error::InvalidArgument("integrator_gradient: batch > max_batch");
 
+    GRID_RBD_FFI_VALIDATE_ROWS(f_ext, "integrator: f_ext", 6 * grid::NUM_BODIES, batch);
     { ffi::Error _pe = grid_rbd_jax_pack_qqdu(g_ctx, stream, batch, nj, q, qd, u); if (_pe.failure()) return _pe; }
     // mjx gradient is single-stage (euler/si) only; pin supports all integrator types.
     if constexpr (MUJOCO) {
-        GRID_RBD_IT_DISPATCH_FFI_MJX_SS((int)it, launch_integrator_grad_kernel_jax, true, stream, batch, dt, gravity);
+        GRID_RBD_IT_DISPATCH_FFI_MJX_SS((int)it, launch_integrator_grad_kernel_jax, true, stream, batch, f_ext.typed_data(), gravity, dt);
     } else {
-        GRID_RBD_IT_DISPATCH_FFI_MJX_GRAD((int)it, launch_integrator_grad_kernel_jax, false, stream, batch, dt, gravity);
+        GRID_RBD_IT_DISPATCH_FFI_MJX_GRAD((int)it, launch_integrator_grad_kernel_jax, false, stream, batch, f_ext.typed_data(), gravity, dt);
     }
     GRID_RBD_FFI_CHECK_LAUNCH("integrator_grad_kernel");
 
@@ -6603,39 +6621,39 @@ static ffi::Error grid_rbd_jax_integrator_gradient_body(
 template <bool MUJOCO>
 static ffi::Error grid_rbd_jax_integrator_gradient_impl(
     cudaStream_t stream,
-    ffi::Buffer<GRID_FFI_T> q, ffi::Buffer<GRID_FFI_T> qd, ffi::Buffer<GRID_FFI_T> u,
+    ffi::Buffer<GRID_FFI_T> q, ffi::Buffer<GRID_FFI_T> qd, ffi::Buffer<GRID_FFI_T> u, ffi::Buffer<GRID_FFI_T> f_ext,
     ffi::ResultBuffer<GRID_FFI_T> dAB_out,
     T dt, int64_t it, T gravity,
     int64_t ctx_id)
 {
     GRID_RBD_CTX_OR_FFI(ctx_id);
-    return grid_rbd_jax_integrator_gradient_body<MUJOCO>(g_ctx, stream, q, qd, u, dAB_out, dt, it, gravity);
+    return grid_rbd_jax_integrator_gradient_body<MUJOCO>(g_ctx, stream, q, qd, u, f_ext, dAB_out, dt, it, gravity);
 }
 // B2 `_checked` twin (the custom_vjp backward): refuses a stale forward stamp.
 template <bool MUJOCO>
 static ffi::Error grid_rbd_jax_integrator_gradient_checked_impl(
     cudaStream_t stream,
     ffi::Buffer<ffi::S32> stamp,
-    ffi::Buffer<GRID_FFI_T> q, ffi::Buffer<GRID_FFI_T> qd, ffi::Buffer<GRID_FFI_T> u,
+    ffi::Buffer<GRID_FFI_T> q, ffi::Buffer<GRID_FFI_T> qd, ffi::Buffer<GRID_FFI_T> u, ffi::Buffer<GRID_FFI_T> f_ext,
     ffi::ResultBuffer<GRID_FFI_T> dAB_out,
     T dt, int64_t it, T gravity,
     int64_t ctx_id)
 {
     GRID_RBD_CTX_OR_FFI(ctx_id);
     GRID_RBD_FFI_STAMP_CHECK(stamp);
-    return grid_rbd_jax_integrator_gradient_body<MUJOCO>(g_ctx, stream, q, qd, u, dAB_out, dt, it, gravity);
+    return grid_rbd_jax_integrator_gradient_body<MUJOCO>(g_ctx, stream, q, qd, u, f_ext, dAB_out, dt, it, gravity);
 }
 
-GRID_RBD_JAX_BIND_3IN_DT_IT_GRAV(grid_rbd_jax_integrator_gradient, grid_rbd_jax_integrator_gradient_impl<false>);
+GRID_RBD_JAX_BIND_4IN_DT_IT_GRAV(grid_rbd_jax_integrator_gradient, grid_rbd_jax_integrator_gradient_impl<false>);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_integrator_gradient_checked, grid_rbd_jax_integrator_gradient_checked_impl<false>, ffi::Ffi::Bind()
-    GRID_RBD_JAX_CTX_ GRID_RBD_JAX_STAMP_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_
+    GRID_RBD_JAX_CTX_ GRID_RBD_JAX_STAMP_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_
     .Attr<T>("dt").Attr<int64_t>("it").Attr<T>("gravity").Attr<int64_t>("ctx_id"));
 
 #ifdef GRID_RBD_WITH_MUJOCO
 // MuJoCo-convention integrator_gradient (floating only): identical plumbing, kernel launched with MUJOCO_OUTPUT=true.
-GRID_RBD_JAX_BIND_3IN_DT_IT_GRAV(grid_rbd_jax_integrator_gradient_mujoco, grid_rbd_jax_integrator_gradient_impl<true>);
+GRID_RBD_JAX_BIND_4IN_DT_IT_GRAV(grid_rbd_jax_integrator_gradient_mujoco, grid_rbd_jax_integrator_gradient_impl<true>);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_integrator_gradient_mujoco_checked, grid_rbd_jax_integrator_gradient_checked_impl<true>, ffi::Ffi::Bind()
-    GRID_RBD_JAX_CTX_ GRID_RBD_JAX_STAMP_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_
+    GRID_RBD_JAX_CTX_ GRID_RBD_JAX_STAMP_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_
     .Attr<T>("dt").Attr<int64_t>("it").Attr<T>("gravity").Attr<int64_t>("ctx_id"));
 #endif  // GRID_RBD_WITH_MUJOCO
 #endif  // GRID_HAS_INTEGRATOR_GRADIENT
@@ -8146,22 +8164,22 @@ static torch::Tensor torch_idsva_so(torch::Tensor q, torch::Tensor qd, torch::Te
 // [[unit: integrator; surface: torch]]
 #if GRID_HAS_INTEGRATOR
 template <grid::IntegratorType IT, bool MUJOCO>
-static void torch_launch_integrator(GridCtx *ctx, cudaStream_t stream, int batch, double dt, double gravity) {
+static void torch_launch_integrator(GridCtx *ctx, cudaStream_t stream, int batch, T *force, double gravity, double dt) {
     GRID_RBD_CTX_LOCALS(ctx);
     constexpr int stride = 3 * grid::NUM_JOINTS;
     grid::integrator_kernel<T, IT, grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(grid::integrator_kernel<T, IT, grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_INTEGRATOR>(g_ctx, batch)), grid::INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR>::TIER>(), stream>>>(
-        g_data->d_x_kp1, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, g_data->d_f_ext, (T)gravity, (T)dt, batch);
+        g_data->d_x_kp1, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, force, (T)gravity, (T)dt, batch);
 }
 #endif  // GRID_HAS_INTEGRATOR
 // [[unit: end]]
 // [[unit: integrator_gradient; surface: torch]]
 #if GRID_HAS_INTEGRATOR_GRADIENT
 template <grid::IntegratorType IT, bool MUJOCO>
-static void torch_launch_integrator_grad(GridCtx *ctx, cudaStream_t stream, int batch, double dt, double gravity) {
+static void torch_launch_integrator_grad(GridCtx *ctx, cudaStream_t stream, int batch, T *force, double gravity, double dt) {
     GRID_RBD_CTX_LOCALS(ctx);
     constexpr int stride = 3 * grid::NUM_JOINTS;
     grid::integrator_gradient_kernel<T, IT, grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR_GRADIENT>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(grid::integrator_gradient_kernel<T, IT, grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR_GRADIENT>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_INTEGRATOR_GRADIENT>(g_ctx, batch)), grid::INTEGRATOR_DU_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR_GRADIENT>::TIER>(), stream>>>(
-        g_data->d_dAB, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, g_data->d_f_ext, (T)gravity, (T)dt, batch);
+        g_data->d_dAB, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, force, (T)gravity, (T)dt, batch);
 }
 #endif  // GRID_HAS_INTEGRATOR_GRADIENT
 // [[unit: end]]
@@ -8169,20 +8187,21 @@ static void torch_launch_integrator_grad(GridCtx *ctx, cudaStream_t stream, int 
 // [[unit: integrator; surface: torch]]
 #if GRID_HAS_INTEGRATOR
 template <bool MUJOCO>
-static torch::Tensor torch_integrator(torch::Tensor q, torch::Tensor qd, torch::Tensor u, double dt, int64_t it, double gravity, int64_t ctx_id,
-                               c10::optional<torch::Tensor> stamp_out) {
+static torch::Tensor torch_integrator(torch::Tensor q, torch::Tensor qd, torch::Tensor u, double dt, int64_t it, double gravity, c10::optional<torch::Tensor> f_ext,
+                               int64_t ctx_id, c10::optional<torch::Tensor> stamp_out) {
     GRID_RBD_CTX_OR_THROW(ctx_id);
     const int nj = grid::NUM_JOINTS, nv = grid::NUM_VEL;
     grid_torch_check(q, "integrator: q", nj); grid_torch_check(qd, "integrator: qd", nv); grid_torch_check(u, "integrator: u", nv);
     int batch = grid_torch_batch(q);
     cudaStream_t stream = at::cuda::getCurrentCUDAStream();
     grid_torch_pack(g_ctx, stream, batch, nj, nv, &q, &qd, &u);
+    T *force = grid_torch_force_ptr(batch, f_ext);
     auto out = grid_torch_empty(batch, grid::NUM_POS + grid::NUM_VEL, q);
     // MuJoCo integration values are single-stage (euler/si) only; pin supports all schemes.
     if constexpr (MUJOCO) {
-        GRID_RBD_IT_DISPATCH_TORCH_MJX_SS((int)it, torch_launch_integrator, true, stream, batch, dt, gravity);
+        GRID_RBD_IT_DISPATCH_TORCH_MJX_SS((int)it, torch_launch_integrator, true, stream, batch, force, gravity, dt);
     } else {
-        GRID_RBD_IT_DISPATCH_TORCH_MJX((int)it, torch_launch_integrator, false, stream, batch, dt, gravity);
+        GRID_RBD_IT_DISPATCH_TORCH_MJX((int)it, torch_launch_integrator, false, stream, batch, force, gravity, dt);
     }
     grid_torch_check_launch("integrator_kernel");
     cudaMemcpyAsync(out.data_ptr<T>(), g_data->d_x_kp1, batch * (grid::NUM_POS + grid::NUM_VEL) * sizeof(T), cudaMemcpyDeviceToDevice, stream);
@@ -8195,8 +8214,8 @@ static torch::Tensor torch_integrator(torch::Tensor q, torch::Tensor qd, torch::
 // [[unit: integrator_gradient; surface: torch]]
 #if GRID_HAS_INTEGRATOR_GRADIENT
 template <bool MUJOCO>
-static torch::Tensor torch_integrator_gradient(torch::Tensor q, torch::Tensor qd, torch::Tensor u, double dt, int64_t it, double gravity, int64_t ctx_id,
-                                        c10::optional<torch::Tensor> stamp_expect) {
+static torch::Tensor torch_integrator_gradient(torch::Tensor q, torch::Tensor qd, torch::Tensor u, double dt, int64_t it, double gravity, c10::optional<torch::Tensor> f_ext,
+                                        int64_t ctx_id, c10::optional<torch::Tensor> stamp_expect) {
     GRID_RBD_CTX_OR_THROW(ctx_id);
     cudaStream_t stream = at::cuda::getCurrentCUDAStream();
     grid_torch_stamp_check(g_ctx, stream, stamp_expect);
@@ -8204,12 +8223,13 @@ static torch::Tensor torch_integrator_gradient(torch::Tensor q, torch::Tensor qd
     grid_torch_check(q, "integrator_gradient: q", nj); grid_torch_check(qd, "integrator_gradient: qd", nv); grid_torch_check(u, "integrator_gradient: u", nv);
     int batch = grid_torch_batch(q);
     grid_torch_pack(g_ctx, stream, batch, nj, nv, &q, &qd, &u);
+    T *force = grid_torch_force_ptr(batch, f_ext);
     auto out = grid_torch_empty(batch, 2 * nv * 3 * nv, q);
     // mjx gradient is single-stage (euler/si) only; pin supports all integrator types.
     if constexpr (MUJOCO) {
-        GRID_RBD_IT_DISPATCH_TORCH_MJX_SS((int)it, torch_launch_integrator_grad, true, stream, batch, dt, gravity);
+        GRID_RBD_IT_DISPATCH_TORCH_MJX_SS((int)it, torch_launch_integrator_grad, true, stream, batch, force, gravity, dt);
     } else {
-        GRID_RBD_IT_DISPATCH_TORCH_MJX_GRAD((int)it, torch_launch_integrator_grad, false, stream, batch, dt, gravity);
+        GRID_RBD_IT_DISPATCH_TORCH_MJX_GRAD((int)it, torch_launch_integrator_grad, false, stream, batch, force, gravity, dt);
     }
     grid_torch_check_launch("integrator_grad_kernel");
     cudaMemcpyAsync(out.data_ptr<T>(), g_data->d_dAB, batch * (2 * nv) * (3 * nv) * sizeof(T), cudaMemcpyDeviceToDevice, stream);
@@ -8625,12 +8645,12 @@ static std::vector<torch::Tensor> torch_momentum_cost(torch::Tensor q, torch::Te
 #define GRID_TORCH_ROW_INVERSE_DYNAMICS_REGRESSOR(X)
 #endif
 #if GRID_HAS_INTEGRATOR
-#define GRID_TORCH_ROW_INTEGRATOR(X) X(integrator, "(Tensor q, Tensor qd, Tensor u, float dt, int it, float gravity, int ctx_id=0, Tensor? stamp_out=None) -> Tensor")
+#define GRID_TORCH_ROW_INTEGRATOR(X) X(integrator, "(Tensor q, Tensor qd, Tensor u, float dt, int it, float gravity, Tensor? f_ext=None, int ctx_id=0, Tensor? stamp_out=None) -> Tensor")
 #else
 #define GRID_TORCH_ROW_INTEGRATOR(X)
 #endif
 #if GRID_HAS_INTEGRATOR_GRADIENT
-#define GRID_TORCH_ROW_INTEGRATOR_GRADIENT(X) X(integrator_gradient, "(Tensor q, Tensor qd, Tensor u, float dt, int it, float gravity, int ctx_id=0, Tensor? stamp_expect=None) -> Tensor")
+#define GRID_TORCH_ROW_INTEGRATOR_GRADIENT(X) X(integrator_gradient, "(Tensor q, Tensor qd, Tensor u, float dt, int it, float gravity, Tensor? f_ext=None, int ctx_id=0, Tensor? stamp_expect=None) -> Tensor")
 #else
 #define GRID_TORCH_ROW_INTEGRATOR_GRADIENT(X)
 #endif

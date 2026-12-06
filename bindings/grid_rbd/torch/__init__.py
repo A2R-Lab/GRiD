@@ -330,10 +330,10 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
             # h_dAB is (2*NV x 3*NV) column-major per ts → shared out-layout
             # (colmajor_whole → row-major (B, 2NV, 3NV)); thirds = gq/gqd/gu.
             "grad": lambda: apply_out_layout(
-                _op("integrator_gradient")(q, qd, u, ctx.dt, ctx.it, ctx.gravity, stamp_expect=stamp),
+                _op("integrator_gradient")(q, qd, u, ctx.dt, ctx.it, ctx.gravity, ctx.f_ext, stamp_expect=stamp),
                 ("colmajor_whole", None), (2 * nv, 3 * nv), nv=nv),
         }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout)
-        return g["q"], g["qd"], g["u"], None, None, None
+        return g["q"], g["qd"], g["u"], None, None, None, None
 
     IntegratorFn = make_vjp("integrator", integrator_backward)
 
@@ -729,14 +729,15 @@ class TorchRobotHandle(BaseDelegateMixin):
         return self._fns["fd_wrt_params"].apply(q, qd, u, params, float(gravity), f_ext)
 
     def integrator(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81,
-                   _convention=None):
+                   f_ext=None, _convention=None):
         """x_{k+1} (B, NP+NV). Autograd-aware wrt (q, qd, u).
 
         With ``output_convention="mujoco"`` (floating base) inputs/outputs are
         MuJoCo-convention (global-additive base retract + reframed base velocity)."""
+        self._refuse_mjx_f_ext("integrator", f_ext, _convention)
         it = _integrator_code(integrator_type)
         return self._fns_for(_convention)["integrator"].apply(
-            q, qd, u, float(dt), it, float(gravity))
+            q, qd, u, float(dt), it, float(gravity), self._prep_f_ext(q, f_ext))
 
     # ─── forward-only algorithms (raw kernel ops; reshapes mirror _handle) ──
 
@@ -1136,14 +1137,15 @@ class TorchRobotHandle(BaseDelegateMixin):
         return SecondOrderFD(*self._shape_out("fdsva_so", flat))
 
     def integrator_gradient(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81,
-                            _convention=None):
+                            f_ext=None, _convention=None):
         """dAB (B, 2*NV, 3*NV) = [d/dq | d/dqd | d/du] tangent.
 
         With ``output_convention="mujoco"`` (floating base) the state-transition
         Jacobian is in the mjx convention (retract tangent + reframed velocity)."""
+        self._refuse_mjx_f_ext("integrator_gradient", f_ext, _convention)
         nv = self.num_vel
         it = _integrator_code(integrator_type)
-        raw = self._op(_convention, "integrator_gradient")(q, qd, u, float(dt), it, float(gravity))
+        raw = self._op(_convention, "integrator_gradient")(q, qd, u, float(dt), it, float(gravity), self._prep_f_ext(q, f_ext))
         return self._shape_out("integrator_gradient", raw)
 
     # ─── field-standard short aliases ────────────────────────────────────────

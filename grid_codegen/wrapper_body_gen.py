@@ -350,7 +350,10 @@ def gen_body(spec: AbiSpec) -> str:
         # the gradient names only the single-stage cases on a model whose gradient
         # kernels support no multi-stage scheme (GRID_RBD_IT_DISPATCH_GRAD)
         macro = "GRID_RBD_IT_DISPATCH_GRAD" if spec.key == "integrator_gradient" else "GRID_RBD_IT_DISPATCH"
-        L.append(f"    {macro}(it, {IT_LAUNCHER[spec.key]}, batch, gravity, dt);")
+        L.extend(_stage_force(spec, "cabi"))
+        L.append("    T *force = f_ext ? g_data->d_f_ext : nullptr;")
+        L.append("    GridForceOutput restore(force, batch);")
+        L.append(f"    {macro}(it, {IT_LAUNCHER[spec.key]}, batch, force, gravity, dt);")
     else:
         grav = "gravity, " if spec.takes_gravity else ""
         trail = "".join(", " + a for a in spec.trailing_runtime_args)
@@ -616,7 +619,9 @@ def gen_mjx_body(spec: AbiSpec) -> str:
         # Every MuJoCo-convention integration path (values and gradients) is
         # single-stage: Euler / semi-implicit Euler only (2026-09-26 contract; the
         # generated mjx kernels static_assert the multi-stage schemes out).
-        L.append(f"    GRID_RBD_IT_DISPATCH_SS(it, {IT_LAUNCHER[spec.key]}_mujoco, batch, gravity, dt);   // MuJoCo: Euler / SI only")
+        L.append("    T *force = f_ext ? g_data->d_f_ext : nullptr;")
+        L.append("    GridForceOutput restore(force, batch);")
+        L.append(f"    GRID_RBD_IT_DISPATCH_SS(it, {IT_LAUNCHER[spec.key]}_mujoco, batch, force, gravity, dt);   // MuJoCo: Euler / SI only")
     else:
         grav = "gravity, " if spec.takes_gravity else ""
         trail = "".join(", " + a for a in spec.trailing_runtime_args)
@@ -629,7 +634,7 @@ def gen_mjx_body(spec: AbiSpec) -> str:
     if spec.pre_launch_check or spec.mjx_post_launch_check:
         L.append(_POST_LAUNCH)
 
-    if spec.f_ext_mode == "optional":
+    if spec.f_ext_mode == "optional" and not spec.it_dispatch:
         L.append("    cudaError_t e = cudaDeviceSynchronize();")
         L.append(NO_EXIT_COMMENT)
         L.append("    if (e == cudaSuccess) e = grid_consume_last_error();")

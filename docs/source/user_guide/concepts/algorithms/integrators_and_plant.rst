@@ -94,8 +94,10 @@ See :doc:`../../tutorials/python_wrappers` for backend coverage.
 Weights are diagonal, supplied as vectors: state ``x_des`` and ``Q`` have
 shape ``(B, NX)``, input ``u_des`` and ``R`` have ``(B, NV)``, and tracking
 targets and weights have ``(B, 3)`` for position or ``(B, 6)`` for momentum.
-Cost outputs are a tuple of value ``(B,)``, gradient and Hessian; the
-state/position-tracking costs use ``NX``-sized outputs, and input costs use ``NV``.
+Each cost returns its value ``(B,)``, gradient and Hessian. The raw quadratic
+state cost differentiates all ``NX = NQ + NV`` stored coordinates. End-effector
+and center-of-mass position costs use the ``2*NV`` tangent coordinates for
+their gradients and Gauss–Newton Hessians. Input costs use ``NV`` coordinates.
 Momentum returns a ``2*NV`` gradient and ``(2*NV, 2*NV)`` Gauss–Newton Hessian
 in tangent ``[dq | dv]`` coordinates, including configuration and cross blocks.
 Position barriers take ``(B, NQ)`` bounds and velocity/torque barriers take
