@@ -106,8 +106,8 @@ def test_torch_native_checks(iiwa):
     big = torch.zeros(MAX_BATCH + 1, iiwa.nq, device="cuda")
     with pytest.raises(RuntimeError, match="max_batch"):
         tv.forward_dynamics(big, big, big)
-    with pytest.raises(RuntimeError, match="f_ext: batch 1 must equal"):
-        tv.forward_dynamics(q, qd, u, f_ext=torch.zeros(1, 6 * iiwa.num_bodies, device="cuda"))
+    with pytest.raises(ValueError, match="state batch"):
+        tv.forward_dynamics(q, qd, u, f_ext=torch.zeros(3, 6 * iiwa.num_bodies, device="cuda"))
 
 
 # ─── JAX: Python pre-checks, then the NATIVE handler with them bypassed ───────

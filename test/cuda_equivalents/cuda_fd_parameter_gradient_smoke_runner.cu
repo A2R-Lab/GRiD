@@ -80,7 +80,7 @@ int run(const int _req_threads) {
     // R2: output lives in gridData (hd_data->d_dqdd_dpi / hd_data->h_dqdd_dpi);
     // the host launcher copies device->host into hd_data->h_dqdd_dpi.
     grid::forward_dynamics_parameter_gradient<T>(
-        hd_data, d_robot_model, gravity, 1, block_dimms, thread_dimms, streams
+        hd_data, d_robot_model, nullptr, gravity, 1, block_dimms, thread_dimms, streams
     );
     gpuErrchk(cudaPeekAtLastError());
     const T *h_out = hd_data->h_dqdd_dpi;

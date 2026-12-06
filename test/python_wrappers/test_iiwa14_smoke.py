@@ -246,7 +246,7 @@ def test_idsva_so_honors_qdd(handle, ref, samples):
     NV = handle.num_vel
     q, qd = samples["q"], samples["qd"]
     qdd = samples["u"]  # reuse as a nonzero acceleration
-    names = ("d2tau_dq", "d2tau_dqd", "d2tau_cross", "dM_dq")
+    names = ("d2tau_dqdq", "d2tau_dvdq", "d2tau_dvdv", "dM_dq")
     out = handle.idsva_so(q, qd, qdd)
     assert_velocity_hessian_symmetric(out[1])
     for name, t in zip(names, out):

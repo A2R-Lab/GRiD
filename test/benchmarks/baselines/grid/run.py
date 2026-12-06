@@ -449,9 +449,9 @@ PER_ALGO_SPECS: dict[str, dict] = {
         "shared_mem_skip": "FORWARD_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES",
     },
     "forward_dynamics_parameter_gradient": {
-        "single_call":        "grid::forward_dynamics_parameter_gradient_single_timing<float>(hd_data,d_robotModel,GRAVITY,SINGLE_CALL_ITERS_GLOBAL,dim3(1,1,1),dimms,streams)",
-        "batch_with_mem":     "grid::forward_dynamics_parameter_gradient<float>(d,m,GRAVITY,N,dim3(N,1,1),dimms,streams)",
-        "batch_compute_only": "grid::forward_dynamics_parameter_gradient_compute_only<float>(d,m,GRAVITY,N,dim3(N,1,1),dimms)",
+        "single_call":        "grid::forward_dynamics_parameter_gradient_single_timing<float>(hd_data,d_robotModel,nullptr,GRAVITY,SINGLE_CALL_ITERS_GLOBAL,dim3(1,1,1),dimms,streams)",
+        "batch_with_mem":     "grid::forward_dynamics_parameter_gradient<float>(d,m,nullptr,GRAVITY,N,dim3(N,1,1),dimms,streams)",
+        "batch_compute_only": "grid::forward_dynamics_parameter_gradient_compute_only<float>(d,m,nullptr,GRAVITY,N,dim3(N,1,1),dimms)",
         "batch_label": "FORWARD_DYNAMICS_PARAMETER_GRADIENT",
         "gate": None,
         "shared_mem_skip": "FORWARD_DYNAMICS_PARAMETER_GRADIENT_DYNAMIC_SHARED_MEM_BYTES",

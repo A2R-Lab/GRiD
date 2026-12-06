@@ -2805,6 +2805,18 @@ def gen_idsva_so_body_frame_inner(self):
     self.gen_add_end_function()
 
         
+def _emit_public_idsva_slabs(self):
+    """Publish (qq, vq, vv, dM/dq) after internal assembly and frame conversion."""
+    self.gen_add_sync()
+    self.gen_add_parallel_loop("i", "SECOND_ORDER_COORDS*SECOND_ORDER_COORDS*SECOND_ORDER_COORDS")
+    self.gen_add_code_line("constexpr int volume = SECOND_ORDER_COORDS*SECOND_ORDER_COORDS*SECOND_ORDER_COORDS;")
+    self.gen_add_code_line("T vv = s_idsva_so[volume+i];")
+    self.gen_add_code_line("s_idsva_so[volume+i] = s_idsva_so[2*volume+i];")
+    self.gen_add_code_line("s_idsva_so[2*volume+i] = vv;")
+    self.gen_add_end_control_flow()
+    self.gen_add_sync()
+
+
 def gen_idsva_so_body_frame_public_dvdq_layout_repair(self):
     """
     Emit a final public-output repair for the optimized IDSVA-SO assembly path.
@@ -2916,6 +2928,7 @@ def _emit_idsva_so_body_frame_kernel_body_for_flags(self, n, NUM_POS, use_qdd_in
             self.gen_add_code_line(f"T *s_idsva_so = &d_idsva_so[k*{4*n**3}];")
         self.gen_idsva_so_body_frame_inner_function_call(bc_in_smem_expr = bc_in_smem_expr, scratch_in_smem_expr = scratch_in_smem_expr, tp_in_smem_expr = tp_in_smem_expr)
         self.gen_idsva_so_body_frame_public_dvdq_layout_repair()
+        _emit_public_idsva_slabs(self)
         if not use_global_output: self.gen_kernel_save_result("idsva_so",str(4*n**3),stride=str(4*n**3))
         self.gen_add_end_control_flow()
     else:
@@ -2936,6 +2949,7 @@ def _emit_idsva_so_body_frame_kernel_body_for_flags(self, n, NUM_POS, use_qdd_in
             self.gen_add_code_line("T *s_idsva_so = d_idsva_so;")
         self.gen_idsva_so_body_frame_inner_function_call(bc_in_smem_expr = bc_in_smem_expr, scratch_in_smem_expr = scratch_in_smem_expr, tp_in_smem_expr = tp_in_smem_expr)
         self.gen_idsva_so_body_frame_public_dvdq_layout_repair()
+        _emit_public_idsva_slabs(self)
         self.gen_add_end_control_flow()
         if not use_global_output: self.gen_kernel_save_result("idsva_so",str(4*n**3))
 
@@ -4805,6 +4819,7 @@ def _emit_idsva_so_world_frame_kernel_body_for_flags(self, n, NUM_POS, single_ca
         if use_global_output:
             self.gen_add_code_line(f"T *s_idsva_so = &d_idsva_so[k*{4*n**3}];")
         self.gen_idsva_so_world_frame_inner_function_call(scratch_in_smem_expr, cold_in_smem_expr, mjx_expr)
+        _emit_public_idsva_slabs(self)
         if not use_global_output:
             self.gen_kernel_save_result("idsva_so",str(4*n**3),stride=str(4*n**3))
         self.gen_add_end_control_flow()
@@ -4825,6 +4840,7 @@ def _emit_idsva_so_world_frame_kernel_body_for_flags(self, n, NUM_POS, single_ca
         if use_global_output:
             self.gen_add_code_line("T *s_idsva_so = d_idsva_so;")
         self.gen_idsva_so_world_frame_inner_function_call(scratch_in_smem_expr, cold_in_smem_expr, mjx_expr)
+        _emit_public_idsva_slabs(self)
         self.gen_add_end_control_flow()
         if not use_global_output:
             self.gen_kernel_save_result("idsva_so",str(4*n**3))
@@ -4984,6 +5000,7 @@ def gen_idsva_so_device(self):
         else:
             self.gen_idsva_so_body_frame_inner_function_call()
             self.gen_idsva_so_body_frame_public_dvdq_layout_repair()
+        _emit_public_idsva_slabs(self)
     self.gen_device_wrapper(
         "Computes the second order derivatives of inverse dynamics (frame picked at codegen time)",
         func_def, inner_temp_size, _emit_idsva_so_inner,

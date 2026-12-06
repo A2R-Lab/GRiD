@@ -29,7 +29,7 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from grid_codegen.armature import validated_armature
-from ._surface_common import ConventionMixin, MujocoDerivativeViewMixin, MujocoViewBase, prepare_external_force
+from ._surface_common import ConventionMixin, MujocoDerivativeViewMixin, MujocoViewBase, _external_force_rows
 
 
 def _unbatch(out):
@@ -86,11 +86,11 @@ class SecondOrderID(NamedTuple):
     """Second-order inverse-dynamics tensors, each shape ``(B, NV, NV, NV)``.
 
     Matches ``RBDReference.idsva_so_body_frame`` / ``idsva_so_world_frame``:
-    ``(d2tau_dq, d2tau_dqd, d2tau_cross, dM_dq)``.
+    ``(d2tau_dqdq, d2tau_dvdq, d2tau_dvdv, dM_dq)``.
     """
-    d2tau_dq: Any
-    d2tau_dqd: Any
-    d2tau_cross: Any
+    d2tau_dqdq: Any
+    d2tau_dvdq: Any
+    d2tau_dvdv: Any
     dM_dq: Any
 
 
@@ -1392,7 +1392,7 @@ class RobotHandle(ConventionMixin):
         external-force array ``f_ext`` is shaped ``(B, 6*num_bodies)``."""
         return self._runner.num_bodies
 
-    def _prep_f_ext(self, f_ext):
+    def _prep_f_ext(self, q, f_ext):
         """Validate + coerce the optional external-force argument.
 
         ``f_ext`` is ``(B, 6*num_bodies)`` float32, body-major, each per-body
@@ -1404,7 +1404,8 @@ class RobotHandle(ConventionMixin):
         """
         if f_ext is None:
             return None
-        return prepare_external_force(f_ext, bodies=self.num_bodies, dtype=self._dt, arrays=np)
+        force = np.asarray(f_ext, dtype=self._dt)
+        return np.ascontiguousarray(_external_force_rows(force, self.num_bodies, q.shape, np.broadcast_to))
 
     def _check_nv_width(self, arr, kind: str):
         """Velocity-like inputs (``qd``/``qdd``/``u``) are ``nv`` wide on every
@@ -1488,7 +1489,7 @@ class RobotHandle(ConventionMixin):
         if qdd is not None:
             qdd_arr = np.ascontiguousarray(qdd, dtype=self._dt)
             self._check_nv_width(qdd_arr, "qdd")
-        c = self._runner.inverse_dynamics(q, qd, qdd_arr, gravity, self._prep_f_ext(f_ext))
+        c = self._runner.inverse_dynamics(q, qd, qdd_arr, gravity, self._prep_f_ext(q, f_ext))
         if R is not None:
             from . import _mujoco
             c = _mujoco.id_tau_pin_to_mjx(np.asarray(c, np.float64), R, True).astype(self._dt)
@@ -1545,7 +1546,7 @@ class RobotHandle(ConventionMixin):
         u  = np.ascontiguousarray(u,  dtype=self._dt)
         self._check_nv_width(qd, "qd")
         self._check_nv_width(u, "u")
-        acc = self._runner.forward_dynamics(q, qd, u, gravity, self._prep_f_ext(f_ext))
+        acc = self._runner.forward_dynamics(q, qd, u, gravity, self._prep_f_ext(q, f_ext))
         if R is not None:
             from . import _mujoco
             acc = _mujoco.fd_qdd_pin_to_mjx(np.asarray(acc, np.float64), qd_pin, R, True).astype(self._dt)
@@ -1574,7 +1575,7 @@ class RobotHandle(ConventionMixin):
             raise NotImplementedError("armature sensitivity requires pinocchio convention")
         q, qd, u = [np.ascontiguousarray(x, dtype=self._dt) for x in (q, qd, u)]
         return self._runner.forward_dynamics_armature_gradient(
-            q, qd, u, float(gravity), self._prep_f_ext(f_ext))
+            q, qd, u, float(gravity), self._prep_f_ext(q, f_ext))
 
     def aba(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, _convention=None) -> np.ndarray:
         """Recursive forward dynamics via Articulated Body Algorithm.
@@ -1599,7 +1600,7 @@ class RobotHandle(ConventionMixin):
         u  = np.ascontiguousarray(u,  dtype=self._dt)
         self._check_nv_width(qd, "qd")
         self._check_nv_width(u, "u")
-        acc = self._runner.aba(q, qd, u, gravity, self._prep_f_ext(f_ext))
+        acc = self._runner.aba(q, qd, u, gravity, self._prep_f_ext(q, f_ext))
         if R is not None:
             from . import _mujoco
             acc = _mujoco.fd_qdd_pin_to_mjx(np.asarray(acc, np.float64), qd_pin, R, True).astype(self._dt)
@@ -1726,7 +1727,7 @@ class RobotHandle(ConventionMixin):
         if qdd is not None:
             qdd_arr = np.ascontiguousarray(qdd, dtype=self._dt)
             self._check_nv_width(qdd_arr, "qdd")
-        raw = self._runner.inverse_dynamics_gradient(q, qd, qdd_arr, gravity, self._prep_f_ext(f_ext), out)
+        raw = self._runner.inverse_dynamics_gradient(q, qd, qdd_arr, gravity, self._prep_f_ext(q, f_ext), out)
         # A3 slice 4: the two-col-major-halves -> (NV, 2NV) hstack chain lives
         # in the shared out-layout module ("grad_concat").
         return self._grad_out("inverse_dynamics_gradient", raw, out)
@@ -1762,7 +1763,7 @@ class RobotHandle(ConventionMixin):
         u  = np.ascontiguousarray(u,  dtype=self._dt)
         self._check_nv_width(qd, "qd")
         self._check_nv_width(u, "u")
-        raw = self._runner.forward_dynamics_gradient(q, qd, u, gravity, self._prep_f_ext(f_ext), out)
+        raw = self._runner.forward_dynamics_gradient(q, qd, u, gravity, self._prep_f_ext(q, f_ext), out)
         # Same layout as dc_du ("grad_concat" in the shared out-layout module).
         return self._grad_out("forward_dynamics_gradient", raw, out)
 
@@ -1805,7 +1806,7 @@ class RobotHandle(ConventionMixin):
 
     def idsva_so(self, q, qd, qdd=None, *, gravity: float = -9.81, out=None, _convention=None) -> SecondOrderID:
         """Second-order inverse dynamics. Returns a :class:`SecondOrderID`
-        NamedTuple ``(d2tau_dq, d2tau_dqd, d2tau_cross, dM_dq)``, each tensor
+        NamedTuple ``(d2tau_dqdq, d2tau_dvdq, d2tau_dvdv, dM_dq)``, each tensor
         shape ``(B, NV, NV, NV)``. (NamedTuple is a plain tuple — positional
         unpacking and indexing still work.)
 

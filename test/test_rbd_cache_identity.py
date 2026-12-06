@@ -578,3 +578,17 @@ def test_unreported_host_version_bypasses_wrapper_reuse(stubs, tmp_path, monkeyp
     _warm(stubs)
     assert stubs.compile_calls == 2
     assert not any((stubs.cache_dir / "bykey").glob("*"))
+
+
+def test_convention_resolves_joint_dynamics_before_build_identity(stubs):
+    def key(convention, **options):
+        return grid_rbd.build_plan("probe", urdf_string=URDF, cache_dir=stubs.cache_dir,
+                                   cuda_arch=ARCH, output_convention=convention,
+                                   **options)["input_key"]
+
+    standard = key("pinocchio")
+    mujoco = key("mujoco")
+    assert standard != mujoco
+    for convention in ("pinocchio", "mujoco"):
+        assert key(convention, use_joint_dynamics=True) == mujoco
+        assert key(convention, use_joint_dynamics=False) == standard

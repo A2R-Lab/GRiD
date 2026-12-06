@@ -61,7 +61,7 @@ from typing import Any
 import grid_rbd as _grid_rbd
 from grid_rbd._handle import RobotHandle, SecondOrderID, SecondOrderFD, _integrator_code
 from .._out_transform import apply_out_layout
-from .._surface_common import BaseDelegateMixin, MujocoDerivativeViewMixin, MujocoViewBase, _registered_artifact
+from .._surface_common import BaseDelegateMixin, MujocoDerivativeViewMixin, MujocoViewBase, _external_force_rows, _registered_artifact
 
 # 2026-11-03: the MuJoCo-convention integrator_gradient twin's velocity rows
 # (d qd_{k+1} / dq, d qd_{k+1} / dqd) disagree with finite differences of the
@@ -313,7 +313,7 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
                 ops.minv(q, stamp_expect=stamp), ("minv",), None, nv=nv,
                 eye=torch.eye(nv, dtype=q.dtype, device=q.device)),
             "param_grad": lambda: ops.forward_dynamics_parameter_gradient(
-                q, qd, u, ctx.gravity, stamp_expect=stamp).reshape(q.shape[0], nv, -1),
+                q, qd, u, ctx.gravity, ctx.f_ext, stamp_expect=stamp).reshape(q.shape[0], nv, -1),
         }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout)
         return g["q"], g["qd"], g["u"], g["params"], None, None
 
@@ -646,6 +646,12 @@ class TorchRobotHandle(BaseDelegateMixin):
 
     # ─── differentiable algorithms ───────────────────────────────────────
 
+    def _prep_f_ext(self, q, f_ext):
+        if f_ext is None:
+            return None
+        torch = _require_torch()
+        return _external_force_rows(f_ext, self.num_bodies, q.shape, torch.broadcast_to).contiguous()
+
     def inverse_dynamics(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None,
                          _convention=None):
         """Inverse dynamics (RNEA) τ = M·qdd + h − g, returned (B, NV). Autograd-aware wrt (q, qd).
@@ -664,6 +670,7 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) inputs/outputs are
         MuJoCo-convention and the autograd VJP uses the mjx-convention Jacobian."""
+        f_ext = self._prep_f_ext(q, f_ext)
         self._refuse_mjx_f_ext("inverse_dynamics", f_ext, _convention)
         return self._fns_for(_convention)["inverse_dynamics"].apply(
             q, qd, float(gravity), qdd, f_ext)
@@ -677,6 +684,7 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) inputs/outputs are
         MuJoCo-convention and the autograd VJP uses the mjx-convention Jacobian."""
+        f_ext = self._prep_f_ext(q, f_ext)
         self._refuse_mjx_f_ext("forward_dynamics", f_ext, _convention)
         return self._fns_for(_convention)["fd"].apply(q, qd, u, float(gravity), f_ext)
 
@@ -688,6 +696,7 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) inputs/outputs are
         MuJoCo-convention."""
+        f_ext = self._prep_f_ext(q, f_ext)
         self._refuse_mjx_f_ext("aba", f_ext, _convention)
         return self._fns_for(_convention)["aba"].apply(q, qd, u, float(gravity), f_ext)
 
@@ -703,6 +712,7 @@ class TorchRobotHandle(BaseDelegateMixin):
         (regressor) to ``params`` — the outer-loop system-ID gradient.
         ``q``/``qd`` gradients are unchanged. Mirrors the JAX
         ``inverse_dynamics_wrt_params`` custom_vjp."""
+        f_ext = self._prep_f_ext(q, f_ext)
         return self._fns["id_wrt_params"].apply(q, qd, params, float(gravity), f_ext)
 
     def forward_dynamics_wrt_params(self, q, qd, u, params, *, gravity: float = -9.81, f_ext=None):
@@ -715,6 +725,7 @@ class TorchRobotHandle(BaseDelegateMixin):
         ``forward_dynamics_parameter_gradient`` kernel) to ``params``.
         ``q``/``qd``/``u`` gradients are unchanged. Mirrors the JAX
         ``forward_dynamics_wrt_params`` custom_vjp."""
+        f_ext = self._prep_f_ext(q, f_ext)
         return self._fns["fd_wrt_params"].apply(q, qd, u, params, float(gravity), f_ext)
 
     def integrator(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81,
@@ -1027,6 +1038,7 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) the gradient is the
         mjx-convention Jacobian (rows base-rotated, columns base-reframed)."""
+        f_ext = self._prep_f_ext(q, f_ext)
         self._refuse_mjx_f_ext("inverse_dynamics_gradient", f_ext, _convention)
         nv = self.num_vel
         raw = self._op(_convention, "inverse_dynamics_gradient")(q, qd, float(gravity), qdd, f_ext)
@@ -1042,6 +1054,7 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) the gradient is the
         mjx-convention Jacobian."""
+        f_ext = self._prep_f_ext(q, f_ext)
         self._refuse_mjx_f_ext("forward_dynamics_gradient", f_ext, _convention)
         nv = self.num_vel
         raw = self._op(_convention, "forward_dynamics_gradient")(q, qd, u, float(gravity), f_ext)
@@ -1064,11 +1077,11 @@ class TorchRobotHandle(BaseDelegateMixin):
         return self._op(_convention, "inverse_dynamics_regressor")(
             q, qd, qdd, float(gravity)).reshape(-1, nv, npar)
 
-    def forward_dynamics_parameter_gradient(self, q, qd, u, *, gravity: float = -9.81):
+    def forward_dynamics_parameter_gradient(self, q, qd, u, *, gravity: float = -9.81, f_ext=None):
         """FD inertial-parameter gradient ∂qdd/∂π = -M⁻¹·Y. Returns
         (B, NV, 10*num_bodies), row-major (NV, 10*NB) per sample."""
         return self._shape_out("forward_dynamics_parameter_gradient",
-                               self._ops.forward_dynamics_parameter_gradient(q, qd, u, float(gravity)))
+                               self._ops.forward_dynamics_parameter_gradient(q, qd, u, float(gravity), self._prep_f_ext(q, f_ext)))
 
     def armature_regressor(self, qdd):
         """Compact diag(qdd) S on the input device; differentiable in qdd."""
@@ -1083,6 +1096,7 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         Higher derivatives through this explicit sensitivity are not provided.
         """
+        f_ext = self._prep_f_ext(q, f_ext)
         if self._mjx_active(None):
             raise NotImplementedError("armature sensitivity requires pinocchio convention")
         flat = self._ops.forward_dynamics_armature_gradient(q, qd, u, float(gravity), f_ext)
@@ -1313,7 +1327,7 @@ def register_robot(
     exclude_always_overlapping: bool = False,
     overlap_named_poses=None, overlap_margin_m: float | None = None,
     algorithm_list: list[str] | str | None = None,
-    use_joint_dynamics: bool = False,
+    use_joint_dynamics: bool | None = None,
     runtime_joint_dynamics: bool = False,
     runtime_armature: bool = False,
     armature=None,
@@ -1341,6 +1355,7 @@ def register_robot(
     algorithm_list and rebuild" error. ``None`` ⇒ the full default profile."""
     _require_torch()  # fail early with install guidance if torch is missing
     base = _grid_rbd.register_robot(
+        output_convention=output_convention,
         name=name, urdf_path=urdf_path, urdf_string=urdf_string,
         floating_base=floating_base, planar_base=planar_base, ee_joint_names=ee_joint_names,
         max_batch_size=max_batch_size, cache_dir=cache_dir,

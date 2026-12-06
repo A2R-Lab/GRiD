@@ -53,7 +53,7 @@ from typing import Any
 import numpy as np
 
 from .._handle import _integrator_code, _resolve_frame_args
-from .._surface_common import BaseDelegateMixin, MujocoDerivativeViewMixin, MujocoViewBase, _registered_artifact, prepare_external_force
+from .._surface_common import BaseDelegateMixin, MujocoDerivativeViewMixin, MujocoViewBase, _registered_artifact, _external_force_rows
 
 # 2026-11-03: the MuJoCo-convention integrator_gradient twin's velocity rows
 # (d qd_{k+1} / dq, d qd_{k+1} / dqd) disagree with finite differences of the
@@ -463,13 +463,13 @@ class JaxRobotHandle(BaseDelegateMixin):
                          for name, value in scalar_args.items()}
                 # Inertial parameters affect only the backward around the baked model.
                 buffers = args[len(scalars):]
-                saved = buffers[:-1] if recipe.param_grad_op else buffers
+                saved = buffers[:-2] if recipe.param_grad_op else buffers
                 values = dict(zip(recipe.residuals, saved, strict=True))
                 q = values["q"]
                 if recipe.param_grad_op:
                     if native == "inverse_dynamics":
                         values["qdd"] = jnp.zeros_like(values["qd"])
-                    values["f_ext"] = jnp.zeros(q.shape[:-1] + (6 * nb,), dtype=q.dtype)
+                    values["f_ext"] = buffers[-2]
                 operands = [values[name] for name in jax_buffer_inputs_for(ABI_SPECS[native])]
                 target = _tv(native, symbol, "_stamped") if stamped else _t(native, symbol)
                 shape = self._out(q, width)
@@ -478,7 +478,7 @@ class JaxRobotHandle(BaseDelegateMixin):
                 if not stamped:
                     return result
                 out, stamp = result
-                residual = (*saved, stamp)
+                residual = (*saved, values["f_ext"], stamp) if recipe.param_grad_op else (*saved, stamp)
                 if native == "integrator":
                     residual += (out,)  # Pull the cotangent back at the returned configuration.
                 return out, residual
@@ -538,7 +538,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         #    linearization around the compiled model — exactly the outer-loop
         #    sysID gradient. q/qd cotangents still flow via id_gradient. ───────
         def id_pi_bwd(gravity, res, ct):
-            q, qd, stamp = res
+            q, qd, fe, stamp = res
             # sysID is the bias linearization (qdd=0): zeros thread into both
             # the grad FFI's explicit qdd buffer and the regressor.
             tg = _tv("inverse_dynamics_gradient", "grid_rbd_jax_inverse_dynamics_gradient", "_checked")
@@ -548,14 +548,14 @@ class JaxRobotHandle(BaseDelegateMixin):
                 "grad": lambda: self._shape_out(
                     "inverse_dynamics_gradient",
                     self._ffi(tg, self._out(q, 2 * nv * nv), vmap_method=VM)(
-                        stamp, q, qd, zq, jnp.zeros(q.shape[:-1] + (6 * nb,), dtype=q.dtype),   # sysID: zero force by design
+                        stamp, q, qd, zq, fe,
                         gravity=self._np_dt(gravity))),
                 "param_grad": lambda: self._shape_out(
                     "inverse_dynamics_regressor",
                     self._ffi(tr, self._out(q, nv * npar), vmap_method=VM)(
                         stamp, q, qd, zq, gravity=self._np_dt(gravity))),
             }, nv=nv, nq=nj, q=q, mjx=mjx, configuration_layout=configuration_layout)
-            return (g["q"], g["qd"], g["params"])
+            return (g["q"], g["qd"], None, g["params"])
 
         idyn_pi = make_vjp("inverse_dynamics_wrt_params", nv, id_pi_bwd, scalars=("gravity",))
 
@@ -564,7 +564,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         #    forward_dynamics_parameter_gradient kernel). q/qd/u cotangents flow
         #    exactly as the plain fd VJP. ───────────────────────────────────────
         def fd_pi_bwd(gravity, res, ct):
-            q, qd, u, stamp = res
+            q, qd, u, fe, stamp = res
             tg = _tv("forward_dynamics_gradient", "grid_rbd_jax_forward_dynamics_gradient", "_checked")
             tm = _tv("minv", "grid_rbd_jax_minv", "_checked")
             tp = _tv("forward_dynamics_parameter_gradient",
@@ -573,7 +573,7 @@ class JaxRobotHandle(BaseDelegateMixin):
                 "grad": lambda: self._shape_out(
                     "forward_dynamics_gradient",
                     self._ffi(tg, self._out(q, 2 * nv * nv), vmap_method=VM)(
-                        stamp, q, qd, u, jnp.zeros(q.shape[:-1] + (6 * nb,), dtype=q.dtype),    # sysID: zero force by design
+                        stamp, q, qd, u, fe,
                         gravity=self._np_dt(gravity))),
                 # wrt_params is pin-only → always the pin symmetrize (no mjx=).
                 # minv declares NO gravity attr (BIND_1IN) — do not pass one.
@@ -583,9 +583,9 @@ class JaxRobotHandle(BaseDelegateMixin):
                 "param_grad": lambda: self._shape_out(
                     "forward_dynamics_parameter_gradient",
                     self._ffi(tp, self._out(q, nv * npar), vmap_method=VM)(
-                        stamp, q, qd, u, gravity=self._np_dt(gravity))),
+                        stamp, q, qd, u, fe, gravity=self._np_dt(gravity))),
             }, nv=nv, nq=nj, q=q, mjx=mjx, configuration_layout=configuration_layout)
-            return (g["q"], g["qd"], g["u"], g["params"])
+            return (g["q"], g["qd"], g["u"], None, g["params"])
 
         fd_pi = make_vjp("forward_dynamics_wrt_params", nv, fd_pi_bwd, scalars=("gravity",))
 
@@ -624,8 +624,9 @@ class JaxRobotHandle(BaseDelegateMixin):
         (the no-f_ext path is then byte-identical). ``like`` is a prepped (…, NJ)
         input whose leading dims + dtype the buffer mirrors."""
         import jax.numpy as jnp
-        return prepare_external_force(f_ext, bodies=self.num_bodies, dtype=self._np_dt,
-                                      arrays=jnp, like=like)
+        if f_ext is None:
+            return jnp.zeros((*like.shape[:-1], 6 * self.num_bodies), dtype=like.dtype)
+        return _external_force_rows(jnp.asarray(f_ext, dtype=self._np_dt), self.num_bodies, like.shape, jnp.broadcast_to)
 
     def inverse_dynamics(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None,
                          _convention=None):
@@ -699,7 +700,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         return self._differentiable(self._resolve_convention(_convention))["forward_dynamics"](
             gravity, q, qd, u, fe)
 
-    def inverse_dynamics_wrt_params(self, q, qd, params, *, gravity: float = -9.81):
+    def inverse_dynamics_wrt_params(self, q, qd, params, *, gravity: float = -9.81, f_ext=None):
         """Inverse-dynamics bias c = ID(q, qd, qdd=0), differentiable w.r.t. the
         per-link inertial parameters ``params`` (π) as well as ``q``/``qd``.
 
@@ -717,9 +718,9 @@ class JaxRobotHandle(BaseDelegateMixin):
         (q, qd) = self._prep_2d("inverse_dynamics_wrt_params", q, qd)
         import jax.numpy as jnp
         params = jnp.asarray(params, dtype=self._np_dt)
-        return self._differentiable()["inverse_dynamics_wrt_params"](gravity, q, qd, params)
+        return self._differentiable()["inverse_dynamics_wrt_params"](gravity, q, qd, self._f_ext_or_zeros(q, f_ext), params)
 
-    def forward_dynamics_wrt_params(self, q, qd, u, params, *, gravity: float = -9.81):
+    def forward_dynamics_wrt_params(self, q, qd, u, params, *, gravity: float = -9.81, f_ext=None):
         """Forward dynamics qdd = FD(q, qd, u), differentiable w.r.t. the per-link
         inertial parameters ``params`` (π) as well as ``q``/``qd``/``u``.
 
@@ -734,7 +735,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         (q, qd, u) = self._prep_2d("forward_dynamics_wrt_params", q, qd, u)
         import jax.numpy as jnp
         params = jnp.asarray(params, dtype=self._np_dt)
-        return self._differentiable()["forward_dynamics_wrt_params"](gravity, q, qd, u, params)
+        return self._differentiable()["forward_dynamics_wrt_params"](gravity, q, qd, u, self._f_ext_or_zeros(q, f_ext), params)
 
     def inverse_dynamics_regressor(self, q, qd, qdd=None, *, gravity: float = -9.81,
                                    _convention=None):
@@ -757,7 +758,7 @@ class JaxRobotHandle(BaseDelegateMixin):
             q, qd, qdd, gravity=self._np_dt(gravity))
         return self._shape_out("inverse_dynamics_regressor", flat)
 
-    def forward_dynamics_parameter_gradient(self, q, qd, u, *, gravity: float = -9.81):
+    def forward_dynamics_parameter_gradient(self, q, qd, u, *, gravity: float = -9.81, f_ext=None):
         """FD inertial-parameter gradient ∂qdd/∂π = -M⁻¹·Y. Returns
         (B, NV, 10*NUM_BODIES), row-major (NV, 10*NB) per sample."""
         import jax
@@ -769,7 +770,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         (q, qd, u) = self._prep_2d("forward_dynamics_parameter_gradient", q, qd, u)
         nv, npar = self.num_vel, 10 * self.num_bodies
         flat = self._ffi(target, self._out(q, nv * npar), vmap_method="broadcast_all")(
-            q, qd, u, gravity=self._np_dt(gravity))
+            q, qd, u, self._f_ext_or_zeros(q, f_ext), gravity=self._np_dt(gravity))
         return self._shape_out("forward_dynamics_parameter_gradient", flat)
 
     def armature_regressor(self, qdd):
@@ -1200,7 +1201,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         """Second-order inverse dynamics at joint acceleration ``qdd``.
 
         Returns a :class:`grid_rbd.SecondOrderID` NamedTuple of 4 jax.Arrays
-        each shape (B, NV, NV, NV): (d2tau_dq, d2tau_dqd, d2tau_cross, dM_dq).
+        each shape (B, NV, NV, NV): (d2tau_dqdq, d2tau_dvdq, d2tau_dvdv, dM_dq).
         (A plain tuple — positional unpacking / indexing still work.) Uses the
         codegen-time dispatcher (body-frame fixed-base, world-frame floating-base).
 
@@ -1527,7 +1528,7 @@ def register_robot(
     exclude_always_overlapping: bool = False,
     overlap_named_poses=None, overlap_margin_m: float | None = None,
     algorithm_list: list[str] | str | None = None,
-    use_joint_dynamics: bool = False,
+    use_joint_dynamics: bool | None = None,
     runtime_joint_dynamics: bool = False,
     runtime_armature: bool = False,
     armature=None,
@@ -1569,6 +1570,7 @@ def register_robot(
                 "jax.config.update('jax_enable_x64', True) before register_robot "
                 "(without it jax silently downcasts float64 arrays to float32).")
     base = _grid_rbd.register_robot(
+        output_convention=output_convention,
         name=name,
         urdf_path=urdf_path,
         urdf_string=urdf_string,

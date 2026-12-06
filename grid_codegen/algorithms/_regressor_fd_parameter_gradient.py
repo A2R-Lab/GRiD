@@ -35,13 +35,15 @@ def gen_forward_dynamics_parameter_gradient_inner_temp_mem_size(self):
 def gen_forward_dynamics_parameter_gradient_inner_function_call(self, updated_var_names=None):
     var_names = call_arguments(
         updated_var_names, "s_dqdd_dpi", "s_Minv", "s_Y", "s_qdd", "s_vaf", "s_c", "s_q", "s_qd", "s_u", "s_temp",
-        "gravity", "d_robotModel")
+        "gravity", "d_robotModel", "d_f_ext")
     code_start = "forward_dynamics_parameter_gradient_inner<T>(" + ordered_arguments(var_names, "s_dqdd_dpi", "s_Minv", "s_Y", "s_qdd", "s_vaf", "s_c", "s_q", "s_qd", "s_u") + ", "
     code_middle = self.gen_insert_helpers_function_call()
     # runtime_joint_dynamics: forward d_robotModel into the inner (trailing defaulted
     # param) so its reused ID bias can read the mutable table; omitted when off.
-    _rt_jd = (", " + var_names["d_robotModel_name"]) if self._emits_model_ptr() else ""
-    code_end = ordered_arguments(var_names, "s_temp", "gravity") + _rt_jd + ");"
+    tail = ["s_temp"]
+    if self._emits_model_ptr():
+        tail.append("d_robotModel")
+    code_end = ordered_arguments(var_names, *tail, "d_f_ext", "gravity") + ");"
     self.gen_add_code_line(code_start + code_middle + code_end)
 
 
@@ -72,9 +74,9 @@ def gen_forward_dynamics_parameter_gradient_inner(self):
     # d_robotModel->d_joint_dynamics_params, so thread d_robotModel in as a trailing
     # defaulted param ONLY under that flag (byte-identical signature when off).
     if self._emits_model_ptr():
-        func_def_end = "T *s_temp, const T gravity, const robotModel<T> *d_robotModel = nullptr) {"
+        func_def_end = "T *s_temp, const robotModel<T> *d_robotModel, T *d_f_ext, const T gravity) {"
     else:
-        func_def_end = "T *s_temp, const T gravity) {"
+        func_def_end = "T *s_temp, T *d_f_ext, const T gravity) {"
     func_def_middle, func_params = self.gen_insert_helpers_func_def_params("", func_params, -1)
     func_def = func_def_start + func_def_middle + func_def_end
 
@@ -93,7 +95,7 @@ def gen_forward_dynamics_parameter_gradient_inner(self):
     self.gen_add_code_line("// bias c = ID(q, qd, 0)")
     # runtime_joint_dynamics: opt the reused ID inner into the table-reading bias by
     # forwarding the d_robotModel threaded into this inner (default name d_robotModel).
-    _idcall_vn = dict(d_f_ext_name="nullptr")
+    _idcall_vn = dict(d_f_ext_name="d_f_ext")
     if self._emits_model_ptr():
         _idcall_vn["d_robotModel_name"] = "d_robotModel"
     self.gen_inverse_dynamics_inner_function_call(
@@ -145,7 +147,7 @@ def gen_forward_dynamics_parameter_gradient_device(self):
         "gravity is the gravity constant",
     ]
     func_def = ("void forward_dynamics_parameter_gradient_device(T *s_dqdd_dpi, const T *s_q, const T *s_qd, const T *s_u, "
-                "const robotModel<T> *d_robotModel, const T gravity) {")
+                "const robotModel<T> *d_robotModel, T *d_f_ext, const T gravity) {")
     shared_mem_size = self.gen_forward_dynamics_parameter_gradient_inner_temp_mem_size()
     # s_vaf is body-indexed (18*NB for mimic robots, else 18*NUM_POS); see
     # gen_inverse_dynamics_regressor_kernel for the h1_2 overflow this prevents.
@@ -235,9 +237,10 @@ def gen_forward_dynamics_parameter_gradient_kernel(self, single_call_timing=Fals
             self.gen_mjx_input_convert(u_name="s_u")
             self.gen_add_end_control_flow()
         _repoint_spilled_Y(in_timestep_loop=True)
+        self.gen_add_code_line("T *d_f_ext_k = d_f_ext ? d_f_ext + static_cast<size_t>(k) * 6 * NUM_BODIES : nullptr;")
         self.gen_add_code_line("// compute")
         self.gen_load_update_XImats_helpers_function_call()
-        self.gen_forward_dynamics_parameter_gradient_inner_function_call()
+        self.gen_forward_dynamics_parameter_gradient_inner_function_call(dict(d_f_ext_name="d_f_ext_k"))
         self.gen_add_sync()
         # mjx output: -Minv.Y is a covector-row matrix -> base-linear ROWS rotate by R
         if mjx_kernel:
@@ -281,7 +284,7 @@ def gen_forward_dynamics_parameter_gradient_host(self, mode=0):
     # default tier (s_Y in d_workspace) it is read; at TIER_SHARED it is unused.
     kernel_tmpl = "forward_dynamics_parameter_gradient_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "forward_dynamics_parameter_gradient_kernel<T, RESOURCE_TIER>"
     func_call_start = kernel_tmpl + "<<<block_dimms,thread_dimms,FORWARD_DYNAMICS_PARAMETER_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_dqdd_dpi,hd_data->d_workspace,hd_data->d_q_qd_u,stride_q_qd_u,"
-    func_call_end = "d_robotModel,gravity,num_timesteps);"
+    func_call_end = "d_robotModel,d_f_ext,gravity,num_timesteps);"
     if single_call_timing:
         func_call_start = func_call_start.replace("forward_dynamics_parameter_gradient_kernel<", "forward_dynamics_parameter_gradient_kernel_single_timing<")
     self.gen_add_code_line("int stride_q_qd_u = Q_QD_U_STRIDE;")

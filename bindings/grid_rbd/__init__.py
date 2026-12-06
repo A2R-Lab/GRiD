@@ -189,7 +189,7 @@ def register_robot(
     runtime_transform: bool = False,
     runtime_joint_dynamics: bool = False,
     runtime_armature: bool = False,
-    use_joint_dynamics: bool = False,
+    use_joint_dynamics: bool | None = None,
     armature=None,
     friction_model: str = "sign",
     friction_width=None,
@@ -356,9 +356,10 @@ def register_robot(
         Model joint-local viscous damping + Coulomb friction in the value paths
         (inverse_dynamics / forward_dynamics / aba): ``tau -= damping*qd +
         friction*sign(qd)``, per joint, using the damping/friction declared in the
-        URDF. Default False ⇒ the historical no-op build (byte-identical header, same
-        cache key, and consistent with the bare-Pinocchio oracle which ignores
-        damping/friction). When True the bias is emitted ONLY for robots that declare
+        URDF. With the default None, MuJoCo registration enables joint dynamics
+        and Pinocchio registration disables them. A later convention switch only
+        changes coordinates. Explicit True or False overrides the build default.
+        When True the bias is emitted only for robots that declare
         nonzero damping/friction; it re-keys the cache (the damped .so coexists with
         the baked no-op one). Match against ``RBDReference(..., use_joint_dynamics=True)``.
     friction_model : str, optional
@@ -410,13 +411,11 @@ def register_robot(
     output_convention : str, optional
         Default IO convention for the returned handle: ``"pinocchio"`` (default,
         GRiD-native) or ``"mujoco"`` (mjx parity — wxyz quat, global-linear free-joint
-        velocity). A runtime setting (NOT in the cache key — the .so is identical); it
-        is a byte-identical no-op on a fixed base (mjx≡pinocchio with no free-flyer), so
-        it is accepted on fixed AND floating robots alike for a uniform interface. The
-        value methods (id/fd/aba/crba/minv) and the native-mjx derivative/second-order
-        surfaces (id_gradient / fd_gradient / idsva_so / fdsva_so, floating base) honor
-        it. Equivalent to setting ``handle.output_convention`` after registration, or
-        using the per-call thread-safe ``handle.mujoco`` view.
+        velocity). At registration, the convention also chooses the default for
+        the baked damping and friction option. An explicit ``use_joint_dynamics``
+        overrides that choice. Later changes to the handle's IO convention
+        or use of its per-call ``mujoco`` view preserve the baked physics.
+        Fixed-base robots share the same coordinates in both conventions.
     assume_unit_quaternions : bool, optional
         Default ``False``: the generated code normalises the quaternion of the floating
         base and of every spherical joint wherever it is read, so a quaternion that has
@@ -531,6 +530,7 @@ def register_robot(
         runtime_transform=runtime_transform,
         runtime_joint_dynamics=runtime_joint_dynamics,
         runtime_armature=runtime_armature, armature=armature,
+        output_convention=output_convention,
         use_joint_dynamics=use_joint_dynamics, enable_tool=enable_tool,
         friction_model=friction_model, friction_width=friction_width,
         contact_frames=contact_frames, cost_frames=cost_frames,
@@ -540,7 +540,7 @@ def register_robot(
         assume_unit_quaternions=assume_unit_quaternions,
     )
     handle = RobotHandle(name, str(so_path), meta)
-    # output_convention is a runtime IO setting (no effect on the cached .so), so it
+    # The convention has already selected the joint-dynamics build default. It
     # is applied to the handle rather than the cache key. mjx is a no-op on fixed base.
     handle.output_convention = output_convention
     # E6 per-algo threads overlay: the numpy/pybind surface defaults to "pybind"; the
@@ -606,7 +606,8 @@ def warm_robot(
     runtime_transform: bool = False,
     runtime_joint_dynamics: bool = False,
     runtime_armature: bool = False,
-    use_joint_dynamics: bool = False,
+    output_convention: str = "pinocchio",
+    use_joint_dynamics: bool | None = None,
     enable_tool: bool = False,
     armature=None,
     contact_frames: list[str] | tuple[str, ...] | None = None,
@@ -635,6 +636,10 @@ def warm_robot(
     driver's compile-warm phase; needs only nvcc (pass ``cuda_arch=`` explicitly
     to skip the nvidia-smi arch probe).
     """
+    if output_convention not in ("pinocchio", "mujoco"):
+        raise ValueError(f"unknown output convention {output_convention!r}")
+    if use_joint_dynamics is None:
+        use_joint_dynamics = output_convention == "mujoco"
     cache_dir = Path(cache_dir).expanduser() if cache_dir else default_cache_dir()
     if not plan_only:
         # Review R3 (2026-09-23): a plan is read-only — an absent cache root

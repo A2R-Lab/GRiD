@@ -193,7 +193,7 @@ def test_second_order_damping_contract(handles):
     q, qd, u = _samples(nj, seed=4, model=model)
 
     on = hn.idsva_so(q, qd, u)
-    assert_velocity_hessian_symmetric(on[1])
+    assert_velocity_hessian_symmetric(on.d2tau_dvdv)
     off = hbare.idsva_so(q, qd, u)
     if model == "sign":
         assert _maxabs(on, off) < 1e-5, \
@@ -203,7 +203,7 @@ def test_second_order_damping_contract(handles):
         # triple diagonal (nonzero off rest), and the damped build matches the
         # tanh oracle on every block.
         ref_t = _reference(name, use_joint_dynamics=True, model=model)
-        d2_on = np.asarray(on[1], np.float64) - np.asarray(off[1], np.float64)
+        d2_on = np.asarray(on.d2tau_dvdv, np.float64) - np.asarray(off.d2tau_dvdv, np.float64)
         for i in range(q.shape[0]):
             so = ref_t._joint_dynamics_derivative_diag(qd[i].astype(np.float64), 2)
             expected = np.zeros((nv, nv, nv))

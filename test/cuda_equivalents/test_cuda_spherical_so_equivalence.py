@@ -70,7 +70,7 @@ QUAT_START = {"spherical_arm.urdf": 0, "mixed_spherical_arm.urdf": 1}
 
 # The CUDA s_idsva_so packs the four nv^3 blocks in this order (matches the world
 # oracle's (d2tau_dq, d2tau_dqd, d2tau_dvdq, dM_dq) return order).
-SO_BLOCK_NAMES = ("d2tau_dq2", "d2tau_dqd2", "d2tau_dvdq", "dM_dq")
+SO_BLOCK_NAMES = ("d2tau_dq2", "d2tau_dvdq", "d2tau_dqd2", "dM_dq")
 
 
 def _parse(name):

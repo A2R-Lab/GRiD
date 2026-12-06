@@ -233,9 +233,15 @@ def test_torch_native_rejects_f_ext_batch_mismatch(torch_iiwa, dtype):
     q, qd, u, f_ext = (np.asarray(a, dtype=_NP[dtype])
                        for a in _sample(h.num_joints, h.num_bodies, seed=5, batch=8))
     T = lambda a: torch.as_tensor(a, dtype=getattr(torch, dtype), device="cuda")
-    with pytest.raises(RuntimeError, match="batch"):
-        h.inverse_dynamics(T(q), T(qd), f_ext=T(f_ext[:1]))
-    with pytest.raises(RuntimeError, match="last dim"):
+    q_dev, v_dev = T(q), T(qd)
+    expected = h.inverse_dynamics(q_dev, v_dev, f_ext=T(np.repeat(f_ext[:1], 8, axis=0)))
+    for shared in (f_ext[0], f_ext[:1], f_ext[0].reshape(h.num_bodies, 6)):
+        torch.testing.assert_close(h.inverse_dynamics(q_dev, v_dev, f_ext=T(shared)), expected)
+    different = h.inverse_dynamics(q_dev, v_dev, f_ext=T(f_ext.reshape(8, h.num_bodies, 6)))
+    torch.testing.assert_close(different, h.inverse_dynamics(q_dev, v_dev, f_ext=T(f_ext)))
+    with pytest.raises(ValueError, match="batch"):
+        h.inverse_dynamics(q_dev, v_dev, f_ext=T(f_ext[:3]))
+    with pytest.raises(ValueError, match="last dim"):
         h.inverse_dynamics(T(q), T(qd), f_ext=T(f_ext[:, :-6]))
     ok = h.inverse_dynamics(T(q), T(qd), f_ext=T(f_ext))
     assert tuple(ok.shape) == (8, h.num_joints)

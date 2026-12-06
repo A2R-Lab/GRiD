@@ -897,8 +897,8 @@ ABI_SPECS: dict[str, AbiSpec] = {
         # the referee validates against the jax handler + torch op instead of
         # a (nonexistent) extern "C" signature.
         inputs=(("q", "const T*"), ("qd", "const T*"), ("u", "const T*"),
-                ("dqdd_dpi_out", "T*"), ("batch", "int"), ("gravity", "T")),
-        takes_gravity=True,
+                ("dqdd_dpi_out", "T*"), ("batch", "int"), ("gravity", "T"), ("f_ext", "const T*")),
+        takes_gravity=True, f_ext_mode="optional",
         out_buffer="d_dqdd_dpi", out_copy="cudaMemcpy_d",
         out_size_expr="grid::NUM_VEL * 10 * grid::NUM_BODIES",
         py_out_dims=('num_vel_', '10 * num_bodies_'),
@@ -1281,6 +1281,7 @@ _KERNEL_SYMBOL = {
 # zero-force gradient; a fixed body-local wrench still has q-dependent effects),
 # and id/id_grad take a required qdd buffer.
 _JAX_BUFFER_INPUTS = {
+    "forward_dynamics_parameter_gradient": ("q", "qd", "u", "f_ext"),
     "inverse_dynamics": ("q", "qd", "qdd", "f_ext"),
     "inverse_dynamics_gradient": ("q", "qd", "qdd", "f_ext"),
     "forward_dynamics": ("q", "qd", "u", "f_ext"),
@@ -1414,7 +1415,7 @@ def kernel_launch_args(spec: "AbiSpec", surface: str) -> tuple[str, ...]:
     exp = {
         "OUT": f"g_data->{dout}", "WS": "g_data->d_workspace",
         "QQDU": "g_data->d_q_qd_u", "STRIDE": "stride",
-        "QDD": "g_data->d_qdd", "FEXT": "g_data->d_f_ext",
+        "QDD": "g_data->d_qdd", "FEXT": "force_ptr" if surface == "torch" and spec.f_ext_mode == "optional" else "g_data->d_f_ext",
         "IDSVA": "g_data->d_idsva_so",
         "EEGRAD": "g_data->d_end_effector_pose_gradient",
         "JID": "(int)target_jid", "FRAME": "(int)reference_frame",

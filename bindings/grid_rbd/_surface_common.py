@@ -22,38 +22,20 @@ surface-specific docstring wording was neutralized.
 from pathlib import Path
 
 
-def prepare_external_force(force, *, bodies, dtype, arrays, like=None):
-    """Prepare a nullable host force or a materialized JAX FFI operand.
-
-    NumPy passes a contiguous two-dimensional array through pybind. The FFI
-    requires an operand even when the force is absent, and uses q's leading
-    dimensions to determine exactly how much it can copy.
-    """
+def _external_force_rows(force, bodies, state_shape, broadcast_to):
+    """Flatten link-origin wrenches and broadcast shared loads to the state batch."""
     width = 6 * bodies
-    if like is None:
-        if force is None:
-            return None
-        fe = arrays.ascontiguousarray(force, dtype=dtype)
-        if fe.ndim != 2 or fe.shape[-1] != width:
-            raise ValueError(
-                f"f_ext must be (batch, 6*num_bodies) = (batch, {width}); "
-                f"got shape {fe.shape}. Layout is body-major, each body a "
-                f"length-6 [angular; linear] wrench in the body's local frame.")
-        return fe
-    lead = tuple(like.shape[:-1])
-    if force is None:
-        return arrays.zeros(lead + (width,), dtype=like.dtype)
-    fe = arrays.asarray(force, dtype=dtype)
-    if fe.shape[-1] != width:
-        raise ValueError(f"f_ext last dim must be 6*num_bodies = {width}; got {fe.shape}")
-    if tuple(fe.shape[:-1]) == lead:
-        return fe
+    if force.ndim >= 2 and tuple(force.shape[-2:]) == (bodies, 6):
+        force = force.reshape((*force.shape[:-2], width))
+    if force.ndim < 1 or force.shape[-1] != width:
+        raise ValueError(f"f_ext last dim must be {width} or end in ({bodies}, 6); got {force.shape}")
+    shape = tuple(state_shape[:-1]) + (width,)
+    if tuple(force.shape) == shape:
+        return force
     try:
-        return arrays.broadcast_to(fe, lead + (width,))
-    except ValueError:
-        raise ValueError(
-            f"f_ext leading dims {tuple(fe.shape[:-1])} neither match the state batch "
-            f"{lead} nor broadcast to it (accepted: {lead + (width,)}, ({width},), or (1, {width}))") from None
+        return broadcast_to(force, shape)
+    except (ValueError, RuntimeError) as exc:
+        raise ValueError(f"f_ext leading dims {force.shape[:-1]} cannot broadcast to state batch {shape[:-1]}") from exc
 
 
 def _registered_artifact(base) -> tuple[str, str]:

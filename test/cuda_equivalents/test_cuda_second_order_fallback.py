@@ -347,7 +347,7 @@ def _flatten_second_order_tensors(tensors):
     return np.concatenate([np.asarray(tensor, dtype=np.float64).reshape(-1) for tensor in tensors]).reshape(1, -1)
 
 
-IDSVA_BLOCK_NAMES = ("d2tau_dq", "d2tau_dqd", "d2tau_dvdq", "dM_dq")
+IDSVA_BLOCK_NAMES = ("d2tau_dq", "d2tau_dvdq", "d2tau_dqd", "dM_dq")
 
 
 def _idsva_block_indices_from_env():

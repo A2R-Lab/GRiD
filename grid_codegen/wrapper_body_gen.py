@@ -882,7 +882,7 @@ def _stage_force(spec, surface):
     if spec.f_ext_mode != "optional":
         return []
     line = {"cabi": "if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;",
-            "torch": "grid_torch_f_ext_apply(g_ctx, stream, batch, f_ext);"}[surface]
+            "torch": "T *force_ptr = grid_torch_force_ptr(batch, f_ext);"}[surface]
     return ["    " + line]
 
 
@@ -892,11 +892,9 @@ def _reset_force(spec, surface):
             return []
         return ["    cudaMemsetAsync(g_data->d_f_ext, 0, "
                 "(size_t)batch * 6 * grid::NUM_BODIES * sizeof(T), stream);"]
-    if spec.f_ext_mode != "optional":
-        return []
-    line = {"cabi": "reset_f_ext(g_ctx, f_ext, batch);",
-            "torch": "grid_torch_f_ext_reset(g_ctx, stream, batch, f_ext);"}[surface]
-    return ["    " + line]
+    if spec.f_ext_mode == "optional" and surface == "cabi":
+        return ["    reset_f_ext(g_ctx, f_ext, batch);"]
+    return []
 
 
 def emit_jax_handler(key: str) -> str:
@@ -1219,7 +1217,7 @@ def _torch_table_name(key: str) -> str:
 _TORCH_STRAGGLERS: dict[str, list[tuple[str, str, str | None]]] = {
     "regressors": [('"forward_dynamics_armature_gradient(Tensor q, Tensor qd, Tensor u, float gravity, Tensor? f_ext=None, int ctx_id=0) -> Tensor"',
                     "torch_forward_dynamics_armature_gradient", "GRID_HAS_FORWARD_DYNAMICS_ARMATURE_GRADIENT"),
-                   ('"forward_dynamics_parameter_gradient(Tensor q, Tensor qd, Tensor u, float gravity, int ctx_id=0, Tensor? stamp_expect=None) -> Tensor"',
+                   ('"forward_dynamics_parameter_gradient(Tensor q, Tensor qd, Tensor u, float gravity, Tensor? f_ext=None, int ctx_id=0, Tensor? stamp_expect=None) -> Tensor"',
                     "torch_forward_dynamics_parameter_gradient", "GRID_HAS_FORWARD_DYNAMICS_PARAMETER_GRADIENT")],
     "plant_costs": [('"quadratic_input_cost(Tensor u, Tensor u_des, Tensor R, int ctx_id=0) -> Tensor[]"', "torch_quadratic_input_cost", None),
                     ('"joint_position_barrier(Tensor var, Tensor lower, Tensor upper, float mu, int ctx_id=0) -> Tensor[]"', "torch_joint_position_barrier", None),

@@ -111,7 +111,7 @@ SIGNATURES = {
     "inverse_dynamics_regressor_gradient": (_sig(GRAVITY, "d_dY_dx", "d_q_qd_qdd"),),
     "kinetic_energy_regressor": (_sig(ENERGY_REGRESSOR, "d_y_ke", "d_q_qd"),),
     "potential_energy_regressor": (_sig(ENERGY_REGRESSOR, "d_y_pe", "d_q"),),
-    "forward_dynamics_parameter_gradient": (_sig(GRAVITY, "d_dqdd_dpi", "d_q_qd_u"),),
+    "forward_dynamics_parameter_gradient": (_sig(("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "FEXT", "GRAV", "BATCH"), "d_dqdd_dpi", "d_q_qd_u"),),
     "idsva_so_body_frame": (_sig(GRAVITY, "d_idsva_so", "d_q_qd_u"),),
     "idsva_so_world_frame": (_sig(GRAVITY, "d_idsva_so", "d_q_qd_u"),),
     "fdsva_so": (_sig(FD_SECOND_ORDER, "d_df2", "d_q_qd_u"),),
@@ -211,6 +211,8 @@ class HostSpec:
         roles = SIGNATURES[kernel][0].roles
         name = self.name or self.key
         args = ["gridData<T, KIND> *hd_data", "const robotModel<T> *d_robotModel"]
+        if self.key == "forward_dynamics_parameter_gradient":
+            args.append("T *d_f_ext")
         if "GRAV" in roles:
             args.append("const T gravity")
         if "DT" in roles:
