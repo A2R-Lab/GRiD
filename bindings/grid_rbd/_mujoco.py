@@ -102,6 +102,99 @@ def accel_pin_to_mjx(a, v_pin, R, floating):
 
 # --- value-output transforms pin->mjx -----------------------------------------
 
+def integrator_step_pin_to_mjx(x_pin, q_pin, qd_pin, R, dt, semi_implicit, nq):
+    """MuJoCo output of a single-stage step from the pin step ``x_pin = [q; qd]``
+    taken from the pin state ``(q_pin, qd_pin)``: the velocity steps with the
+    MuJoCo-frame acceleration (base-linear block ``R (qd_new + dt omega x v)``),
+    the base position takes the global additive step with the world-frame
+    linear velocity of step k (Euler) or k+1 (semi-implicit Euler), and the base
+    quaternion is reordered. The host form of the integrator kernel's epilogue
+    (``gen_mjx_integrator_output``)."""
+    x = np.array(x_pin, dtype=np.float64, copy=True)
+    q_pin = np.asarray(q_pin, dtype=np.float64)
+    qd_pin = np.asarray(qd_pin, dtype=np.float64)
+    omega = qd_pin[:, _ANG]; v_lin = qd_pin[:, _LIN]
+    lin = np.einsum('bij,bj->bi', R, x[:, nq:nq + 3] + dt * np.cross(omega, v_lin))
+    x[:, nq:nq + 3] = lin
+    step = lin if semi_implicit else np.einsum('bij,bj->bi', R, v_lin)
+    x[:, :nq] = q_pin_to_mjx(x[:, :nq], True)
+    x[:, 0:3] = q_pin[:, 0:3] + dt * step
+    return x
+
+
+# --- first-order gradient transforms pin->mjx ----------------------------------
+# Batched host forms of ``id_gradient_pin_to_mjx`` / ``fd_gradient_pin_to_mjx`` in
+# the reference's ``mujoco_convention``. A MuJoCo derivative in ``qpos`` holds
+# ``qvel`` and ``qacc`` (or the applied force) fixed in MuJoCo coordinates, so a
+# turn of the base also turns the pin-frame inputs the kernels consumed; the
+# base-rotation columns pick up those couplings. Used where no kernel twin
+# applies: a world-fixed load on a floating base.
+
+def _g_matrix(R, nv):
+    G = np.broadcast_to(np.eye(nv), (R.shape[0], nv, nv)).copy()
+    G[:, _LIN, _LIN] = R
+    return G
+
+
+def _cross_cols(vec, sign, nv):
+    """(B, nv, nv) with base-rotation column ``a`` equal to ``sign * (e_a x vec)``
+    in the base-linear rows."""
+    out = np.zeros((vec.shape[0], nv, nv))
+    eye = np.eye(3)
+    for a in range(3):
+        out[:, _LIN, 3 + a] = sign * np.cross(eye[a], vec)
+    return out
+
+
+def id_gradient_pin_to_mjx(dtau_dq, dtau_dqd, M, tau_pin, qd_pin, qdd_pin, R):
+    """``(dtau/dqpos, dtau/dqvel)`` in MuJoCo coordinates from the pin gradients
+    ``(B, nv, nv)``, the mass matrix, the pin torque and the pin inputs."""
+    dtau_dq = np.asarray(dtau_dq, dtype=np.float64); dtau_dqd = np.asarray(dtau_dqd, dtype=np.float64)
+    M = np.asarray(M, dtype=np.float64); tau_pin = np.asarray(tau_pin, dtype=np.float64)
+    qd_pin = np.asarray(qd_pin, dtype=np.float64); qdd_pin = np.asarray(qdd_pin, dtype=np.float64)
+    nv = dtau_dq.shape[-1]
+    G = _g_matrix(R, nv)
+    Ginv = G.transpose(0, 2, 1)
+    v_lin = qd_pin[:, _LIN]; omega = qd_pin[:, _ANG]; qdd_lin = qdd_pin[:, _LIN]
+    eye = np.eye(3)
+    # derivative of the output map G along the base rotation: R [e_a]x tau_lin
+    pref = np.zeros_like(dtau_dq)
+    Ja_q = _cross_cols(qdd_lin, -1.0, nv)
+    Ja_v = np.zeros_like(dtau_dq)
+    for a in range(3):
+        pref[:, _LIN, 3 + a] = np.einsum('bij,bj->bi', R, np.cross(eye[a], tau_pin[:, _LIN]))
+        Ja_q[:, _LIN, 3 + a] += -np.cross(eye[a], np.cross(omega, v_lin)) + np.cross(omega, np.cross(eye[a], v_lin))
+        Ja_v[:, _LIN, a] = -np.cross(omega, R[:, a, :])          # R^T e_a is row a of R
+        Ja_v[:, _LIN, 3 + a] = -np.cross(eye[a], v_lin)
+    dq = pref + G @ (dtau_dq @ Ginv + dtau_dqd @ _cross_cols(v_lin, -1.0, nv) + M @ Ja_q)
+    dqd = G @ (dtau_dqd @ Ginv + M @ Ja_v)
+    return dq, dqd
+
+
+def fd_gradient_pin_to_mjx(dqdd_dq, dqdd_dqd, Minv, qdd_pin, qd_pin, u_pin, R):
+    """``(dqacc/dqpos, dqacc/dqvel)`` in MuJoCo coordinates from the pin gradients
+    ``(B, nv, nv)``, the inverse mass matrix, the pin acceleration and the pin inputs."""
+    dqdd_dq = np.asarray(dqdd_dq, dtype=np.float64); dqdd_dqd = np.asarray(dqdd_dqd, dtype=np.float64)
+    Minv = np.asarray(Minv, dtype=np.float64); qdd_pin = np.asarray(qdd_pin, dtype=np.float64)
+    qd_pin = np.asarray(qd_pin, dtype=np.float64); u_pin = np.asarray(u_pin, dtype=np.float64)
+    nv = dqdd_dq.shape[-1]
+    G = _g_matrix(R, nv)
+    Ginv = G.transpose(0, 2, 1)
+    v_lin = qd_pin[:, _LIN]; omega = qd_pin[:, _ANG]; u_lin = u_pin[:, _LIN]; qdd_lin = qdd_pin[:, _LIN]
+    eye = np.eye(3)
+    rot = lambda vec: np.einsum('bij,bj->bi', R, vec)
+    inner_q = dqdd_dq @ Ginv + dqdd_dqd @ _cross_cols(v_lin, -1.0, nv) + Minv @ _cross_cols(u_lin, -1.0, nv)
+    out_q = np.zeros_like(dqdd_dq)
+    out_v = np.zeros_like(dqdd_dq)
+    for a in range(3):
+        # the output map R (a_lin + omega x v_lin): its own turn, and the turn of v_lin
+        out_q[:, _LIN, 3 + a] = (rot(np.cross(eye[a], qdd_lin + np.cross(omega, v_lin)))
+                                 + rot(np.cross(omega, -np.cross(eye[a], v_lin))))
+        out_v[:, _LIN, a] = rot(np.cross(omega, R[:, a, :]))
+        out_v[:, _LIN, 3 + a] = rot(np.cross(eye[a], v_lin))
+    return G @ inner_q + out_q, G @ (dqdd_dqd @ Ginv) + out_v
+
+
 def id_tau_pin_to_mjx(tau, R, floating):
     tau = np.array(tau, dtype=np.float64, copy=True)
     if floating:

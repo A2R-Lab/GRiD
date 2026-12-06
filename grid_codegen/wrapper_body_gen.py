@@ -636,37 +636,49 @@ def gen_integrator_world_wrench_body() -> str:
     return "\n".join(L) + "\n"
 
 
-def gen_world_wrench_gradient_body() -> str:
-    spec = ABI_SPECS["world_wrench_gradient"]
+def _gen_world_wrench_derivative_body(key: str, out_name: str, out_count: str) -> str:
+    """First- and second-order world-wrench kernels share one launch shape: the
+    world rows ride the force buffer, the output is a device buffer of the call."""
+    spec = ABI_SPECS[key]
     L = _ww_head(spec) + [
         "    if (!xfrc) return 4;",
         "    pack_q_qd_u(g_ctx, q, /*qd=*/q, /*u=*/nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);",
         "    const int stride_q = 3 * grid::NUM_JOINTS;",
-        "    const size_t out_bytes = (size_t)batch * grid::NUM_VEL * grid::NUM_VEL * sizeof(T);",
+        f"    const size_t out_bytes = (size_t)batch * {out_count} * sizeof(T);",
         "    if (cudaMemcpy(g_data->d_q_qd_u, g_data->h_q_qd_u, (size_t)batch * stride_q * sizeof(T),",
         "                   cudaMemcpyHostToDevice) != cudaSuccess) return 5;",
-        "    T *d_C = nullptr;",
-        "    if (cudaMalloc(&d_C, out_bytes) != cudaSuccess) return 6;",
+        f"    T *{out_name} = nullptr;",
+        f"    if (cudaMalloc(&{out_name}, out_bytes) != cudaSuccess) return 6;",
         "    // the world rows ride the force buffer as a read-only input",
-        "    if (int rc = apply_f_ext(g_ctx, xfrc, batch)) { cudaFree(d_C); return rc; }",
-        f"    auto kernel = {_ww_kernel('world_wrench_gradient')};",
-        "    const size_t smem = grid::WORLD_WRENCH_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>();",
+        f"    if (int rc = apply_f_ext(g_ctx, xfrc, batch)) {{ cudaFree({out_name}); return rc; }}",
+        f"    auto kernel = {_ww_kernel(key)};",
+        f"    const size_t smem = grid::{key.upper()}_DYNAMIC_SHARED_MEM_BYTES<T>();",
         "    cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);",
         "    kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem>>>(",
-        "        d_C, g_data->d_q_qd_u, stride_q, g_data->d_f_ext, g_robot, batch);",
+        f"        {out_name}, g_data->d_q_qd_u, stride_q, g_data->d_f_ext, g_robot, batch);",
         "    cudaError_t e = cudaGetLastError();",
         "    if (e == cudaSuccess) e = cudaDeviceSynchronize();",
         "    if (e == cudaSuccess) e = grid_consume_last_error();",
-        "    if (e == cudaSuccess) e = cudaMemcpy(out, d_C, out_bytes, cudaMemcpyDeviceToHost);",
+        f"    if (e == cudaSuccess) e = cudaMemcpy(out, {out_name}, out_bytes, cudaMemcpyDeviceToHost);",
         "    reset_f_ext(g_ctx, xfrc, batch);",
-        "    cudaFree(d_C);",
+        f"    cudaFree({out_name});",
         "    return e == cudaSuccess ? 0 : 100 + (int)e;",
     ] + _ww_tail(spec)
     return "\n".join(L) + "\n"
 
 
+def gen_world_wrench_gradient_body() -> str:
+    return _gen_world_wrench_derivative_body("world_wrench_gradient", "d_C", "grid::NUM_VEL * grid::NUM_VEL")
+
+
+def gen_world_wrench_hessian_body() -> str:
+    return _gen_world_wrench_derivative_body("world_wrench_hessian", "d_H",
+                                             "grid::NUM_VEL * grid::NUM_VEL * grid::NUM_VEL")
+
+
 WW_BODIES = (("xfrc_to_link_wrench", gen_xfrc_to_link_wrench_body),
              ("world_wrench_gradient", gen_world_wrench_gradient_body),
+             ("world_wrench_hessian", gen_world_wrench_hessian_body),
              ("integrator_world_wrench", gen_integrator_world_wrench_body))
 
 

@@ -197,7 +197,20 @@ pass the same value to both for cross-validation.
      - ``C = ∂τ_ext/∂q`` of world-fixed ``xfrc`` rows: the MuJoCo interfaces
        return ``∂τ/∂q = ∂ID/∂q − C`` and ``∂q̈/∂q = −M⁻¹(∂ID/∂q − C)``, with
        the unloaded ``∂ID/∂q``, under
-       ``wrench_convention="mujoco_world_com"`` (fixed base).
+       ``wrench_convention="mujoco_world_com"``. On a floating base the two
+       gradients are composed in the standard coordinates and then mapped to
+       MuJoCo coordinates on the host. The step Jacobians
+       (``integrator_gradient``, ``plant_step_gradient``) take the same load on
+       a fixed base.
+   * - ``world_wrench_hessian(q, xfrc)``
+     - ``(B, NV, NV, NV)``
+     - ``H = ∂C/∂q`` of world-fixed ``xfrc`` rows, entry ``[k, m, l]`` the
+       derivative of ``C[k, m]`` along tangent direction ``l``. Under
+       ``wrench_convention="mujoco_world_com"`` on a fixed base ``idsva_so``
+       returns the unloaded configuration block minus ``H`` and ``fdsva_so``
+       composes its configuration block from it; the other second-order blocks
+       do not depend on how the force is held. ``H`` is not symmetric in its
+       last two indices on a robot with spherical joints.
    * - ``set_inertia_params(t)`` / ``set_transform_params(t)`` /
        ``set_joint_dynamics(damping=, friction=, friction_width=)`` /
        ``set_armature(a)``
