@@ -506,7 +506,18 @@ as a function evaluated at a different ``π``. To change the model, call
 ``set_inertia_params`` (``runtime_inertia=True`` builds). The API does not
 offer a functional parameterized forward.
 
-Joint damping and friction are opt-in. ``register_robot(use_joint_dynamics=True)``
+.. warning::
+
+   Joint damping and friction are off by default, except on the MuJoCo
+   interfaces. With ``output_convention="mujoco"`` the default is on, because
+   MuJoCo applies both by default, so the same robot gives different
+   accelerations under the two conventions unless ``use_joint_dynamics`` is set
+   explicitly. With the option on, GRiD and MuJoCo agree while a joint is
+   moving and differ at rest, where MuJoCo's friction is a constraint and
+   GRiD's is a torque that vanishes at zero velocity. See
+   :doc:`../getting_started/migrating_to_0_7_6`.
+
+Joint damping and friction are opt-in on the standard interfaces. ``register_robot(use_joint_dynamics=True)``
 applies the URDF ``<dynamics damping= friction=>`` values as the joint-local
 bias ``damping*qd + friction*s(qd)`` (a mimic follower's folds into its
 leader's slot as ``alpha^2*damping`` and ``|alpha|*friction``, see

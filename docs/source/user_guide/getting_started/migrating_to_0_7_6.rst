@@ -1,0 +1,135 @@
+Migrating from 0.7.5 to 0.7.6
+=============================
+
+Version 0.7.6 makes the public interfaces uniform. Every function whose result
+depends on gravity or on an external force takes them as the keyword-only
+arguments ``gravity`` and ``f_ext``, with the same names, order and defaults on
+the generated header, the NumPy, PyTorch and JAX handles and the CPU reference.
+A function whose result does not depend on one of them no longer accepts it.
+Most code needs no change. The steps below are ordered by how quietly a missed
+one fails, most quiet first.
+
+1. Second-order results: unpack by field name
+---------------------------------------------
+
+``idsva_so`` and ``fdsva_so`` now return their four blocks in one order,
+configuration-configuration, velocity-configuration, velocity-velocity, then the
+fourth block. In 0.7.5 ``idsva_so`` returned velocity-velocity second and the
+mixed block third. All four blocks have the same shape, so code that unpacks
+the old order by position keeps running and uses the wrong derivative.
+
+.. code-block:: python
+
+   # 0.7.5: second and third are velocity-velocity and mixed
+   d2tau_dq, d2tau_dqd, d2tau_cross, dM_dq = handle.idsva_so(q, qd, qdd)
+
+   # 0.7.6: read the fields
+   so = handle.idsva_so(q, qd, qdd)
+   so.d2tau_dqdq   # [output, q, q]
+   so.d2tau_dvdq   # [output, velocity, q]
+   so.d2tau_dvdv   # [output, velocity, velocity]
+   so.dM_dq        # [row, column, q]
+
+``fdsva_so`` keeps its order and its fields are renamed to say what they hold:
+``d2qdd_dqdq``, ``d2qdd_dvdq``, ``d2qdd_dvdv``, ``d2qdd_dudq``. The 0.7.5 names
+``d2qdd_dqd`` and ``d2qdd_cross`` held the mixed and the velocity-velocity block
+respectively, the reverse of what they suggest; code that read them by name
+should be checked against the new names. The reference ``RBDReference.idsva_so``
+and ``fdsva_so`` return the same orders.
+
+2. Joint damping and friction under the MuJoCo convention
+---------------------------------------------------------
+
+.. warning::
+
+   Joint damping and friction are off by default, except on the MuJoCo
+   interfaces.
+
+   A URDF can declare ``<dynamics damping="..." friction="..."/>`` on a joint.
+   GRiD reads both. On the standard interfaces they are applied only when the
+   robot is built with ``use_joint_dynamics=True``; the default is off, which
+   matches Pinocchio. With ``output_convention="mujoco"`` the default is on,
+   because MuJoCo applies both by default. The same robot therefore gives
+   different accelerations under the two conventions unless
+   ``use_joint_dynamics`` is set explicitly. An explicit value always wins, and
+   switching the convention of an existing handle does not change how it was
+   built.
+
+   With the option on, GRiD and MuJoCo agree while a joint is moving. They do
+   not agree at rest. MuJoCo treats friction loss as a constraint and holds a
+   resting joint against any torque below the friction level. GRiD applies
+   friction as a torque, ``friction * sign(qd)`` or its ``tanh`` smoothing,
+   which is zero at rest. MuJoCo also enforces joint limits and contacts, which
+   GRiD's dynamics do not model.
+
+In 0.7.5 a robot registered with ``output_convention="mujoco"`` and no
+``use_joint_dynamics`` argument was built without damping and friction. In
+0.7.6 it is built with them. Pass ``use_joint_dynamics=False`` to keep the old
+dynamics.
+
+3. Geometric cost derivatives use the tangent state
+---------------------------------------------------
+
+On a floating base or with a spherical joint the stored state has ``nq + nv``
+entries and its tangent has ``2*nv``. ``ee_pos_cost`` and ``com_cost`` (and
+``ee_pos_cost_activated`` on the reference) now return a gradient of width ``2*nv`` and a ``2*nv`` square
+Hessian, as ``frame_position_cost`` and ``momentum_cost`` already did. In 0.7.5
+they returned a gradient padded to ``nq + nv``. Robots with only revolute and
+prismatic joints on a fixed base see no change, because there ``nq`` equals
+``nv``. The raw-coordinate state cost and the tangent state cost remain two
+functions: they measure different things on a quaternion, where the same
+orientation with the opposite sign costs 2 in raw coordinates and 0 in the
+tangent.
+
+4. External force: one layout, validated
+----------------------------------------
+
+``f_ext`` is one wrench per body, in that body's link frame about the link
+origin, ordered ``[angular; linear]`` and held constant in the link frame. One
+evaluation takes shape ``(NB, 6)`` or its flat form ``(6*NB,)``. Batched
+handles take ``(B, NB, 6)`` or ``(B, 6*NB)``, and a single unbatched force is
+applied to every row. Any other shape raises. In 0.7.5 the reference silently
+ignored a force of the wrong shape, including the flat form; a comparison that
+passed a flat force to it compared against the unforced answer. The reference
+no longer accepts ``f_ext=[]`` or a list with ``None`` entries; pass ``None``
+for no force.
+
+Under ``output_convention="mujoco"`` a caller-supplied force is refused by the
+methods that cannot yet express it in MuJoCo's own terms; the error names the
+method.
+
+``f_ext`` is now accepted by ``idsva_so``, ``fdsva_so``, ``nonlinear_effects``,
+``integrator``, ``integrator_gradient``, ``plant_step``, ``plant_step_gradient``
+and ``plant_step_hessian``, and by the parameter gradients. The step Hessian
+supports Euler and semi-implicit Euler, as before.
+
+5. Arguments that were accepted and ignored are gone
+----------------------------------------------------
+
+``crba``, ``coriolis_matrix`` and ``kinetic_energy_regressor`` do not depend on
+gravity and no longer take it. Remove the argument; the result is unchanged.
+
+6. The CPU reference
+--------------------
+
+``RBDReference`` spells the keyword ``gravity``, not ``GRAVITY``, and both
+``gravity`` and ``f_ext`` are keyword-only on every method. A call with
+``GRAVITY=`` or with gravity in a positional slot raises ``TypeError``.
+``forward_dynamics``, ``forward_dynamics_gradient``, ``integrator``,
+``integrator_gradient`` and the ``plant_step`` family now take ``gravity``; in
+0.7.5 they could not, and ``fdsva_so`` and
+``forward_dynamics_parameter_gradient`` evaluated part of their result at the
+default gravity whatever the caller passed. Any result from those two methods
+at a non-default gravity should be recomputed. ``f_ext_gradient`` returns one
+more entry, ``dqdd_dfext_dq``, the derivative of the forward-dynamics force
+columns in the configuration. The single-pass ``minv_fpass`` and ``minv_bpass``
+are no longer public; call ``minv``.
+
+7. Rebuild once
+---------------
+
+The generated code changed, so each robot recompiles on its first registration
+after the upgrade. A consumer who compiles the header into their own kernels
+must update direct calls: where a device or host function takes both, the
+external force precedes gravity, and the time step follows gravity. A null
+force pointer selects unforced dynamics.

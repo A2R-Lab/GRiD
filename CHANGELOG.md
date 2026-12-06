@@ -12,6 +12,36 @@ repository. Everything below describes the packaged A2R-Lab releases.
 
 ## Unreleased
 
+Public interfaces are uniform across the generated header, the NumPy, PyTorch
+and JAX handles and the CPU reference. See the 0.7.5 to 0.7.6 migration guide
+for the ordered checklist.
+
+- Breaking: `idsva_so` returns its blocks in the order of `fdsva_so`
+  (configuration-configuration, velocity-configuration, velocity-velocity,
+  fourth). Code that unpacks the 0.7.5 order by position keeps running and uses
+  the wrong block. The fields of both results are renamed to say what they hold.
+- Breaking: with `output_convention="mujoco"`, `use_joint_dynamics` defaults to
+  on. An explicit value wins.
+- Breaking: `ee_pos_cost` and `com_cost` return tangent-state derivatives of
+  width `2*nv`.
+- Breaking: `crba`, `coriolis_matrix` and `kinetic_energy_regressor` no longer
+  accept `gravity`, which they never used.
+- External force `f_ext` is accepted by the second-order methods, nonlinear
+  effects, the integrators, the plant step and its derivatives, and the
+  parameter gradients, with one validated layout.
+- Fixed: the PyTorch parameter-gradient backward pass ignored `f_ext`.
+- Fixed: a PyTorch call that raised after loading an external force could leave
+  that force applied to the next call.
+- Fixed: the floating-base parameter-gradient kernel could write past its
+  shared-memory arena.
+- Fixed: a JAX or PyTorch handle that outlived Python shutdown could abort the
+  interpreter.
+- RBDReference: `gravity` and `f_ext` are keyword-only on every method that
+  depends on them, and the forward-dynamics, integrator and plant-step methods
+  accept `gravity`. `fdsva_so` and `forward_dynamics_parameter_gradient`
+  evaluated part of their result at the default gravity in 0.7.5. A force of
+  the wrong shape, which was silently ignored, now raises.
+
 - Fixed stale wrapper libraries and object files when NVCC's host compiler changes.
   Registration now tracks the compiler selected by `NVCC_CCBIN` or an explicit
   `-ccbin`, including changes to its executable or its resolution through `PATH`.
