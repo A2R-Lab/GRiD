@@ -23,10 +23,20 @@ base in exactly two ways:
    ``G(q) = blockdiag(R, I3)`` on the leading 6 tangent DOF (``R`` = base
    orientation). ``G`` is orthogonal: ``G^{-1} = G^T``.
 
-Everything else, every joint DOF past the root and every fixed-base robot,
-is identical between the conventions. ``output_convention="mujoco"`` is
-therefore accepted as a no-op on fixed-base robots, so generic code can set
-it everywhere.
+A ball joint differs in the first way only: its quaternion is wxyz in MuJoCo
+``qpos`` and xyzw in GRiD, on a fixed and on a floating base. Its velocity is
+the body-frame angular velocity in both libraries, so no value, force or
+derivative changes. Under the MuJoCo convention the handles read and return
+every ball quaternion in MuJoCo's order.
+
+Everything else, every scalar joint DOF past the root and every fixed-base
+robot without ball joints, is identical between the conventions.
+``output_convention="mujoco"`` is therefore accepted as a no-op on those
+fixed-base robots, so generic code can set it everywhere.
+
+An omitted acceleration is zero in the caller's coordinates. Under the MuJoCo
+convention ``inverse_dynamics(qpos, qvel)`` is the bias at a zero ``qacc``,
+MuJoCo's ``qfrc_bias``.
 
 Value and derivative transforms
 -------------------------------
@@ -52,7 +62,8 @@ no host-side transform and no extra copies. Values and the derivative and
 second-order surfaces are served natively this way.
 
 Twins are never emitted for fixed-base or mimic/skew robots: on a fixed base
-the conventions coincide, and for mimic/skew robots the reduced-coordinate
+the conventions differ only in the order of ball quaternions, which the
+handles convert, and for mimic/skew robots the reduced-coordinate
 reframe is not implemented. On such a ``.so`` the mjx-specific methods raise
 an error naming the cause.
 
@@ -93,7 +104,8 @@ Convention map per function
 
 ``G = blockdiag(R, I3)`` on the tangent ``[v_lin(0:3); omega(3:6); joints]``
 is orthogonal (``G^{-1} = G^T``); ``q = [pos(3), quat_xyzw(4), joints]``;
-``R`` is the base rotation; every transform is a no-op on a fixed base. Each
+``R`` is the base rotation; every transform is a no-op on a fixed base (a
+ball quaternion is reordered on either base). Each
 entry is verified against real MuJoCo (``mj_jacBody`` / ``mj_fullM`` /
 ``mj_inverse`` / ``mj_energy*`` / ``mj_integratePos`` / ``mj_step``) to
 ~1e-15, or by finite differences along the mjx retraction where MuJoCo has

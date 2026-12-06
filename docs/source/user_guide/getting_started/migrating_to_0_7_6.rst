@@ -67,7 +67,40 @@ In 0.7.5 a robot registered with ``output_convention="mujoco"`` and no
 0.7.6 it is built with them. Pass ``use_joint_dynamics=False`` to keep the old
 dynamics.
 
-3. Geometric cost derivatives use the tangent state
+3. Configurations and omitted accelerations under the MuJoCo convention
+-----------------------------------------------------------------------
+
+Two results change on the MuJoCo interfaces (``handle.mujoco`` or a handle with
+``output_convention="mujoco"``).
+
+The quaternion of a ball joint is read and returned in MuJoCo's order, ``wxyz``,
+as the quaternion of the free root already was. This holds on the numpy, jax
+and torch handles, on a fixed and on a floating base, for every configuration a method takes and for the states that
+``integrator`` and ``plant_step`` return. In 0.7.5 only the free root was
+reordered: a fixed-base robot with a ball joint took GRiD's ``xyzw`` through
+the MuJoCo interfaces, so a configuration copied from MuJoCo's ``qpos`` ran
+without an error and described another pose. Code that passed ``xyzw`` there to
+compensate must now pass MuJoCo's ``qpos`` unchanged.
+``grid_rbd.conventions.q_to_mujoco`` and ``q_from_mujoco`` with
+``descriptor=handle.model_descriptor`` convert between the two layouts.
+Derivatives are unchanged: they are taken in tangent coordinates, and the
+velocity of a ball joint is the body-frame angular velocity in both libraries.
+A robot without ball joints sees no change, and neither does the standard
+interface.
+
+An omitted acceleration means zero in the caller's coordinates. On a floating
+base under the MuJoCo convention ``inverse_dynamics(qpos, qvel)`` on the numpy
+handle now equals ``inverse_dynamics(qpos, qvel, zeros)``, which is MuJoCo's
+``qfrc_bias`` and what ``nonlinear_effects`` returns. In 0.7.5 the numpy handle
+evaluated the omitted case at a zero acceleration in GRiD's coordinates. The
+two differ by the term ``omega x v`` in the base-linear rows whenever the base
+both moves and turns, so the 0.7.5 result was not the bias MuJoCo reports. The
+numpy ``inverse_dynamics_gradient`` takes the same default; in 0.7.5 it refused
+an omitted acceleration there. ``idsva_so``, ``inverse_dynamics_regressor`` and
+the jax and torch handles already followed this rule and are unchanged, as is
+the standard convention.
+
+4. Geometric cost derivatives use the tangent state
 ---------------------------------------------------
 
 On a floating base or with a spherical joint the stored state has ``nq + nv``
@@ -81,7 +114,7 @@ functions: they measure different things on a quaternion, where the same
 orientation with the opposite sign costs 2 in raw coordinates and 0 in the
 tangent.
 
-4. External force: one layout, validated
+5. External force: one layout, validated
 ----------------------------------------
 
 ``f_ext`` is one wrench per body, in that body's link frame about the link
@@ -126,7 +159,7 @@ In this release a world-fixed load is implemented for:
 
 - ``inverse_dynamics``, ``forward_dynamics``, ``aba``, ``nonlinear_effects``,
   ``inverse_dynamics_gradient`` and ``forward_dynamics_gradient`` on both
-  bases (the floating-base gradients need an explicit ``qdd``);
+  bases;
 - ``integrator`` and ``plant_step`` on a fixed base for every scheme, and on a
   floating base for Euler and semi-implicit Euler;
 - ``idsva_so``, ``fdsva_so``, ``integrator_gradient`` and
@@ -143,13 +176,13 @@ load gives values only and refuses differentiation.
 and ``plant_step_hessian``, and by the parameter gradients. The step Hessian
 supports Euler and semi-implicit Euler, as before.
 
-5. Arguments that were accepted and ignored are gone
+6. Arguments that were accepted and ignored are gone
 ----------------------------------------------------
 
 ``crba``, ``coriolis_matrix`` and ``kinetic_energy_regressor`` do not depend on
 gravity and no longer take it. Remove the argument; the result is unchanged.
 
-6. The CPU reference
+7. The CPU reference
 --------------------
 
 ``RBDReference`` spells the keyword ``gravity``, not ``GRAVITY``, and both
@@ -165,7 +198,7 @@ more entry, ``dqdd_dfext_dq``, the derivative of the forward-dynamics force
 columns in the configuration. The single-pass ``minv_fpass`` and ``minv_bpass``
 are no longer public; call ``minv``.
 
-7. Rebuild once
+8. Rebuild once
 ---------------
 
 The generated code changed, so each robot recompiles on its first registration

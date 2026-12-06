@@ -19,6 +19,9 @@ surface-specific docstring wording was neutralized.
 """
 
 
+import functools
+import inspect
+import threading
 from pathlib import Path
 
 
@@ -57,7 +60,9 @@ class MujocoViewBase:
     """Shared core of the MuJoCo-native ``handle.mujoco`` view: MuJoCo parameter
     names (``qpos``/``qvel``/``qacc``/``qfrc``), mjx output convention applied per
     call via ``_convention="mujoco"`` (thread-safe; never mutates the handle's
-    shared default). On a fixed base the convention is a no-op (no free-flyer)."""
+    shared default). Every configuration is in MuJoCo's order: ``wxyz`` for the
+    free root and for each ball joint, on inputs and on returned states. On a
+    fixed base without ball joints the convention changes nothing."""
 
     __slots__ = ("_h",)
 
@@ -186,7 +191,103 @@ class MujocoDerivativeViewMixin:
         return self._h.momentum_cost(qpos, qvel, h_des, W, _convention="mujoco")
 
 
+# Methods of the MuJoCo interfaces that return a state ``[q; qd]``. Every other
+# output is a value or a derivative in tangent coordinates, where a spherical
+# joint reads the same in both libraries (the body-frame angular velocity).
+_STATE_OUTPUTS = frozenset({"integrator", "plant_step"})
+# Acts on each coordinate of ``x`` separately and returns its derivatives in the
+# coordinates of ``x``: it commutes with a reordering, so nothing is converted.
+_COORDINATEWISE = frozenset({"quadratic_state_cost"})
+# Set while a public method runs under the MuJoCo convention on this thread.
+# The methods it calls on the same robot then see GRiD's order.
+_BOUNDARY = threading.local()
+
+
+def _reorder(value, order):
+    """``value[..., order]`` for a numpy, jax or torch array, or an array-like."""
+    if not hasattr(value, "shape"):
+        import numpy as np
+        value = np.asarray(value)
+    if value.shape[-1] != len(order):
+        return value          # the method reports the width error
+    return value[..., order]
+
+
+def _mujoco_boundary(name, fn):
+    """Wrap one public method so that, under the MuJoCo convention, the
+    quaternion of every spherical joint crosses the boundary in MuJoCo's order.
+
+    The method's first argument is the configuration ``q`` or the state ``x``.
+    The wrapper reorders it on entry and reorders a returned state on exit.
+    A model without spherical joints takes the unwrapped path unchanged.
+    """
+    parameters = list(inspect.signature(fn).parameters)
+    first = parameters[1]
+    state = first == "x"
+    returns_state = name in _STATE_OUTPUTS
+
+    @functools.wraps(fn)
+    def method(self, *args, **kwargs):
+        if getattr(_BOUNDARY, "active", False):
+            return fn(self, *args, **kwargs)
+        if self._resolve_convention(kwargs.get("_convention")) != "mujoco":
+            return fn(self, *args, **kwargs)
+        orders = self._mujoco_ball_orders()
+        if orders is None:
+            return fn(self, *args, **kwargs)
+        to_grid = orders[2 if state else 0]
+        if args:
+            args = (_reorder(args[0], to_grid),) + args[1:]
+        elif first in kwargs:
+            kwargs[first] = _reorder(kwargs[first], to_grid)
+        _BOUNDARY.active = True
+        try:
+            result = fn(self, *args, **kwargs)
+        finally:
+            _BOUNDARY.active = False
+        return _reorder(result, orders[3]) if returns_state else result
+
+    method._mujoco_boundary = "x" if state else "q"
+    return method
+
+
 class ConventionMixin:
+    def __init_subclass__(cls, **kwargs):
+        """Give every convention-aware public method of a handle the MuJoCo
+        configuration boundary. A method qualifies when its first argument is
+        ``q`` or ``x`` and it takes ``_convention`` or ``wrench_convention``:
+        the same rule on the numpy, jax and torch handles."""
+        super().__init_subclass__(**kwargs)
+        for name, fn in list(vars(cls).items()):
+            if name.startswith("_") or name in _COORDINATEWISE or not inspect.isfunction(fn):
+                continue
+            parameters = list(inspect.signature(fn).parameters)
+            if (len(parameters) > 1 and parameters[1] in ("q", "x")
+                    and ("_convention" in parameters or "wrench_convention" in parameters)):
+                setattr(cls, name, _mujoco_boundary(name, fn))
+
+    def _mujoco_ball_orders(self):
+        """Index arrays that move each spherical quaternion between MuJoCo's
+        ``wxyz`` and GRiD's ``xyzw``: ``(q to GRiD, q to MuJoCo, x to GRiD,
+        x to MuJoCo)``, or None for a model without spherical joints. The free
+        root is not included: the kernels and the host transforms of a
+        floating base convert it. Read once from the model descriptor."""
+        cached = getattr(self, "_mujoco_ball_cache", False)
+        if cached is not False:
+            return cached
+        orders = None
+        # Each spherical joint has one more position than velocity coordinates,
+        # and so does the free root. A model with no other surplus has no ball.
+        if self.num_joints - self.num_vel != int(bool(self.floating_base)):
+            import numpy as np
+            from .conventions import _mujoco_configuration_order
+            descriptor = self.model_descriptor
+            tail = descriptor["nq"] + np.arange(descriptor["nv"])
+            q = [_mujoco_configuration_order(descriptor, to_mujoco=flag, base=False) for flag in (False, True)]
+            orders = (q[0], q[1], np.concatenate((q[0], tail)), np.concatenate((q[1], tail)))
+        self._mujoco_ball_cache = orders
+        return orders
+
     def _resolve_convention(self, convention=None) -> str:
         """Per-call output convention: an explicit ``convention`` override (used by
         the thread-safe :py:attr:`mujoco` view) wins over the handle's mutable
@@ -252,9 +353,10 @@ class BaseDelegateMixin(ConventionMixin):
     @property
     def output_convention(self) -> str:
         """Default IO convention for this handle: ``"pinocchio"`` or ``"mujoco"``.
-        Settable. ``"mujoco"`` on a FIXED base is a deliberate no-op (no
-        free-flyer, so mjx == pinocchio — same uniform-interface semantics as the
-        numpy handle); on a FLOATING base it needs a .so built with the mjx
+        Settable. Under ``"mujoco"`` every configuration is in MuJoCo's order,
+        ``wxyz`` for the free root and for each ball joint, as on the numpy
+        handle. On a fixed base without ball joints the two conventions coincide;
+        on a FLOATING base ``"mujoco"`` needs a .so built with the mjx
         kernel twins. Per-call overrides use the thread-safe ``.mujoco`` view."""
         return self._output_convention
 
@@ -304,17 +406,19 @@ class BaseDelegateMixin(ConventionMixin):
         concrete = self._concrete(key, *arrays, f_ext)
         return self._surface_array(call(*concrete[:-1], concrete[-1]), arrays[0])
 
-    def xfrc_to_link_wrench(self, q, xfrc):
+    def xfrc_to_link_wrench(self, q, xfrc, *, _convention=None):
         """MuJoCo ``xfrc_applied`` rows -> standard link-frame wrenches at ``q``,
         ``(B, num_bodies, 6)``. Delegates to the base handle (returns a numpy array).
+        ``q`` follows this handle's convention, as on the numpy handle.
         See :py:meth:`grid_rbd.RobotHandle.xfrc_to_link_wrench`."""
-        return self._base.xfrc_to_link_wrench(q, xfrc)
+        return self._base.xfrc_to_link_wrench(q, xfrc, _convention=self._resolve_convention(_convention))
 
     def _mjx_active(self, convention=None) -> bool:
-        """True when mjx-convention IO should actually engage: the resolved
-        convention is ``"mujoco"`` AND the robot is floating-base (a fixed base
-        has no free-flyer, so mjx coincides with pinocchio and the flag is a
-        no-op — mirrors the numpy handle's ``_mjx_active``)."""
+        """True when the free-root transforms should engage: the resolved
+        convention is ``"mujoco"`` AND the robot is floating-base (mirrors the
+        numpy handle's ``_mjx_active``). The quaternion order of ball joints
+        does not depend on this flag: the public boundary converts it on fixed
+        and floating bases alike (``_mujoco_boundary``)."""
         return self._resolve_convention(convention) == "mujoco" and self.floating_base
 
     def attach_tool(self, joint, *, mass, com=(0.0, 0.0, 0.0), inertia=None,

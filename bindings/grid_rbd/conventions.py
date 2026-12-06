@@ -290,9 +290,29 @@ def _row(value, name):
     return out[None, :]
 
 
+def _mujoco_configuration_order(descriptor, *, to_mujoco, base=True):
+    """Index array ``order`` with ``q_out = q_in[..., order]`` for one model.
+
+    ``to_mujoco=True`` maps GRiD's configuration to MuJoCo's, ``False`` maps it
+    back. Each spherical joint's quaternion moves between ``xyzw`` and ``wxyz``;
+    with ``base=True`` the quaternion of a floating base moves as well. Scalar
+    coordinates keep their positions. This is the one place that reads the
+    quaternion layout from the descriptor: the converters below and the MuJoCo
+    interfaces of the numpy, jax and torch handles all index with it.
+    """
+    order = np.arange(int(descriptor["nq"]))
+    starts = [block["q_start"] for block in descriptor["configuration_layout"]
+              if block["kind"] == "spherical"]
+    if base and descriptor["floating_base"]:
+        starts.append(3)
+    for start in starts:
+        order[start:start + 4] = np.roll(np.arange(start, start + 4), 1 if to_mujoco else -1)
+    return order
+
+
 def _mujoco_configuration(value, floating_base, descriptor, *, to_mujoco):
-    convert = _mujoco.q_pin_to_mjx if to_mujoco else _mujoco.q_mjx_to_pin
     if descriptor is None:
+        convert = _mujoco.q_pin_to_mjx if to_mujoco else _mujoco.q_mjx_to_pin
         return convert(_row(value, "q"), True if floating_base is None else floating_base)[0]
 
     from grid_codegen.model_descriptor import validate_descriptor
@@ -300,13 +320,7 @@ def _mujoco_configuration(value, floating_base, descriptor, *, to_mujoco):
     if floating_base is not None and floating_base != descriptor["floating_base"]:
         raise ValueError("floating_base disagrees with descriptor")
     q = _vector(value, descriptor["nq"], "q")
-    result = convert(q[None, :], descriptor["floating_base"])[0]
-    for block in descriptor["configuration_layout"]:
-        if block["kind"] == "spherical":
-            start = block["q_start"]
-            quat = slice(start, start + 4)
-            result[quat] = np.roll(q[quat], 1 if to_mujoco else -1)
-    return result
+    return q[_mujoco_configuration_order(descriptor, to_mujoco=to_mujoco)]
 
 
 def q_to_mujoco(q, floating_base=None, *, descriptor=None):

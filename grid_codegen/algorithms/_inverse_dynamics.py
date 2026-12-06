@@ -852,6 +852,14 @@ def gen_inverse_dynamics_inner(self, compute_c = False, use_qdd_input = False):
                 vs = self.robot.get_joint_index_v(jid)
                 if isinstance(vs, (list, tuple)):
                     vs = vs[0]
+                if not self.robot.S_is_cardinal_by_id(jid):
+                    # A skew scalar axis beside a ball joint: the dense S^T f of
+                    # the Tier-B branch below, into this joint's reduced v-slot.
+                    S_desc = self._id_S_desc(jid)
+                    terms = ["(" + _id_S_row_coeff(S_desc, r) + ") * s_vaf[" + str(12*n + 6*jid + r) + "]"
+                             for r in range(6) if _id_S_row_coeff(S_desc, r) is not None]
+                    self.gen_add_code_line("s_c[" + str(vs) + "] = " + " + ".join(terms) + ";")
+                    continue
                 s_ind = self.robot.get_S_index_by_id(jid)
                 s_sign = self.robot.get_S_sign_by_id(jid)
                 self.gen_add_code_line(
