@@ -1894,7 +1894,7 @@ public:
                      arr_t q, arr_t p_des, arr_t W)
     {
         require_plant((void*)fn, name);
-        int nx = num_joints_ + num_vel_;
+        int nx = 2 * num_vel_;
         int batch = check_q(q, name);
         check_array_2d(p_des, batch, 3, "p_des");
         check_array_2d(W, batch, 3, "W");

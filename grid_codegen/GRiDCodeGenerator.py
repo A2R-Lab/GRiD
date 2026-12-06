@@ -1302,8 +1302,16 @@ class GRiDCodeGenerator:
         # integrators, fdsva_so, the end-effector pose derivatives, com, ccrba,
         # dccrba), cost frames, contact frames or a multi-target batch, and whenever the caller
         # passes emit_plant=True; a kinematics-only header carries no plant block.
+        tracking_chart = False
         if plant_block_requested(emit_plant, codegen_profile, algorithm_list, algorithms,
                                  cost_frames, contact_frames, multi_target_batch):
+            tracking_chart = (self.robot.using_quaternion
+                              and self.robot.get_num_pos() != self.robot.get_num_vel()
+                              and {"end_effector_pose", "end_effector_pose_gradient"} <= algorithms)
+            if tracking_chart:
+                self.gen_add_code_line(f"namespace {self.file_namespace} {{ namespace configuration_detail {{")
+                self.gen_add_code_line("template<bool DERIVATIVE, class T> __device__ inline bool tracking_block(int, const T *, const T *, int &, int &, int &, int &, T *, T *);")
+                self.gen_add_code_line("} }")
             self.gen_grid_plant(algorithms)
         else:
             self.gen_add_code_line("")
@@ -1331,7 +1339,7 @@ class GRiDCodeGenerator:
             from .model_primitives import emit_joint_transforms, emit_configuration_primitives
             self.gen_add_code_line('// Model thread primitives begin.')
             self.gen_add_code_lines(emit_joint_transforms(self).splitlines())
-            if algorithms & {"integrator", "integrator_gradient", "integrator_with_gradient", "fdsva_so"}:
+            if tracking_chart or algorithms & {"integrator", "integrator_gradient", "integrator_with_gradient", "fdsva_so"}:
                 self.gen_add_code_lines(emit_configuration_primitives(self.model_descriptor, self.file_namespace).splitlines())
             self.gen_add_code_line('// Model thread primitives end.')
             self.gen_add_code_line('// Model descriptor ends.')

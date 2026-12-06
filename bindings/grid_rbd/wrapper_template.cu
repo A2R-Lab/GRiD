@@ -3547,7 +3547,7 @@ extern "C" int grid_plant_ee_pos_cost(long long ctx_id,
     if (batch > kMaxBatch) return 2;
     if (plant_alloc(g_ctx)) return 4;
     const int nq = grid::NUM_POS;
-    const int nx = grid::NUM_POS + grid::NUM_VEL;
+    const int nx = 2 * grid::NUM_VEL;
     cudaMemcpy(g_plant.d_in_a, q,     batch * nq * sizeof(T), cudaMemcpyHostToDevice);
     cudaMemcpy(g_plant.d_in_b, p_des, batch * 3  * sizeof(T), cudaMemcpyHostToDevice);
     cudaMemcpy(g_plant.d_in_c, W,     batch * 3  * sizeof(T), cudaMemcpyHostToDevice);
@@ -3585,7 +3585,7 @@ extern "C" int grid_plant_com_cost(long long ctx_id,
     if (batch > kMaxBatch) return 2;
     if (plant_alloc(g_ctx)) return 4;
     const int nq = grid::NUM_POS;
-    const int nx = grid::NUM_POS + grid::NUM_VEL;
+    const int nx = 2 * grid::NUM_VEL;
     cudaMemcpy(g_plant.d_in_a, q,     batch * nq * sizeof(T), cudaMemcpyHostToDevice);
     cudaMemcpy(g_plant.d_in_b, p_des, batch * 3  * sizeof(T), cudaMemcpyHostToDevice);
     cudaMemcpy(g_plant.d_in_c, W,     batch * 3  * sizeof(T), cudaMemcpyHostToDevice);
@@ -3666,7 +3666,7 @@ extern "C" int grid_rbd_ee_pos_cost_mujoco(long long ctx_id,
     if (batch > kMaxBatch) return 2;
     if (plant_alloc(g_ctx)) return 4;
     const int nq = grid::NUM_POS;
-    const int nx = grid::NUM_POS + grid::NUM_VEL;
+    const int nx = 2 * grid::NUM_VEL;
     cudaMemcpy(g_plant.d_in_a, q,     batch * nq * sizeof(T), cudaMemcpyHostToDevice);
     cudaMemcpy(g_plant.d_in_b, p_des, batch * 3  * sizeof(T), cudaMemcpyHostToDevice);
     cudaMemcpy(g_plant.d_in_c, W,     batch * 3  * sizeof(T), cudaMemcpyHostToDevice);
@@ -3698,7 +3698,7 @@ extern "C" int grid_rbd_com_cost_mujoco(long long ctx_id,
     if (batch > kMaxBatch) return 2;
     if (plant_alloc(g_ctx)) return 4;
     const int nq = grid::NUM_POS;
-    const int nx = grid::NUM_POS + grid::NUM_VEL;
+    const int nx = 2 * grid::NUM_VEL;
     cudaMemcpy(g_plant.d_in_a, q,     batch * nq * sizeof(T), cudaMemcpyHostToDevice);
     cudaMemcpy(g_plant.d_in_b, p_des, batch * 3  * sizeof(T), cudaMemcpyHostToDevice);
     cudaMemcpy(g_plant.d_in_c, W,     batch * 3  * sizeof(T), cudaMemcpyHostToDevice);
@@ -6883,7 +6883,7 @@ static ffi::Error grid_rbd_jax_plant_ee_pos_cost_impl(
     GRID_RBD_CTX_OR_FFI(ctx_id);
     if (plant_alloc(g_ctx)) return ffi::Error::Internal("plant_alloc failed");
     const int nq = grid::NUM_POS;
-    const int nx = grid::NUM_POS + grid::NUM_VEL;
+    const int nx = 2 * grid::NUM_VEL;
     auto dims = q.dimensions();
     if (dims.size() != 2 || (int)dims[1] != nq)
         return ffi::Error::InvalidArgument("ee_pos_cost: q must be 2D (B, NQ)");
@@ -6932,7 +6932,7 @@ static ffi::Error grid_rbd_jax_plant_com_cost_impl(
     GRID_RBD_CTX_OR_FFI(ctx_id);
     if (plant_alloc(g_ctx)) return ffi::Error::Internal("plant_alloc failed");
     const int nq = grid::NUM_POS;
-    const int nx = grid::NUM_POS + grid::NUM_VEL;
+    const int nx = 2 * grid::NUM_VEL;
     auto dims = q.dimensions();
     if (dims.size() != 2 || (int)dims[1] != nq)
         return ffi::Error::InvalidArgument("com_cost: q must be 2D (B, NQ)");
@@ -8390,7 +8390,7 @@ template <bool MUJOCO>
 static std::vector<torch::Tensor> torch_ee_pos_cost(torch::Tensor q, torch::Tensor p_des, torch::Tensor W, int64_t ctx_id) {
     GRID_RBD_CTX_OR_THROW(ctx_id);
     grid_torch_plant_init(g_ctx);
-    const int nq = grid::NUM_POS, nx = grid::NUM_POS + grid::NUM_VEL;
+    const int nq = grid::NUM_POS, nx = 2 * grid::NUM_VEL;
     grid_torch_check_n(q, "ee_pos_cost: q", nq);
     grid_torch_check_n(p_des, "ee_pos_cost: p_des", 3);
     grid_torch_check_n(W, "ee_pos_cost: W", 3);
@@ -8425,7 +8425,7 @@ template <bool MUJOCO>
 static std::vector<torch::Tensor> torch_com_cost(torch::Tensor q, torch::Tensor p_des, torch::Tensor W, int64_t ctx_id) {
     GRID_RBD_CTX_OR_THROW(ctx_id);
     grid_torch_plant_init(g_ctx);
-    const int nq = grid::NUM_POS, nx = grid::NUM_POS + grid::NUM_VEL;
+    const int nq = grid::NUM_POS, nx = 2 * grid::NUM_VEL;
     grid_torch_check_n(q, "com_cost: q", nq);
     grid_torch_check_n(p_des, "com_cost: p_des", 3);
     grid_torch_check_n(W, "com_cost: W", 3);

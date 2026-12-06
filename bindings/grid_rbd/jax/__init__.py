@@ -1437,7 +1437,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         import jax
         target = self._mt(_convention, "plant_ee_pos_cost", "grid_rbd_jax_plant_ee_pos_cost")
         cast, B = self._prep_plant("ee_pos_cost", q=q, p_des=p_des, W=W)
-        nx = self.num_joints + self.num_vel
+        nx = 2 * self.num_vel
         out, grad, hess = self._ffi(target, self._cost_out_types(B, nx, nx * nx))(
             cast["q"], cast["p_des"], cast["W"])
         return out[:, 0], grad, hess.reshape(B, nx, nx)
@@ -1451,7 +1451,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         import jax
         target = self._mt(_convention, "plant_com_cost", "grid_rbd_jax_plant_com_cost")
         cast, B = self._prep_plant("com_cost", q=q, p_des=p_des, W=W)
-        nx = self.num_joints + self.num_vel
+        nx = 2 * self.num_vel
         out, grad, hess = self._ffi(target, self._cost_out_types(B, nx, nx * nx))(
             cast["q"], cast["p_des"], cast["W"])
         return out[:, 0], grad, hess.reshape(B, nx, nx)

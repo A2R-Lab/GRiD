@@ -225,6 +225,53 @@ def _ee_jacobian_and_pos(project_model, q):
     return pose[:3], J[:3, :]
 
 
+def _check_tracking_chart(out, project_model, q, v, u):
+    """Differentiate model values after retraction, independent of emitted Jacobians."""
+    from grid_codegen.model_descriptor import descriptor_from_robot
+
+    ref = project_model.reference
+    nq, nv = q.size, v.size
+    nx = 2 * nv
+    target = _x_des(nq + nv)
+    for block in descriptor_from_robot(project_model.robot)["configuration_layout"]:
+        if block["nq"] != block["nv"]:
+            start = block["q_start"] + block["nq"] - 4
+            target[start:start+4] = [0, 0, 0, 1]
+    frame = project_model.robot.get_joint_by_id(project_model.robot.get_leaf_nodes()[_PLANT_EE]).get_name()
+    weights = np.concatenate([_Qw(nx), _Ww()])
+    def residual(d):
+        pos = ref.integrate(q, d[:nv])
+        ee = np.asarray(ref.end_effector_pose(pos, frame)).reshape(-1)[:3]
+        return np.r_[ref.difference(target[:nq], pos), v+d[nv:]-target[nq:], ee]
+
+    # The preset bounds stored q, so even a diagonal raw barrier has dense
+    # tangent curvature. Freeze the bounds at the unperturbed state's values.
+    def barrier(dq):
+        shift = ref.integrate(q, dq) - q
+        return -0.1 * (np.log1p(shift[1:]).sum() + np.log(1.4-shift).sum())
+
+    zero = np.zeros(nx)
+    eye = np.eye(nx)
+    step = 2e-5
+    res = residual(zero)
+    jac = np.column_stack([(residual(step*b)-residual(-step*b))/(2*step) for b in eye])
+    value = 0.5 * np.dot(res*weights, res) + barrier(zero[:nv])
+    grad = jac.T @ (weights*res)
+    hess = jac.T @ (weights[:, None]*jac)
+    hess[nv:, nv:] += 0.2*np.eye(nv)
+    step = 2e-4
+    for i, di in enumerate(np.eye(nv)*step):
+        grad[i] += (barrier(di)-barrier(-di))/(2*step)
+        for j, dj in enumerate(np.eye(nv)*step):
+            hess[i,j] += (barrier(di+dj)-barrier(di-dj)-barrier(-di+dj)+barrier(-di-dj))/(4*step**2)
+    du = u - _u_des(nv)
+    value += 0.5*np.dot(du*_Rw(nv), du)
+    for key, expected in (("value", [value]), ("qk", grad), ("Qk", hess.flatten(order="F")),
+                          ("rk", _Rw(nv)*du), ("Rk", np.diag(_Rw(nv)+0.2).flatten())):
+        np.testing.assert_allclose(out["tracking_preset_"+key].ravel(), expected,
+                                   atol=2e-4, rtol=2e-4, err_msg=key)
+
+
 @pytest.mark.cuda_equivalence
 @pytest.mark.developer_only
 @pytest.mark.robot_smoke
@@ -293,24 +340,20 @@ def test_cuda_plant_matches_reference(tmp_path, robot_id, base_mode):
         ee_val = 0.5 * np.sum(W * rp * rp)
         grad_q = J.T @ (W * rp)            # velocity-tangent gradient (nv entries)
         H_q = J.T @ np.diag(W) @ J
-        H_x = np.zeros((nx, nx)); H_x[:nv, :nv] = H_q
+        H_x = np.zeros((2 * nv, 2 * nv)); H_x[:nv, :nv] = H_q
         # the runner prints p(q) it actually used — sanity-check it matches the double oracle
         close(out["ee_pos"].reshape(-1), p, f"{tag} ee_pos vs double Python pose")
         close(out["ee_cost_value"].reshape(-1)[0], ee_val, f"{tag} ee value")
-        # The CUDA grad is laid out over x = [q(NQ); qd(NV)] but the EE-position
-        # term is a function of the velocity-tangent Jacobian (NV columns), so the
-        # leading NV entries hold J^T W r and the qd-block [NQ, NX) is exactly zero.
-        # For a floating base (NQ != NV) entries [NV, NQ) are a representation gap
-        # (uninitialized in the kernel) and are NOT checked.
+        # Both derivative axes use the state tangent [dq, dv].
         ee_grad = np.asarray(out["ee_cost_grad"]).reshape(-1)
         close(ee_grad[:nv], grad_q, f"{tag} ee grad (J^T W r; velocity-tangent block)")
         # qd-block [NQ, NX) must be EXACTLY zero
-        assert np.all(ee_grad[nq:nx] == 0.0), f"{tag} ee grad qd-block not exactly zero"
-        ee_hess = out["ee_cost_hess"].reshape(nx, nx, order="F")
+        assert np.all(ee_grad[nv:] == 0.0), f"{tag} ee grad qd-block not exactly zero"
+        ee_hess = out["ee_cost_hess"].reshape(2 * nv, 2 * nv, order="F")
         close(ee_hess, H_x, f"{tag} ee GN hess (J^T W J)")
         # A position residual has no velocity Jacobian, including on a free base.
-        assert np.all(ee_hess[nq:, :] == 0), f"{tag} nonzero velocity row in EE Hessian"
-        assert np.all(ee_hess[:, nq:] == 0), f"{tag} nonzero velocity column in EE Hessian"
+        assert np.all(ee_hess[nv:, :] == 0), f"{tag} nonzero velocity row in EE Hessian"
+        assert np.all(ee_hess[:, nv:] == 0), f"{tag} nonzero velocity column in EE Hessian"
 
         # ---------- FD check (in DOUBLE) of the ee cost gradient via the Python pose ----------
         # central difference of the double-precision ee cost value over each q DOF.
@@ -367,13 +410,15 @@ def test_cuda_plant_matches_reference(tmp_path, robot_id, base_mode):
         close(out["ctrl_barrier_grad"].reshape(-1), bg, f"{tag} ctrl barrier grad")
 
         # ---------- tracking_cost PRESET == independent per-term composition ----------
-        # Fixed-base only (the preset is emitted only there; the runner emits a
-        # `tracking_preset_skipped` sentinel otherwise). The runner computes the
+        # Quaternion presets use an independent retraction oracle. For Euclidean
+        # states the runner computes the
         # preset (chained ACCUMULATE) AND an independent reference (each term standalone,
         # summed explicitly) for value / s_qk(NX) / s_rk(NU) / s_Qk(NX*NX) / s_Rk(NU*NU);
         # assert the two agree (the per-term inners are oracle-validated above, so this
         # pins the composition: ACCUMULATE chaining + block offsets + race-free syncs).
-        if "tracking_preset_skipped" not in out:
+        if nq != nv:
+            _check_tracking_chart(out, project_model, q, qd, u)
+        elif "tracking_preset_skipped" not in out:
             close(out["tracking_preset_value"].reshape(-1)[0],
                   out["tracking_ref_value"].reshape(-1)[0], f"{tag} tracking preset value == composition")
             close(out["tracking_preset_qk"].reshape(-1), out["tracking_ref_qk"].reshape(-1),
@@ -608,11 +653,11 @@ def test_cuda_plant_centroidal_costs_match_reference(tmp_path, robot_id, base_mo
         # qd-block of the CoM-cost gradient must be EXACTLY zero.
         assert np.all(np.asarray(out["com_cost_grad"]).reshape(-1)[nv:] == 0.0), \
             f"{tag} com grad qd-block not exactly zero"
-        matrix = out["com_cost_hess"].reshape(nx, nx, order="F")
+        matrix = out["com_cost_hess"].reshape(2 * nv, 2 * nv, order="F")
         # A position-only residual cannot couple to velocity in either input slot.
         np.testing.assert_array_equal(matrix[nv:, :], 0.)
         np.testing.assert_array_equal(matrix[:, nv:], 0.)
-        close(out["com_cost_hess"].reshape(nx, nx, order="F"), com_hess,
+        close(out["com_cost_hess"].reshape(2 * nv, 2 * nv, order="F"), com_hess,
               f"{tag} com GN hess (J_com^T W J_com; top-left q-block)")
 
 
@@ -872,3 +917,53 @@ def test_cuda_cost_menu_matches_reference(tmp_path, robot_id, base_mode):
         close(preset[1 + tn + mnu + tn * tn:], reference[1 + tn + mnu + tn * tn:], f"{tag} menu preset s_Rk == composition")
         checked += 1
     assert checked >= 3
+
+
+@pytest.mark.cuda_equivalence
+@pytest.mark.developer_only
+@pytest.mark.parametrize("floating", [False, True], ids=["fixed-ball", "floating-ball"])
+def test_tracking_preset_quaternion_chain(tmp_path, floating):
+    """Couple a mid-chain ball to scalar joints and, optionally, a free base."""
+    from types import SimpleNamespace
+    from URDFParser import URDFParser
+    from RBDReference import RBDReference
+    from grid_codegen.model_descriptor import descriptor_from_robot
+
+    fixture = Path(__file__).resolve().parents[2] / "external/URDFParser/tests/fixtures/mixed_spherical_arm.urdf"
+    robot = URDFParser().parse(str(fixture), floating_base=floating)
+    ref = RBDReference(robot)
+    model = SimpleNamespace(robot=robot, reference=ref)
+    neutral = np.zeros(robot.get_num_pos())
+    for b in descriptor_from_robot(robot)["configuration_layout"]:
+        if b["nq"] != b["nv"]:
+            neutral[b["q_start"] + b["nq"] - 1] = 1
+    nv = robot.get_num_vel()
+    q = ref.integrate(neutral, np.linspace(-0.55, 0.8, nv))
+    v = np.linspace(0.7, -0.3, nv)
+    u = np.linspace(-0.2, 0.4, nv)
+    GRiDCodeGenerator(robot, FILE_NAMESPACE="grid").gen_all_code(
+        algorithm_list=["end_effector_pose", "end_effector_pose_gradient"],
+        enable_mujoco_kernels=False, output_path=str(tmp_path / "grid.cuh"))
+    exe, _ = cached_nvcc_executable(
+        [Path(__file__).with_name("cuda_tracking_chart_runner.cu"), tmp_path / "grid.cuh"],
+        [*kernel_flags(), f"-arch=sm_{_detect_cuda_arch()}"],
+        exe_name="tracking_chart", fallback_dir=tmp_path, what="tracking chart")
+    nq = q.size
+    target = _x_des(nq+nv)
+    for b in descriptor_from_robot(robot)["configuration_layout"]:
+        if b["nq"] != b["nv"]:
+            start = b["q_start"] + b["nq"]-4
+            target[start:start+4] = [0, 0, 0, 1]
+    lower = q-1
+    lower[0] = -np.inf
+    inputs = np.r_[q, v, target, u, _u_des(nv), np.zeros(3), _Qw(2*nv), _Rw(nv),
+                   _Ww(), lower, q+1.4, v-1, v+1, u-1, u+1]
+    import subprocess
+    data = subprocess.run([exe], input=inputs.astype(np.float64).tobytes(),
+                          capture_output=True, check=True).stdout
+    sizes = [1, 2*nv, nv, 4*nv**2, nv**2]
+    raw = np.frombuffer(data, dtype=np.float64)
+    assert raw.size == sum(sizes)
+    fields = np.split(raw, np.cumsum(sizes[:-1]))
+    out = dict(zip(("tracking_preset_"+k for k in ("value","qk","rk","Qk","Rk")), fields))
+    _check_tracking_chart(out, model, q, v, u)

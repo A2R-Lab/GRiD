@@ -1204,7 +1204,7 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``q`` is MuJoCo-convention;
         value invariant, grad covector-rotated, GN hess the mjx congruence."""
-        nx = self.num_joints + self.num_vel
+        nx = 2 * self.num_vel
         out, grad, hess = self._op(_convention, "ee_pos_cost")(q, p_des, W)
         return out[:, 0], grad, hess.reshape(-1, nx, nx)
 
@@ -1214,7 +1214,7 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``q`` is MuJoCo-convention;
         value invariant, grad covector-rotated, GN hess the mjx congruence."""
-        nx = self.num_joints + self.num_vel
+        nx = 2 * self.num_vel
         out, grad, hess = self._op(_convention, "com_cost")(q, p_des, W)
         return out[:, 0], grad, hess.reshape(-1, nx, nx)
 

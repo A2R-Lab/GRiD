@@ -235,3 +235,26 @@ See Also
   the end-effector, centre-of-mass and momentum costs.
 * :doc:`../../tutorials/python_wrappers`: the JAX and PyTorch handles, where
   these operations plug into autodiff.
+
+Tracking on quaternion models
+-----------------------------
+
+The generated ``grid_plant::tracking_cost`` preset takes stored states
+``[q, v]`` of width ``nq + nv``. Its state weights and gradient have width
+``2*nv``. Its column-major state Hessian is ``2*nv`` square. When the
+configuration contains quaternions, pass ``x_des`` immediately after ``u``
+to ``tracking_cost_hessian`` and its contact-force overload. The target
+determines the orientation residual Jacobian even for Gauss–Newton.
+
+The configuration residual is ``difference(q_des, q)`` with right tangent
+perturbations, followed by the ordinary velocity error. Each spherical
+joint contributes three residuals. A floating base contributes six. For a
+residual with Jacobian :math:`J` and diagonal weights :math:`W`, the preset
+adds :math:`J^T W r` to the gradient and :math:`J^T W J` to the Hessian.
+This is also the Hessian convention for the end-effector position term.
+
+Position bounds apply to the stored configuration coordinates. The preset
+differentiates their log barriers through the same retraction, including the
+curvature of the retraction itself. A finite quaternion-component bound
+distinguishes the two signs of a quaternion. Leave both sides unbounded for
+components where that distinction has no physical meaning.

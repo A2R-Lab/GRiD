@@ -264,7 +264,7 @@ def _jax_cost_block(key: str) -> list[str]:
     else:
         L += [
             "    const int nq = grid::NUM_POS;",
-            "    const int nx = grid::NUM_POS + grid::NUM_VEL;",
+            "    const int nx = 2 * grid::NUM_VEL;",
         ]
     L += [
         "    auto dims = q.dimensions();",
@@ -458,7 +458,7 @@ def _torch_cost_block(key: str) -> list[str]:
     if four_in:
         L.append("    const int nq = grid::NUM_POS, nv = grid::NUM_VEL, nx = nq + nv;")
     else:
-        L.append("    const int nq = grid::NUM_POS, nx = grid::NUM_POS + grid::NUM_VEL;")
+        L.append("    const int nq = grid::NUM_POS, nx = 2 * grid::NUM_VEL;")
     for n, d in op["ins"]:
         L.append(f'    grid_torch_check_n({n}, "{key}: {n}", {d.strip()});')
     first = op["ins"][0][0]

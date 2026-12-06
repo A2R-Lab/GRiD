@@ -1026,7 +1026,7 @@ ABI_SPECS: dict[str, AbiSpec] = {
                 ("out", "T*"), ("grad", "T*"), ("hess", "T*"), ("batch", "int")),
         has_mjx_twin=True,
         mjx_twin_symbol="grid_rbd_ee_pos_cost_mujoco",
-        plant_returns=(("out", ("1",)), ("grad", ("nx",)), ("hess", ("nx", "nx"))),
+        plant_returns=(("out", ("1",)), ("grad", ("2nv",)), ("hess", ("2nv", "2nv"))),
         body_override=True,   # GN J^T W J; smem proxy = EE_POSE_GRADIENT bytes
     ),
     "plant_com_cost": AbiSpec(
@@ -1037,7 +1037,7 @@ ABI_SPECS: dict[str, AbiSpec] = {
                 ("out", "T*"), ("grad", "T*"), ("hess", "T*"), ("batch", "int")),
         has_mjx_twin=True,
         mjx_twin_symbol="grid_rbd_com_cost_mujoco",
-        plant_returns=(("out", ("1",)), ("grad", ("nx",)), ("hess", ("nx", "nx"))),
+        plant_returns=(("out", ("1",)), ("grad", ("2nv",)), ("hess", ("2nv", "2nv"))),
         body_override=True,   # smem proxy = COM bytes; clamp com_cost_kernel
     ),
     "plant_momentum_cost": AbiSpec(

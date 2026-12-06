@@ -328,7 +328,7 @@ def test_cuda_centroidal_matches_reference(tmp_path, monkeypatch, robot_id, base
 
     ref = project_model.reference
     nq, nv = project_model.nq, project_model.nv
-    nx = nq + nv
+    nx = 2 * nv
     samples = _build_cuda_samples(project_model, random_count=3, include_corner_samples=True)
 
     rtol, atol = 2e-3, 2e-3
@@ -378,18 +378,14 @@ def test_cuda_centroidal_matches_reference(tmp_path, monkeypatch, robot_id, base
 
         # ================= D1c: grid_plant CoM / momentum costs =================
         # CoM's gradient/hessian layout is over x = [q (nq); qd (nv)],
-        # size NX = nq + nv. For a floating base nq > nv (the quaternion uses 4
-        # position slots for 3 velocity DOFs), so the gradient's tangent ("q")
-        # block occupies the FIRST nv entries (d/dv), entries [nv:nq] are zero
-        # padding for the surplus position slots, and the qd block [nq:nx] is
-        # zero. Its GN hessian is NX x NX with the active block in [0:nv, 0:nv].
+        # tangent size 2*nv. Only the first nv entries have position derivatives.
         # Momentum below uses a distinct, unpadded 2NV tangent-state layout.
         #
         # p_des / h_des are realized value + fixed offset (mirrors the runner).
         p_des = p_com + com_off
         rc = p_com - p_des
         com_val = 0.5 * np.sum(comW * rc * rc)
-        com_grad = np.zeros(nx); com_grad[:nv] = Jcom.T @ (comW * rc)   # [d/dv ; 0 pad ; qd=0]
+        com_grad = np.zeros(nx); com_grad[:nv] = Jcom.T @ (comW * rc)   # [d/dq_tangent ; 0]
         H_com = np.zeros((nx, nx)); H_com[:nv, :nv] = Jcom.T @ np.diag(comW) @ Jcom
         close(out["com_cost_value"].reshape(-1)[0], com_val, f"{tag} com_cost value")
         close(out["com_cost_grad"].reshape(-1), com_grad, f"{tag} com_cost grad")

@@ -1066,7 +1066,7 @@ def gen_ee_pos_cost(self, with_d2ee = False):
     # sizes for one per LEAF NODE, and those differ on a multi-leaf robot (go2: 4 feet).
     _tgt = getattr(self, "_ee_target_name", "")
     num_ees = 1 if _tgt else self.robot.get_total_leaf_nodes()
-    nx = nq + nv
+    nx = 2 * nv
 
     # ---- value ----
     self.gen_add_func_doc(
@@ -1120,7 +1120,7 @@ def gen_ee_pos_cost(self, with_d2ee = False):
          "J_p = rows 0..2 of s_end_effector_pose_gradient, layout s_end_effector_pose_gradient[6*NUM_VEL*ee + 6*vi + row].",
          "The qd-block of the gradient (entries NUM_VEL.." + str(nx - 1) + ") is set to exactly zero.",
          "ACCUMULATE=false overwrites s_grad; true adds (for fusing with a state-cost gradient)."],
-        ["s_grad is the gradient over x (size NUM_POS + NUM_VEL = " + str(nx) + ")",
+        ["s_grad is the gradient over x (tangent size 2 * NUM_VEL = " + str(nx) + ")",
          "s_q / s_p_des / s_W / d_robotModel as above",
          "s_end_effector_pose is 6*NUM_EE pose scratch; s_end_effector_pose_gradient is 6*NUM_VEL*NUM_EE Jacobian scratch",
          "s_scratch is the enclosing arena: >= END_EFFECTOR_POSE_GRADIENT_DYNAMIC_SHARED_MEM_COUNT elements of T, 16B aligned.",
@@ -1156,12 +1156,9 @@ def gen_ee_pos_cost(self, with_d2ee = False):
     self.gen_add_code_line("}")
     self.gen_add_code_line("if (ACCUMULATE) { s_grad[i] += g; } else { s_grad[i] = g; }")
     self.gen_add_end_control_flow()
-    # Zero the entire non-q-gradient tail [nv, nx): the meaningful gradient occupies
-    # [0, nv); everything after must be zero. Zeroing [nq, nq+nv) left [nv, nq)
-    # UNINITIALIZED for floating-base robots (nq>nv) -> stale shared mem (go2 nq=19,
-    # nv=18 left s_grad[18] stale). Mirrors com_cost_gradient. Byte-identical fixed-base (nq==nv).
     self.gen_add_code_line("if (!ACCUMULATE) {", True)
-    self.gen_add_parallel_loop("i", str(nq))
+    # The velocity half of the tangent gradient is zero.
+    self.gen_add_parallel_loop("i", str(nv))
     self.gen_add_code_line("s_grad[" + str(nv) + " + i] = static_cast<T>(0);")
     self.gen_add_end_control_flow()
     self.gen_add_end_control_flow()
@@ -1319,7 +1316,7 @@ def gen_ee_pos_cost(self, with_d2ee = False):
 def gen_com_cost(self):
     nq = self.robot.get_num_pos()
     nv = self.robot.get_num_vel()
-    nx = nq + nv
+    nx = 2 * nv
     # ---- value ----
     self.gen_add_func_doc(
         "com_cost: value = 1/2 sum_r W[r] (p_com_r(q) - p_des_r)^2 over the 3 CoM axes",
@@ -1368,12 +1365,8 @@ def gen_com_cost(self):
     self.gen_add_code_line("if (ACCUMULATE) { s_grad[i] += g; } else { s_grad[i] = g; }")
     self.gen_add_end_control_flow()
     self.gen_add_code_line("if (!ACCUMULATE) {", True)
-    # Zero the entire non-q-gradient tail [nv, nx): the meaningful gradient occupies the
-    # first nv slots [0, nv), everything after must be zero (matches the GN hessian
-    # convention below, nonzero only on [0,nv)x[0,nv)). Zeroing [nq, nq+nv) left [nv, nq)
-    # UNINITIALIZED for floating-base robots (nq>nv) -> stale shared mem (go2 nq=19,nv=18
-    # left s_grad[18] stale). For fixed-base (nq==nv) this is byte-identical to the old loop.
-    self.gen_add_parallel_loop("i", str(nq))
+    # The velocity half of the tangent gradient is zero.
+    self.gen_add_parallel_loop("i", str(nv))
     self.gen_add_code_line("s_grad[" + str(nv) + " + i] = static_cast<T>(0);")
     self.gen_add_end_control_flow()
     self.gen_add_end_control_flow()
@@ -1525,15 +1518,22 @@ def gen_tracking_cost_preset(self):
     nq = self.robot.get_num_pos()
     nv = self.robot.get_num_vel()
     nu = nv
-    nx = nq + nv
+    chart = nq != nv
+    if chart:
+        from ._tracking_chart import emit_tracking_chart
+        emit_tracking_chart(self)
+        self.gen_add_code_line("#define GRID_PLANT_TRACKING_TANGENT 1")
+    nx = 2 * nv
+    target_arg = "const T *s_x_des, " if chart else ""
+    target_call = "s_x_des, " if chart else ""
     NQ, NV, NU, NX = str(nq), str(nv), str(nu), str(nx)
 
     # Shared param-doc fragments (the weight/bound/target buffers are the
     # composition contract; the caller packs running OR terminal weights).
     weight_doc = [
-        "s_x / s_u are the current state [q; qd] and control (sizes " + NX + " / " + NU + ")",
-        "s_x_des / s_u_des / s_ee_des are the targets (state " + NX + ", input " + NU + ", EE position 3)",
-        "s_Q / s_R are the quadratic state/input diagonal weights (sizes " + NX + " / " + NU + "); "
+        "s_x / s_u are the current state [q; qd] and control (sizes " + str(nq + nv) + " / " + NU + ")",
+        "s_x_des / s_u_des / s_ee_des are the targets (state " + str(nq + nv) + ", input " + NU + ", EE position 3)",
+        "s_Q / s_R are the quadratic state/input diagonal weights (sizes " + str(nq + nv) + " / " + NU + "); "
         "s_W is the per-axis EE position weight (3). Zero a weight to disable that term.",
         "s_q_lower/upper + mu_q, s_qd_lower/upper + mu_qd, s_u_lower/upper + mu_u are the "
         "position / velocity / torque log-barrier bounds + weights (mu=0 or +/-inf bound disables).",
@@ -1548,7 +1548,7 @@ def gen_tracking_cost_preset(self):
         ["PRESET (sugar): one composition of the public per-term cost inners; users compose other mixes directly.",
          "ACCUMULATE=false overwrites s_out[0]; true adds (the first term carries ACCUMULATE, the rest add).",
          "s_end_effector_pose holds 6*NUM_EE; s_scratch must hold >= END_EFFECTOR_POSE_DYNAMIC_SHARED_MEM_COUNT (and >= NX).",
-         "Fixed-base only (NUM_POS == NUM_VEL); floating-base composition is a follow-up."],
+         "Quaternion states use difference(target, state), right perturbations, and 2*NUM_VEL weights. Position bounds are on the stored coordinates."],
         ["s_out is the scalar total-cost output (s_out[0])"] + weight_doc +
         ["s_end_effector_pose / s_scratch are caller EE-pose scratch; d_robotModel is the GPU model"],
         None)
@@ -1567,11 +1567,15 @@ def gen_tracking_cost_preset(self):
     # preset ACCUMULATE; the rest always add.
     self.gen_add_code_line("ee_pos_cost<T, EE, ACCUMULATE>(s_out, s_x, s_ee_des, s_W, s_end_effector_pose, s_scratch, d_robotModel);")
     self.gen_add_sync()
-    self.gen_add_code_line("quadratic_state_cost<T, true>(s_out, s_x, s_x_des, s_Q, s_scratch);")
+    if chart:
+        self.gen_add_code_line("tracking_chart_terms<T, 0>(s_out, s_x, s_x_des, s_Q, s_q_lower, s_q_upper, mu_q);")
+    else:
+        self.gen_add_code_line("quadratic_state_cost<T, true>(s_out, s_x, s_x_des, s_Q, s_scratch);")
     self.gen_add_sync()
     self.gen_add_code_line("quadratic_input_cost<T, true>(s_out, s_u, s_u_des, s_R, s_scratch);")
     self.gen_add_sync()
-    self.gen_add_code_line("joint_position_barrier<T>(s_out, s_x, s_q_lower, s_q_upper, mu_q, s_scratch);")
+    if not chart:
+        self.gen_add_code_line("joint_position_barrier<T>(s_out, s_x, s_q_lower, s_q_upper, mu_q, s_scratch);")
     self.gen_add_sync()
     self.gen_add_code_line("joint_velocity_barrier<T>(s_out, s_x, s_qd_lower, s_qd_upper, mu_qd, s_scratch);")
     self.gen_add_sync()
@@ -1586,7 +1590,7 @@ def gen_tracking_cost_preset(self):
          "Input block s_rk = quadratic_input_cost_gradient + joint_torque_barrier_gradient.",
          "ACCUMULATE=false overwrites the blocks; true adds into them (the EE / input-quadratic terms carry ACCUMULATE, the rest add).",
          "Sync between every accumulating term (different inners own different threads per index).",
-         "s_scratch must hold >= END_EFFECTOR_POSE_GRADIENT_DYNAMIC_SHARED_MEM_COUNT. Fixed-base only."],
+         "s_scratch must hold >= END_EFFECTOR_POSE_GRADIENT_DYNAMIC_SHARED_MEM_COUNT. Pinocchio coordinates."],
         ["s_qk is the state-block gradient output (size NX = " + NX + ")",
          "s_rk is the input-block gradient output (size NU = " + NU + ")"] + weight_doc +
         ["s_end_effector_pose (6*NUM_EE) / s_end_effector_pose_gradient (6*NUM_VEL*NUM_EE) / s_scratch are caller EE scratch",
@@ -1607,11 +1611,15 @@ def gen_tracking_cost_preset(self):
     self.gen_add_code_line("ee_pos_cost_gradient<T, EE, ACCUMULATE>(s_qk, s_x, s_ee_des, s_W, "
                            "s_end_effector_pose, s_end_effector_pose_gradient, s_scratch, d_robotModel);")
     self.gen_add_sync()
-    self.gen_add_code_line("quadratic_state_cost_gradient<T, true>(s_qk, s_x, s_x_des, s_Q);")
+    if chart:
+        self.gen_add_code_line("tracking_chart_terms<T, 1>(s_qk, s_x, s_x_des, s_Q, s_q_lower, s_q_upper, mu_q);")
+    else:
+        self.gen_add_code_line("quadratic_state_cost_gradient<T, true>(s_qk, s_x, s_x_des, s_Q);")
     self.gen_add_sync()
-    self.gen_add_code_line("joint_position_barrier_gradient<T, 0, 0>(s_qk, s_x, s_q_lower, s_q_upper, mu_q);")
+    if not chart:
+        self.gen_add_code_line("joint_position_barrier_gradient<T, 0, 0>(s_qk, s_x, s_q_lower, s_q_upper, mu_q);")
     self.gen_add_sync()
-    self.gen_add_code_line("joint_velocity_barrier_gradient<T, " + NQ + ", " + NQ + ">(s_qk, s_x, s_qd_lower, s_qd_upper, mu_qd);")
+    self.gen_add_code_line("joint_velocity_barrier_gradient<T, " + NQ + ", " + NV + ">(s_qk, s_x, s_qd_lower, s_qd_upper, mu_qd);")
     self.gen_add_sync()
     self.gen_add_code_line("// ---- input-block gradient s_rk (NU) ----")
     self.gen_add_code_line("quadratic_input_cost_gradient<T, ACCUMULATE>(s_rk, s_u, s_u_des, s_R);")
@@ -1627,7 +1635,7 @@ def gen_tracking_cost_preset(self):
          "Input block s_Rk = quadratic_input_cost_hessian (diag) + joint_torque_barrier_hessian (diagonal).",
          "Gauss-Newton: the EE value-curvature is dropped (matches the per-term GN choice).",
          "ACCUMULATE=false overwrites; true adds (the EE / input-quadratic terms carry ACCUMULATE, the rest add).",
-         "s_scratch must hold >= END_EFFECTOR_POSE_GRADIENT_DYNAMIC_SHARED_MEM_COUNT. Fixed-base only."],
+         "s_scratch must hold >= END_EFFECTOR_POSE_GRADIENT_DYNAMIC_SHARED_MEM_COUNT. Pinocchio coordinates."],
         ["s_Qk is the state GN hessian output (size NX*NX = " + str(nx * nx) + ", column-major)",
          "s_Rk is the input hessian output (size NU*NU = " + str(nu * nu) + ", column-major)",
          "s_x / s_u are the current state and control",
@@ -1639,7 +1647,7 @@ def gen_tracking_cost_preset(self):
     self.gen_add_code_line("__device__")
     self.gen_add_code_line(
         "void tracking_cost_hessian(T *s_Qk, T *s_Rk, const T *s_x, const T *s_u, "
-        "const T *s_Q, const T *s_R, const T *s_W, "
+        + target_arg + "const T *s_Q, const T *s_R, const T *s_W, "
         "const T *s_q_lower, const T *s_q_upper, const T mu_q, "
         "const T *s_qd_lower, const T *s_qd_upper, const T mu_qd, "
         "const T *s_u_lower, const T *s_u_upper, const T mu_u, "
@@ -1651,11 +1659,15 @@ def gen_tracking_cost_preset(self):
     # param + d2ee scratch plumbed through).
     self.gen_add_code_line("ee_pos_cost_hessian<T, EE, ACCUMULATE, true>(s_Qk, s_x, nullptr, s_W, nullptr, s_end_effector_pose_gradient, nullptr, s_scratch, d_robotModel);")
     self.gen_add_sync()
-    self.gen_add_code_line("quadratic_state_cost_hessian<T, true>(s_Qk, s_Q);")
+    if chart:
+        self.gen_add_code_line("tracking_chart_terms<T, 2>(s_Qk, s_x, s_x_des, s_Q, s_q_lower, s_q_upper, mu_q);")
+    else:
+        self.gen_add_code_line("quadratic_state_cost_hessian<T, true>(s_Qk, s_Q);")
     self.gen_add_sync()
-    self.gen_add_code_line("joint_position_barrier_hessian<T, " + NX + ", 0, 0>(s_Qk, s_x, s_q_lower, s_q_upper, mu_q);")
+    if not chart:
+        self.gen_add_code_line("joint_position_barrier_hessian<T, " + NX + ", 0, 0>(s_Qk, s_x, s_q_lower, s_q_upper, mu_q);")
     self.gen_add_sync()
-    self.gen_add_code_line("joint_velocity_barrier_hessian<T, " + NX + ", " + NQ + ", " + NQ + ">(s_Qk, s_x, s_qd_lower, s_qd_upper, mu_qd);")
+    self.gen_add_code_line("joint_velocity_barrier_hessian<T, " + NX + ", " + NQ + ", " + NV + ">(s_Qk, s_x, s_qd_lower, s_qd_upper, mu_qd);")
     self.gen_add_sync()
     self.gen_add_code_line("// ---- input-block hessian s_Rk (NU*NU) ----")
     self.gen_add_code_line("quadratic_input_cost_hessian<T, ACCUMULATE>(s_Rk, s_R);")
@@ -1750,7 +1762,7 @@ def gen_tracking_cost_preset(self):
         self.gen_add_code_line("__device__")
         self.gen_add_code_line(
             "void tracking_cost_hessian_fc(T *s_Qk, T *s_Rk, const T *s_x, const T *s_u, "
-            "const T *s_Q, const T *s_R, const T *s_W, "
+            + target_arg + "const T *s_Q, const T *s_R, const T *s_W, "
             "const T *s_q_lower, const T *s_q_upper, const T mu_q, "
             "const T *s_qd_lower, const T *s_qd_upper, const T mu_qd, "
             "const T *s_u_lower, const T *s_u_upper, const T mu_u, "
@@ -1765,7 +1777,7 @@ def gen_tracking_cost_preset(self):
         self.gen_add_code_line("__syncthreads();")
         self.gen_add_end_control_flow()
         self.gen_add_code_line("tracking_cost_hessian<T, EE, ACCUMULATE>(s_Qk, s_R_nu_scratch, s_x, s_u, "
-                               "s_Q, s_R, s_W, s_q_lower, s_q_upper, mu_q, s_qd_lower, s_qd_upper, mu_qd, "
+                               + target_call + "s_Q, s_R, s_W, s_q_lower, s_q_upper, mu_q, s_qd_lower, s_qd_upper, mu_qd, "
                                "s_u_lower, s_u_upper, mu_u, s_end_effector_pose_gradient, s_scratch, d_robotModel);")
         self.gen_add_sync()
         self.gen_add_code_line("// scatter to CONTROL_SIZE strides: actuated block verbatim, fc diag = fc_cost, cross 0")
@@ -2451,7 +2463,7 @@ def gen_com_cost_kernel(self):
     Mirrors gen_ee_pos_cost_kernel (CoM position/Jacobian in place of EE)."""
     nq = self.robot.get_num_pos()
     nv = self.robot.get_num_vel()
-    nx = nq + nv
+    nx = 2 * nv
     self.gen_add_func_doc("com_cost_kernel: value + grad_x + GN hess_x per timestep",
                           [], ["d_out scalar cost (1 per timestep)",
                                "d_grad grad over x (" + str(nx) + " per timestep)",
@@ -2614,7 +2626,7 @@ def gen_ee_pos_cost_kernel(self):
     # baked). A stale all-leaf num_ees here would stride past what was written.
     _tgt = getattr(self, "_ee_target_name", "")
     num_ees = 1 if _tgt else self.robot.get_total_leaf_nodes()
-    nx = nq + nv
+    nx = 2 * nv
     self.gen_add_func_doc("ee_pos_cost_kernel: value + grad_x + GN hess_x per timestep (EE=0)",
                           [], ["d_out scalar cost (1 per timestep)",
                                "d_grad grad over x (" + str(nx) + " per timestep)",
@@ -2742,7 +2754,7 @@ def gen_plant_kernels(self, algorithms):
         # tracking_cost preset (fixed-base only) is emitted alongside the EE cost in
         # gen_grid_plant; flag it so the smoke runner can guard its preset==composition
         # check (the preset references grid_plant::tracking_cost, absent on floating).
-        if not self.robot.floating_base:
+        if self.robot.using_quaternion or (not self.robot.floating_base and self.robot.get_num_pos() == self.robot.get_num_vel()):
             self.gen_add_code_line("#define GRID_PLANT_HAS_TRACKING_COST 1")
     # CoM / centroidal-momentum cost kernels emit whenever their device fns do
     # (gated identically to gen_com_cost/gen_momentum_cost in gen_grid_plant:
@@ -2842,7 +2854,7 @@ def gen_grid_plant(self, algorithms):
     # always-present quadratic state/input costs + the three barriers. Needs the EE
     # cost (=> the ee_pose deps) and is FIXED-BASE only (the mjx single-reframe
     # composition is a follow-up); floating profiles emit a skip note.
-    if ee_cost_ok and not self.robot.floating_base:
+    if ee_cost_ok and (self.robot.using_quaternion or (not self.robot.floating_base and self.robot.get_num_pos() == self.robot.get_num_vel())):
         gen_tracking_cost_preset(self)
     elif ee_cost_ok:
         self.gen_add_code_line("// [grid_plant] tracking_cost preset skipped: fixed-base only (NUM_POS == NUM_VEL); floating-base composition is a follow-up.")
