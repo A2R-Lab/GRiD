@@ -1707,6 +1707,17 @@ class RobotHandle(ConventionMixin):
     # nv-wide with the base block leading, so the slice-based transforms apply
     # directly. Done in float64 then cast back to the handle dtype.
 
+    def _mjx_zero_acceleration(self, qd, qdd, convention):
+        """An omitted acceleration is zero in the caller's coordinates. Under the
+        MuJoCo convention on a floating base that is an explicit zero ``qacc``:
+        the pin acceleration it maps to has the base-linear part ``-omega x v``,
+        which is not zero at a moving free joint. The pin kernels read ``None``
+        as a zero pin acceleration, so the default is filled in here. The jax
+        and torch handles already pass explicit zeros to the kernel twins."""
+        if qdd is None and self._mjx_active(convention):
+            return np.zeros(np.shape(qd), dtype=self._dt)
+        return qdd
+
     def _mjx_inputs(self, q, qd=None, qdd=None, u=None):
         from . import _mujoco
         q_pin = _mujoco.q_mjx_to_pin(np.asarray(q, dtype=np.float64), True)
@@ -1724,6 +1735,9 @@ class RobotHandle(ConventionMixin):
         (= ``RBDReference.inverse_dynamics(q, qd, qdd=0)``). Pass a nonzero
         ``qdd`` to get the full RNEA torque including the inertial term M·qdd
         — the acceleration is now plumbed through (USE_QDD_FLAG=true).
+        An omitted ``qdd`` is zero in the caller's coordinates: under the MuJoCo
+        convention it equals passing a zero ``qacc``, which is MuJoCo's
+        ``qfrc_bias`` (:py:meth:`nonlinear_effects`), with or without ``f_ext``.
 
         ``f_ext`` (optional): per-body external forces, shape
         ``(B, 6*num_bodies)``, body-major, each ``[angular; linear]`` in the
@@ -1751,6 +1765,7 @@ class RobotHandle(ConventionMixin):
         # qdd (the qdd=0 bias path is nonlinear_effects) and currently no f_ext (the
         # kernel input-convert doesn't reframe external wrenches yet); otherwise fall
         # back to the validated pin-kernel + _mujoco.py post-process path below.
+        qdd = self._mjx_zero_acceleration(qd, qdd, _convention)
         if (self._mjx_active(_convention) and qdd is not None and f_ext is None
                 and getattr(self._runner, "has_inverse_dynamics_mujoco", False)):
             q   = np.ascontiguousarray(q,   dtype=self._dt)
@@ -1992,7 +2007,8 @@ class RobotHandle(ConventionMixin):
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd``/``qdd`` are
         MuJoCo-convention and the returned gradient is in the mjx frame (the full
         convention transform — reframe + base-row rotate + ω×v couplings — is baked
-        into the kernel). Requires an explicit ``qdd`` (and no ``f_ext``).
+        into the kernel). An omitted ``qdd`` is a zero ``qacc`` there, as in
+        :py:meth:`inverse_dynamics`.
 
         On the MuJoCo interfaces ``f_ext`` follows ``wrench_convention`` (see
         :py:meth:`inverse_dynamics`). Under the default ``"mujoco_world_com"`` the
@@ -2000,12 +2016,12 @@ class RobotHandle(ConventionMixin):
         unloaded gradient and ``C = d tau_ext/dq`` from :py:meth:`world_wrench_gradient`
         (fixed base); the velocity block is the unloaded one. ``"grid_link_origin"``
         gives the link-constant gradient. On a floating base in MuJoCo coordinates the
-        same pin composition is mapped to MuJoCo coordinates on the host (needs an
-        explicit ``qdd`` and ``crba`` in the build); a link-frame load is not accepted
-        there."""
+        same pin composition is mapped to MuJoCo coordinates on the host (needs
+        ``crba`` in the build); a link-frame load is not accepted there."""
         world = (f_ext is not None and
                  self._resolve_wrench_convention(wrench_convention, _convention) == "mujoco_world_com")
         NV = self.num_vel
+        qdd = self._mjx_zero_acceleration(qd, qdd, _convention)
         if (self._mjx_active(_convention) and qdd is not None and f_ext is None
                 and getattr(self._runner, "has_inverse_dynamics_gradient_mujoco", False)):
             q   = np.ascontiguousarray(q,   dtype=self._dt)
@@ -2018,8 +2034,8 @@ class RobotHandle(ConventionMixin):
                                                         gravity, f_ext, out)
         if self._mjx_active(_convention):
             raise NotImplementedError(
-                "inverse_dynamics_gradient(output_convention='mujoco') needs an explicit "
-                "qdd, no f_ext, and a floating-base robot built with "
+                "inverse_dynamics_gradient(output_convention='mujoco') needs "
+                "no link-frame f_ext and a floating-base robot built with "
                 + self._MJX_TWINS_ADVICE.split("built with ", 1)[-1])
         q  = np.ascontiguousarray(q,  dtype=self._dt)
         qd = np.ascontiguousarray(qd, dtype=self._dt)
@@ -2666,18 +2682,20 @@ class RobotHandle(ConventionMixin):
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention and the returned bias matches MuJoCo's ``qfrc_bias`` (the
         floating-root accel-couple −ω×v is injected and the base rows rotated
-        in-kernel). Output shape is invariant ``(B, NV)``.
+        in-kernel): inverse dynamics at a zero ``qacc``, equal to
+        :py:meth:`inverse_dynamics` with ``qdd`` omitted. Output shape is invariant ``(B, NV)``.
         On the MuJoCo interfaces ``f_ext`` follows ``wrench_convention`` and defaults to
         MuJoCo's world-fixed ``xfrc_applied`` rows (see :py:meth:`inverse_dynamics`)."""
         self._resolve_wrench_convention(wrench_convention, _convention)
-        self._refuse_mjx_f_ext("nonlinear_effects", f_ext, _convention)
-        if self._mjx_active(_convention) and getattr(self._runner, "has_nonlinear_effects_mujoco", False):
-            q = np.ascontiguousarray(q, dtype=self._dt)
-            qd = np.ascontiguousarray(qd, dtype=self._dt)
-            return self._runner.nonlinear_effects_mujoco(q, qd, float(gravity), self._prep_f_ext(q, f_ext))
         if self._mjx_active(_convention):
-            raise NotImplementedError(
-                "nonlinear_effects(output_convention='mujoco') " + self._MJX_TWINS_ADVICE)
+            if f_ext is None and getattr(self._runner, "has_nonlinear_effects_mujoco", False):
+                q = np.ascontiguousarray(q, dtype=self._dt)
+                qd = np.ascontiguousarray(qd, dtype=self._dt)
+                return self._runner.nonlinear_effects_mujoco(q, qd, float(gravity), None)
+            # The kernel twin takes no load, and a build may lack it: inverse dynamics
+            # at a zero qacc is the same bias (pin kernel and host transforms).
+            return self.inverse_dynamics(q, qd, None, gravity=gravity, f_ext=f_ext,
+                                         wrench_convention=wrench_convention, _convention=_convention)
         q = np.ascontiguousarray(q, dtype=self._dt)
         qd = np.ascontiguousarray(qd, dtype=self._dt)
         self._check_nv_width(qd, "qd")

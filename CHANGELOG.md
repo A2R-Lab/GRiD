@@ -34,6 +34,11 @@ for the ordered checklist.
   PyTorch and JAX handles. Through 0.7.5 only the free root was reordered, so a
   fixed-base robot with a ball joint read `xyzw` there. Derivatives are
   unchanged.
+- Fixed: under the MuJoCo convention on a floating base, an omitted acceleration
+  is a zero `qacc` on every handle. Through 0.7.5 the NumPy `inverse_dynamics`
+  evaluated it at a zero acceleration in GRiD's coordinates, which differs at a
+  moving, turning base, and the NumPy `inverse_dynamics_gradient` refused it.
+  The PyTorch and JAX handles already used a zero `qacc`.
 - Fixed: the PyTorch parameter-gradient backward pass ignored `f_ext`.
 - Fixed: a PyTorch call that raised after loading an external force could leave
   that force applied to the next call.

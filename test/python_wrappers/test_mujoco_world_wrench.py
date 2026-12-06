@@ -29,7 +29,7 @@ def _urdf(model):
 class Case:
     """One robot: the handle, the reference, and a two-row state in both conventions."""
 
-    def __init__(self, model, floating):
+    def __init__(self, model, floating, *, twins=False, algorithms=ALGORITHMS):
         from URDFParser import URDFParser
         from RBDReference import RBDReference
         from RBDReference.equivalents import mujoco_convention as mc
@@ -39,10 +39,10 @@ class Case:
         path = _urdf(model)
         robot = URDFParser().parse(str(path), floating_base=floating)
         self.ref = RBDReference(robot)
-        self.name = f"world_wrench_{model}_{int(floating)}"
+        self.name = f"world_wrench_{model}_{int(floating)}" + ("_twins" if twins else "")
         self.handle = grid_rbd.register_robot(
             self.name, str(path), dtype="float64", max_batch_size=2, floating_base=floating,
-            enable_mujoco_kernels=False, algorithm_list=ALGORITHMS)
+            enable_mujoco_kernels=twins, algorithm_list=algorithms)
         h = self.handle
         rng = np.random.default_rng(2206)
         neutral = np.zeros(h.num_joints)
@@ -109,6 +109,15 @@ class Case:
 @pytest.fixture(scope="module", params=MODELS, ids=lambda m: f"{m[0]}-{'floating' if m[1] else 'fixed'}")
 def case(request):
     return Case(*request.param)
+
+
+@pytest.fixture(scope="module")
+def twin_case():
+    """The floating arm built with the MuJoCo kernel twins: the unloaded MuJoCo
+    methods then run the twins instead of the host transforms."""
+    return Case("signed_axis_arm", True, twins=True, algorithms=[
+        "inverse_dynamics", "nonlinear_effects", "crba", "inverse_dynamics_gradient",
+        "idsva_so_body_frame", "inverse_dynamics_regressor"])
 
 
 def _has_ball(case):
@@ -211,6 +220,125 @@ def test_torch_and_jax_read_mujoco_order_too(case):
     if _has_ball(case):
         wrong = th.mujoco.inverse_dynamics(q, v, a, gravity=GRAVITY).cpu().numpy()
         assert np.max(np.abs(wrong - pin_tau)) > 1e-2
+
+
+def _zero_qacc_oracle(case, xfrc):
+    """Inverse dynamics at a zero MuJoCo acceleration, from the reference: the pin
+    acceleration of a zero qacc has the base-linear part -omega x v."""
+    rows = []
+    for i in range(2):
+        a_pin = (case.mc.accel_mjx_to_pin(np.zeros(case.handle.num_vel), case.v[i], case.rotation(i))
+                 if case.floating else np.zeros(case.handle.num_vel))
+        oracle = case.ref if xfrc is None else case.view(xfrc[i])
+        rows.append(case.tau_out(oracle.inverse_dynamics(case.q[i], case.v[i], a_pin, gravity=GRAVITY)[0], i))
+    return np.stack(rows)
+
+
+def test_an_omitted_acceleration_is_a_zero_qacc(case):
+    """Omitting the acceleration means zero in the caller's coordinates. At a moving,
+    rotated free root a zero qacc is not a zero pin acceleration."""
+    h = case.handle
+    qpos, qvel = case.qpos(), case.qvel()
+    zero = np.zeros_like(qvel)
+    for load in (None, case.xfrc):
+        kwargs = dict(gravity=GRAVITY, f_ext=load)
+        omitted = h.mujoco.inverse_dynamics(qpos, qvel, **kwargs)
+        np.testing.assert_array_equal(omitted, h.mujoco.inverse_dynamics(qpos, qvel, zero, **kwargs))
+        np.testing.assert_allclose(omitted, _zero_qacc_oracle(case, load), rtol=1e-9, atol=1e-9)
+        np.testing.assert_array_equal(h.nonlinear_effects(qpos, qvel, _convention="mujoco", **kwargs), omitted)
+        if case.floating:
+            # Negative control: a zero pin acceleration is another motion.
+            pin_zero = np.stack([case.tau_out(
+                (case.ref if load is None else case.view(load[i])).inverse_dynamics(
+                    case.q[i], case.v[i], np.zeros(h.num_vel), gravity=GRAVITY)[0], i) for i in range(2)])
+            assert np.max(np.abs(pin_zero - omitted)) > 1e-2
+    # the derivative defaults follow the same contract
+    kwargs = dict(gravity=GRAVITY, f_ext=case.xfrc, _convention="mujoco")
+    np.testing.assert_array_equal(h.inverse_dynamics_gradient(qpos, qvel, **kwargs),
+                                  h.inverse_dynamics_gradient(qpos, qvel, zero, **kwargs))
+    if not case.floating:
+        np.testing.assert_array_equal(h.mujoco.inverse_dynamics_gradient(qpos, qvel, gravity=GRAVITY),
+                                      h.mujoco.inverse_dynamics_gradient(qpos, qvel, zero, gravity=GRAVITY))
+        for got, want in zip(h.idsva_so(qpos, qvel, **kwargs), h.idsva_so(qpos, qvel, zero, **kwargs)):
+            np.testing.assert_array_equal(got, want)
+    # the standard interface: an omitted acceleration is a zero pin acceleration, as before
+    np.testing.assert_array_equal(h.inverse_dynamics(case.q, case.v, gravity=GRAVITY),
+                                  h.inverse_dynamics(case.q, case.v, np.zeros_like(case.v), gravity=GRAVITY))
+    for i in range(2):
+        np.testing.assert_allclose(
+            h.inverse_dynamics(case.q, case.v, gravity=GRAVITY)[i],
+            np.ravel(case.ref.inverse_dynamics(case.q[i], case.v[i], np.zeros(h.num_vel), gravity=GRAVITY)[0]),
+            rtol=1e-9, atol=1e-9)
+
+
+def test_an_omitted_acceleration_is_a_zero_qacc_on_the_kernel_twins(twin_case):
+    """The same contract where the MuJoCo kernel twins serve the call, on the numpy,
+    jax and torch handles: values, the bias, and every derivative that takes an
+    optional acceleration."""
+    import jax
+    import torch
+
+    case, h = twin_case, twin_case.handle
+    assert h._runner.has_inverse_dynamics_mujoco and h._runner.has_inverse_dynamics_gradient_mujoco
+    qpos, qvel = case.qpos(), case.qvel()
+    zero = np.zeros_like(qvel)
+    want = _zero_qacc_oracle(case, None)
+    tau = h.mujoco.inverse_dynamics(qpos, qvel, gravity=GRAVITY)
+    np.testing.assert_array_equal(tau, h.mujoco.inverse_dynamics(qpos, qvel, zero, gravity=GRAVITY))
+    np.testing.assert_allclose(tau, want, rtol=1e-9, atol=1e-9)
+    np.testing.assert_allclose(h.nonlinear_effects(qpos, qvel, gravity=GRAVITY, _convention="mujoco"), want,
+                               rtol=1e-9, atol=1e-9)
+    # with a load the host path serves the call: the same contract
+    loaded = h.mujoco.inverse_dynamics(qpos, qvel, gravity=GRAVITY, f_ext=case.xfrc)
+    np.testing.assert_array_equal(loaded, h.mujoco.inverse_dynamics(qpos, qvel, zero, gravity=GRAVITY, f_ext=case.xfrc))
+    np.testing.assert_allclose(loaded, _zero_qacc_oracle(case, case.xfrc), rtol=1e-9, atol=1e-9)
+    np.testing.assert_array_equal(
+        h.nonlinear_effects(qpos, qvel, gravity=GRAVITY, f_ext=case.xfrc, _convention="mujoco"), loaded)
+    grad = h.mujoco.inverse_dynamics_gradient(qpos, qvel, gravity=GRAVITY)
+    np.testing.assert_array_equal(grad, h.mujoco.inverse_dynamics_gradient(qpos, qvel, zero, gravity=GRAVITY))
+    so = h.mujoco.idsva_so(qpos, qvel, gravity=GRAVITY)
+    for got, ref in zip(so, h.mujoco.idsva_so(qpos, qvel, zero, gravity=GRAVITY)):
+        np.testing.assert_array_equal(got, ref)
+    reg = h.mujoco.inverse_dynamics_regressor(qpos, qvel, gravity=GRAVITY)
+    np.testing.assert_array_equal(reg, h.mujoco.inverse_dynamics_regressor(qpos, qvel, zero, gravity=GRAVITY))
+    # Negative control: the result at a zero pin acceleration differs, value and gradient.
+    a_pin_zero = np.stack([case.mc.accel_pin_to_mjx(np.zeros(h.num_vel), case.v[i], case.rotation(i)) for i in range(2)])
+    assert np.max(np.abs(h.mujoco.inverse_dynamics(qpos, qvel, a_pin_zero, gravity=GRAVITY) - tau)) > 1e-2
+    assert np.max(np.abs(h.mujoco.inverse_dynamics_gradient(qpos, qvel, a_pin_zero, gravity=GRAVITY) - grad)) > 1e-2
+    # The gradient default against central differences of the bias along the MuJoCo velocity.
+    nv = h.num_vel
+    direction, eps = case.rng.normal(size=(2, nv)), 1e-6
+    dtau = (h.mujoco.inverse_dynamics(qpos, qvel + eps * direction, gravity=GRAVITY)
+            - h.mujoco.inverse_dynamics(qpos, qvel - eps * direction, gravity=GRAVITY)) / (2 * eps)
+    np.testing.assert_allclose(np.einsum("bij,bj->bi", grad[:, :, nv:], direction), dtau, rtol=2e-6, atol=2e-6)
+
+    jh = grid_rbd.get_robot(case.name, backend="jax")
+    with jax.enable_x64():
+        np.testing.assert_allclose(jh.mujoco.inverse_dynamics(qpos, qvel, gravity=GRAVITY), tau, rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(jh.mujoco.inverse_dynamics(qpos, qvel, zero, gravity=GRAVITY), tau, rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(jh.nonlinear_effects(qpos, qvel, gravity=GRAVITY, _convention="mujoco"), want,
+                                   rtol=1e-9, atol=1e-9)
+        np.testing.assert_allclose(jh.mujoco.inverse_dynamics_gradient(qpos, qvel, gravity=GRAVITY), grad,
+                                   rtol=1e-12, atol=1e-12)
+        for got, ref in zip(jh.mujoco.idsva_so(qpos, qvel, gravity=GRAVITY), so):
+            np.testing.assert_allclose(got, ref, rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(jh.mujoco.inverse_dynamics_regressor(qpos, qvel, gravity=GRAVITY), reg,
+                                   rtol=1e-12, atol=1e-12)
+
+    th = grid_rbd.get_robot(case.name, backend="torch")
+    qp, qv = [torch.as_tensor(x, device="cuda") for x in (qpos, qvel)]
+    host = lambda x: x.cpu().numpy()
+    np.testing.assert_allclose(host(th.mujoco.inverse_dynamics(qp, qv, gravity=GRAVITY)), tau, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(host(th.mujoco.inverse_dynamics(qp, qv, torch.zeros_like(qv), gravity=GRAVITY)), tau,
+                               rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(host(th.nonlinear_effects(qp, qv, gravity=GRAVITY, _convention="mujoco")), want,
+                               rtol=1e-9, atol=1e-9)
+    np.testing.assert_allclose(host(th.mujoco.inverse_dynamics_gradient(qp, qv, gravity=GRAVITY)), grad,
+                               rtol=1e-12, atol=1e-12)
+    for got, ref in zip(th.mujoco.idsva_so(qp, qv, gravity=GRAVITY), so):
+        np.testing.assert_allclose(host(got), ref, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(host(th.mujoco.inverse_dynamics_regressor(qp, qv, gravity=GRAVITY)), reg,
+                               rtol=1e-12, atol=1e-12)
 
 
 def test_world_rows_convert_to_link_wrenches_on_the_gpu(case):
@@ -461,9 +589,9 @@ def _check_floating_first_order(case):
     mine = h.inverse_dynamics_gradient(qpos, qvel, qacc, out=out, **kwargs)
     np.testing.assert_array_equal(mine, id_grad)
     assert np.shares_memory(mine, out)
-    # MuJoCo coordinates need an explicit acceleration, and take no link-frame load.
-    with pytest.raises(NotImplementedError, match="explicit"):
-        h.inverse_dynamics_gradient(qpos, qvel, **kwargs)
+    # An omitted acceleration is a zero qacc; MuJoCo coordinates take no link-frame load.
+    np.testing.assert_array_equal(h.inverse_dynamics_gradient(qpos, qvel, **kwargs),
+                                  h.inverse_dynamics_gradient(qpos, qvel, np.zeros_like(qvel), **kwargs))
     with pytest.raises(NotImplementedError, match="f_ext"):
         h.inverse_dynamics_gradient(qpos, qvel, qacc, gravity=GRAVITY, f_ext=case.xfrc,
                                     wrench_convention="grid_link_origin", _convention="mujoco")

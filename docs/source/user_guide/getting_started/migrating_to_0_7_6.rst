@@ -67,10 +67,10 @@ In 0.7.5 a robot registered with ``output_convention="mujoco"`` and no
 0.7.6 it is built with them. Pass ``use_joint_dynamics=False`` to keep the old
 dynamics.
 
-3. Ball-joint quaternions under the MuJoCo convention
------------------------------------------------------
+3. Configurations and omitted accelerations under the MuJoCo convention
+-----------------------------------------------------------------------
 
-One result changes on the MuJoCo interfaces (``handle.mujoco`` or a handle with
+Two results change on the MuJoCo interfaces (``handle.mujoco`` or a handle with
 ``output_convention="mujoco"``).
 
 The quaternion of a ball joint is read and returned in MuJoCo's order, ``wxyz``,
@@ -87,6 +87,18 @@ Derivatives are unchanged: they are taken in tangent coordinates, and the
 velocity of a ball joint is the body-frame angular velocity in both libraries.
 A robot without ball joints sees no change, and neither does the standard
 interface.
+
+An omitted acceleration means zero in the caller's coordinates. On a floating
+base under the MuJoCo convention ``inverse_dynamics(qpos, qvel)`` on the numpy
+handle now equals ``inverse_dynamics(qpos, qvel, zeros)``, which is MuJoCo's
+``qfrc_bias`` and what ``nonlinear_effects`` returns. In 0.7.5 the numpy handle
+evaluated the omitted case at a zero acceleration in GRiD's coordinates. The
+two differ by the term ``omega x v`` in the base-linear rows whenever the base
+both moves and turns, so the 0.7.5 result was not the bias MuJoCo reports. The
+numpy ``inverse_dynamics_gradient`` takes the same default; in 0.7.5 it refused
+an omitted acceleration there. ``idsva_so``, ``inverse_dynamics_regressor`` and
+the jax and torch handles already followed this rule and are unchanged, as is
+the standard convention.
 
 4. Geometric cost derivatives use the tangent state
 ---------------------------------------------------
@@ -147,7 +159,7 @@ In this release a world-fixed load is implemented for:
 
 - ``inverse_dynamics``, ``forward_dynamics``, ``aba``, ``nonlinear_effects``,
   ``inverse_dynamics_gradient`` and ``forward_dynamics_gradient`` on both
-  bases (the floating-base gradients need an explicit ``qdd``);
+  bases;
 - ``integrator`` and ``plant_step`` on a fixed base for every scheme, and on a
   floating base for Euler and semi-implicit Euler;
 - ``idsva_so``, ``fdsva_so``, ``integrator_gradient`` and

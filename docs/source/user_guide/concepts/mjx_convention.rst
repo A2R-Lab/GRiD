@@ -34,6 +34,10 @@ robot without ball joints, is identical between the conventions.
 ``output_convention="mujoco"`` is therefore accepted as a no-op on those
 fixed-base robots, so generic code can set it everywhere.
 
+An omitted acceleration is zero in the caller's coordinates. Under the MuJoCo
+convention ``inverse_dynamics(qpos, qvel)`` is the bias at a zero ``qacc``,
+MuJoCo's ``qfrc_bias``.
+
 Value and derivative transforms
 -------------------------------
 
