@@ -39,6 +39,9 @@ for the ordered checklist.
   evaluated it at a zero acceleration in GRiD's coordinates, which differs at a
   moving, turning base, and the NumPy `inverse_dynamics_gradient` refused it.
   The PyTorch and JAX handles already used a zero `qacc`.
+- Fixed: a caller-owned `out` passed to a first-order gradient under a
+  world-fixed load on a floating base is validated like every other `out`
+  (dtype, shape, contiguity, writeable) before anything is computed.
 - Fixed: the PyTorch parameter-gradient backward pass ignored `f_ext`.
 - Fixed: a PyTorch call that raised after loading an external force could leave
   that force applied to the next call.

@@ -341,6 +341,44 @@ def test_an_omitted_acceleration_is_a_zero_qacc_on_the_kernel_twins(twin_case):
                                rtol=1e-12, atol=1e-12)
 
 
+def test_a_caller_owned_buffer_is_validated_before_computing(case):
+    """A supplied ``out`` follows the native runner's rules on every first-order
+    path, the host-composed floating one included: the compute dtype, the flat
+    shape, C-contiguous, writeable. A valid buffer is filled and returned as a view."""
+    h = case.handle
+    nv = h.num_vel
+    cols = 2 * nv * nv
+    qpos, qvel, qacc, qfrc = case.qpos(), case.qvel(), case.qacc(), case.qfrc()
+    kwargs = dict(gravity=GRAVITY, f_ext=case.xfrc, _convention="mujoco")
+    calls = {"inverse_dynamics_gradient": lambda out: h.inverse_dynamics_gradient(qpos, qvel, qacc, out=out, **kwargs),
+             "forward_dynamics_gradient": lambda out: h.forward_dynamics_gradient(qpos, qvel, qfrc, out=out, **kwargs)}
+    read_only = np.zeros((2, cols))
+    read_only.flags.writeable = False
+    for name, call in calls.items():
+        want = call(None)
+        sentinel = np.full((2, cols), 7, np.int32)
+        with pytest.raises(ValueError, match=name + ": out has the wrong dtype"):
+            call(sentinel)
+        assert np.all(sentinel == 7)       # refused before anything was written
+        with pytest.raises(ValueError, match=name + ": out has the wrong dtype"):
+            call(np.zeros((2, cols), np.float32))
+        for bad in (np.zeros((2, cols + 1)), np.zeros((1, cols)), np.zeros(2 * cols), np.zeros((2, nv, 2 * nv))):
+            with pytest.raises(ValueError, match=name + ": out must have shape"):
+                call(bad)
+        with pytest.raises(ValueError, match=name + ": out must be C-contiguous and writeable"):
+            call(np.zeros((2, 2 * cols))[:, ::2])
+        with pytest.raises(ValueError, match=name + ": out must be C-contiguous and writeable"):
+            call(read_only)
+        with pytest.raises(ValueError, match=name + ": out must be a numpy array"):
+            call([[0.0] * cols] * 2)
+        out = np.full((2, cols), np.nan)
+        mine = call(out)
+        assert np.shares_memory(mine, out)
+        np.testing.assert_array_equal(mine, want)
+        # the buffer holds the result in the raw layout: two column-major NV x NV halves
+        np.testing.assert_array_equal(out.reshape(2, 2 * nv, nv).transpose(0, 2, 1), want)
+
+
 def test_world_rows_convert_to_link_wrenches_on_the_gpu(case):
     from RBDReference.equivalents.mujoco_wrench import xfrc_to_link_wrench
     h = case.handle

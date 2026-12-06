@@ -559,6 +559,23 @@ class RobotHandle(ConventionMixin):
         nv = self.num_vel
         return raw.reshape(raw.shape[0], 2 * nv, nv).transpose(0, 2, 1)
 
+    def _check_out(self, key: str, out, batch: int, cols: int) -> None:
+        """Validate a caller-owned ``out`` for a result composed on the host, by
+        the rules the native runner applies to the buffers it fills itself
+        (``grid_py_out`` in ``bindings/src/_core.cpp``): a numpy array in the
+        compute dtype, shape ``(batch, cols)``, C-contiguous and writeable.
+        Raises ``ValueError``, as the runner does, before anything is computed."""
+        if out is None:
+            return
+        if not isinstance(out, np.ndarray):
+            raise ValueError(f"{key}: out must be a numpy array")
+        if out.dtype != np.dtype(self._dt):
+            raise ValueError(f"{key}: out has the wrong dtype for this robot .so")
+        if out.shape != (batch, cols):
+            raise ValueError(f"{key}: out must have shape ({batch}, {cols})")
+        if not out.flags.c_contiguous or not out.flags.writeable:
+            raise ValueError(f"{key}: out must be C-contiguous and writeable")
+
     def _require_mjx_twin(self, key: str, method: str | None = None) -> None:
         """Raise the standard actionable error unless the mjx twin symbol for
         ``key`` is present in the dlopen'd .so (A4 probe dedup, 2026-09-09 —
@@ -1585,6 +1602,7 @@ class RobotHandle(ConventionMixin):
         coordinates, and the load fixed in the world."""
         from . import _mujoco
         nv = self.num_vel
+        self._check_out(key, out, np.shape(qpos)[0], 2 * nv * nv)
         q_pin, qd_pin, qdd_pin, u_pin, R = self._mjx_inputs(qpos, qvel, qacc, qfrc)
         q = np.ascontiguousarray(q_pin, dtype=self._dt)
         qd = np.ascontiguousarray(qd_pin, dtype=self._dt)
@@ -1613,8 +1631,9 @@ class RobotHandle(ConventionMixin):
         grad = np.concatenate((dq, dqd), axis=2).astype(self._dt)
         if out is None:
             return grad
-        # caller-owned buffer: two column-major NV x NV halves per item, returned as a view
-        view = np.asarray(out).reshape(grad.shape[0], 2 * nv, nv).transpose(0, 2, 1)
+        # caller-owned buffer (validated on entry): two column-major NV x NV halves
+        # per item, returned as a view
+        view = out.reshape(grad.shape[0], 2 * nv, nv).transpose(0, 2, 1)
         view[...] = grad
         return view
 
