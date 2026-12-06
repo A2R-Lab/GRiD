@@ -35,8 +35,10 @@ The rule set
        wrenches; the native buffer must physically carry the state's ``B``
        (numpy and torch refuse a broadcast ``(1, 6NB)``; the JAX method
        materializes a supported broadcast before the FFI call, whose handler
-       still refuses a mismatched physical batch)
-     - ``f_ext``
+       still refuses a mismatched physical batch). ``xfrc`` has the same
+       shape with MuJoCo ``xfrc_applied`` rows, ``[force; torque]``
+       world-aligned at each body centre of mass
+     - ``f_ext``, ``xfrc``
      - frame consistency
    * - ``state``
      - ``(B, num_pos + num_vel)`` plant state; same ``B``

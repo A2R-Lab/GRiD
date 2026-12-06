@@ -618,6 +618,35 @@ class JaxRobotHandle(BaseDelegateMixin):
 
     # ─── algorithm methods ───────────────────────────────────────────────
 
+    def _concrete(self, key, *arrays):
+        import jax
+        import numpy as np
+        if any(isinstance(a, jax.core.Tracer) for a in arrays):
+            raise NotImplementedError(
+                f"{key}: a world-fixed wrench (wrench_convention='mujoco_world_com') runs on "
+                "concrete arrays, so it is not available under jax.jit, jax.grad or jax.vmap: the "
+                "force turns in the link frame with q, and that term is not in the derivative rule. "
+                "Call it eagerly, or pass wrench_convention='grid_link_origin'.")
+        return [np.asarray(a, dtype=self._np_dt) for a in arrays]
+
+    def _surface_array(self, value, like):
+        import jax.numpy as jnp
+        return jnp.asarray(value, dtype=self._np_dt)
+
+    def _xfrc_rows_to_link(self, key, q, xfrc):
+        import jax
+        import jax.numpy as jnp
+        import numpy as np
+        if isinstance(q, jax.core.Tracer) or isinstance(xfrc, jax.core.Tracer):
+            raise NotImplementedError(
+                f"{key}: a world-fixed wrench (wrench_convention='mujoco_world_com') is converted on "
+                "concrete arrays, so it is not available under jax.jit, jax.grad or jax.vmap: the "
+                "force turns in the link frame with q, and that term is not in the derivative rule. "
+                "Call it eagerly, or pass wrench_convention='grid_link_origin'.")
+        q = np.asarray(q, dtype=self._np_dt)
+        rows = self._base.xfrc_to_link_wrench(q.reshape(-1, q.shape[-1]), np.asarray(xfrc, dtype=self._np_dt))
+        return jnp.asarray(rows.reshape(*q.shape[:-1], self.num_bodies, 6), dtype=self._np_dt)
+
     def _f_ext_or_zeros(self, like, f_ext):
         """Materialize an f_ext buffer (B/…, 6*NUM_BODIES) — JAX FFI has no
         optional-buffer support, so an absent f_ext is passed as explicit zeros
@@ -628,7 +657,7 @@ class JaxRobotHandle(BaseDelegateMixin):
             return jnp.zeros((*like.shape[:-1], 6 * self.num_bodies), dtype=like.dtype)
         return _external_force_rows(jnp.asarray(f_ext, dtype=self._np_dt), self.num_bodies, like.shape, jnp.broadcast_to)
 
-    def inverse_dynamics(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None,
+    def inverse_dynamics(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None, wrench_convention=None,
                          _convention=None):
         """Inverse dynamics (RNEA): τ = M(q)·qdd + h(q,qd) − g(q).
 
@@ -647,6 +676,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         ∂(M·qdd)/∂q for a nonzero-qdd call; qdd/f_ext are not differentiated), and
         ``jax.vmap``-able over the leading batch axis.
         """
+        f_ext = self._world_wrench_rows("inverse_dynamics", q, f_ext, wrench_convention, _convention)
         self._refuse_mjx_f_ext("inverse_dynamics", f_ext, _convention)
         import jax.numpy as jnp
         if qdd is None:
@@ -682,7 +712,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         # symmetrize (M + Mᵀ − diag), mjx twin = full dense pass-through.
         return self._shape_out("minv", flat, mjx=self._mjx_active(_convention))
 
-    def forward_dynamics(self, q, qd, u, *, gravity: float = -9.81, f_ext=None,
+    def forward_dynamics(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, wrench_convention=None,
                          _convention=None):
         """qdd = forward_dynamics(q, qd, u). ``q`` is (B, NQ), ``qd``/``u`` (B, NV). Returns (B, NV).
 
@@ -694,13 +724,14 @@ class JaxRobotHandle(BaseDelegateMixin):
         (for ∂qdd/∂q, ∂qdd/∂qd) and ``minv`` (∂qdd/∂u = M⁻¹), and
         ``jax.vmap``-able over the leading batch axis. ``f_ext`` is not differentiated.
         """
+        f_ext = self._world_wrench_rows("forward_dynamics", q, f_ext, wrench_convention, _convention)
         (q, qd, u) = self._prep_2d("forward_dynamics", q, qd, u)
         self._refuse_mjx_f_ext("forward_dynamics", f_ext, _convention)
         fe = self._f_ext_or_zeros(q, f_ext)
         return self._differentiable(self._resolve_convention(_convention))["forward_dynamics"](
             gravity, q, qd, u, fe)
 
-    def inverse_dynamics_wrt_params(self, q, qd, params, *, gravity: float = -9.81, f_ext=None):
+    def inverse_dynamics_wrt_params(self, q, qd, params, *, gravity: float = -9.81, f_ext=None, wrench_convention=None):
         """Inverse-dynamics bias c = ID(q, qd, qdd=0), differentiable w.r.t. the
         per-link inertial parameters ``params`` (π) as well as ``q``/``qd``.
 
@@ -715,12 +746,13 @@ class JaxRobotHandle(BaseDelegateMixin):
 
         Returns (B, NV). ``jax.vmap``-able over the leading batch axis.
         """
+        self._refuse_world_wrench("inverse_dynamics_wrt_params", f_ext, wrench_convention, None)
         (q, qd) = self._prep_2d("inverse_dynamics_wrt_params", q, qd)
         import jax.numpy as jnp
         params = jnp.asarray(params, dtype=self._np_dt)
         return self._differentiable()["inverse_dynamics_wrt_params"](gravity, q, qd, self._f_ext_or_zeros(q, f_ext), params)
 
-    def forward_dynamics_wrt_params(self, q, qd, u, params, *, gravity: float = -9.81, f_ext=None):
+    def forward_dynamics_wrt_params(self, q, qd, u, params, *, gravity: float = -9.81, f_ext=None, wrench_convention=None):
         """Forward dynamics qdd = FD(q, qd, u), differentiable w.r.t. the per-link
         inertial parameters ``params`` (π) as well as ``q``/``qd``/``u``.
 
@@ -732,6 +764,7 @@ class JaxRobotHandle(BaseDelegateMixin):
 
         Returns (B, NV). ``jax.vmap``-able over the leading batch axis.
         """
+        self._refuse_world_wrench("forward_dynamics_wrt_params", f_ext, wrench_convention, None)
         (q, qd, u) = self._prep_2d("forward_dynamics_wrt_params", q, qd, u)
         import jax.numpy as jnp
         params = jnp.asarray(params, dtype=self._np_dt)
@@ -758,9 +791,10 @@ class JaxRobotHandle(BaseDelegateMixin):
             q, qd, qdd, gravity=self._np_dt(gravity))
         return self._shape_out("inverse_dynamics_regressor", flat)
 
-    def forward_dynamics_parameter_gradient(self, q, qd, u, *, gravity: float = -9.81, f_ext=None):
+    def forward_dynamics_parameter_gradient(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, wrench_convention=None):
         """FD inertial-parameter gradient ∂qdd/∂π = -M⁻¹·Y. Returns
         (B, NV, 10*NUM_BODIES), row-major (NV, 10*NB) per sample."""
+        self._refuse_world_wrench("forward_dynamics_parameter_gradient", f_ext, wrench_convention, None)
         import jax
         import jax.numpy as jnp
         target = _register_method_target(
@@ -781,11 +815,12 @@ class JaxRobotHandle(BaseDelegateMixin):
             raise ValueError("qdd must have final dimension num_vel")
         return qdd[..., :, None] * jnp.eye(self.num_vel, dtype=qdd.dtype)[:, jnp.asarray(self.armature_slots, dtype=jnp.int32)]
 
-    def forward_dynamics_armature_gradient(self, q, qd, u, *, gravity=-9.81, f_ext=None):
+    def forward_dynamics_armature_gradient(self, q, qd, u, *, gravity=-9.81, f_ext=None, wrench_convention=None):
         """Explicit pin-frame dqdd/dalpha from one model admission, (...,nv,n_a).
 
         Higher derivatives through this explicit sensitivity are not provided.
         """
+        self._refuse_world_wrench("forward_dynamics_armature_gradient", f_ext, wrench_convention, None)
         if self._mjx_active(None):
             raise NotImplementedError("armature sensitivity requires pinocchio convention")
         target = _register_method_target(self._so_path, self._cache_key,
@@ -796,7 +831,7 @@ class JaxRobotHandle(BaseDelegateMixin):
                          vmap_method="broadcast_all")(q, qd, u, forces, gravity=self._np_dt(gravity))
         return flat.reshape(flat.shape[:-1] + (self.num_vel, self.num_armature_params))
 
-    def aba(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, _convention=None):
+    def aba(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, _convention=None):
         """qdd = aba(q, qd, u) via the articulated body algorithm. Returns (B, NV).
 
         ``f_ext`` (optional): per-body external forces ``(B, 6*num_bodies)`` (see
@@ -804,6 +839,7 @@ class JaxRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd``/``u`` are
         MuJoCo-convention and the returned ``qdd`` is in the mjx frame."""
+        f_ext = self._world_wrench_rows("aba", q, f_ext, wrench_convention, _convention)
         (q, qd, u) = self._prep_2d("aba", q, qd, u)
         self._refuse_mjx_f_ext("aba", f_ext, _convention)
         return self._differentiable(self._resolve_convention(_convention))["aba"](
@@ -847,11 +883,12 @@ class JaxRobotHandle(BaseDelegateMixin):
         return self._ffi(target, self._out(q, nv), vmap_method="broadcast_all")(
             q, gravity=self._np_dt(gravity))
 
-    def nonlinear_effects(self, q, qd, *, gravity: float = -9.81, f_ext=None, _convention=None):
+    def nonlinear_effects(self, q, qd, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, _convention=None):
         """Nonlinear (bias) effects c(q,qd) = RNEA(q, qd, 0). Returns (B, NV).
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention and the returned bias matches MuJoCo's ``qfrc_bias``."""
+        f_ext = self._world_wrench_rows("nonlinear_effects", q, f_ext, wrench_convention, _convention)
         self._refuse_mjx_f_ext("nonlinear_effects", f_ext, _convention)
         import jax
         target = self._mt(_convention, "nonlinear_effects", "grid_rbd_jax_nonlinear_effects")
@@ -1136,7 +1173,7 @@ class JaxRobotHandle(BaseDelegateMixin):
             per_ee.append(self._shape_out("end_effector_pose_gradient_runtime", raw))
         return jnp.stack(per_ee, axis=-3)  # (..., NUM_EE, 6, NV)
 
-    def inverse_dynamics_gradient(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None,
+    def inverse_dynamics_gradient(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None, wrench_convention=None,
                                   _convention=None):
         """∂c/∂(q, qd) — concatenated [dc_dq | dc_dqd]. Returns (B, NV, 2*NV),
         tangent-space (pinocchio) convention. FIXED base: NV == NJ (unchanged);
@@ -1154,6 +1191,7 @@ class JaxRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) the gradient is the
         mjx-convention Jacobian (rows base-rotated, columns base-reframed)."""
+        self._refuse_world_wrench("inverse_dynamics_gradient", f_ext, wrench_convention, _convention)
         import jax
         import jax.numpy as jnp
         self._refuse_mjx_f_ext("inverse_dynamics_gradient", f_ext, _convention)
@@ -1170,7 +1208,7 @@ class JaxRobotHandle(BaseDelegateMixin):
             q, qd, qdd_b, self._f_ext_or_zeros(q, f_ext), gravity=self._np_dt(gravity))
         return self._shape_out("inverse_dynamics_gradient", raw)
 
-    def forward_dynamics_gradient(self, q, qd, u, *, gravity: float = -9.81, f_ext=None,
+    def forward_dynamics_gradient(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, wrench_convention=None,
                                   _convention=None):
         """∂qdd/∂(q, qd) — concatenated [df_dq | df_dqd]. Returns (B, NV, 2*NV),
         tangent-space (pinocchio) convention. FIXED base: NV == NJ (unchanged);
@@ -1181,6 +1219,7 @@ class JaxRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) the gradient is the
         mjx-convention Jacobian."""
+        self._refuse_world_wrench("forward_dynamics_gradient", f_ext, wrench_convention, _convention)
         import jax
         import jax.numpy as jnp
         self._refuse_mjx_f_ext("forward_dynamics_gradient", f_ext, _convention)
@@ -1193,7 +1232,7 @@ class JaxRobotHandle(BaseDelegateMixin):
             q, qd, u, self._f_ext_or_zeros(q, f_ext), gravity=self._np_dt(gravity))
         return self._shape_out("forward_dynamics_gradient", raw)
 
-    def idsva_so(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None, _convention=None):
+    def idsva_so(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, _convention=None):
         """Second-order inverse dynamics at joint acceleration ``qdd``.
 
         Returns a :class:`grid_rbd.SecondOrderID` NamedTuple of 4 jax.Arrays
@@ -1207,6 +1246,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         With ``output_convention="mujoco"`` (floating base) all four tensors are in
         the mjx convention (the kernel transforms every slab).
         """
+        self._refuse_world_wrench("idsva_so", f_ext, wrench_convention, _convention)
         import jax
         import jax.numpy as jnp
         self._refuse_mjx_f_ext("idsva_so", f_ext, _convention)
@@ -1220,7 +1260,7 @@ class JaxRobotHandle(BaseDelegateMixin):
             q, qd, qdd, self._f_ext_or_zeros(q, f_ext), gravity=self._np_dt(gravity))
         return SecondOrderID(*self._shape_out("idsva_so", flat))
 
-    def fdsva_so(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, _convention=None):
+    def fdsva_so(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, _convention=None):
         """Second-order forward dynamics.
 
         Returns a :class:`grid_rbd.SecondOrderFD` NamedTuple of 4 jax.Arrays
@@ -1231,6 +1271,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         With ``output_convention="mujoco"`` (floating base) all four tensors are in
         the mjx convention.
         """
+        self._refuse_world_wrench("fdsva_so", f_ext, wrench_convention, _convention)
         import jax
         import jax.numpy as jnp
         # mjx fdsva_so LANDED: _mt routes to grid_rbd_jax_fdsva_so_mujoco (the
@@ -1246,7 +1287,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         return SecondOrderFD(*self._shape_out("fdsva_so", flat))
 
     def integrator(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81,
-                   f_ext=None, _convention=None):
+                   f_ext=None, wrench_convention=None, _convention=None):
         """One integration step. Returns (B, NUM_POS + NUM_VEL).
 
         ``dt`` and the integrator type are passed as FFI attributes (runtime
@@ -1255,6 +1296,12 @@ class JaxRobotHandle(BaseDelegateMixin):
         With ``output_convention="mujoco"`` (floating base) inputs/outputs are
         MuJoCo-convention (global-additive base retract + reframed base velocity).
         """
+        _world = self._world_wrench_step(
+            "integrator", (q, qd, u), f_ext, wrench_convention, _convention,
+            lambda *a: self._base.integrator(*a[:-1], dt, integrator_type=integrator_type, gravity=gravity,
+                                       f_ext=a[-1], wrench_convention="mujoco_world_com", _convention="mujoco"))
+        if _world is not None:
+            return _world
         self._refuse_mjx_f_ext("integrator", f_ext, _convention)
         import jax
         import jax.numpy as jnp
@@ -1266,12 +1313,13 @@ class JaxRobotHandle(BaseDelegateMixin):
             float(gravity), float(dt), int(_integrator_code(integrator_type)), q, qd, u, self._f_ext_or_zeros(q, f_ext))
 
     def integrator_gradient(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81,
-                            f_ext=None, _convention=None):
+                            f_ext=None, wrench_convention=None, _convention=None):
         """Gradient of the integrator step. Returns (B, 2*NV, 3*NV) — column
         blocks [d/dq | d/dqd | d/du] in tangent space.
 
         With ``output_convention="mujoco"`` (floating base) the state-transition
         Jacobian is in the mjx convention (retract tangent + reframed velocity)."""
+        self._refuse_world_wrench("integrator_gradient", f_ext, wrench_convention, _convention)
         self._refuse_mjx_f_ext("integrator_gradient", f_ext, _convention)
         import jax
         import jax.numpy as jnp
@@ -1394,11 +1442,17 @@ class JaxRobotHandle(BaseDelegateMixin):
                              var, lower, upper, mu, self.num_vel)
 
     def plant_step(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81,
-                   f_ext=None, _convention=None):
+                   f_ext=None, wrench_convention=None, _convention=None):
         """x_{k+1} = integrator(x_k, u_k, dt). x (B, NX); u (B, NV). Returns (B, NX).
 
         With ``output_convention="mujoco"`` (floating base) ``x`` is MuJoCo-convention
         and the returned next state is mjx-convention (global-additive base retract)."""
+        _world = self._world_wrench_step(
+            "plant_step", (x, u), f_ext, wrench_convention, _convention,
+            lambda *a: self._base.plant_step(*a[:-1], dt, integrator_type=integrator_type, gravity=gravity,
+                                       f_ext=a[-1], wrench_convention="mujoco_world_com", _convention="mujoco"))
+        if _world is not None:
+            return _world
         self._refuse_mjx_f_ext("plant_step", f_ext, _convention)
         import jax
         import jax.numpy as jnp
@@ -1411,12 +1465,13 @@ class JaxRobotHandle(BaseDelegateMixin):
             it=np.int64(_integrator_code(integrator_type)), gravity=self._np_dt(gravity))
 
     def plant_step_gradient(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81,
-                            f_ext=None, _convention=None):
+                            f_ext=None, wrench_convention=None, _convention=None):
         """[A|B] = d x_{k+1}/d(x,u). x (B, NX); u (B, NV). Returns (B, 2*NV, 3*NV)
         with column blocks [d/dq | d/dqd | d/du] (tangent space).
 
         With ``output_convention="mujoco"`` (floating base) the state-transition
         Jacobian is in the mjx convention."""
+        self._refuse_world_wrench("plant_step_gradient", f_ext, wrench_convention, _convention)
         self._refuse_mjx_f_ext("plant_step_gradient", f_ext, _convention)
         import jax
         import jax.numpy as jnp

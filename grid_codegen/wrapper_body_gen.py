@@ -531,6 +531,127 @@ def gen_block() -> str:
     return "\n".join(parts) + "\n"
 
 
+# ── world-fixed MuJoCo wrench bodies ─────────────────────────────────────────
+# The family's kernels are launched here directly: the C-ABI signature comes
+# from the spec row and the kernel pointer from kernel_sigs, so neither is
+# written by hand. Launch threads are untuned (GRID_ALGO_COUNT), clamped to the
+# kernel's compiled ceiling; the arena constant is the family's own.
+WW_BEGIN = ("// ── BEGIN GENERATED WORLD-WRENCH BODIES "
+            "(grid_codegen/wrapper_body_gen.py — do not hand-edit) ──")
+WW_END = "// ── END GENERATED WORLD-WRENCH BODIES ──"
+
+
+def _ww_kernel(key, targs="T"):
+    from .kernel_sigs import WORLD_WRENCH_SIGNATURES
+    pointer = WORLD_WRENCH_SIGNATURES[key][0].pointer().replace("robotModel<T>", "grid::robotModel<T>")
+    return f"static_cast<{pointer}>(&grid::{key}_kernel<{targs}>)"
+
+
+def _ww_head(spec: AbiSpec) -> list[str]:
+    sig = ", ".join(f"{t} {n}" for (n, t) in spec.inputs)
+    return [f'extern "C" int grid_rbd_{spec.abi_stem or spec.key}(long long ctx_id, {sig}) {{',
+            f"#{spec.gate_form} {spec.gate_macro}",
+            "    GRID_RBD_CTX_OR_RETURN(ctx_id);",
+            "    if (batch < 1) return 1;",
+            "    if (batch > kMaxBatch) return 2;"]
+
+
+def _ww_tail(spec: AbiSpec) -> list[str]:
+    names = [n for n, _ in spec.inputs]
+    return ["#else",
+            "    " + " ".join(f"(void){n};" for n in ["ctx_id"] + names),
+            f"    return 3;  // {spec.key} not built into this .so",
+            "#endif",
+            "}"]
+
+
+def gen_xfrc_to_link_wrench_body() -> str:
+    spec = ABI_SPECS["xfrc_to_link_wrench"]
+    L = _ww_head(spec) + [
+        "    if (!xfrc) return 4;",
+        "    pack_q_qd_u(g_ctx, q, /*qd=*/q, /*u=*/nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);",
+        "    const int stride_q = 3 * grid::NUM_JOINTS;",
+        "    if (cudaMemcpy(g_data->d_q_qd_u, g_data->h_q_qd_u, (size_t)batch * stride_q * sizeof(T),",
+        "                   cudaMemcpyHostToDevice) != cudaSuccess) return 5;",
+        "    // the world rows are staged into the force buffer and converted there, in place",
+        "    if (int rc = apply_f_ext(g_ctx, xfrc, batch)) return rc;",
+        f"    auto kernel = {_ww_kernel('xfrc_to_link_wrench')};",
+        "    const size_t smem = grid::XFRC_TO_LINK_WRENCH_DYNAMIC_SHARED_MEM_BYTES<T>();",
+        "    cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);",
+        "    kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem>>>(",
+        "        g_data->d_f_ext, g_data->d_q_qd_u, stride_q, g_robot, batch);",
+        "    cudaError_t e = cudaGetLastError();",
+        "    if (e == cudaSuccess) e = cudaDeviceSynchronize();",
+        "    if (e == cudaSuccess) e = grid_consume_last_error();",
+        "    if (e == cudaSuccess) e = cudaMemcpy(out, g_data->d_f_ext, (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T),",
+        "                                         cudaMemcpyDeviceToHost);",
+        "    reset_f_ext(g_ctx, xfrc, batch);",
+        "    return e == cudaSuccess ? 0 : 100 + (int)e;",
+    ] + _ww_tail(spec)
+    return "\n".join(L) + "\n"
+
+
+def gen_integrator_world_wrench_body() -> str:
+    """Launches integrator_world_wrench_kernel the way the generated integrator
+    host launches integrator_kernel: same arena constant, tier, thread count and
+    workspace-clamped grid. The world rows live in a device buffer of their own
+    for the call; the force buffer is the per-stage link-frame scratch."""
+    spec = ABI_SPECS["integrator_world_wrench"]
+    tier = "grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR>::TIER"
+    L = [f"#{spec.gate_form} {spec.gate_macro}",
+         "template <grid::IntegratorType IT>",
+         "static void launch_integrator_world_wrench(GridCtx *ctx, int batch, const T *d_xfrc, T gravity, T dt) {",
+         "    GRID_RBD_CTX_LOCALS(ctx);",
+         f"    auto kernel = {_ww_kernel('integrator_world_wrench', 'T, IT, ' + tier)};",
+         f"    const size_t smem = grid::INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T, {tier}>();",
+         "    cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);",
+         "    kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_INTEGRATOR>(g_ctx, batch)), smem>>>(",
+         "        g_data->d_x_kp1, g_data->d_workspace, g_data->d_q_qd_u, 3 * grid::NUM_JOINTS, g_robot,",
+         "        g_data->d_f_ext, d_xfrc, gravity, dt, batch);",
+         "}",
+         "#endif"]
+    L += _ww_head(spec) + [
+        "    if (!xfrc) return 4;",
+        "    if (it < 0 || it > 5) return 3;",
+        "    pack_q_qd_u(g_ctx, q, qd, u, batch, grid::NUM_JOINTS, grid::NUM_VEL);",
+        "    const size_t force_bytes = (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T);",
+        "    if (cudaMemcpy(g_data->d_q_qd_u, g_data->h_q_qd_u, (size_t)batch * 3 * grid::NUM_JOINTS * sizeof(T),",
+        "                   cudaMemcpyHostToDevice) != cudaSuccess) return 5;",
+        "    T *d_xfrc = nullptr;",
+        "    if (cudaMalloc(&d_xfrc, force_bytes) != cudaSuccess) return 6;",
+        "    // the force buffer is the per-stage link-frame scratch; leave it zero for later calls",
+        "    GridForceOutput restore(g_data->d_f_ext, batch);",
+        "    cudaError_t e = cudaMemcpy(d_xfrc, xfrc, force_bytes, cudaMemcpyHostToDevice);",
+        "    if (e == cudaSuccess) {",
+        "        GRID_RBD_IT_DISPATCH(it, launch_integrator_world_wrench, batch, d_xfrc, gravity, dt);",
+        "        e = cudaGetLastError();",
+        "    }",
+        "    if (e == cudaSuccess) e = cudaDeviceSynchronize();",
+        "    if (e == cudaSuccess) e = grid_consume_last_error();",
+        "    if (e == cudaSuccess) e = cudaMemcpy(x_kp1_out, g_data->d_x_kp1,",
+        "                                         (size_t)batch * (grid::NUM_POS + grid::NUM_VEL) * sizeof(T), cudaMemcpyDeviceToHost);",
+        "    cudaFree(d_xfrc);",
+        "    return e == cudaSuccess ? 0 : 100 + (int)e;",
+    ] + _ww_tail(spec)
+    return "\n".join(L) + "\n"
+
+
+WW_BODIES = (("xfrc_to_link_wrench", gen_xfrc_to_link_wrench_body),
+             ("integrator_world_wrench", gen_integrator_world_wrench_body))
+
+
+def gen_world_wrench_block() -> str:
+    parts = [WW_BEGIN,
+             "// Regenerate: .venv/bin/python -m grid_codegen.wrapper_body_gen",
+             "// Tables: grid_codegen/abi_specs.py (ABI_SPECS) and grid_codegen/kernel_sigs.py",
+             "// (WORLD_WRENCH_SIGNATURES).",
+             ""]
+    for key, gen in WW_BODIES:
+        parts.append(_fenced(key, gen()))
+    parts.append(WW_END)
+    return "\n".join(parts) + "\n"
+
+
 # ── mjx twin bodies (P1 incr-4b) ─────────────────────────────────────────────
 # The grid_rbd_<stem>_mujoco C-ABI twins, generated from the SAME spec rows as
 # their pin siblings plus the mjx_* fields. Twin-vs-pin deltas the emitter
@@ -1410,6 +1531,7 @@ REGIONS = (
     (TORCH_BODIES_BEGIN, TORCH_BODIES_END, gen_torch_bodies_block),
     (JAX_HANDLERS_BEGIN, JAX_HANDLERS_END, gen_jax_handlers_block),
     (FAMILY_BEGIN, FAMILY_END, gen_family_attr_block),
+    (WW_BEGIN, WW_END, gen_world_wrench_block),
 )
 
 

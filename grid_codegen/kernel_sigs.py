@@ -19,6 +19,7 @@ PARAM_TYPES = {
     "ROBOT": "const robotModel<T> *",
     "STRIDE": "const int",
     "WS": "unsigned char *",
+    "XFRC": "const T *",
     "XTOOL": "const T *",
 }
 
@@ -59,6 +60,10 @@ STEP_PAIR = ("OUT", "NEXT", "WS", "QQDU", "STRIDE", "ROBOT", "FEXT", "GRAV", "DT
 POSE_HESSIAN = ("OUT", "EEGRAD", "WS", "QQDU", "STRIDE", "ROBOT", "BATCH")
 FRAME_KINEMATICS = ("OUT", "QQDU", "STRIDE", "JID", "FRAME", "ROBOT", "BATCH")
 RUNTIME_POSE = ("OUT", "QQDU", "STRIDE", "JID", "XTOOL", "ROBOT", "BATCH")
+# World-fixed MuJoCo wrench (xfrc_applied). FEXT is the link-frame buffer the
+# existing force path reads; XFRC is the world-layout input held fixed.
+WRENCH_IN_PLACE = ("FEXT", "QQDU", "STRIDE", "ROBOT", "BATCH")
+STEP_WORLD = ("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "FEXT", "XFRC", "GRAV", "DT", "BATCH")
 
 _DEFAULT_NAMES = {
     "WS": "d_workspace",
@@ -76,6 +81,7 @@ _DEFAULT_NAMES = {
     "EEGRAD": "d_end_effector_pose_gradient",
     "NEXT": "d_x_kp1",
     "FD_FORCE": "d_dqdd_dfext",
+    "XFRC": "d_xfrc",
 }
 
 def _sig(roles, out, state, *, stride=None, mutable_scalars=False):
@@ -140,6 +146,14 @@ SIGNATURES = {
     "energy": (_sig(GRAVITY, "d_out", "d_q_qd"),),
 }
 
+# Kernels of the world-wrench family. They are launched by their own generated
+# C-ABI bodies (wrapper_body_gen.gen_world_wrench_block) and keep out of
+# SIGNATURES, whose rows are the launch-tuned registry.
+WORLD_WRENCH_SIGNATURES = {
+    "xfrc_to_link_wrench": (_sig(WRENCH_IN_PLACE, "", "d_q"),),
+    "integrator_world_wrench": (_sig(STEP_WORLD, "d_x_kp1", "d_q_qd_u"),),
+}
+
 INTEGRATOR_TYPES = ("EULER", "SEMI_IMPLICIT_EULER", "MIDPOINT", "RK4", "TRAPEZOIDAL", "CONSTANT_ACCELERATION")
 _INTEGRATORS = {"integrator", "integrator_gradient", "integrator_with_gradient"}
 # Value is the overload index enabled for the MuJoCo convention.
@@ -168,7 +182,8 @@ def kernel_definition(key, *, single_call_timing=False, overload=0, symbol=None)
     if single_call_timing:
         symbol += "_single_timing"
     brace = "{" if key == "minv" else " {"
-    return SIGNATURES[key][overload].definition(symbol) + brace
+    table = SIGNATURES if key in SIGNATURES else WORLD_WRENCH_SIGNATURES
+    return table[key][overload].definition(symbol) + brace
 
 
 def attribute_overloads(*, mujoco=False):

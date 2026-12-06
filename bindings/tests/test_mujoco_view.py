@@ -61,13 +61,18 @@ def test_view_forwards_mujoco_convention():
     h = _bare_handle()
     seen = {}
 
-    def fake_id(q, qd, qdd=None, *, gravity=-9.81, f_ext=None, _convention=None):
+    def fake_id(q, qd, qdd=None, *, gravity=-9.81, f_ext=None, wrench_convention=None, _convention=None):
         seen["conv"] = _convention
+        seen["wrench"] = wrench_convention
         return "tau"
 
     h.inverse_dynamics = fake_id
     assert h.mujoco.inverse_dynamics(1, 2, 3) == "tau"
     assert seen["conv"] == "mujoco"
+    # The view's external force is MuJoCo's xfrc_applied unless the caller selects the link layout.
+    assert seen["wrench"] == "mujoco_world_com"
+    h.mujoco.inverse_dynamics(1, 2, 3, wrench_convention="grid_link_origin")
+    assert seen["wrench"] == "grid_link_origin"
     assert h._output_convention == "pinocchio"        # view never mutates the handle
 
 

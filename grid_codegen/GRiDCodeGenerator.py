@@ -1033,6 +1033,10 @@ class GRiDCodeGenerator:
         # then generate the dynamics algorithms
         if "inverse_dynamics" in algorithms:
             self.gen_inverse_dynamics()
+            # World-fixed MuJoCo wrench (xfrc_applied) -> the link-frame force
+            # path. Additive: nothing emitted above or below reads it.
+            from .algorithms._world_wrench import gen_world_wrench
+            gen_world_wrench(self)
         self.gen_add_fragment_mark("regressors")
         # E1: joint-torque regressor Y (tau = Y . pi). Additive; reuses the RNEA
         # forward sweep emitted by gen_inverse_dynamics (requires "inverse_dynamics").
