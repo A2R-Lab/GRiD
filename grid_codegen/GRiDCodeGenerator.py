@@ -578,7 +578,7 @@ class GRiDCodeGenerator:
         # Reject any other requested algorithm for a robot with a spherical joint so we
         # fail loudly instead of emitting a wrong aba/gradient/SO kernel.
         if self.robot.robot_has_spherical():
-            _SPHERICAL_OK = {"inverse_dynamics", "crba", "minv", "forward_dynamics",
+            _SPHERICAL_OK = {"inverse_dynamics", "nonlinear_effects", "crba", "minv", "forward_dynamics",
                              "end_effector_pose", "frame_jacobian", "integrator",
                              "inverse_dynamics_gradient", "forward_dynamics_gradient",
                              "aba", "idsva_so_body_frame", "idsva_so_world_frame",
