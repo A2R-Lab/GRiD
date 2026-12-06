@@ -64,6 +64,7 @@ RUNTIME_POSE = ("OUT", "QQDU", "STRIDE", "JID", "XTOOL", "ROBOT", "BATCH")
 # existing force path reads; XFRC is the world-layout input held fixed.
 WRENCH_IN_PLACE = ("FEXT", "QQDU", "STRIDE", "ROBOT", "BATCH")
 STEP_WORLD = ("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "FEXT", "XFRC", "GRAV", "DT", "BATCH")
+WRENCH_GRADIENT = ("OUT", "QQDU", "STRIDE", "XFRC", "ROBOT", "BATCH")
 
 _DEFAULT_NAMES = {
     "WS": "d_workspace",
@@ -152,6 +153,7 @@ SIGNATURES = {
 WORLD_WRENCH_SIGNATURES = {
     "xfrc_to_link_wrench": (_sig(WRENCH_IN_PLACE, "", "d_q"),),
     "integrator_world_wrench": (_sig(STEP_WORLD, "d_x_kp1", "d_q_qd_u"),),
+    "world_wrench_gradient": (_sig(WRENCH_GRADIENT, "d_C", "d_q"),),
 }
 
 INTEGRATOR_TYPES = ("EULER", "SEMI_IMPLICIT_EULER", "MIDPOINT", "RK4", "TRAPEZOIDAL", "CONSTANT_ACCELERATION")

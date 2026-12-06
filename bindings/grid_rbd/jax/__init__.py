@@ -675,6 +675,15 @@ class JaxRobotHandle(BaseDelegateMixin):
         backward threads the actual ``qdd`` through, so the Jacobian includes
         ∂(M·qdd)/∂q for a nonzero-qdd call; qdd/f_ext are not differentiated), and
         ``jax.vmap``-able over the leading batch axis.
+
+        ``wrench_convention`` (keyword-only; MuJoCo interfaces, i.e. ``handle.mujoco`` or
+        ``output_convention="mujoco"``): ``"mujoco_world_com"`` (the default there) reads
+        ``f_ext`` as MuJoCo ``xfrc_applied`` rows, per body ``[force; torque]``,
+        world-aligned at the body centre of mass (a point baked at generation) and held
+        fixed in the world; ``"grid_link_origin"`` is the link-frame layout above. A
+        world-fixed load is converted through the numpy handle on concrete inputs and is
+        not differentiated: a traced or gradient-carrying call raises. Fixed base only on
+        this surface.
         """
         f_ext = self._world_wrench_rows("inverse_dynamics", q, f_ext, wrench_convention, _convention)
         self._refuse_mjx_f_ext("inverse_dynamics", f_ext, _convention)
@@ -723,6 +732,9 @@ class JaxRobotHandle(BaseDelegateMixin):
         ``q``, ``qd``, ``u``) via GRiD's analytic ``forward_dynamics_gradient``
         (for ∂qdd/∂q, ∂qdd/∂qd) and ``minv`` (∂qdd/∂u = M⁻¹), and
         ``jax.vmap``-able over the leading batch axis. ``f_ext`` is not differentiated.
+
+        ``wrench_convention``: layout of ``f_ext`` on the MuJoCo interfaces, as in
+        :py:meth:`inverse_dynamics` (world-fixed ``xfrc_applied`` rows by default there).
         """
         f_ext = self._world_wrench_rows("forward_dynamics", q, f_ext, wrench_convention, _convention)
         (q, qd, u) = self._prep_2d("forward_dynamics", q, qd, u)
@@ -838,7 +850,10 @@ class JaxRobotHandle(BaseDelegateMixin):
         the numpy handle); ``None`` is passed as explicit zeros internally.
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd``/``u`` are
-        MuJoCo-convention and the returned ``qdd`` is in the mjx frame."""
+        MuJoCo-convention and the returned ``qdd`` is in the mjx frame.
+
+        ``wrench_convention``: layout of ``f_ext`` on the MuJoCo interfaces, as in
+        :py:meth:`inverse_dynamics` (world-fixed ``xfrc_applied`` rows by default there)."""
         f_ext = self._world_wrench_rows("aba", q, f_ext, wrench_convention, _convention)
         (q, qd, u) = self._prep_2d("aba", q, qd, u)
         self._refuse_mjx_f_ext("aba", f_ext, _convention)
@@ -1190,8 +1205,18 @@ class JaxRobotHandle(BaseDelegateMixin):
         the numpy/torch surfaces): the Jacobian is taken AT that force.
 
         With ``output_convention="mujoco"`` (floating base) the gradient is the
-        mjx-convention Jacobian (rows base-rotated, columns base-reframed)."""
-        self._refuse_world_wrench("inverse_dynamics_gradient", f_ext, wrench_convention, _convention)
+        mjx-convention Jacobian (rows base-rotated, columns base-reframed).
+
+        ``wrench_convention``: layout of ``f_ext`` on the MuJoCo interfaces. Under the
+        default ``"mujoco_world_com"`` there the load is held fixed in the world and the
+        configuration block is the numpy handle's world-fixed gradient (fixed base,
+        concrete inputs)."""
+        _world = self._world_wrench_step(
+            "inverse_dynamics_gradient", (q, qd) if qdd is None else (q, qd, qdd), f_ext, wrench_convention, _convention,
+            lambda *a: self._base.inverse_dynamics_gradient(*a[:-1], gravity=gravity, f_ext=a[-1],
+                                                            wrench_convention="mujoco_world_com", _convention="mujoco"))
+        if _world is not None:
+            return _world
         import jax
         import jax.numpy as jnp
         self._refuse_mjx_f_ext("inverse_dynamics_gradient", f_ext, _convention)
@@ -1218,8 +1243,16 @@ class JaxRobotHandle(BaseDelegateMixin):
         the numpy/torch surfaces): the Jacobian is taken AT that force.
 
         With ``output_convention="mujoco"`` (floating base) the gradient is the
-        mjx-convention Jacobian."""
-        self._refuse_world_wrench("forward_dynamics_gradient", f_ext, wrench_convention, _convention)
+        mjx-convention Jacobian.
+
+        ``wrench_convention``: layout of ``f_ext`` on the MuJoCo interfaces, as in
+        :py:meth:`inverse_dynamics_gradient`."""
+        _world = self._world_wrench_step(
+            "forward_dynamics_gradient", (q, qd, u), f_ext, wrench_convention, _convention,
+            lambda *a: self._base.forward_dynamics_gradient(*a[:-1], gravity=gravity, f_ext=a[-1],
+                                                            wrench_convention="mujoco_world_com", _convention="mujoco"))
+        if _world is not None:
+            return _world
         import jax
         import jax.numpy as jnp
         self._refuse_mjx_f_ext("forward_dynamics_gradient", f_ext, _convention)
@@ -1295,6 +1328,11 @@ class JaxRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) inputs/outputs are
         MuJoCo-convention (global-additive base retract + reframed base velocity).
+
+        ``wrench_convention``: layout of ``f_ext`` on the MuJoCo interfaces, as in
+        :py:meth:`inverse_dynamics`. A world-fixed load is converted again at every
+        stage configuration (the numpy handle's stage-wise kernel, concrete inputs
+        only, not differentiated).
         """
         _world = self._world_wrench_step(
             "integrator", (q, qd, u), f_ext, wrench_convention, _convention,
@@ -1446,7 +1484,10 @@ class JaxRobotHandle(BaseDelegateMixin):
         """x_{k+1} = integrator(x_k, u_k, dt). x (B, NX); u (B, NV). Returns (B, NX).
 
         With ``output_convention="mujoco"`` (floating base) ``x`` is MuJoCo-convention
-        and the returned next state is mjx-convention (global-additive base retract)."""
+        and the returned next state is mjx-convention (global-additive base retract).
+
+        ``wrench_convention``: layout of ``f_ext`` on the MuJoCo interfaces, as in
+        :py:meth:`integrator`."""
         _world = self._world_wrench_step(
             "plant_step", (x, u), f_ext, wrench_convention, _convention,
             lambda *a: self._base.plant_step(*a[:-1], dt, integrator_type=integrator_type, gravity=gravity,

@@ -55,4 +55,5 @@ def test_generated_methods_cover_all_specced_rows():
                             "plant_step_hessian",
                             "forward_dynamics_parameter_gradient",
                             # world-fixed MuJoCo wrench family (surface_class "world_wrench")
-                            "xfrc_to_link_wrench", "integrator_world_wrench"}
+                            "xfrc_to_link_wrench", "world_wrench_gradient",
+                            "integrator_world_wrench"}

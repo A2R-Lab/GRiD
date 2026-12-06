@@ -160,6 +160,228 @@ def gen_xfrc_to_link_wrench_kernel(self):
         "return grid_shared_arena_bytes<T>(" + str(t_count) + ", " + str(int(layout.topology_count)) + "); }")
 
 
+# ---------------------------------------------------------------------------
+# First order: C = d(tau_ext)/dq for a wrench held fixed in the world, with
+# tau = ID - tau_ext. World-frame closed form (reference:
+# mujoco_wrench.applied_force_world_form, order 1). Spatial vectors are
+# [angular; linear] about the world origin.
+#
+#   column a on body b(a):   s_a = [R S_w ; R S_v + p x (R S_w)]
+#   W_a = sum over bodies i at or below b(a) of [T_i + x_i x F_i ; F_i]
+#   moving column m turns every column at or below it, D_m s_a = crm(s_m) s_a,
+#   and carries every point at or below it, D_m x_i = w_m x x_i + v_m
+#   C[a, m] = (D_m s_a) . W_a + s_a . (D_m W_a)
+#
+# Columns are physical joint axes; mimic joints fold into their tangent slot
+# with their constant multiplier, once per index.
+# ---------------------------------------------------------------------------
+def world_wrench_columns(robot):
+    """One column per physical joint axis: (body, tangent slot, multiplier, S[6])."""
+    columns = []
+    for body in range(robot.get_num_bodies()):
+        joint = robot.get_joint_by_id(body)
+        alpha = float(joint.get_mimic_multiplier()) if getattr(joint, "is_mimic", False) else 1.0
+        slots = robot.get_joint_index_v(body)
+        slots = [int(k) for k in slots] if isinstance(slots, (list, tuple, np.ndarray)) else [int(slots)]
+        S = np.asarray(robot.get_S_by_id(body), dtype=np.float64)
+        S = S.reshape(-1, 1) if S.ndim == 1 else S
+        if S.shape[1] != len(slots):
+            raise NotImplementedError(f"joint {body}: {S.shape[1]} motion columns for {len(slots)} tangent slots")
+        for col, slot in enumerate(slots):
+            columns.append((body, slot, alpha, [float(v) for v in S[:, col]]))
+    return columns
+
+
+def world_wrench_gradient_supported(robot):
+    """The closed form covers constant motion subspaces and constant mimic
+    multipliers; polynomial couplings are outside it (as on the reference)."""
+    for body in range(robot.get_num_bodies()):
+        joint = robot.get_joint_by_id(body)
+        if getattr(joint, "is_mimic", False) and not joint.is_linear_coupling():
+            return False
+    try:
+        world_wrench_columns(robot)
+    except NotImplementedError:
+        return False
+    return True
+
+
+def gen_world_wrench_gradient_kernel(self):
+    robot = self.robot
+    nq, nv, NB = robot.get_num_pos(), robot.get_num_vel(), robot.get_num_bodies()
+    columns = world_wrench_columns(robot)
+    nc = len(columns)
+    start, chain = world_wrench_chains(robot)
+    ancestors = [set(chain[start[b]:start[b + 1]]) for b in range(NB)]
+    below = [1 if j in ancestors[i] else 0 for i in range(NB) for j in range(NB)]   # [NB*i + j]: i at or below j
+    sub_start, sub = [0], []
+    for b in range(NB):
+        sub.extend(i for i in range(NB) if b in ancestors[i])
+        sub_start.append(len(sub))
+    slot_start, slot_cols = [0], []
+    for k in range(nv):
+        slot_cols.extend(a for a, col in enumerate(columns) if col[1] == k)
+        slot_start.append(len(slot_cols))
+    floating = bool(robot.floating_base)
+
+    self.gen_add_func_doc(
+        "Configuration derivative of the generalized force of a world-fixed MuJoCo wrench",
+        ["C[k + NUM_VEL*m] = d tau_ext[k] / dq_m in the configuration tangent, with tau = ID - tau_ext",
+         "dtau/dq = dID/dq - C and dqdd/dq = -Minv (dID/dq at the loaded qdd - C), dID/dq being the unloaded gradient; velocity blocks unchanged",
+         "C is not symmetric when torques are present"],
+        ["d_C is the output, NUM_VEL*NUM_VEL = " + str(nv * nv) + " per sample, column-major",
+         "d_q is the vector of joint positions per sample",
+         "stride_q is the stride between each q",
+         "d_xfrc is the world-fixed wrench, 6*NUM_BODIES per sample, [force; torque] world-aligned at each body centre of mass",
+         "d_robotModel is the pointer to the initialized model specific helpers on the GPU (XImats, topology_helpers, etc.)",
+         "NUM_TIMESTEPS is the number of samples"], None)
+    self.gen_add_code_line("template <typename T>")
+    self.gen_add_code_line("__global__")
+    self.gen_add_code_line(kernel_definition("world_wrench_gradient"), True)
+    layout = self.gen_XImats_helpers_temp_shared_memory_code(
+        self.gen_load_update_XImats_helpers_temp_mem_size(),
+        extra_t_buffers=[("s_q", nq), ("s_frame", 12 * NB), ("s_x", 3 * NB), ("s_col", 6 * nc), ("s_W", 6 * nc)])
+    _emit_tables(self)
+    self.gen_bake_const_array("wc_body", [c[0] for c in columns], "int")
+    self.gen_bake_const_array("wc_alpha", [c[2] for c in columns], "T")
+    self.gen_bake_const_array("wc_S", [v for c in columns for v in c[3]], "T")
+    self.gen_add_code_line("// wb_below[NUM_BODIES*i + j]: body i is body j or one of its descendants")
+    self.gen_bake_const_array("wb_below", below, "int")
+    self.gen_bake_const_array("wb_sub_start", sub_start, "int")
+    self.gen_bake_const_array("wb_sub", sub, "int")
+    self.gen_add_code_line("// physical columns folded into each tangent slot")
+    self.gen_bake_const_array("ws_col_start", slot_start, "int")
+    self.gen_bake_const_array("ws_col", slot_cols, "int")
+    self.gen_add_parallel_loop("k", "NUM_TIMESTEPS", block_level=True)
+    self.gen_kernel_load_inputs("q", str(nq), stride="stride_q")
+    self.gen_load_update_XImats_helpers_function_call()
+    self.gen_add_sync()
+    self.gen_add_code_line("const T *d_xfrc_k = d_xfrc + static_cast<size_t>(k) * 6 * NUM_BODIES;")
+    # world frame of every body: R (link to world, row-major) and origin p; application point x
+    self.gen_add_code_line("// world rotation R (link to world), origin p and application point x of every body")
+    self.gen_add_parallel_loop("b", str(NB))
+    self.gen_add_code_lines([
+        "T R[9] = {static_cast<T>(1), static_cast<T>(0), static_cast<T>(0), static_cast<T>(0), static_cast<T>(1), static_cast<T>(0), static_cast<T>(0), static_cast<T>(0), static_cast<T>(1)};",
+        "T p[3] = {static_cast<T>(0), static_cast<T>(0), static_cast<T>(0)};",
+        "for (int a = ww_chain_start[b]; a < ww_chain_start[b + 1]; a++) {", True,
+        "const T *X = &s_XImats[36 * ww_chain[a]];   // [E 0; -E rx E], column-major, E = child-from-parent rotation",
+    ])
+    if floating:
+        self.gen_add_code_lines([
+            "if (ww_chain[a] == 0) {", True,
+            "// free joint: the base position is the first three coordinates, and the X slot",
+            "// keeps the base rotation R (link to world) itself in its upper-left block",
+            "p[0] = s_q[0]; p[1] = s_q[1]; p[2] = s_q[2];",
+            "for (int i = 0; i < 3; i++) { for (int j = 0; j < 3; j++) { R[3*i + j] = X[6*j + i]; } }",
+            "continue;",
+        ])
+        self.gen_add_end_control_flow()
+    self.gen_add_code_lines([
+        "// r = vee(-E^T B) with B the lower-left block: the child origin in the parent frame, r = (m21, m02, m10)",
+        "const T m21 = -(X[12]*X[9] + X[13]*X[10] + X[14]*X[11]);",
+        "const T m02 = -(X[0]*X[15] + X[1]*X[16] + X[2]*X[17]);",
+        "const T m10 = -(X[6]*X[3] + X[7]*X[4] + X[8]*X[5]);",
+        "p[0] += R[0]*m21 + R[1]*m02 + R[2]*m10;",
+        "p[1] += R[3]*m21 + R[4]*m02 + R[5]*m10;",
+        "p[2] += R[6]*m21 + R[7]*m02 + R[8]*m10;",
+    ])
+    self.gen_add_code_lines([
+        "// R <- R E^T",
+        "T Rn[9];",
+        "for (int i = 0; i < 3; i++) { for (int j = 0; j < 3; j++) {",
+        "    Rn[3*i + j] = R[3*i + 0]*X[j + 0] + R[3*i + 1]*X[j + 6] + R[3*i + 2]*X[j + 12];",
+        "} }",
+        "for (int i = 0; i < 9; i++) { R[i] = Rn[i]; }",
+    ])
+    self.gen_add_end_control_flow()
+    self.gen_add_code_lines([
+        "for (int i = 0; i < 9; i++) { s_frame[12*b + i] = R[i]; }",
+        "for (int i = 0; i < 3; i++) {", True,
+        "s_frame[12*b + 9 + i] = p[i];",
+        "s_x[3*b + i] = p[i] + R[3*i + 0]*ww_point[3*b + 0] + R[3*i + 1]*ww_point[3*b + 1] + R[3*i + 2]*ww_point[3*b + 2];",
+    ])
+    self.gen_add_end_control_flow()
+    self.gen_add_end_control_flow()
+    self.gen_add_sync()
+    # world motion vector and subtree wrench of every column
+    self.gen_add_code_line("// world motion vector s and subtree wrench W of every joint column")
+    self.gen_add_parallel_loop("a", str(nc))
+    self.gen_add_code_lines([
+        "const int b = wc_body[a];",
+        "const T *R = &s_frame[12*b]; const T *p = &s_frame[12*b + 9]; const T *S = &wc_S[6*a];",
+        "T w[3], v[3];",
+        "for (int i = 0; i < 3; i++) {", True,
+        "w[i] = R[3*i + 0]*S[0] + R[3*i + 1]*S[1] + R[3*i + 2]*S[2];",
+        "v[i] = R[3*i + 0]*S[3] + R[3*i + 1]*S[4] + R[3*i + 2]*S[5];",
+    ])
+    self.gen_add_end_control_flow()
+    self.gen_add_code_lines([
+        "s_col[6*a + 0] = w[0]; s_col[6*a + 1] = w[1]; s_col[6*a + 2] = w[2];",
+        "s_col[6*a + 3] = v[0] + (p[1]*w[2] - p[2]*w[1]);",
+        "s_col[6*a + 4] = v[1] + (p[2]*w[0] - p[0]*w[2]);",
+        "s_col[6*a + 5] = v[2] + (p[0]*w[1] - p[1]*w[0]);",
+        "T acc[6] = {static_cast<T>(0), static_cast<T>(0), static_cast<T>(0), static_cast<T>(0), static_cast<T>(0), static_cast<T>(0)};",
+        "for (int t = wb_sub_start[b]; t < wb_sub_start[b + 1]; t++) {", True,
+        "const int i = wb_sub[t]; const T *F = &d_xfrc_k[6*i]; const T *x = &s_x[3*i];",
+        "acc[0] += F[3] + (x[1]*F[2] - x[2]*F[1]);",
+        "acc[1] += F[4] + (x[2]*F[0] - x[0]*F[2]);",
+        "acc[2] += F[5] + (x[0]*F[1] - x[1]*F[0]);",
+        "acc[3] += F[0]; acc[4] += F[1]; acc[5] += F[2];",
+    ])
+    self.gen_add_end_control_flow()
+    self.gen_add_code_line("for (int i = 0; i < 6; i++) { s_W[6*a + i] = acc[i]; }")
+    self.gen_add_end_control_flow()
+    self.gen_add_sync()
+    # C, folded onto tangent slots: one thread per output entry
+    self.gen_add_code_line("// C folded onto the tangent slots: one writer per entry, fixed-order sums")
+    self.gen_add_code_line("T *d_C_k = &d_C[static_cast<size_t>(k) * " + str(nv * nv) + "];")
+    self.gen_add_parallel_loop("ind", str(nv * nv))
+    self.gen_add_code_lines([
+        "const int row = ind % " + str(nv) + "; const int col = ind / " + str(nv) + ";",
+        "T total = static_cast<T>(0);",
+        "for (int ta = ws_col_start[row]; ta < ws_col_start[row + 1]; ta++) {", True,
+        "const int a = ws_col[ta]; const int ba = wc_body[a];",
+        "const T *sa = &s_col[6*a]; const T *Wa = &s_W[6*a];",
+        "for (int tm = ws_col_start[col]; tm < ws_col_start[col + 1]; tm++) {", True,
+        "const int m = ws_col[tm]; const int bm = wc_body[m];",
+        "const T *sm = &s_col[6*m];",
+        "T val = static_cast<T>(0);",
+        "if (wb_below[" + str(NB) + "*ba + bm]) {", True,
+        "// (D_m s_a) . W_a with D_m s_a = crm(s_m) s_a",
+        "const T dw0 = sm[1]*sa[2] - sm[2]*sa[1], dw1 = sm[2]*sa[0] - sm[0]*sa[2], dw2 = sm[0]*sa[1] - sm[1]*sa[0];",
+        "const T dv0 = (sm[4]*sa[2] - sm[5]*sa[1]) + (sm[1]*sa[5] - sm[2]*sa[4]);",
+        "const T dv1 = (sm[5]*sa[0] - sm[3]*sa[2]) + (sm[2]*sa[3] - sm[0]*sa[5]);",
+        "const T dv2 = (sm[3]*sa[1] - sm[4]*sa[0]) + (sm[0]*sa[4] - sm[1]*sa[3]);",
+        "val += dw0*Wa[0] + dw1*Wa[1] + dw2*Wa[2] + dv0*Wa[3] + dv1*Wa[4] + dv2*Wa[5];",
+    ])
+    self.gen_add_end_control_flow()
+    self.gen_add_code_lines([
+        "// s_a . (D_m W_a): the points below both columns move with column m",
+        "const int lower = wb_below[" + str(NB) + "*ba + bm] ? ba : (wb_below[" + str(NB) + "*bm + ba] ? bm : -1);",
+        "if (lower >= 0) {", True,
+        "T g0 = static_cast<T>(0), g1 = static_cast<T>(0), g2 = static_cast<T>(0);",
+        "for (int t = wb_sub_start[lower]; t < wb_sub_start[lower + 1]; t++) {", True,
+        "const int i = wb_sub[t]; const T *F = &d_xfrc_k[6*i]; const T *x = &s_x[3*i];",
+        "const T d0 = (sm[1]*x[2] - sm[2]*x[1]) + sm[3], d1 = (sm[2]*x[0] - sm[0]*x[2]) + sm[4], d2 = (sm[0]*x[1] - sm[1]*x[0]) + sm[5];",
+        "g0 += d1*F[2] - d2*F[1]; g1 += d2*F[0] - d0*F[2]; g2 += d0*F[1] - d1*F[0];",
+    ])
+    self.gen_add_end_control_flow()
+    self.gen_add_code_line("val += sa[0]*g0 + sa[1]*g1 + sa[2]*g2;")
+    self.gen_add_end_control_flow()
+    self.gen_add_code_line("total += wc_alpha[a] * wc_alpha[m] * val;")
+    self.gen_add_end_control_flow()
+    self.gen_add_end_control_flow()
+    self.gen_add_code_line("d_C_k[ind] = total;")
+    self.gen_add_end_control_flow()
+    self.gen_add_sync()
+    self.gen_add_end_control_flow()
+    self.gen_add_end_function()
+    t_count = sum(int(n) for _, n in layout.t_buffers) + int(layout.ximat_size) + int(layout.temp_mem_size)
+    self.gen_add_code_line(
+        "template <typename T> __host__ __device__ constexpr size_t WORLD_WRENCH_GRADIENT_DYNAMIC_SHARED_MEM_BYTES() { "
+        "return grid_shared_arena_bytes<T>(" + str(t_count) + ", " + str(int(layout.topology_count)) + "); }")
+
+
 def gen_world_wrench(self):
     """Emit the world-wrench conversion family (needs only the XImats helpers)."""
     self.gen_add_code_line("")
@@ -167,3 +389,6 @@ def gen_world_wrench(self):
     self.gen_add_code_line("#define GRID_HAS_WORLD_WRENCH 1")
     gen_xfrc_to_link_wrench_inner(self)
     gen_xfrc_to_link_wrench_kernel(self)
+    if world_wrench_gradient_supported(self.robot):
+        self.gen_add_code_line("#define GRID_HAS_WORLD_WRENCH_GRADIENT 1")
+        gen_world_wrench_gradient_kernel(self)

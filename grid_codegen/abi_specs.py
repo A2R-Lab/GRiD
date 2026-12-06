@@ -313,6 +313,23 @@ ABI_SPECS: dict[str, AbiSpec] = {
         body_override=True,
     ),
 
+    "world_wrench_gradient": AbiSpec(
+        "world_wrench_gradient",
+        gate_macro="GRID_HAS_WORLD_WRENCH_GRADIENT", gate_form="ifdef",
+        inputs=(("q", "const T*"), ("xfrc", "const T*"), ("out", "T*"), ("batch", "int")),
+        pack_mode="custom",
+        launch_algo="GRID_ALGO_COUNT",
+        pre_launch_check=True,
+        out_copy="cudaMemcpy_d",
+        out_size_expr="grid::NUM_VEL*grid::NUM_VEL",
+        surface_class="world_wrench",
+        py_out_dims=('num_vel_ * num_vel_',),
+        out_layout=("colmajor", "num_vel_", "num_vel_"),
+        py_surfaces=("numpy",),
+        py_rc3_msg="world_wrench_gradient not built into this robot .so — add 'inverse_dynamics' to algorithm_list in register_robot() and rebuild",
+        body_override=True,
+    ),
+
     "integrator_world_wrench": AbiSpec(
         "integrator_world_wrench",
         gate_macro="GRID_HAS_INTEGRATOR_WORLD_WRENCH", gate_form="ifdef",
@@ -1555,7 +1572,8 @@ FAMILY_OF: dict[str, str] = {
                                  "generalized_gravity", "nonlinear_effects", "coriolis_matrix", "energy",
                                  "xfrc_to_link_wrench")},
     **{k: "dyn_gradients" for k in ("inverse_dynamics_gradient", "forward_dynamics_gradient",
-                                    "f_ext_gradient", "f_ext_gradient_dq", "f_ext_contact")},
+                                    "f_ext_gradient", "f_ext_gradient_dq", "f_ext_contact",
+                                    "world_wrench_gradient")},
     **{k: "regressors" for k in ("inverse_dynamics_regressor", "forward_dynamics_parameter_gradient", "forward_dynamics_armature_gradient",
                                  "kinetic_energy_regressor", "potential_energy_regressor")},
     **{k: "kinematics" for k in ("end_effector_pose", "end_effector_pose_gradient", "end_effector_pose_hessian",

@@ -192,6 +192,12 @@ pass the same value to both for cross-validation.
        at ``q``. The MuJoCo interfaces take such rows directly as ``f_ext``
        (``wrench_convention="mujoco_world_com"``, their default) and keep the
        force fixed in the world across integrator stages.
+   * - ``world_wrench_gradient(q, xfrc)``
+     - ``(B, NV, NV)``
+     - ``C = ∂τ_ext/∂q`` of world-fixed ``xfrc`` rows: the MuJoCo interfaces
+       return ``∂τ/∂q = ∂ID/∂q − C`` and ``∂q̈/∂q = −M⁻¹(∂ID/∂q − C)``, with
+       the unloaded ``∂ID/∂q``, under
+       ``wrench_convention="mujoco_world_com"`` (fixed base).
    * - ``set_inertia_params(t)`` / ``set_transform_params(t)`` /
        ``set_joint_dynamics(damping=, friction=, friction_width=)`` /
        ``set_armature(a)``

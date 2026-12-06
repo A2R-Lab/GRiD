@@ -1513,6 +1513,41 @@ extern "C" int grid_rbd_xfrc_to_link_wrench(long long ctx_id, const T* q, const 
 }
 // [[unit: end]]
 
+// [[unit: dyn_gradients]]
+extern "C" int grid_rbd_world_wrench_gradient(long long ctx_id, const T* q, const T* xfrc, T* out, int batch) {
+#ifdef GRID_HAS_WORLD_WRENCH_GRADIENT
+    GRID_RBD_CTX_OR_RETURN(ctx_id);
+    if (batch < 1) return 1;
+    if (batch > kMaxBatch) return 2;
+    if (!xfrc) return 4;
+    pack_q_qd_u(g_ctx, q, /*qd=*/q, /*u=*/nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);
+    const int stride_q = 3 * grid::NUM_JOINTS;
+    const size_t out_bytes = (size_t)batch * grid::NUM_VEL * grid::NUM_VEL * sizeof(T);
+    if (cudaMemcpy(g_data->d_q_qd_u, g_data->h_q_qd_u, (size_t)batch * stride_q * sizeof(T),
+                   cudaMemcpyHostToDevice) != cudaSuccess) return 5;
+    T *d_C = nullptr;
+    if (cudaMalloc(&d_C, out_bytes) != cudaSuccess) return 6;
+    // the world rows ride the force buffer as a read-only input
+    if (int rc = apply_f_ext(g_ctx, xfrc, batch)) { cudaFree(d_C); return rc; }
+    auto kernel = static_cast<void (*)(T *, const T *, const int, const T *, const grid::robotModel<T> *, const int)>(&grid::world_wrench_gradient_kernel<T>);
+    const size_t smem = grid::WORLD_WRENCH_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>();
+    cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem>>>(
+        d_C, g_data->d_q_qd_u, stride_q, g_data->d_f_ext, g_robot, batch);
+    cudaError_t e = cudaGetLastError();
+    if (e == cudaSuccess) e = cudaDeviceSynchronize();
+    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = cudaMemcpy(out, d_C, out_bytes, cudaMemcpyDeviceToHost);
+    reset_f_ext(g_ctx, xfrc, batch);
+    cudaFree(d_C);
+    return e == cudaSuccess ? 0 : 100 + (int)e;
+#else
+    (void)ctx_id; (void)q; (void)xfrc; (void)out; (void)batch;
+    return 3;  // world_wrench_gradient not built into this .so
+#endif
+}
+// [[unit: end]]
+
 // [[unit: integrator]]
 #ifdef GRID_HAS_INTEGRATOR_WORLD_WRENCH
 template <grid::IntegratorType IT>

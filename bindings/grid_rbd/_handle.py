@@ -1434,6 +1434,37 @@ class RobotHandle(ConventionMixin):
         return self._runner.integrator_world_wrench(q, qd, u, float(dt), it, float(gravity),
                                                     self._prep_f_ext(q, xfrc))
 
+    def world_wrench_gradient(self, q, xfrc, *, _convention=None):
+        """Configuration derivative of the generalized force of a world-fixed wrench.
+
+        Returns ``C`` of shape ``(B, NV, NV)`` with ``C[b, k, m] = d tau_ext[k] / dq_m``
+        in the configuration tangent, where ``tau = ID - tau_ext`` and ``xfrc`` holds
+        MuJoCo ``xfrc_applied`` rows fixed in the world (layout as in
+        :py:meth:`xfrc_to_link_wrench`). With ``dID/dq`` the unloaded inverse-dynamics
+        gradient, ``dtau/dq = dID/dq - C`` and ``dqdd/dq = -Minv (dID/dq - C)`` at the
+        loaded acceleration; the velocity blocks do not change. ``C`` is the whole
+        configuration derivative of the applied force (the motion of the joint axes
+        and of the application points under it), not only the turning of the force in
+        the link frame. It is not symmetric when torques are present. Computed on the GPU.
+        Pinocchio coordinates; a floating base under the MuJoCo convention is not
+        supported."""
+        if self._mjx_active(_convention):
+            raise NotImplementedError(
+                "world_wrench_gradient is not available in MuJoCo coordinates on a floating base.")
+        q = np.ascontiguousarray(q, dtype=self._dt)
+        rows = self._prep_f_ext(q, xfrc)
+        if rows is None:
+            raise ValueError("world_wrench_gradient needs an xfrc array")
+        if not getattr(self._runner, "has_world_wrench_gradient", False):
+            raise NotImplementedError(
+                "a world-fixed wrench gradient (wrench_convention='mujoco_world_com') is not in this "
+                "robot's library: it needs 'inverse_dynamics' in the algorithm_list, a build by this "
+                "version of grid_rbd, and no polynomial joint coupling. Pass "
+                "wrench_convention='grid_link_origin' for the link-constant gradient.")
+        nv = self.num_vel
+        raw = self._runner.world_wrench_gradient(q, rows)
+        return np.ascontiguousarray(raw.reshape(q.shape[0], nv, nv).transpose(0, 2, 1))
+
     def xfrc_to_link_wrench(self, q, xfrc, *, _convention=None):
         """Convert MuJoCo ``xfrc_applied`` rows to the standard link-frame wrenches at ``q``.
 
@@ -1781,8 +1812,16 @@ class RobotHandle(ConventionMixin):
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd``/``qdd`` are
         MuJoCo-convention and the returned gradient is in the mjx frame (the full
         convention transform — reframe + base-row rotate + ω×v couplings — is baked
-        into the kernel). Requires an explicit ``qdd`` (and no ``f_ext``)."""
-        self._refuse_world_wrench("inverse_dynamics_gradient", f_ext, wrench_convention, _convention)
+        into the kernel). Requires an explicit ``qdd`` (and no ``f_ext``).
+
+        On the MuJoCo interfaces ``f_ext`` follows ``wrench_convention`` (see
+        :py:meth:`inverse_dynamics`). Under the default ``"mujoco_world_com"`` the
+        force is held fixed in the world: ``dtau/dq = dID/dq - C`` with ``dID/dq`` the
+        unloaded gradient and ``C = d tau_ext/dq`` from :py:meth:`world_wrench_gradient`
+        (fixed base); the velocity block is the unloaded one. ``"grid_link_origin"``
+        gives the link-constant gradient."""
+        world = (f_ext is not None and
+                 self._resolve_wrench_convention(wrench_convention, _convention) == "mujoco_world_com")
         NV = self.num_vel
         if (self._mjx_active(_convention) and qdd is not None and f_ext is None
                 and getattr(self._runner, "has_inverse_dynamics_gradient_mujoco", False)):
@@ -1803,10 +1842,15 @@ class RobotHandle(ConventionMixin):
         if qdd is not None:
             qdd_arr = np.ascontiguousarray(qdd, dtype=self._dt)
             self._check_nv_width(qdd_arr, "qdd")
-        raw = self._runner.inverse_dynamics_gradient(q, qd, qdd_arr, gravity, self._prep_f_ext(q, f_ext), out)
+        # A world-fixed load enters through C = d tau_ext / dq below, so the kernel runs unloaded.
+        link = None if world else self._link_wrench(q, f_ext, wrench_convention, _convention)
+        raw = self._runner.inverse_dynamics_gradient(q, qd, qdd_arr, gravity, link, out)
         # A3 slice 4: the two-col-major-halves -> (NV, 2NV) hstack chain lives
         # in the shared out-layout module ("grad_concat").
-        return self._grad_out("inverse_dynamics_gradient", raw, out)
+        grad = self._grad_out("inverse_dynamics_gradient", raw, out)
+        if world:
+            grad[:, :, :NV] -= self.world_wrench_gradient(q, f_ext)
+        return grad
 
     def forward_dynamics_gradient(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, out=None, wrench_convention=None, _convention=None) -> np.ndarray:
         """∂qdd/∂(q, qd). Returns shape (B, NV, 2*NV), tangent-space (pinocchio)
@@ -1821,8 +1865,16 @@ class RobotHandle(ConventionMixin):
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd``/``u`` are
         MuJoCo-convention and the returned gradient is in the mjx frame (the full
         convention transform — reframe + base-row rotate + ω×v couplings — is baked
-        into the kernel). Requires no ``f_ext``."""
-        self._refuse_world_wrench("forward_dynamics_gradient", f_ext, wrench_convention, _convention)
+        into the kernel). Requires no ``f_ext``.
+
+        On the MuJoCo interfaces ``f_ext`` follows ``wrench_convention``. Under the
+        default ``"mujoco_world_com"`` the force is held fixed in the world:
+        ``dqdd/dq = -Minv (dID/dq - C)`` with ``dID/dq`` the unloaded inverse-dynamics
+        gradient at the loaded acceleration and ``C`` from
+        :py:meth:`world_wrench_gradient` (fixed base; needs ``minv``, ``forward_dynamics``
+        and ``inverse_dynamics_gradient`` in the build)."""
+        world = (f_ext is not None and
+                 self._resolve_wrench_convention(wrench_convention, _convention) == "mujoco_world_com")
         NV = self.num_vel
         if (self._mjx_active(_convention) and f_ext is None
                 and getattr(self._runner, "has_forward_dynamics_gradient_mujoco", False)):
@@ -1840,9 +1892,20 @@ class RobotHandle(ConventionMixin):
         u  = np.ascontiguousarray(u,  dtype=self._dt)
         self._check_nv_width(qd, "qd")
         self._check_nv_width(u, "u")
-        raw = self._runner.forward_dynamics_gradient(q, qd, u, gravity, self._prep_f_ext(q, f_ext), out)
+        raw = self._runner.forward_dynamics_gradient(
+            q, qd, u, gravity, self._link_wrench(q, f_ext, wrench_convention, _convention), out)
         # Same layout as dc_du ("grad_concat" in the shared out-layout module).
-        return self._grad_out("forward_dynamics_gradient", raw, out)
+        grad = self._grad_out("forward_dynamics_gradient", raw, out)
+        if world:
+            # dqdd/dq = -Minv (dID/dq - C), with dID/dq the unloaded inverse-dynamics
+            # gradient at the loaded acceleration. The velocity block stays the kernel's.
+            link = self._link_wrench(q, f_ext, wrench_convention, _convention)
+            qdd = np.ascontiguousarray(self._runner.forward_dynamics(q, qd, u, gravity, link), dtype=self._dt)
+            unloaded = self._shape_out("inverse_dynamics_gradient",
+                                       self._runner.inverse_dynamics_gradient(q, qd, qdd, gravity, None, None))
+            grad[:, :, :NV] = -np.matmul(self.minv(q, _convention="pinocchio"),
+                                         unloaded[:, :, :NV] - self.world_wrench_gradient(q, f_ext))
+        return grad
 
     def end_effector_pose_hessian(self, q, *, _convention=None) -> np.ndarray:
         """End-effector pose Hessian ∂²(pose)/∂v² (tangent-space, pinocchio convention).

@@ -364,6 +364,7 @@ public:
         fn_num_contact_frames_   = reinterpret_cast<fn_int_v_t>(opt_sym("grid_rbd_num_contact_frames"));
         fn_xfrc_to_link_wrench_  = reinterpret_cast<fn_contact_fext_t>(opt_sym("grid_rbd_xfrc_to_link_wrench"));  // world-wrench family
         fn_integrator_world_wrench_ = reinterpret_cast<fn_integrator_t>(opt_sym("grid_rbd_integrator_world_wrench"));
+        fn_world_wrench_gradient_ = reinterpret_cast<fn_contact_fext_t>(opt_sym("grid_rbd_world_wrench_gradient"));
         if (fn_num_contact_frames_) num_contact_frames_ = fn_num_contact_frames_();
 
         // PS5 value ops.
@@ -2161,6 +2162,22 @@ public:
         return out;
     }
 
+    // world_wrench_gradient(q, xfrc) -> (batch, num_vel_ * num_vel_): C = d tau_ext / dq of the
+    // generalized force of world-fixed xfrc rows, column-major NUM_VEL x NUM_VEL per item.
+    bool has_world_wrench_gradient() const { return fn_world_wrench_gradient_ != nullptr; }
+    py::array_t<CT> world_wrench_gradient(arr_t q, arr_t xfrc)
+    {
+        if (!fn_world_wrench_gradient_) throw std::runtime_error(
+            "world_wrench_gradient is not in this robot .so; rebuild it with register_robot(..., force_rebuild=True)");
+        int batch = check_q(q, "world_wrench_gradient");
+        check_array_2d(xfrc, batch, 6 * num_bodies_, "xfrc");
+        py::array_t<CT> out({batch, num_vel_ * num_vel_});
+        int rc = fn_world_wrench_gradient_(ctx_id_, q.data(), xfrc.data(), out.mutable_data(), batch);
+        if (rc != 0) throw std::runtime_error(rc_message(rc, "world_wrench_gradient",
+            "world_wrench_gradient not built into this robot .so — add 'inverse_dynamics' to algorithm_list in register_robot() and rebuild"));
+        return out;
+    }
+
     // integrator_world_wrench(q, qd, u, dt, it, gravity, xfrc) -> (batch, num_joints_ + num_vel_):
     // one step under MuJoCo xfrc_applied rows held fixed in the world; the kernel
     // converts them to link wrenches at every stage configuration.
@@ -2558,6 +2575,7 @@ private:
     fn_contact_fext_t  fn_contact_fext_         = nullptr;
     fn_contact_fext_t  fn_xfrc_to_link_wrench_  = nullptr;  // (ctx, q, xfrc, out, batch)
     fn_integrator_t    fn_integrator_world_wrench_ = nullptr;  // (ctx, q, qd, u, out, batch, xfrc, gravity, dt, it)
+    fn_contact_fext_t  fn_world_wrench_gradient_ = nullptr;  // (ctx, q, xfrc, out, batch)
     fn_int_v_t         fn_num_contact_frames_   = nullptr;
     int                num_contact_frames_      = 0;
     fn_ee_runtime_t    fn_ee_pose_runtime_mujoco_      = nullptr;  // floating mjx (optional)
@@ -2924,6 +2942,9 @@ static void register_runner(py::module_& m, const char* cls_name) {
              py::arg("offset") = py::array_t<float>())
         .def_property_readonly("has_xfrc_to_link_wrench", &R::has_xfrc_to_link_wrench)
         .def("xfrc_to_link_wrench", &R::xfrc_to_link_wrench,
+             py::arg("q"), py::arg("xfrc"))
+        .def_property_readonly("has_world_wrench_gradient", &R::has_world_wrench_gradient)
+        .def("world_wrench_gradient", &R::world_wrench_gradient,
              py::arg("q"), py::arg("xfrc"))
         .def_property_readonly("has_integrator_world_wrench", &R::has_integrator_world_wrench)
         .def("integrator_world_wrench", &R::integrator_world_wrench,
