@@ -306,13 +306,13 @@ def _paren(expr: str) -> str:
 def _clamp_target(key, ksym, targs):
     """Select overloaded kernels explicitly when taking their attribute address."""
     target = f"grid::{ksym}<{targs}>"
-    signatures = {
-        "inverse_dynamics": "T*, const T*, int, const T*, T*, const grid::robotModel<T>*, T, int",
-        "inverse_dynamics_gradient": "T*, unsigned char*, const T*, int, const T*, T*, const grid::robotModel<T>*, T, int",
-        "forward_dynamics_gradient": "T*, unsigned char*, const T*, int, T*, const grid::robotModel<T>*, T, int",
-    }
-    if key in signatures:
-        target = f"static_cast<void(*)({signatures[key]})>({target})"
+    # ID uses the supplied acceleration. FD gradients compute their own.
+    overload = {"inverse_dynamics": 0, "inverse_dynamics_gradient": 0,
+                "forward_dynamics_gradient": 1}
+    if key in overload:
+        from .kernel_sigs import SIGNATURES
+        pointer = SIGNATURES[key][overload[key]].pointer().replace("robotModel<T>", "grid::robotModel<T>")
+        target = f"static_cast<{pointer}>({target})"
     return target
 
 

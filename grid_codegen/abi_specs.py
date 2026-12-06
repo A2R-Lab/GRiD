@@ -339,7 +339,7 @@ ABI_SPECS: dict[str, AbiSpec] = {
         out_size_expr="grid::NUM_VEL * grid::NUM_ARMATURE_PARAMS",
         py_out_dims=('num_vel_', 'num_armature_params_'),
         out_layout=("reshape", ("num_vel_", "num_armature_params_")),
-        kernel_args=("OUT", "WS", "QQDU", "STRIDE", "FEXT", "ROBOT", "GRAV", "BATCH"),
+        kernel_args=SIGNATURES["forward_dynamics_armature_gradient"][0].roles,
         jax_buffer_inputs=("q", "qd", "u", "f_ext"),
         py_rc3_msg="forward_dynamics_armature_gradient requires its algorithm_list entry",
     ),

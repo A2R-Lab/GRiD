@@ -528,7 +528,7 @@ int grid_rbd_family_dyn_values_kernel_ceiling(const char* algo) {
 #if GRID_HAS_INVERSE_DYNAMICS
     if (std::strcmp(algo, "id") == 0)
         return GRID_KERNEL_CEIL(inverse_dynamics_kernel, GRID_ALGO_INVERSE_DYNAMICS,
-                                void(*)(T*, const T*, const int, T*, RM, const T, const int));
+                                void(*)(T*, const T*, const int, RM, T*, const T, const int));
 #endif
 #if GRID_HAS_MINV
     if (std::strcmp(algo, "minv") == 0)
@@ -538,12 +538,12 @@ int grid_rbd_family_dyn_values_kernel_ceiling(const char* algo) {
 #if GRID_HAS_FORWARD_DYNAMICS
     if (std::strcmp(algo, "fd") == 0)
         return GRID_KERNEL_CEIL(forward_dynamics_kernel, GRID_ALGO_FORWARD_DYNAMICS,
-                                void(*)(T*, unsigned char*, const T*, const int, T*, RM, const T, const int));
+                                void(*)(T*, unsigned char*, const T*, const int, RM, T*, const T, const int));
 #endif
 #if GRID_HAS_ABA
     if (std::strcmp(algo, "aba") == 0)
         return GRID_KERNEL_CEIL(aba_kernel, GRID_ALGO_ABA,
-                                void(*)(T*, unsigned char*, const T*, const int, T*, RM, const T, const int));
+                                void(*)(T*, unsigned char*, const T*, const int, RM, T*, const T, const int));
 #endif
 #if GRID_HAS_CRBA
     if (std::strcmp(algo, "crba") == 0)
@@ -580,12 +580,12 @@ int grid_rbd_family_dyn_gradients_kernel_ceiling(const char* algo) {
 #if GRID_HAS_INVERSE_DYNAMICS_GRADIENT
     if (std::strcmp(algo, "id_du") == 0)
         return GRID_KERNEL_CEIL(inverse_dynamics_gradient_kernel, GRID_ALGO_INVERSE_DYNAMICS_GRADIENT,
-                                void(*)(T*, unsigned char*, const T*, const int, T*, RM, const T, const int));
+                                void(*)(T*, unsigned char*, const T*, const int, RM, T*, const T, const int));
 #endif
 #if GRID_HAS_FORWARD_DYNAMICS_GRADIENT
     if (std::strcmp(algo, "fd_du") == 0)
         return GRID_KERNEL_CEIL(forward_dynamics_gradient_kernel, GRID_ALGO_FORWARD_DYNAMICS_GRADIENT,
-                                void(*)(T*, unsigned char*, const T*, const int, T*, RM, const T, const int));
+                                void(*)(T*, unsigned char*, const T*, const int, RM, T*, const T, const int));
 #endif
 #if GRID_HAS_F_EXT_GRADIENT
     if (std::strcmp(algo, "f_ext_gradient") == 0)
@@ -4196,7 +4196,7 @@ static ffi::Error grid_rbd_jax_forward_dynamics_armature_gradient_impl(
     constexpr int stride = 3 * grid::NUM_JOINTS;
     grid::forward_dynamics_armature_gradient_kernel<T><<<
         grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(grid::forward_dynamics_armature_gradient_kernel<T>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), grid::FORWARD_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_COUNT>::TIER>(), stream>>>(
-            g_data->d_dqdd_da, g_data->d_workspace, g_data->d_q_qd_u, stride, g_data->d_f_ext, g_robot, gravity, batch);
+            g_data->d_dqdd_da, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, g_data->d_f_ext, gravity, batch);
     GRID_RBD_FFI_CHECK_LAUNCH("forward_dynamics_armature_gradient_kernel");
     cudaMemcpyAsync(out->typed_data(), g_data->d_dqdd_da, batch * nv * grid::NUM_ARMATURE_PARAMS * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     cudaMemsetAsync(g_data->d_f_ext, 0, (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T), stream);
@@ -4249,8 +4249,8 @@ static ffi::Error grid_rbd_jax_inverse_dynamics_body(
     cudaMemcpyAsync(g_data->d_f_ext, f_ext.typed_data(), (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     constexpr int stride = 3 * grid::NUM_JOINTS;
     grid::inverse_dynamics_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO><<<
-        grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(static_cast<void(*)(T*, const T*, int, const T*, T*, const grid::robotModel<T>*, T, int)>(grid::inverse_dynamics_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS>(g_ctx, batch)), grid::INVERSE_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T>(), stream>>>(
-            g_data->d_c, g_data->d_q_qd_u, stride, g_data->d_qdd, g_data->d_f_ext, g_robot, gravity, batch);
+        grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(static_cast<void (*)(T *, const T *, const int, const T *, const grid::robotModel<T> *, T *, const T, const int)>(grid::inverse_dynamics_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS>(g_ctx, batch)), grid::INVERSE_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T>(), stream>>>(
+            g_data->d_c, g_data->d_q_qd_u, stride, g_data->d_qdd, g_robot, g_data->d_f_ext, gravity, batch);
     GRID_RBD_FFI_CHECK_LAUNCH("inverse_dynamics_kernel");
     cudaMemcpy2DAsync(out->typed_data(), nv * sizeof(T), g_data->d_c, nj * sizeof(T), nv * sizeof(T), batch, cudaMemcpyDeviceToDevice, stream);
     cudaMemsetAsync(g_data->d_f_ext, 0, (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T), stream);
@@ -4438,7 +4438,7 @@ static ffi::Error grid_rbd_jax_forward_dynamics_body(
     constexpr int stride = 3 * grid::NUM_JOINTS;
     grid::forward_dynamics_kernel<T, grid::launch_cfg<grid::GRID_ALGO_FORWARD_DYNAMICS>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO><<<
         grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(grid::forward_dynamics_kernel<T, grid::launch_cfg<grid::GRID_ALGO_FORWARD_DYNAMICS>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_FORWARD_DYNAMICS>(g_ctx, batch)), grid::FORWARD_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_FORWARD_DYNAMICS>::TIER>(), stream>>>(
-            g_data->d_qdd, g_data->d_workspace, g_data->d_q_qd_u, stride, g_data->d_f_ext, g_robot, gravity, batch);
+            g_data->d_qdd, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, g_data->d_f_ext, gravity, batch);
     GRID_RBD_FFI_CHECK_LAUNCH("forward_dynamics_kernel");
     cudaMemcpy2DAsync(out->typed_data(), nv * sizeof(T), g_data->d_qdd, nj * sizeof(T), nv * sizeof(T), batch, cudaMemcpyDeviceToDevice, stream);
     cudaMemsetAsync(g_data->d_f_ext, 0, (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T), stream);
@@ -4547,7 +4547,7 @@ static ffi::Error grid_rbd_jax_aba_body(
     constexpr int stride = 3 * grid::NUM_JOINTS;
     grid::aba_kernel<T, grid::launch_cfg<grid::GRID_ALGO_ABA>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO><<<
         grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(grid::aba_kernel<T, grid::launch_cfg<grid::GRID_ALGO_ABA>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_ABA>(g_ctx, batch)), grid::ABA_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_ABA>::TIER>(), stream>>>(
-            g_data->d_qdd, g_data->d_workspace, g_data->d_q_qd_u, stride, g_data->d_f_ext, g_robot, gravity, batch);
+            g_data->d_qdd, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, g_data->d_f_ext, gravity, batch);
     GRID_RBD_FFI_CHECK_LAUNCH("aba_kernel");
     cudaMemcpy2DAsync(out->typed_data(), nv * sizeof(T), g_data->d_qdd, nj * sizeof(T), nv * sizeof(T), batch, cudaMemcpyDeviceToDevice, stream);
     cudaMemsetAsync(g_data->d_f_ext, 0, (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T), stream);
@@ -4904,8 +4904,8 @@ static ffi::Error grid_rbd_jax_inverse_dynamics_gradient_body(
     cudaMemcpyAsync(g_data->d_f_ext, f_ext.typed_data(), (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     constexpr int stride = 3 * grid::NUM_JOINTS;
     grid::inverse_dynamics_gradient_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO><<<
-        grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(static_cast<void(*)(T*, unsigned char*, const T*, int, const T*, T*, const grid::robotModel<T>*, T, int)>(grid::inverse_dynamics_gradient_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>(g_ctx, batch)), grid::INVERSE_DYNAMICS_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER>(), stream>>>(
-            g_data->d_dc_du, g_data->d_workspace, g_data->d_q_qd_u, stride, g_data->d_qdd, g_data->d_f_ext, g_robot, gravity, batch);
+        grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(static_cast<void (*)(T *, unsigned char *, const T *, const int, const T *, const grid::robotModel<T> *, T *, const T, const int)>(grid::inverse_dynamics_gradient_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>(g_ctx, batch)), grid::INVERSE_DYNAMICS_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER>(), stream>>>(
+            g_data->d_dc_du, g_data->d_workspace, g_data->d_q_qd_u, stride, g_data->d_qdd, g_robot, g_data->d_f_ext, gravity, batch);
     GRID_RBD_FFI_CHECK_LAUNCH("inverse_dynamics_gradient_kernel");
     cudaMemcpyAsync(out->typed_data(), g_data->d_dc_du, batch * 2 * nv * nv * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     cudaMemsetAsync(g_data->d_f_ext, 0, (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T), stream);
@@ -5013,8 +5013,8 @@ static ffi::Error grid_rbd_jax_forward_dynamics_gradient_body(
     cudaMemcpyAsync(g_data->d_f_ext, f_ext.typed_data(), (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     constexpr int stride = 3 * grid::NUM_JOINTS;
     grid::forward_dynamics_gradient_kernel<T, grid::launch_cfg<grid::GRID_ALGO_FORWARD_DYNAMICS_GRADIENT>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO><<<
-        grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(static_cast<void(*)(T*, unsigned char*, const T*, int, T*, const grid::robotModel<T>*, T, int)>(grid::forward_dynamics_gradient_kernel<T, grid::launch_cfg<grid::GRID_ALGO_FORWARD_DYNAMICS_GRADIENT>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>), grid_rbd_launch_threads_n<grid::GRID_ALGO_FORWARD_DYNAMICS_GRADIENT>(g_ctx, batch)), grid::FORWARD_DYNAMICS_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_FORWARD_DYNAMICS_GRADIENT>::TIER>(), stream>>>(
-            g_data->d_df_du, g_data->d_workspace, g_data->d_q_qd_u, stride, g_data->d_f_ext, g_robot, gravity, batch);
+        grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(static_cast<void (*)(T *, unsigned char *, const T *, const int, const grid::robotModel<T> *, T *, const T, const int)>(grid::forward_dynamics_gradient_kernel<T, grid::launch_cfg<grid::GRID_ALGO_FORWARD_DYNAMICS_GRADIENT>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>), grid_rbd_launch_threads_n<grid::GRID_ALGO_FORWARD_DYNAMICS_GRADIENT>(g_ctx, batch)), grid::FORWARD_DYNAMICS_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_FORWARD_DYNAMICS_GRADIENT>::TIER>(), stream>>>(
+            g_data->d_df_du, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, g_data->d_f_ext, gravity, batch);
     GRID_RBD_FFI_CHECK_LAUNCH("forward_dynamics_gradient_kernel");
     cudaMemcpyAsync(out->typed_data(), g_data->d_df_du, batch * 2 * nv * nv * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     cudaMemsetAsync(g_data->d_f_ext, 0, (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T), stream);
@@ -7287,8 +7287,8 @@ static torch::Tensor torch_inverse_dynamics(torch::Tensor q, torch::Tensor qd, d
         grid_torch_check_rows(a, batch, "inverse_dynamics: qdd");
         cudaMemcpy2DAsync(g_data->d_qdd, nj * sizeof(T), a.data_ptr<T>(),
                           nv * sizeof(T), nv * sizeof(T), batch, cudaMemcpyDeviceToDevice, stream);
-        grid::inverse_dynamics_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(static_cast<void(*)(T*, const T*, int, const T*, T*, const grid::robotModel<T>*, T, int)>(grid::inverse_dynamics_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS>(g_ctx, batch)), grid::INVERSE_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T>(), stream>>>(
-            g_data->d_c, g_data->d_q_qd_u, stride, g_data->d_qdd, force_ptr, g_robot, (T)gravity, batch);
+        grid::inverse_dynamics_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(static_cast<void(*)(T*, const T*, int, const T*, const grid::robotModel<T>*, T*, T, int)>(grid::inverse_dynamics_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS>(g_ctx, batch)), grid::INVERSE_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T>(), stream>>>(
+            g_data->d_c, g_data->d_q_qd_u, stride, g_data->d_qdd, g_robot, force_ptr, (T)gravity, batch);
         grid_torch_check_launch("inverse_dynamics_kernel");
     } else if constexpr (MUJOCO) {
         // The bias (no-qdd) kernel overload is pinocchio-only (MUJOCO_OUTPUT lives on
@@ -7296,15 +7296,15 @@ static torch::Tensor torch_inverse_dynamics(torch::Tensor q, torch::Tensor qd, d
         // MUJOCO-capable qdd overload (the kernel converts the mjx qacc=0 input to the
         // correct pin acceleration) — matching the JAX handler, which always passes qdd.
         cudaMemsetAsync(g_data->d_qdd, 0, (size_t)batch * nj * sizeof(T), stream);
-        grid::inverse_dynamics_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS>::TIER, /*MUJOCO_OUTPUT=*/true><<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(static_cast<void(*)(T*, const T*, int, const T*, T*, const grid::robotModel<T>*, T, int)>(grid::inverse_dynamics_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS>::TIER, /*MUJOCO_OUTPUT=*/true>), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS>(g_ctx, batch)), grid::INVERSE_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T>(), stream>>>(
-            g_data->d_c, g_data->d_q_qd_u, stride, g_data->d_qdd, force_ptr, g_robot, (T)gravity, batch);
+        grid::inverse_dynamics_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS>::TIER, /*MUJOCO_OUTPUT=*/true><<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(static_cast<void(*)(T*, const T*, int, const T*, const grid::robotModel<T>*, T*, T, int)>(grid::inverse_dynamics_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS>::TIER, /*MUJOCO_OUTPUT=*/true>), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS>(g_ctx, batch)), grid::INVERSE_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T>(), stream>>>(
+            g_data->d_c, g_data->d_q_qd_u, stride, g_data->d_qdd, g_robot, force_ptr, (T)gravity, batch);
         grid_torch_check_launch("inverse_dynamics_kernel");
     } else {
         // A3: the bias overload is TIER-templated with a default — instantiate it at
         // the LAUNCH tier so __launch_bounds__ matches the autotuned thread count
         // (default-tier under a LITE-tuned count is the idsva_so launch-failure class).
-        grid::inverse_dynamics_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS>::TIER><<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(static_cast<void(*)(T*, const T*, int, T*, const grid::robotModel<T>*, T, int)>(grid::inverse_dynamics_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS>::TIER>), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS>(g_ctx, batch)), grid::INVERSE_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T>(), stream>>>(
-            g_data->d_c, g_data->d_q_qd_u, stride, force_ptr, g_robot, (T)gravity, batch);
+        grid::inverse_dynamics_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS>::TIER><<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(static_cast<void(*)(T*, const T*, int, const grid::robotModel<T>*, T*, T, int)>(grid::inverse_dynamics_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS>::TIER>), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS>(g_ctx, batch)), grid::INVERSE_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T>(), stream>>>(
+            g_data->d_c, g_data->d_q_qd_u, stride, g_robot, force_ptr, (T)gravity, batch);
         grid_torch_check_launch("inverse_dynamics_kernel");
     }
     cudaMemcpy2DAsync(out.data_ptr<T>(), nv * sizeof(T), g_data->d_c, nj * sizeof(T), nv * sizeof(T), batch, cudaMemcpyDeviceToDevice, stream);
@@ -7335,7 +7335,7 @@ static torch::Tensor torch_forward_dynamics_armature_gradient(torch::Tensor q, t
     auto out = grid_torch_empty(batch, nv * grid::NUM_ARMATURE_PARAMS, q);
     constexpr int stride = 3 * grid::NUM_JOINTS;
     grid::forward_dynamics_armature_gradient_kernel<T><<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(grid::forward_dynamics_armature_gradient_kernel<T>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), grid::FORWARD_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_COUNT>::TIER>(), stream>>>(
-        g_data->d_dqdd_da, g_data->d_workspace, g_data->d_q_qd_u, stride, force_ptr, g_robot, (T)gravity, batch);
+        g_data->d_dqdd_da, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, force_ptr, (T)gravity, batch);
     grid_torch_check_launch("forward_dynamics_armature_gradient_kernel");
     cudaMemcpyAsync(out.data_ptr<T>(), g_data->d_dqdd_da, batch * nv * grid::NUM_ARMATURE_PARAMS * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     return out;
@@ -7385,7 +7385,7 @@ static torch::Tensor torch_forward_dynamics(torch::Tensor q, torch::Tensor qd, t
     auto out = grid_torch_empty(batch, nv, q);
     constexpr int stride = 3 * grid::NUM_JOINTS;
     grid::forward_dynamics_kernel<T, grid::launch_cfg<grid::GRID_ALGO_FORWARD_DYNAMICS>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(grid::forward_dynamics_kernel<T, grid::launch_cfg<grid::GRID_ALGO_FORWARD_DYNAMICS>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_FORWARD_DYNAMICS>(g_ctx, batch)), grid::FORWARD_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_FORWARD_DYNAMICS>::TIER>(), stream>>>(
-        g_data->d_qdd, g_data->d_workspace, g_data->d_q_qd_u, stride, force_ptr, g_robot, (T)gravity, batch);
+        g_data->d_qdd, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, force_ptr, (T)gravity, batch);
     grid_torch_check_launch("forward_dynamics_kernel");
     cudaMemcpy2DAsync(out.data_ptr<T>(), nv * sizeof(T), g_data->d_qdd, nj * sizeof(T), nv * sizeof(T), batch, cudaMemcpyDeviceToDevice, stream);
     grid_torch_stamp_write(g_ctx, stream, stamp_out);
@@ -7409,7 +7409,7 @@ static torch::Tensor torch_aba(torch::Tensor q, torch::Tensor qd, torch::Tensor 
     auto out = grid_torch_empty(batch, nv, q);
     constexpr int stride = 3 * grid::NUM_JOINTS;
     grid::aba_kernel<T, grid::launch_cfg<grid::GRID_ALGO_ABA>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(grid::aba_kernel<T, grid::launch_cfg<grid::GRID_ALGO_ABA>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_ABA>(g_ctx, batch)), grid::ABA_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_ABA>::TIER>(), stream>>>(
-        g_data->d_qdd, g_data->d_workspace, g_data->d_q_qd_u, stride, force_ptr, g_robot, (T)gravity, batch);
+        g_data->d_qdd, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, force_ptr, (T)gravity, batch);
     grid_torch_check_launch("aba_kernel");
     cudaMemcpy2DAsync(out.data_ptr<T>(), nv * sizeof(T), g_data->d_qdd, nj * sizeof(T), nv * sizeof(T), batch, cudaMemcpyDeviceToDevice, stream);
     grid_torch_stamp_write(g_ctx, stream, stamp_out);
@@ -7527,8 +7527,8 @@ static torch::Tensor torch_forward_dynamics_gradient(torch::Tensor q, torch::Ten
     // Size + copy at 2*nv*nv (unified with numpy/JAX). FIXED base: nv == nj.
     auto out = grid_torch_empty(batch, 2 * nv * nv, q);
     constexpr int stride = 3 * grid::NUM_JOINTS;
-    grid::forward_dynamics_gradient_kernel<T, grid::launch_cfg<grid::GRID_ALGO_FORWARD_DYNAMICS_GRADIENT>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(static_cast<void(*)(T*, unsigned char*, const T*, int, T*, const grid::robotModel<T>*, T, int)>(grid::forward_dynamics_gradient_kernel<T, grid::launch_cfg<grid::GRID_ALGO_FORWARD_DYNAMICS_GRADIENT>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>), grid_rbd_launch_threads_n<grid::GRID_ALGO_FORWARD_DYNAMICS_GRADIENT>(g_ctx, batch)), grid::FORWARD_DYNAMICS_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_FORWARD_DYNAMICS_GRADIENT>::TIER>(), stream>>>(
-        g_data->d_df_du, g_data->d_workspace, g_data->d_q_qd_u, stride, force_ptr, g_robot, (T)gravity, batch);
+    grid::forward_dynamics_gradient_kernel<T, grid::launch_cfg<grid::GRID_ALGO_FORWARD_DYNAMICS_GRADIENT>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(static_cast<void (*)(T *, unsigned char *, const T *, const int, const grid::robotModel<T> *, T *, const T, const int)>(grid::forward_dynamics_gradient_kernel<T, grid::launch_cfg<grid::GRID_ALGO_FORWARD_DYNAMICS_GRADIENT>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>), grid_rbd_launch_threads_n<grid::GRID_ALGO_FORWARD_DYNAMICS_GRADIENT>(g_ctx, batch)), grid::FORWARD_DYNAMICS_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_FORWARD_DYNAMICS_GRADIENT>::TIER>(), stream>>>(
+        g_data->d_df_du, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, force_ptr, (T)gravity, batch);
     grid_torch_check_launch("forward_dynamics_gradient_kernel");
     cudaMemcpyAsync(out.data_ptr<T>(), g_data->d_df_du, batch * 2 * nv * nv * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     return out;
@@ -8089,23 +8089,23 @@ static torch::Tensor torch_inverse_dynamics_gradient(torch::Tensor q, torch::Ten
         grid_torch_check_rows(a, batch, "inverse_dynamics_gradient: qdd");
         cudaMemcpy2DAsync(g_data->d_qdd, nj * sizeof(T), a.data_ptr<T>(),
                           nv * sizeof(T), nv * sizeof(T), batch, cudaMemcpyDeviceToDevice, stream);
-        grid::inverse_dynamics_gradient_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(static_cast<void(*)(T*, unsigned char*, const T*, int, const T*, T*, const grid::robotModel<T>*, T, int)>(grid::inverse_dynamics_gradient_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>(g_ctx, batch)), grid::INVERSE_DYNAMICS_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER>(), stream>>>(
-            g_data->d_dc_du, g_data->d_workspace, g_data->d_q_qd_u, stride, g_data->d_qdd, force_ptr, g_robot, (T)gravity, batch);
+        grid::inverse_dynamics_gradient_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(static_cast<void(*)(T*, unsigned char*, const T*, int, const T*, const grid::robotModel<T>*, T*, T, int)>(grid::inverse_dynamics_gradient_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>(g_ctx, batch)), grid::INVERSE_DYNAMICS_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER>(), stream>>>(
+            g_data->d_dc_du, g_data->d_workspace, g_data->d_q_qd_u, stride, g_data->d_qdd, g_robot, force_ptr, (T)gravity, batch);
         grid_torch_check_launch("inverse_dynamics_gradient_kernel");
     } else if constexpr (MUJOCO) {
         // mjx: the bias (no-qdd) gradient overload is pinocchio-only; zero d_qdd and
         // use the MUJOCO-capable qdd overload (matches the JAX handler, which always
         // passes qdd).
         cudaMemsetAsync(g_data->d_qdd, 0, (size_t)batch * nj * sizeof(T), stream);
-        grid::inverse_dynamics_gradient_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER, /*MUJOCO_OUTPUT=*/true><<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(static_cast<void(*)(T*, unsigned char*, const T*, int, const T*, T*, const grid::robotModel<T>*, T, int)>(grid::inverse_dynamics_gradient_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER, /*MUJOCO_OUTPUT=*/true>), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>(g_ctx, batch)), grid::INVERSE_DYNAMICS_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER>(), stream>>>(
-            g_data->d_dc_du, g_data->d_workspace, g_data->d_q_qd_u, stride, g_data->d_qdd, force_ptr, g_robot, (T)gravity, batch);
+        grid::inverse_dynamics_gradient_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER, /*MUJOCO_OUTPUT=*/true><<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(static_cast<void(*)(T*, unsigned char*, const T*, int, const T*, const grid::robotModel<T>*, T*, T, int)>(grid::inverse_dynamics_gradient_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER, /*MUJOCO_OUTPUT=*/true>), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>(g_ctx, batch)), grid::INVERSE_DYNAMICS_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER>(), stream>>>(
+            g_data->d_dc_du, g_data->d_workspace, g_data->d_q_qd_u, stride, g_data->d_qdd, g_robot, force_ptr, (T)gravity, batch);
         grid_torch_check_launch("inverse_dynamics_gradient_kernel");
     } else {
         // A3: launch-tier instantiation + tier-aware smem bytes (the <T>()/<T> default
         // pair under a TIER-tuned thread count under-sizes smem on divergent-tier
         // robots and trips __launch_bounds__ — the idsva_so launch-failure class).
-        grid::inverse_dynamics_gradient_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER><<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(static_cast<void(*)(T*, unsigned char*, const T*, int, T*, const grid::robotModel<T>*, T, int)>(grid::inverse_dynamics_gradient_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER>), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>(g_ctx, batch)), grid::INVERSE_DYNAMICS_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER>(), stream>>>(
-            g_data->d_dc_du, g_data->d_workspace, g_data->d_q_qd_u, stride, force_ptr, g_robot, (T)gravity, batch);
+        grid::inverse_dynamics_gradient_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER><<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(static_cast<void(*)(T*, unsigned char*, const T*, int, const grid::robotModel<T>*, T*, T, int)>(grid::inverse_dynamics_gradient_kernel<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER>), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>(g_ctx, batch)), grid::INVERSE_DYNAMICS_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER>(), stream>>>(
+            g_data->d_dc_du, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, force_ptr, (T)gravity, batch);
         grid_torch_check_launch("inverse_dynamics_gradient_kernel");
     }
     cudaMemcpyAsync(out.data_ptr<T>(), g_data->d_dc_du, batch * 2 * nv * nv * sizeof(T), cudaMemcpyDeviceToDevice, stream);

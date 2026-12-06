@@ -635,7 +635,7 @@ static int consumer_configure(GridConsumer &s) {
 #else
 #define CONSUMER_ID_ARGS T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS>::TIER
 #endif
-        s.function=(const void*)static_cast<void(*)(T*,const T*,const int,const T*,T*,const grid::robotModel<T>*,const T,const int)>(&grid::inverse_dynamics_kernel<CONSUMER_ID_ARGS>);
+        s.function=(const void*)static_cast<void(*)(T*,const T*,const int,const T*,const grid::robotModel<T>*,T*,const T,const int)>(&grid::inverse_dynamics_kernel<CONSUMER_ID_ARGS>);
         s.shared=grid::INVERSE_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T>();
 #endif
     } else if(s.op==OP_EE_POSE) {
@@ -670,7 +670,7 @@ static int consumer_enqueue(GridConsumer &s, int batch) {
     T *out=const_cast<T*>(device_output(c,s.op)), *input=c.data->d_q_qd_u;
     T *qdd=c.data->d_qdd, *forces=c.data->d_f_ext;
     auto *model=c.model; T gravity=T(-9.81); int stride=3*grid::NUM_JOINTS;
-    void *id_args[]={&out,&input,&stride,&qdd,&forces,&model,&gravity,&batch};
+    void *id_args[]={&out,&input,&stride,&qdd,&model,&forces,&gravity,&batch};
     void *pose_args[]={&out,&input,&stride,&model,&batch};
     KB_CUDA(cudaLaunchKernel(s.function,dim3(batch,1,1),dim3(s.threads,1,1),
                              s.op==OP_ID?id_args:pose_args,s.shared,0));

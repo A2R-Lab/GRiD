@@ -508,8 +508,8 @@ void run() {
         // without-qdd overload, both templated <T,TIER,MUJOCO>) by casting to the
         // with-qdd pointer type before cudaFuncSetAttribute / the launch.
         using idg_qdd_kernel_t = void (*)(
-            T *, unsigned char *, const T *, const int, const T *, T *,
-            const grid::robotModel<T> *, const T, const int);
+            T *, unsigned char *, const T *, const int, const T *, const grid::robotModel<T> *,
+            T *, const T, const int);
         idg_qdd_kernel_t idg_kernel = &grid::inverse_dynamics_gradient_kernel<T>;
         gpuErrchk(cudaFuncSetAttribute(
             idg_kernel,
@@ -520,7 +520,7 @@ void run() {
         }
         grid::inverse_dynamics_gradient_kernel<T><<<1, g_num_threads, idg_smem>>>(
             d_dc_du, hd_data->d_workspace, d_q_qd_idg, nq + nv, d_qdd_idg,
-            /*d_f_ext=*/nullptr, d_robot_model, gravity, 1);
+            d_robot_model, /*d_f_ext=*/nullptr, gravity, 1);
         gpuErrchk(cudaPeekAtLastError());
         gpuErrchk(cudaDeviceSynchronize());
         if (grid::GRID_INVERSE_DYNAMICS_GRADIENT_USES_WORKSPACE_ANY_TIER) {
@@ -581,7 +581,7 @@ void run() {
         // cudaFuncSetAttribute / the launch.
         using fdg_u_kernel_t = void (*)(
             T *, unsigned char *, const T *, const int,
-            T *, const grid::robotModel<T> *, const T, const int);  // d_f_ext is T*
+            const grid::robotModel<T> *, T *, const T, const int);  // d_f_ext is T*
         fdg_u_kernel_t fdg_kernel = &grid::forward_dynamics_gradient_kernel<T>;
         gpuErrchk(cudaFuncSetAttribute(
             fdg_kernel,
@@ -592,7 +592,7 @@ void run() {
         }
         grid::forward_dynamics_gradient_kernel<T><<<1, g_num_threads, fdg_smem>>>(
             d_df_du, hd_data->d_workspace, d_q_qd_u_fdg, 3 * nq,
-            /*d_f_ext=*/nullptr, d_robot_model, gravity, 1);
+            d_robot_model, /*d_f_ext=*/nullptr, gravity, 1);
         gpuErrchk(cudaPeekAtLastError());
         gpuErrchk(cudaDeviceSynchronize());
         if (grid::GRID_FORWARD_DYNAMICS_GRADIENT_USES_WORKSPACE_ANY_TIER) {

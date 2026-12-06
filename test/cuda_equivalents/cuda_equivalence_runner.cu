@@ -110,11 +110,11 @@ static dim3 grid_runner_launch_dims(KernelFn kernel, const char *name) {
 // so taking their address needs the exact signature the runner launches: the
 // no-qdd overloads, which the fixed-path host wrappers <T, false, ...> also pick.
 template <typename T>
-using grid_runner_id_kernel_t = void (*)(T *, const T *, const int, T *,
-                                         const grid::robotModel<T> *, const T, const int);
+using grid_runner_id_kernel_t = void (*)(T *, const T *, const int, const grid::robotModel<T> *,
+                                         T *, const T, const int);
 template <typename T>
-using grid_runner_grad_kernel_t = void (*)(T *, unsigned char *, const T *, const int, T *,
-                                           const grid::robotModel<T> *, const T, const int);
+using grid_runner_grad_kernel_t = void (*)(T *, unsigned char *, const T *, const int, const grid::robotModel<T> *,
+                                           T *, const T, const int);
 
 template <typename T>
 __global__ void runtime_probe_kernel(T *dst) {
@@ -606,8 +606,8 @@ void run() {
             hd_data->d_workspace,
             d_q_qd_u,
             3 * grid::NUM_JOINTS,
-            /*d_f_ext=*/nullptr,
             d_robot_model,
+            /*d_f_ext=*/nullptr,
             gravity,
             1
         );
@@ -717,8 +717,8 @@ void run() {
             hd_data->d_workspace,
             d_q_qd,
             grid::NUM_JOINTS + grid::NUM_VEL,
-            /*d_f_ext=*/nullptr,
             d_robot_model,
+            /*d_f_ext=*/nullptr,
             gravity,
             1
         );
@@ -744,8 +744,8 @@ void run() {
             hd_data->d_workspace,
             d_q_qd_u,
             3 * grid::NUM_JOINTS,
-            /*d_f_ext=*/nullptr,
             d_robot_model,
+            /*d_f_ext=*/nullptr,
             gravity,
             1
         );

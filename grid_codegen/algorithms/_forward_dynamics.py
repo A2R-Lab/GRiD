@@ -300,7 +300,7 @@ def gen_forward_dynamics_host(self, mode = 0):
         mujoco=mjx_host, compressed=False)
     fd_kernel_tmpl = "forward_dynamics_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "forward_dynamics_kernel<T, RESOURCE_TIER>"
     func_call_start = fd_kernel_tmpl + "<<<block_dimms,thread_dimms,FORWARD_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_qdd,hd_data->d_workspace,hd_data->d_q_qd_u,stride_q_qd_u,"
-    func_call_end = "d_f_ext,d_robotModel,gravity,num_timesteps);"
+    func_call_end = "d_robotModel,d_f_ext,gravity,num_timesteps);"
     if single_call_timing:
         func_call_start = func_call_start.replace("forward_dynamics_kernel<","forward_dynamics_kernel_single_timing<")
     self.gen_add_code_line("int stride_q_qd_u = 3*NUM_JOINTS;")

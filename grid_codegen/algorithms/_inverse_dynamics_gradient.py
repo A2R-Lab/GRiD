@@ -1830,7 +1830,7 @@ def gen_inverse_dynamics_gradient_host(self, mode = 0):
     # to reach the trailing MUJOCO_OUTPUT flag.
     qdd_kernel_tmpl = "inverse_dynamics_gradient_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "inverse_dynamics_gradient_kernel<T, RESOURCE_TIER>"
     func_call_qdd_start = qdd_kernel_tmpl + "<<<block_dimms,thread_dimms,INVERSE_DYNAMICS_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_dc_du,hd_data->d_workspace,hd_data->d_q_qd,stride_q_qd,"
-    func_call_end = "d_f_ext,d_robotModel,gravity,num_timesteps);"
+    func_call_end = "d_robotModel,d_f_ext,gravity,num_timesteps);"
     if single_call_timing:
         func_call_start = func_call_start.replace("inverse_dynamics_gradient_kernel<","inverse_dynamics_gradient_kernel_single_timing<")
         func_call_qdd_start = func_call_qdd_start.replace("inverse_dynamics_gradient_kernel<","inverse_dynamics_gradient_kernel_single_timing<")

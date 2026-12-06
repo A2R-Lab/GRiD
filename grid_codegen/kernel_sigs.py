@@ -46,14 +46,13 @@ class KernelSig:
 POSITION = ("OUT", "QQDU", "STRIDE", "ROBOT", "BATCH")
 WORKSPACE = ("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "BATCH")
 GRAVITY = ("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "GRAV", "BATCH")
-LOADED = ("OUT", "WS", "QQDU", "STRIDE", "FEXT", "ROBOT", "GRAV", "BATCH")
-LOADED_ID = ("OUT", "QQDU", "STRIDE", "FEXT", "ROBOT", "GRAV", "BATCH")
-ID_WITH_QDD = ("OUT", "QQDU", "STRIDE", "QDD", "FEXT", "ROBOT", "GRAV", "BATCH")
-ID_GRAD_WITH_QDD = ("OUT", "WS", "QQDU", "STRIDE", "QDD", "FEXT", "ROBOT", "GRAV", "BATCH")
-FD_GRAD_WITH_INPUTS = ("OUT", "WS", "QQDU", "STRIDE", "QDD", "MINV", "FEXT", "ROBOT", "GRAV", "BATCH")
+LOADED = ("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "FEXT", "GRAV", "BATCH")
+LOADED_ID = ("OUT", "QQDU", "STRIDE", "ROBOT", "FEXT", "GRAV", "BATCH")
+ID_WITH_QDD = ("OUT", "QQDU", "STRIDE", "QDD", "ROBOT", "FEXT", "GRAV", "BATCH")
+ID_GRAD_WITH_QDD = ("OUT", "WS", "QQDU", "STRIDE", "QDD", "ROBOT", "FEXT", "GRAV", "BATCH")
+FD_GRAD_WITH_INPUTS = ("OUT", "WS", "QQDU", "STRIDE", "QDD", "MINV", "ROBOT", "FEXT", "GRAV", "BATCH")
 FORCE_GRAD = ("OUT", "FD_FORCE", "WS", "QQDU", "STRIDE", "ROBOT", "BATCH")
 ENERGY_REGRESSOR = ("OUT", "QQDU", "STRIDE", "ROBOT", "GRAV", "BATCH")
-LOADED_SECOND_ORDER = ("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "FEXT", "GRAV", "BATCH")
 FD_SECOND_ORDER = ("OUT", "WS", "QQDU", "STRIDE", "IDSVA", "ROBOT", "FEXT", "GRAV", "BATCH")
 STEP = ("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "FEXT", "GRAV", "DT", "BATCH")
 STEP_PAIR = ("OUT", "NEXT", "WS", "QQDU", "STRIDE", "ROBOT", "FEXT", "GRAV", "DT", "BATCH")
@@ -112,16 +111,16 @@ SIGNATURES = {
     "inverse_dynamics_regressor_gradient": (_sig(GRAVITY, "d_dY_dx", "d_q_qd_qdd"),),
     "kinetic_energy_regressor": (_sig(ENERGY_REGRESSOR, "d_y_ke", "d_q_qd"),),
     "potential_energy_regressor": (_sig(ENERGY_REGRESSOR, "d_y_pe", "d_q"),),
-    "forward_dynamics_parameter_gradient": (_sig(("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "FEXT", "GRAV", "BATCH"), "d_dqdd_dpi", "d_q_qd_u"),),
-    "idsva_so_body_frame": (_sig(LOADED_SECOND_ORDER, "d_idsva_so", "d_q_qd_u"),),
-    "idsva_so_world_frame": (_sig(LOADED_SECOND_ORDER, "d_idsva_so", "d_q_qd_u"),),
+    "forward_dynamics_parameter_gradient": (_sig(LOADED, "d_dqdd_dpi", "d_q_qd_u"),),
+    "idsva_so_body_frame": (_sig(LOADED, "d_idsva_so", "d_q_qd_u"),),
+    "idsva_so_world_frame": (_sig(LOADED, "d_idsva_so", "d_q_qd_u"),),
     "fdsva_so": (_sig(FD_SECOND_ORDER, "d_df2", "d_q_qd_u"),),
     "integrator": (_sig(STEP, "d_x_kp1", "d_q_qd_u"),),
     "integrator_gradient": (_sig(STEP, "d_dAB", "d_q_qd_u"),),
     "integrator_with_gradient": (_sig(STEP_PAIR, "d_dAB", "d_q_qd_u"),),
     "end_effector_pose_hessian": (_sig(POSE_HESSIAN, "d_end_effector_pose_hessian", "d_q"),),
     "generalized_gravity": (_sig(GRAVITY, "d_out", "d_q_qd"),),
-    "nonlinear_effects": (_sig(LOADED_SECOND_ORDER, "d_out", "d_q_qd"),),
+    "nonlinear_effects": (_sig(LOADED, "d_out", "d_q_qd"),),
     "coriolis_matrix": (_sig(GRAVITY, "d_coriolis", "d_q_qd"),),
     "cmm_time_variation": (_sig(WORKSPACE, "d_out", "d_q_qd"),),
     "dccrba": (_sig(WORKSPACE, "d_dccrba", "d_q"),),
