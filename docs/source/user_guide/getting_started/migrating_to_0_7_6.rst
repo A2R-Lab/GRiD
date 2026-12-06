@@ -94,9 +94,41 @@ passed a flat force to it compared against the unforced answer. The reference
 no longer accepts ``f_ext=[]`` or a list with ``None`` entries; pass ``None``
 for no force.
 
-Under ``output_convention="mujoco"`` a caller-supplied force is refused by the
-methods that cannot yet express it in MuJoCo's own terms; the error names the
-method.
+.. warning::
+
+   On the MuJoCo interfaces (``handle.mujoco``, or a handle registered with
+   ``output_convention="mujoco"``, fixed or floating base) ``f_ext`` now means
+   MuJoCo's ``xfrc_applied``: one row per body, ``[force; torque]``, in world
+   axes, applied at the body's centre of mass and held constant in the world.
+   In 0.7.5 the same argument was read as a link-frame wrench. Code that passed
+   a link-frame wrench through a MuJoCo interface runs without an error and
+   returns a different answer. To keep the 0.7.5 meaning, pass
+   ``wrench_convention="grid_link_origin"``.
+
+The keyword ``wrench_convention`` is on every force-taking method of the numpy,
+jax and torch handles. It defaults to ``"mujoco_world_com"`` on the MuJoCo
+interfaces and to ``"grid_link_origin"`` everywhere else; the standard
+interface refuses ``"mujoco_world_com"`` and names the adapter instead.
+``handle.xfrc_to_link_wrench(q, xfrc)`` converts a MuJoCo load into the project
+layout at one configuration. The two forms are not interchangeable under
+motion: a world-fixed load turns in the link frame as the robot moves, so the
+integrators convert at every stage and the configuration derivatives carry an
+extra term.
+
+Rows are GRiD's bodies in joint order. GRiD merges links joined by fixed
+joints, so the point of application is the centre of mass of the merged body.
+A MuJoCo model that keeps those links separate applies the load at another
+point; the reference adapters in ``RBDReference/equivalents/mujoco_wrench.py``
+take ``point=`` for that case and map rows from a MuJoCo model by body name
+(``xfrc_from_mujoco``). The GPU handles do not yet take a runtime point.
+
+In this release a world-fixed load is implemented for ``inverse_dynamics``,
+``forward_dynamics``, ``aba`` and ``nonlinear_effects`` on both bases, and for
+``integrator``, ``plant_step``, ``inverse_dynamics_gradient`` and
+``forward_dynamics_gradient`` on a fixed base. Every other method raises
+``NotImplementedError`` under ``"mujoco_world_com"`` and names itself; none
+falls back to the link-frame meaning. On jax and torch the world-fixed load
+gives values only and refuses differentiation.
 
 ``f_ext`` is now accepted by ``idsva_so``, ``fdsva_so``, ``nonlinear_effects``,
 ``integrator``, ``integrator_gradient``, ``plant_step``, ``plant_step_gradient``
