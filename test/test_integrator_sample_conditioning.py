@@ -42,8 +42,8 @@ def _noise_to_tolerance(project_model, sample, u, monkeypatch):
     clean_fd = reference.forward_dynamics
     rng = np.random.default_rng(20260928)
 
-    def noisy_fd(q, qd, tau, f_ext=None):
-        out = np.asarray(clean_fd(q, qd, tau, f_ext=f_ext)).reshape(-1)
+    def noisy_fd(q, qd, tau, *, gravity=-9.81, f_ext=None):
+        out = np.asarray(clean_fd(q, qd, tau, gravity=gravity, f_ext=f_ext)).reshape(-1)
         return out * (1.0 + _FD_NOISE * rng.standard_normal(out.shape))
 
     monkeypatch.setattr(reference, "forward_dynamics", noisy_fd)
