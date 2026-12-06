@@ -352,7 +352,7 @@ void with_mem(KernelCtx &c, int op, T gravity, int n, dim3 thr) {
         case OP_EE_HESS: KB_EEH_FN<KB_EEH_ARGS>(c.data, c.model, n, blocks, thr, c.streams); break;
 #endif
 #if GRID_HAS_CRBA
-        case OP_CRBA: grid::crba<KB_CRBA_ARGS>(c.data, c.model, gravity, n, blocks, thr, c.streams); break;
+        case OP_CRBA: grid::crba<KB_CRBA_ARGS>(c.data, c.model, n, blocks, thr, c.streams); break;
 #endif
 #if GRID_HAS_NONLINEAR_EFFECTS
         case OP_NLE: grid::nonlinear_effects<T>(c.data, c.model, nullptr, gravity, n, blocks, thr, c.streams); break;
@@ -364,7 +364,7 @@ void with_mem(KernelCtx &c, int op, T gravity, int n, dim3 thr) {
         case OP_CCRBA: grid::ccrba<T>(c.data, c.model, n, blocks, clamp_threads(grid::ccrba_kernel<T>, thr), c.streams); break;
 #endif
 #if GRID_HAS_CORIOLIS_MATRIX
-        case OP_CORIOLIS: grid::coriolis_matrix<T>(c.data, c.model, gravity, n, blocks, thr, c.streams); break;
+        case OP_CORIOLIS: grid::coriolis_matrix<T>(c.data, c.model, n, blocks, thr, c.streams); break;
 #endif
         default: break;
     }
@@ -404,7 +404,7 @@ void compute_only(KernelCtx &c, int op, T gravity, int n, dim3 thr) {
         case OP_EE_HESS: KB_EEH_FN_CO<KB_EEH_ARGS>(c.data, c.model, n, blocks, thr); break;
 #endif
 #if GRID_HAS_CRBA
-        case OP_CRBA: grid::crba_compute_only<KB_CRBA_ARGS>(c.data, c.model, gravity, n, blocks, thr); break;
+        case OP_CRBA: grid::crba_compute_only<KB_CRBA_ARGS>(c.data, c.model, n, blocks, thr); break;
 #endif
 #if GRID_HAS_NONLINEAR_EFFECTS
         case OP_NLE: grid::nonlinear_effects_compute_only<T>(c.data, c.model, nullptr, gravity, n, blocks, thr); break;
@@ -416,7 +416,7 @@ void compute_only(KernelCtx &c, int op, T gravity, int n, dim3 thr) {
         case OP_CCRBA: grid::ccrba_compute_only<T>(c.data, c.model, n, blocks, clamp_threads(grid::ccrba_kernel<T>, thr)); break;
 #endif
 #if GRID_HAS_CORIOLIS_MATRIX
-        case OP_CORIOLIS: grid::coriolis_matrix_compute_only<T>(c.data, c.model, gravity, n, blocks, thr); break;
+        case OP_CORIOLIS: grid::coriolis_matrix_compute_only<T>(c.data, c.model, n, blocks, thr); break;
 #endif
         default: break;
     }

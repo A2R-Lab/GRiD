@@ -364,9 +364,9 @@ PER_ALGO_SPECS: dict[str, dict] = {
         "shared_mem_skip": "ABA_DYNAMIC_SHARED_MEM_BYTES",
     },
     "crba": {
-        "single_call":        "grid::crba_single_timing<float>(hd_data,d_robotModel,GRAVITY,SINGLE_CALL_ITERS_GLOBAL,dim3(1,1,1),dimms,streams)",
-        "batch_with_mem":     "grid::crba<float>(d,m,GRAVITY,N,dim3(N,1,1),dimms,streams)",
-        "batch_compute_only": "grid::crba_compute_only<float>(d,m,GRAVITY,N,dim3(N,1,1),dimms)",
+        "single_call":        "grid::crba_single_timing<float>(hd_data,d_robotModel,SINGLE_CALL_ITERS_GLOBAL,dim3(1,1,1),dimms,streams)",
+        "batch_with_mem":     "grid::crba<float>(d,m,N,dim3(N,1,1),dimms,streams)",
+        "batch_compute_only": "grid::crba_compute_only<float>(d,m,N,dim3(N,1,1),dimms)",
         "batch_label": "CRBA",
         "gate": None,
         "shared_mem_skip": "CRBA_DYNAMIC_SHARED_MEM_BYTES",
@@ -741,9 +741,9 @@ PER_ALGO_SPECS: dict[str, dict] = {
     #     only for runtime_transform builds), NO gravity; host mirrors end_effector_pose
     #     with a trailing target_jid defaulted to the leaf-EE joint.
     "coriolis_matrix": {
-        "single_call":        "grid::coriolis_matrix_single_timing<float>(hd_data,d_robotModel,GRAVITY,SINGLE_CALL_ITERS_GLOBAL,dim3(1,1,1),dimms,streams)",
-        "batch_with_mem":     "grid::coriolis_matrix<float>(d,m,GRAVITY,N,dim3(N,1,1),dimms,streams)",
-        "batch_compute_only": "grid::coriolis_matrix_compute_only<float>(d,m,GRAVITY,N,dim3(N,1,1),dimms)",
+        "single_call":        "grid::coriolis_matrix_single_timing<float>(hd_data,d_robotModel,SINGLE_CALL_ITERS_GLOBAL,dim3(1,1,1),dimms,streams)",
+        "batch_with_mem":     "grid::coriolis_matrix<float>(d,m,N,dim3(N,1,1),dimms,streams)",
+        "batch_compute_only": "grid::coriolis_matrix_compute_only<float>(d,m,N,dim3(N,1,1),dimms)",
         "batch_label": "CORIOLIS_MATRIX",
         "gate": "GRID_HAS_CORIOLIS_MATRIX",
         "shared_mem_skip": "CORIOLIS_MATRIX_DYNAMIC_SHARED_MEM_BYTES",
@@ -765,9 +765,9 @@ PER_ALGO_SPECS: dict[str, dict] = {
         "shared_mem_skip": "CMM_TIME_VARIATION_DYNAMIC_SHARED_MEM_BYTES",
     },
     "kinetic_energy_regressor": {
-        "single_call":        "grid::kinetic_energy_regressor_single_timing<float>(hd_data,d_robotModel,GRAVITY,SINGLE_CALL_ITERS_GLOBAL,dim3(1,1,1),dimms,streams)",
-        "batch_with_mem":     "grid::kinetic_energy_regressor<float>(d,m,GRAVITY,N,dim3(N,1,1),dimms,streams)",
-        "batch_compute_only": "grid::kinetic_energy_regressor_compute_only<float>(d,m,GRAVITY,N,dim3(N,1,1),dimms)",
+        "single_call":        "grid::kinetic_energy_regressor_single_timing<float>(hd_data,d_robotModel,SINGLE_CALL_ITERS_GLOBAL,dim3(1,1,1),dimms,streams)",
+        "batch_with_mem":     "grid::kinetic_energy_regressor<float>(d,m,N,dim3(N,1,1),dimms,streams)",
+        "batch_compute_only": "grid::kinetic_energy_regressor_compute_only<float>(d,m,N,dim3(N,1,1),dimms)",
         "batch_label": "KINETIC_ENERGY_REGRESSOR",
         "gate": "GRID_HAS_KINETIC_ENERGY_REGRESSOR",
         "shared_mem_skip": "KINETIC_ENERGY_REGRESSOR_DYNAMIC_SHARED_MEM_BYTES",

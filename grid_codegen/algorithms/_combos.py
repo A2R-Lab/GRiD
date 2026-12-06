@@ -36,7 +36,7 @@ def gen_combination_functions(self, algorithms, fixed_target_name = ""):
     inverse_dynamics_gradient_call = "inverse_dynamics_gradient<T,false,false,KIND>(hd_data,d_robotModel,d_f_ext,gravity,num_timesteps,block_dimms,thread_dimms,streams);"
     forward_dynamics_gradient_call = "forward_dynamics_gradient<T,false,KIND>(hd_data,d_robotModel,d_f_ext,gravity,num_timesteps,block_dimms,thread_dimms,streams);"
     aba_call = "aba<T,KIND>(hd_data,d_robotModel,d_f_ext,gravity,num_timesteps,block_dimms,thread_dimms,streams);"
-    crba_call = "crba<T,false,KIND>(hd_data,d_robotModel,gravity,num_timesteps,block_dimms,thread_dimms,streams);"
+    crba_call = "crba<T,false,KIND>(hd_data,d_robotModel,num_timesteps,block_dimms,thread_dimms,streams);"
 
     if has_all(("inverse_dynamics", "minv", "forward_dynamics")):
         core_calls = [id_call, minv_call, fd_call]

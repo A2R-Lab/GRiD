@@ -23,7 +23,7 @@ template<int MODE> __global__ void probe(T *out,const T *input,T *workspace,cons
     __syncthreads();
     if constexpr(MODE==0){
         grid::load_update_XImats_helpers<T>(xi,q,topology,model,scratch);
-        grid::crba_inner<T,true>(out+1,q,v,xi,topology,scratch,nullptr,T(-9.81));
+        grid::crba_inner<T,true>(out+1,q,xi,topology,scratch,nullptr);
     }
     if constexpr(MODE==1) grid::inverse_dynamics_gradient_device_qdd<T>(out+1,q,v,vaf,a,xi,topology,scratch,nullptr,nullptr,model,nullptr,T(-9.81));
     if constexpr(MODE==2){

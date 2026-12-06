@@ -20,7 +20,7 @@ __global__ void probe(T *out, const T *in, const grid::robotModel<T> *model, int
     const T *v=NV ? in+NV : nullptr;
     if(mode==0) grid::idsva_so_body_frame_inner<T>(result+1,in,v,NV ? qdd : nullptr,xi,topology,scratch,nullptr,model,nullptr,T(-9.81));
     else if(mode==1) grid::idsva_so_world_frame_inner<T>(result+1,in,v,NV ? qdd : nullptr,xi,topology,scratch,nullptr,model,nullptr,T(-9.81));
-    else grid::coriolis_matrix_device<T>(result+1,in,v,model,T(-9.81));
+    else grid::coriolis_matrix_device<T>(result+1,in,v,model);
     __syncthreads();
     for(int i=threadIdx.x;i<n+2;i+=blockDim.x) out[i]=result[i];
 }

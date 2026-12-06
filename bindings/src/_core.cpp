@@ -264,12 +264,12 @@ public:
         auto armature_count = reinterpret_cast<fn_int_v_t>(opt_sym("grid_rbd_num_armature_params"));
         num_armature_params_ = armature_count ? armature_count() : 0;
         fn_aba_              = reinterpret_cast<fn_dyn_t>  (require_sym("grid_rbd_aba"));
-        fn_crba_             = reinterpret_cast<fn_q_out_grav_t>(require_sym("grid_rbd_crba"));
-        fn_crba_mujoco_      = reinterpret_cast<fn_q_out_grav_t>(opt_sym("grid_rbd_crba_mujoco"));  // floating only
+        fn_crba_             = reinterpret_cast<fn_q_out_t>(require_sym("grid_rbd_crba"));
+        fn_crba_mujoco_      = reinterpret_cast<fn_q_out_t>(opt_sym("grid_rbd_crba_mujoco"));  // floating only
         // floating-base mjx value kernels (optional; present only on a floating .so)
         fn_fd_mujoco_        = reinterpret_cast<fn_dyn_t>(opt_sym("grid_rbd_forward_dynamics_mujoco"));
         fn_aba_mujoco_       = reinterpret_cast<fn_dyn_t>(opt_sym("grid_rbd_aba_mujoco"));
-        fn_coriolis_matrix_mujoco_ = reinterpret_cast<fn_q_qd_out_grav_t>(opt_sym("grid_rbd_coriolis_matrix_mujoco"));
+        fn_coriolis_matrix_mujoco_ = reinterpret_cast<fn_q_qd_out_t>(opt_sym("grid_rbd_coriolis_matrix_mujoco"));
         fn_frame_jacobian_mujoco_  = reinterpret_cast<fn_frame_jac_t>(opt_sym("grid_rbd_frame_jacobian_mujoco"));
         fn_frame_jacobian_dot_mujoco_ = reinterpret_cast<fn_frame_jac_dot_t>(opt_sym("grid_rbd_frame_jacobian_dot_mujoco"));
         fn_frame_velocity_mujoco_     = reinterpret_cast<fn_frame_jac_dot_t>(opt_sym("grid_rbd_frame_velocity_mujoco"));
@@ -282,7 +282,7 @@ public:
         fn_com_mujoco_       = reinterpret_cast<fn_q_out_t>(opt_sym("grid_rbd_com_mujoco"));
         fn_ccrba_mujoco_     = reinterpret_cast<fn_q_qd_out_t>(opt_sym("grid_rbd_ccrba_mujoco"));
         fn_energy_mujoco_    = reinterpret_cast<fn_q_qd_out_grav_t>(opt_sym("grid_rbd_energy_mujoco"));
-        fn_kinetic_energy_regressor_mujoco_   = reinterpret_cast<fn_q_qd_out_grav_t>(opt_sym("grid_rbd_kinetic_energy_regressor_mujoco"));
+        fn_kinetic_energy_regressor_mujoco_   = reinterpret_cast<fn_q_qd_out_t>(opt_sym("grid_rbd_kinetic_energy_regressor_mujoco"));
         fn_potential_energy_regressor_mujoco_ = reinterpret_cast<fn_q_out_grav_t>(opt_sym("grid_rbd_potential_energy_regressor_mujoco"));
         fn_ee_pose_          = reinterpret_cast<fn_q_out_t>  (require_sym("grid_rbd_end_effector_pose"));
         fn_ee_pose_grad_     = reinterpret_cast<fn_q_out_t>  (require_sym("grid_rbd_end_effector_pose_gradient"));
@@ -369,8 +369,8 @@ public:
         // are always emitted with the "all" profile (mimic-safe). dccrba /
         // cmm_time_variation are skipped for mimic robots (the per-body Jacobian
         // fold isn't mimic-reduced), so their C-ABI symbol returns rc=3 there.
-        fn_coriolis_matrix_    = reinterpret_cast<fn_q_qd_out_grav_t>(require_sym("grid_rbd_coriolis_matrix"));
-        fn_kinetic_energy_regressor_   = reinterpret_cast<fn_q_qd_out_grav_t>(require_sym("grid_rbd_kinetic_energy_regressor"));
+        fn_coriolis_matrix_    = reinterpret_cast<fn_q_qd_out_t>(require_sym("grid_rbd_coriolis_matrix"));
+        fn_kinetic_energy_regressor_   = reinterpret_cast<fn_q_qd_out_t>(require_sym("grid_rbd_kinetic_energy_regressor"));
         fn_potential_energy_regressor_ = reinterpret_cast<fn_q_out_grav_t>(require_sym("grid_rbd_potential_energy_regressor"));
         fn_dccrba_             = reinterpret_cast<fn_q_out_t>(require_sym("grid_rbd_dccrba"));
         fn_dccrba_mujoco_      = reinterpret_cast<fn_q_out_t>(opt_sym("grid_rbd_dccrba_mujoco"));  // floating only
@@ -693,12 +693,12 @@ public:
     // (c, qdd) are NUM_VEL wide; matrix/Jacobian outputs are tangent-space
     // (nv-sized). The NUM_JOINTS-pitched padding is internal to the .so.
 
-    // crba(q, gravity) -> (batch, num_vel_, num_vel_)
-    py::array_t<CT> crba(arr_t q, CT gravity)
+    // crba(q) -> (batch, num_vel_, num_vel_)
+    py::array_t<CT> crba(arr_t q)
     {
         int batch = check_q(q, "crba");
         py::array_t<CT> out({batch, num_vel_, num_vel_});
-        int rc = fn_crba_(ctx_id_, q.data(), out.mutable_data(), batch, gravity);
+        int rc = fn_crba_(ctx_id_, q.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "crba",
             "crba not built into this robot .so — add 'crba' to algorithm_list "
             "in register_robot() and rebuild"));
@@ -706,15 +706,15 @@ public:
     }
 
     bool has_crba_mujoco() const { return fn_crba_mujoco_ != nullptr; }
-    // crba_mujoco(q, gravity) -> (batch, num_vel_, num_vel_)
-    py::array_t<CT> crba_mujoco(arr_t q, CT gravity)
+    // crba_mujoco(q) -> (batch, num_vel_, num_vel_)
+    py::array_t<CT> crba_mujoco(arr_t q)
     {
         if (!fn_crba_mujoco_) throw std::runtime_error(
             "crba_mujoco unavailable: this .so has no mjx CRBA kernel (only "
             "floating-base robots export grid_rbd_crba_mujoco)");
         int batch = check_q(q, "crba_mujoco");
         py::array_t<CT> out({batch, num_vel_, num_vel_});
-        int rc = fn_crba_mujoco_(ctx_id_, q.data(), out.mutable_data(), batch, gravity);
+        int rc = fn_crba_mujoco_(ctx_id_, q.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "crba_mujoco",
             nullptr));
         return out;
@@ -1121,27 +1121,27 @@ public:
         return out;
     }
 
-    // kinetic_energy_regressor(q, qd, gravity) -> (batch, 10 * num_bodies_)
-    py::array_t<CT> kinetic_energy_regressor(arr_t q, arr_t qd, CT gravity)
+    // kinetic_energy_regressor(q, qd) -> (batch, 10 * num_bodies_)
+    py::array_t<CT> kinetic_energy_regressor(arr_t q, arr_t qd)
     {
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         py::array_t<CT> out({batch, 10 * num_bodies_});
-        int rc = fn_kinetic_energy_regressor_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, gravity);
+        int rc = fn_kinetic_energy_regressor_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "kinetic_energy_regressor",
             nullptr));
         return out;
     }
 
     bool has_kinetic_energy_regressor_mujoco() const { return fn_kinetic_energy_regressor_mujoco_ != nullptr; }
-    // kinetic_energy_regressor_mujoco(q, qd, gravity) -> (batch, 10 * num_bodies_)
-    py::array_t<CT> kinetic_energy_regressor_mujoco(arr_t q, arr_t qd, CT gravity)
+    // kinetic_energy_regressor_mujoco(q, qd) -> (batch, 10 * num_bodies_)
+    py::array_t<CT> kinetic_energy_regressor_mujoco(arr_t q, arr_t qd)
     {
         if (!fn_kinetic_energy_regressor_mujoco_) throw std::runtime_error(
             "kinetic_energy_regressor_mujoco unavailable: floating-base .so "
             "only (re-register with force_rebuild=True)");
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         py::array_t<CT> out({batch, 10 * num_bodies_});
-        int rc = fn_kinetic_energy_regressor_mujoco_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, gravity);
+        int rc = fn_kinetic_energy_regressor_mujoco_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "kinetic_energy_regressor_mujoco",
             nullptr));
         return out;
@@ -1563,26 +1563,26 @@ public:
         return out;
     }
 
-    // coriolis_matrix(q, qd, gravity) -> (batch, num_vel_ * num_vel_)
-    py::array_t<CT> coriolis_matrix(arr_t q, arr_t qd, CT gravity)
+    // coriolis_matrix(q, qd) -> (batch, num_vel_ * num_vel_)
+    py::array_t<CT> coriolis_matrix(arr_t q, arr_t qd)
     {
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         py::array_t<CT> out({batch, num_vel_ * num_vel_});
-        int rc = fn_coriolis_matrix_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, gravity);
+        int rc = fn_coriolis_matrix_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "coriolis_matrix",
             nullptr));
         return out;
     }
 
     bool has_coriolis_matrix_mujoco() const { return fn_coriolis_matrix_mujoco_ != nullptr; }
-    // coriolis_matrix_mujoco(q, qd, gravity) -> (batch, num_vel_ * num_vel_)
-    py::array_t<CT> coriolis_matrix_mujoco(arr_t q, arr_t qd, CT gravity)
+    // coriolis_matrix_mujoco(q, qd) -> (batch, num_vel_ * num_vel_)
+    py::array_t<CT> coriolis_matrix_mujoco(arr_t q, arr_t qd)
     {
         if (!fn_coriolis_matrix_mujoco_) throw std::runtime_error(
             "coriolis_matrix_mujoco unavailable: floating-base .so only");
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         py::array_t<CT> out({batch, num_vel_ * num_vel_});
-        int rc = fn_coriolis_matrix_mujoco_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, gravity);
+        int rc = fn_coriolis_matrix_mujoco_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "coriolis_matrix_mujoco",
             nullptr));
         return out;
@@ -2430,12 +2430,12 @@ private:
     fn_dyn_t    fn_fd_             = nullptr;
     fn_dyn_t    fn_fd_armature_    = nullptr;
     fn_dyn_t    fn_aba_            = nullptr;
-    fn_q_out_grav_t  fn_crba_           = nullptr;
-    fn_q_out_grav_t  fn_crba_mujoco_    = nullptr;  // floating-base mjx CRBA (optional)
+    fn_q_out_t  fn_crba_           = nullptr;
+    fn_q_out_t  fn_crba_mujoco_    = nullptr;  // floating-base mjx CRBA (optional)
     // floating-base mjx value kernels (optional symbols; nullptr on fixed base)
     fn_dyn_t    fn_fd_mujoco_      = nullptr;
     fn_dyn_t    fn_aba_mujoco_     = nullptr;
-    fn_q_qd_out_grav_t fn_coriolis_matrix_mujoco_ = nullptr;
+    fn_q_qd_out_t fn_coriolis_matrix_mujoco_ = nullptr;
     fn_frame_jac_t     fn_frame_jacobian_mujoco_  = nullptr;
     fn_frame_jac_dot_t fn_frame_jacobian_dot_mujoco_ = nullptr;
     fn_frame_jac_dot_t fn_frame_velocity_mujoco_     = nullptr;
@@ -2447,7 +2447,7 @@ private:
     fn_q_out_t         fn_com_mujoco_             = nullptr;
     fn_q_qd_out_t      fn_ccrba_mujoco_           = nullptr;
     fn_q_qd_out_grav_t fn_energy_mujoco_          = nullptr;
-    fn_q_qd_out_grav_t fn_kinetic_energy_regressor_mujoco_   = nullptr;
+    fn_q_qd_out_t fn_kinetic_energy_regressor_mujoco_   = nullptr;
     fn_q_out_grav_t    fn_potential_energy_regressor_mujoco_ = nullptr;
     fn_q_out_t    fn_ee_pose_        = nullptr;
     fn_q_out_t    fn_ee_pose_grad_   = nullptr;
@@ -2519,8 +2519,8 @@ private:
     fn_ee_runtime_t    fn_ee_pose_runtime_mujoco_      = nullptr;  // floating mjx (optional)
     fn_ee_runtime_t    fn_ee_pose_grad_runtime_mujoco_ = nullptr;  // floating mjx (optional)
     // PS5 value ops (optional symbols)
-    fn_q_qd_out_grav_t fn_coriolis_matrix_            = nullptr;
-    fn_q_qd_out_grav_t fn_kinetic_energy_regressor_   = nullptr;
+    fn_q_qd_out_t fn_coriolis_matrix_            = nullptr;
+    fn_q_qd_out_t fn_kinetic_energy_regressor_   = nullptr;
     fn_q_out_grav_t    fn_potential_energy_regressor_ = nullptr;
     fn_q_out_t         fn_dccrba_                      = nullptr;
     fn_q_out_t         fn_dccrba_mujoco_               = nullptr;  // floating mjx (optional)
@@ -2646,12 +2646,12 @@ static void register_runner(py::module_& m, const char* cls_name) {
              py::arg("gravity") = -9.81,
              py::arg("f_ext") = py::none())
         .def("crba", &R::crba,
-             py::arg("q"), py::arg("gravity") = -9.81)
+             py::arg("q"))
         .def_property_readonly("has_crba_mujoco", &R::has_crba_mujoco,
             "True if this .so exports the native MuJoCo-convention CRBA kernel "
             "(floating-base robots only).")
         .def("crba_mujoco", &R::crba_mujoco,
-             py::arg("q"), py::arg("gravity") = -9.81)
+             py::arg("q"))
         // mjx value kernels (floating base only)
         .def_property_readonly("has_forward_dynamics_mujoco", &R::has_forward_dynamics_mujoco)
         .def("forward_dynamics_mujoco", &R::forward_dynamics_mujoco,
@@ -2663,7 +2663,7 @@ static void register_runner(py::module_& m, const char* cls_name) {
              py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def_property_readonly("has_coriolis_matrix_mujoco", &R::has_coriolis_matrix_mujoco)
         .def("coriolis_matrix_mujoco", &R::coriolis_matrix_mujoco,
-             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81)
+             py::arg("q"), py::arg("qd"))
         .def_property_readonly("has_frame_jacobian_mujoco", &R::has_frame_jacobian_mujoco)
         .def("frame_jacobian_mujoco", &R::frame_jacobian_mujoco,
              py::arg("q"), py::arg("target_jid") = -1, py::arg("reference_frame") = -1)
@@ -2699,7 +2699,7 @@ static void register_runner(py::module_& m, const char* cls_name) {
              py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81)
         .def_property_readonly("has_kinetic_energy_regressor_mujoco", &R::has_kinetic_energy_regressor_mujoco)
         .def("kinetic_energy_regressor_mujoco", &R::kinetic_energy_regressor_mujoco,
-             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81)
+             py::arg("q"), py::arg("qd"))
         .def_property_readonly("has_potential_energy_regressor_mujoco", &R::has_potential_energy_regressor_mujoco)
         .def("potential_energy_regressor_mujoco", &R::potential_energy_regressor_mujoco,
              py::arg("q"), py::arg("gravity") = -9.81)
@@ -2894,9 +2894,9 @@ static void register_runner(py::module_& m, const char* cls_name) {
              py::arg("q"), py::arg("target_jid") = -1,
              py::arg("offset") = py::array_t<float>())
         .def("coriolis_matrix", &R::coriolis_matrix,
-             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81)
+             py::arg("q"), py::arg("qd"))
         .def("kinetic_energy_regressor", &R::kinetic_energy_regressor,
-             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81)
+             py::arg("q"), py::arg("qd"))
         .def("potential_energy_regressor", &R::potential_energy_regressor,
              py::arg("q"), py::arg("gravity") = -9.81)
         .def("dccrba", &R::dccrba, py::arg("q"))

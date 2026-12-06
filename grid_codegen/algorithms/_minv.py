@@ -82,14 +82,14 @@ def _gen_minv_inner_via_crba(self, n, label):
     self.gen_add_code_line("// " + label + " Minv = inv(CRBA(q))")
     # M lives in s_F[0..NV*NV); the rest of s_F (6*NV*NV total) is invert scratch.
     # crba_inner's scratch band reuses s_temp (the no_F region, >= 36*NB) which is
-    # otherwise unused on this path. crba is config-only: s_qd + gravity unused.
+    # otherwise unused on this path. CRBA depends only on configuration.
     self.gen_add_code_line("T *s_M_reduced = &s_F[0];")
     self.gen_add_code_line("T *s_invert_temp = &s_F[" + str(n*n) + "];")
     helpers = self.gen_insert_helpers_function_call()  # "s_XImats, s_topology_helpers, "
-    # Signature: crba_inner(s_M, s_q, s_qd, [s_XImats, s_topology_helpers], s_temp, d_workspace, gravity)
+    # Signature: crba_inner(s_M, s_q, [s_XImats, s_topology_helpers], s_temp, d_workspace)
     self.gen_add_code_line(
-        "crba_inner<T, true>(s_M_reduced, s_q, s_q, " + helpers
-        + "s_temp, nullptr, static_cast<T>(0)" + (", d_robotModel" if getattr(self, "runtime_armature", False) else "") + ");")
+        "crba_inner<T, true>(s_M_reduced, s_q, " + helpers
+        + "s_temp, nullptr" + (", d_robotModel" if getattr(self, "runtime_armature", False) else "") + ");")
     self.gen_add_sync()
     # Invert the reduced NV x NV mass matrix into s_Minv (dense, block-cooperative).
     self.gen_add_code_line("invert_matrix(" + str(n) + ", s_M_reduced, s_Minv, s_invert_temp);")
@@ -115,7 +115,7 @@ def gen_minv_inner(self):
         self.gen_add_code_line("// (no default arg here; the definition below carries TEMP_IN_SMEM = true)")
         self.gen_add_code_line("template <typename T, bool TEMP_IN_SMEM>")
         self.gen_add_code_line("__device__")
-        self.gen_add_code_line("void crba_inner(T *s_M, const T *s_q, const T *s_qd, T *s_XImats, int *s_topology_helpers, T *s_temp, T *d_workspace, const T gravity);")
+        self.gen_add_code_line("void crba_inner(T *s_M, const T *s_q, T *s_XImats, int *s_topology_helpers, T *s_temp, T *d_workspace);")
     # construct the boilerplate and function definition
     no_F_size = self.gen_minv_inner_no_F_size()
     F_size = self.gen_minv_inner_F_size()

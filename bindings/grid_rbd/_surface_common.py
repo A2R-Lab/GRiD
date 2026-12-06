@@ -71,9 +71,9 @@ class MujocoViewBase:
         """Articulated-body forward dynamics in MuJoCo convention."""
         return self._h.aba(qpos, qvel, qfrc, gravity=gravity, f_ext=f_ext, _convention="mujoco")
 
-    def crba(self, qpos, *, gravity: float = -9.81):
+    def crba(self, qpos):
         """Mass matrix M(qpos) in the mjx frame (G M G^T)."""
-        return self._h.crba(qpos, gravity=gravity, _convention="mujoco")
+        return self._h.crba(qpos, _convention="mujoco")
 
     def minv(self, qpos):
         """Inverse mass matrix Minv(qpos) in the mjx frame (G^-T Minv G^-1)."""
@@ -97,9 +97,9 @@ class MujocoViewBase:
         """Kinetic / potential / mechanical energy (frame-invariant) from mjx inputs."""
         return self._h.energy(qpos, qvel, gravity=gravity, _convention="mujoco")
 
-    def kinetic_energy_regressor(self, qpos, qvel, *, gravity: float = -9.81):
+    def kinetic_energy_regressor(self, qpos, qvel):
         """Kinetic-energy regressor (frame-invariant) from mjx inputs."""
-        return self._h.kinetic_energy_regressor(qpos, qvel, gravity=gravity, _convention="mujoco")
+        return self._h.kinetic_energy_regressor(qpos, qvel, _convention="mujoco")
 
     def potential_energy_regressor(self, qpos, *, gravity: float = -9.81):
         """Potential-energy regressor (frame-invariant) from mjx inputs."""

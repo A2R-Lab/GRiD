@@ -54,7 +54,7 @@ void test(){
     printMat<T,1,grid::NUM_JOINTS>(hd_data->h_qdd,1);
 
     printf("M via crba\n");
-    grid::crba<T>(hd_data,d_robotModel,gravity,1,dim3(1,1,1),dimms,streams);
+    grid::crba<T>(hd_data,d_robotModel,1,dim3(1,1,1),dimms,streams);
     printMat<T,grid::NUM_JOINTS,grid::NUM_JOINTS>(hd_data->h_M,grid::NUM_JOINTS);
 
     grid::inverse_dynamics_gradient<T,true,false>(hd_data,d_robotModel,nullptr,gravity,1,dim3(1,1,1),dimms,streams);

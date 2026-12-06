@@ -627,7 +627,6 @@ void run() {
             d_q_qd,
             grid::NUM_JOINTS + grid::NUM_VEL,
             d_robot_model,
-            gravity,
             1
         );
         gpuErrchk(cudaPeekAtLastError());
@@ -966,7 +965,7 @@ void run() {
     const dim3 thr_crba = grid_runner_launch_dims(grid::crba_kernel<T>, "crba");
     maybe_poison_smem();
     grid::crba<T, true>(
-        hd_data, d_robot_model, gravity, 1, block_dimms, thr_crba, streams
+        hd_data, d_robot_model, 1, block_dimms, thr_crba, streams
     );
     gpuErrchk(cudaPeekAtLastError());
     print_matrix_col_major(

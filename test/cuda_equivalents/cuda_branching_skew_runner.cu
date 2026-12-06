@@ -92,7 +92,7 @@ void run() {
     gpuErrchk(cudaPeekAtLastError());
     print_vector("aba", hd_data->h_qdd, grid::NUM_JOINTS);
 
-    grid::crba<T, true>(hd_data, d_robot_model, gravity, 1, block_dimms, thread_dimms, streams);
+    grid::crba<T, true>(hd_data, d_robot_model, 1, block_dimms, thread_dimms, streams);
     gpuErrchk(cudaPeekAtLastError());
     print_matrix_col_major("crba", hd_data->h_M, grid::NUM_JOINTS, grid::NUM_JOINTS);
 

@@ -1606,12 +1606,11 @@ class RobotHandle(ConventionMixin):
             acc = _mujoco.fd_qdd_pin_to_mjx(np.asarray(acc, np.float64), qd_pin, R, True).astype(self._dt)
         return acc
 
-    def crba(self, q, *, gravity: float = -9.81, _convention=None) -> np.ndarray:
+    def crba(self, q, *, _convention=None) -> np.ndarray:
         """Joint-space mass matrix M(q) via Composite Rigid Body Algorithm.
         Returns shape (B, NV, NV) — the tangent-space (pinocchio-convention)
         mass matrix. FIXED base: NV == NJ (unchanged); FLOATING base: NV < NJ
-        (the kernel writes NUM_VEL x NUM_VEL). Pass `gravity` only because the
-        host wrapper takes it; the result doesn't depend on gravity.
+        (the kernel writes NUM_VEL x NUM_VEL).
 
         With ``output_convention="mujoco"`` (floating base) ``q`` is MuJoCo-convention
         and the returned ``M`` is the mjx-frame mass matrix."""
@@ -1620,10 +1619,10 @@ class RobotHandle(ConventionMixin):
         if self._mjx_active(_convention):
             self._require_mjx_twin("crba", "crba")
             q = np.ascontiguousarray(q, dtype=self._dt)
-            return self._runner.crba_mujoco(q, gravity)
+            return self._runner.crba_mujoco(q)
 
         q = np.ascontiguousarray(q, dtype=self._dt)
-        return self._runner.crba(q, gravity)
+        return self._runner.crba(q)
 
     def end_effector_pose(self, q, *, _convention=None) -> np.ndarray:
         """End-effector pose [xyz, rpy] per EE. Returns shape (B, 6*NUM_EES).
@@ -2246,19 +2245,18 @@ class RobotHandle(ConventionMixin):
         self._check_nv_width(qd, "qd")
         return self._runner.nonlinear_effects(q, qd, float(gravity), self._prep_f_ext(q, f_ext))
 
-    def coriolis_matrix(self, q, qd, *, gravity: float = -9.81, _convention=None):
+    def coriolis_matrix(self, q, qd, *, _convention=None):
         """Coriolis matrix C(q,qd). Returns ``(B, NV, NV)`` row-major, with
         ``C·qd + g(q) = nonlinear_effects(q, qd)``. Matches
-        ``RBDReference.coriolis_matrix(q, qd)`` (gravity is unused by C; the
-        kwarg mirrors the host wrapper signature).
+        ``RBDReference.coriolis_matrix(q, qd)``.
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention and the returned ``C`` is the mjx-frame Coriolis matrix
         (congruence ``G C Gᵀ``, computed natively in the kernel)."""
         return self._direct_call(
-            "coriolis_matrix", _convention, q, qd, gravity=gravity, shape_output=True)
+            "coriolis_matrix", _convention, q, qd, shape_output=True)
 
-    def kinetic_energy_regressor(self, q, qd, *, gravity: float = -9.81, _convention=None):
+    def kinetic_energy_regressor(self, q, qd, *, _convention=None):
         """Link-inertia kinetic-energy regressor y_KE, length ``10*num_bodies``.
         Total ``KE = y_KE · π + 0.5 * sum(armature * qd**2)`` (π = stacked
         per-link inertial parameters, body-major, 10 params/body). Armature does
@@ -2269,7 +2267,7 @@ class RobotHandle(ConventionMixin):
         MuJoCo-convention; the regressor is frame-INVARIANT, so the native kernel
         only converts the inputs and the output equals the pin result."""
         return self._direct_call(
-            "kinetic_energy_regressor", _convention, q, qd, gravity=gravity)
+            "kinetic_energy_regressor", _convention, q, qd)
 
     def potential_energy_regressor(self, q, *, gravity: float = -9.81, _convention=None):
         """Potential-energy regressor y_PE, length ``10*num_bodies``, with

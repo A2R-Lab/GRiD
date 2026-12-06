@@ -218,10 +218,8 @@ class AbiSpec:
 ABI_SPECS: dict[str, AbiSpec] = {
     "crba": AbiSpec(
         "crba",
-        inputs=(("q", "const T*"), ("m_out", "T*"), ("batch", "int"),
-                ("gravity", "T")),
+        inputs=(("q", "const T*"), ("m_out", "T*"), ("batch", "int")),
         pack_mode="q_q_null",
-        takes_gravity=True,       # accepted-but-unused by the algorithm
         sig_mjx_macro="GRID_RBD_SIG_MJX_CRBA",
         template_shape="std5",
         out_buffer="d_M", out_copy="cudaMemcpy_d", out_size_expr="grid::NUM_VEL*grid::NUM_VEL",
@@ -500,9 +498,8 @@ ABI_SPECS: dict[str, AbiSpec] = {
         "kinetic_energy_regressor",
         cabi_direct=True,
         inputs=(("q", "const T*"), ("qd", "const T*"), ("out", "T*"),
-                ("batch", "int"), ("gravity", "T")),
+                ("batch", "int")),
         pack_mode="q_qd_null",
-        takes_gravity=True,       # accepted + forwarded (KE regressor is gravity-independent)
         out_buffer="h_ke_regressor", out_copy="memcpy_h",
         out_size_expr="10*grid::NUM_BODIES",
         has_mjx_twin=True, mjx_omits_tier=True,
@@ -768,9 +765,8 @@ ABI_SPECS: dict[str, AbiSpec] = {
         "coriolis_matrix",
         cabi_direct=True,
         inputs=(("q", "const T*"), ("qd", "const T*"), ("out", "T*"),
-                ("batch", "int"), ("gravity", "T")),
+                ("batch", "int")),
         pack_mode="q_qd_null",
-        takes_gravity=True,
         out_buffer="h_coriolis", out_copy="memcpy_h",
         out_size_expr="grid::NUM_VEL*grid::NUM_VEL",
         has_mjx_twin=True, mjx_omits_tier=True,

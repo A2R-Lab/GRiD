@@ -548,7 +548,7 @@ int grid_rbd_family_dyn_values_kernel_ceiling(const char* algo) {
 #if GRID_HAS_CRBA
     if (std::strcmp(algo, "crba") == 0)
         return GRID_KERNEL_CEIL(crba_kernel, GRID_ALGO_CRBA,
-                                void(*)(T*, unsigned char*, const T*, const int, RM, const T, const int));
+                                void(*)(T*, unsigned char*, const T*, const int, RM, const int));
 #endif
 #if GRID_HAS_GENERALIZED_GRAVITY
     if (std::strcmp(algo, "generalized_gravity") == 0)
@@ -568,7 +568,7 @@ int grid_rbd_family_dyn_values_kernel_ceiling(const char* algo) {
 #if GRID_HAS_CORIOLIS_MATRIX
     if (std::strcmp(algo, "coriolis_matrix") == 0)
         return GRID_KERNEL_CEIL(coriolis_matrix_kernel, GRID_ALGO_CORIOLIS_MATRIX,
-                                void(*)(T*, unsigned char*, const T*, const int, RM, const T, const int));
+                                void(*)(T*, unsigned char*, const T*, const int, RM, const int));
 #endif
     (void)algo; (void)sizeof(RM);
     return -2;  // not this family's key
@@ -617,7 +617,7 @@ int grid_rbd_family_regressors_kernel_ceiling(const char* algo) {
 #if GRID_HAS_KINETIC_ENERGY_REGRESSOR
     if (std::strcmp(algo, "kinetic_energy_regressor") == 0)
         return GRID_KERNEL_CEIL(kinetic_energy_regressor_kernel, GRID_ALGO_KINETIC_ENERGY_REGRESSOR,
-                                void(*)(T*, const T*, const int, RM, const T, const int));
+                                void(*)(T*, const T*, const int, RM, const int));
 #endif
 #if GRID_HAS_POTENTIAL_ENERGY_REGRESSOR
     if (std::strcmp(algo, "potential_energy_regressor") == 0)
@@ -1614,7 +1614,7 @@ extern "C" int grid_rbd_generalized_gravity(long long ctx_id, const T* q, T* out
 // [[unit: end]]
 
 // [[unit: dyn_values]]
-extern "C" int grid_rbd_coriolis_matrix(long long ctx_id, const T* q, const T* qd, T* out, int batch, T gravity) {
+extern "C" int grid_rbd_coriolis_matrix(long long ctx_id, const T* q, const T* qd, T* out, int batch) {
 #if GRID_HAS_CORIOLIS_MATRIX
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
@@ -1623,11 +1623,11 @@ extern "C" int grid_rbd_coriolis_matrix(long long ctx_id, const T* q, const T* q
     // D2H straight into the caller's buffer: the host wrapper copies into g_data->h_coriolis;
     // retarget it at `out` for this call (scope-restored). See _mirror_swap.
     GridMirrorRetarget _retarget_h_coriolis(&g_data->h_coriolis, out);  // (size_t)batch * grid::NUM_VEL*grid::NUM_VEL elements
-    grid::coriolis_matrix<T>(g_data, g_robot, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_CORIOLIS_MATRIX>(g_ctx, batch), g_streams);
+    grid::coriolis_matrix<T>(g_data, g_robot, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_CORIOLIS_MATRIX>(g_ctx, batch), g_streams);
     if (int rc = grid_rbd_sync_consume()) return rc;
     return 0;
 #else
-    (void)q; (void)qd; (void)out; (void)batch; (void)gravity;
+    (void)q; (void)qd; (void)out; (void)batch;
     return 3;  // coriolis_matrix not built into this .so (subset profile)
 #endif
 }
@@ -1734,7 +1734,7 @@ extern "C" int grid_rbd_cmm_time_variation(long long ctx_id, const T* q, const T
 // [[unit: end]]
 
 // [[unit: regressors]]
-extern "C" int grid_rbd_kinetic_energy_regressor(long long ctx_id, const T* q, const T* qd, T* out, int batch, T gravity) {
+extern "C" int grid_rbd_kinetic_energy_regressor(long long ctx_id, const T* q, const T* qd, T* out, int batch) {
 #if GRID_HAS_KINETIC_ENERGY_REGRESSOR
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
@@ -1743,11 +1743,11 @@ extern "C" int grid_rbd_kinetic_energy_regressor(long long ctx_id, const T* q, c
     // D2H straight into the caller's buffer: the host wrapper copies into g_data->h_ke_regressor;
     // retarget it at `out` for this call (scope-restored). See _mirror_swap.
     GridMirrorRetarget _retarget_h_ke_regressor(&g_data->h_ke_regressor, out);  // (size_t)batch * 10*grid::NUM_BODIES elements
-    grid::kinetic_energy_regressor<T>(g_data, g_robot, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_KINETIC_ENERGY_REGRESSOR>(g_ctx, batch), g_streams);
+    grid::kinetic_energy_regressor<T>(g_data, g_robot, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_KINETIC_ENERGY_REGRESSOR>(g_ctx, batch), g_streams);
     if (int rc = grid_rbd_sync_consume()) return rc;
     return 0;
 #else
-    (void)q; (void)qd; (void)out; (void)batch; (void)gravity;
+    (void)q; (void)qd; (void)out; (void)batch;
     return 3;  // kinetic_energy_regressor not built into this .so (subset profile)
 #endif
 }
@@ -1950,7 +1950,7 @@ extern "C" int grid_rbd_minv(long long ctx_id, const T* q, T* minv_out, int batc
 // [[unit: end]]
 
 // [[unit: dyn_values]]
-extern "C" int grid_rbd_crba(long long ctx_id, const T* q, T* m_out, int batch, T gravity) {
+extern "C" int grid_rbd_crba(long long ctx_id, const T* q, T* m_out, int batch) {
 #if GRID_HAS_CRBA
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
@@ -1969,13 +1969,13 @@ extern "C" int grid_rbd_crba(long long ctx_id, const T* q, T* m_out, int batch, 
 #else
     grid::crba<T, /*USE_COMPRESSED_MEM=*/false, /*KIND=*/grid::GRID_DATA_ALL, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_CRBA>::TIER>(
 #endif
-        g_data, g_robot, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_CRBA>(g_ctx, batch), g_streams);
+        g_data, g_robot, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_CRBA>(g_ctx, batch), g_streams);
 
     if (int rc = grid_rbd_sync_consume()) return rc;
 
     return 0;
 #else
-    (void)q; (void)m_out; (void)batch; (void)gravity;
+    (void)q; (void)m_out; (void)batch;
     return 3;  // crba not built into this .so (subset profile)
 #endif
 }
@@ -2550,7 +2550,7 @@ extern "C" int grid_rbd_generalized_gravity_mujoco(long long ctx_id, const T* q,
 // MuJoCo-convention Coriolis matrix (floating base only): C_mjx = G C_pin G^T, a
 // congruence baked into the kernel (MUJOCO_OUTPUT=true). q/qd raw mjx in (kernel
 // reorders the quaternion + reframes qd), mjx-frame C out (nv x nv row-major).
-extern "C" int grid_rbd_coriolis_matrix_mujoco(long long ctx_id, const T* q, const T* qd, T* out, int batch, T gravity) {
+extern "C" int grid_rbd_coriolis_matrix_mujoco(long long ctx_id, const T* q, const T* qd, T* out, int batch) {
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
@@ -2559,7 +2559,7 @@ extern "C" int grid_rbd_coriolis_matrix_mujoco(long long ctx_id, const T* q, con
     // retarget it at `out` for this call (scope-restored). See _mirror_swap.
     GridMirrorRetarget _retarget_h_coriolis(&g_data->h_coriolis, out);  // (size_t)batch * grid::NUM_VEL*grid::NUM_VEL elements
     grid::coriolis_matrix<T, /*USE_COMPRESSED_MEM=*/false, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/true>(
-        g_data, g_robot, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_CORIOLIS_MATRIX>(g_ctx, batch), g_streams);
+        g_data, g_robot, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_CORIOLIS_MATRIX>(g_ctx, batch), g_streams);
     if (int rc = grid_rbd_sync_consume()) return rc;
     return 0;
 }
@@ -2682,7 +2682,7 @@ extern "C" int grid_rbd_cmm_time_variation_mujoco(long long ctx_id, const T* q, 
 // the mjx-native inputs (quaternion reorder + qd reframe). Output is byte-equal to
 // feeding the pin kernel the pin-converted q/qd. (The MUJOCO_OUTPUT instantiation
 // only exists for floating, hence the GRID_RBD_WITH_MUJOCO gate.)
-extern "C" int grid_rbd_kinetic_energy_regressor_mujoco(long long ctx_id, const T* q, const T* qd, T* out, int batch, T gravity) {
+extern "C" int grid_rbd_kinetic_energy_regressor_mujoco(long long ctx_id, const T* q, const T* qd, T* out, int batch) {
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
@@ -2691,7 +2691,7 @@ extern "C" int grid_rbd_kinetic_energy_regressor_mujoco(long long ctx_id, const 
     // retarget it at `out` for this call (scope-restored). See _mirror_swap.
     GridMirrorRetarget _retarget_h_ke_regressor(&g_data->h_ke_regressor, out);  // (size_t)batch * 10*grid::NUM_BODIES elements
     grid::kinetic_energy_regressor<T, /*USE_COMPRESSED_MEM=*/false, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/true>(
-        g_data, g_robot, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_KINETIC_ENERGY_REGRESSOR>(g_ctx, batch), g_streams);
+        g_data, g_robot, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_KINETIC_ENERGY_REGRESSOR>(g_ctx, batch), g_streams);
     if (int rc = grid_rbd_sync_consume()) return rc;
     return 0;
 }
@@ -2872,7 +2872,7 @@ extern "C" int grid_rbd_minv_mujoco(long long ctx_id, const T* q, T* minv_out, i
 // congruence baked into the kernel (MUJOCO_OUTPUT=true). q is MuJoCo-native (quat
 // wxyz); the kernel reorders the quaternion and applies the congruence on the base
 // block before saving, so NO host pre/post-process is needed.
-extern "C" int grid_rbd_crba_mujoco(long long ctx_id, const T* q, T* m_out, int batch, T gravity) {
+extern "C" int grid_rbd_crba_mujoco(long long ctx_id, const T* q, T* m_out, int batch) {
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
@@ -2881,7 +2881,7 @@ extern "C" int grid_rbd_crba_mujoco(long long ctx_id, const T* q, T* m_out, int 
     // retarget it at `m_out` for this call (scope-restored). See _mirror_swap.
     GridMirrorRetarget _retarget_h_M(&g_data->h_M, m_out);  // (size_t)batch * grid::NUM_VEL*grid::NUM_VEL elements
     grid::crba<T, /*USE_COMPRESSED_MEM=*/false, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/true, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_CRBA>::TIER>(
-        g_data, g_robot, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_CRBA>(g_ctx, batch), g_streams);
+        g_data, g_robot, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_CRBA>(g_ctx, batch), g_streams);
     if (int rc = grid_rbd_sync_consume()) return rc;
     return 0;
 }
@@ -4632,7 +4632,6 @@ static ffi::Error grid_rbd_jax_crba_impl(
     cudaStream_t stream,
     ffi::Buffer<GRID_FFI_T> q,
     ffi::ResultBuffer<GRID_FFI_T> out,
-    T gravity,
     int64_t ctx_id)
 {
     GRID_RBD_CTX_OR_FFI(ctx_id);
@@ -4647,17 +4646,17 @@ static ffi::Error grid_rbd_jax_crba_impl(
     constexpr int stride = 3 * grid::NUM_JOINTS;
     grid::crba_kernel<T, grid::launch_cfg<grid::GRID_ALGO_CRBA>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO><<<
         grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(grid::crba_kernel<T, grid::launch_cfg<grid::GRID_ALGO_CRBA>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_CRBA>(g_ctx, batch)), grid::CRBA_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_CRBA>::TIER>(), stream>>>(
-            g_data->d_M, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, gravity, batch);
+            g_data->d_M, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, batch);
     GRID_RBD_FFI_CHECK_LAUNCH("crba_kernel");
     cudaMemcpyAsync(out->typed_data(), g_data->d_M, batch * nv * nv * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     return ffi::Error::Success();
 }
 
-GRID_RBD_JAX_BIND_1IN_GRAV(grid_rbd_jax_crba, grid_rbd_jax_crba_impl<false>);
+GRID_RBD_JAX_BIND_1IN(grid_rbd_jax_crba, grid_rbd_jax_crba_impl<false>);
 
 #ifdef GRID_RBD_WITH_MUJOCO
 // MuJoCo-convention crba (floating only): identical plumbing, kernel launched with MUJOCO_OUTPUT=true.
-GRID_RBD_JAX_BIND_1IN_GRAV(grid_rbd_jax_crba_mujoco, grid_rbd_jax_crba_impl<true>);
+GRID_RBD_JAX_BIND_1IN(grid_rbd_jax_crba_mujoco, grid_rbd_jax_crba_impl<true>);
 #endif  // GRID_RBD_WITH_MUJOCO
 #endif  // GRID_HAS_CRBA
 // [[unit: end]]
@@ -5448,14 +5447,13 @@ GRID_RBD_JAX_BIND_3IN_GRAV(grid_rbd_jax_nonlinear_effects_mujoco, grid_rbd_jax_n
 
 // [[unit: dyn_values; surface: jax]]
 #if GRID_HAS_CORIOLIS_MATRIX
-// coriolis_matrix(q, qd) → C(q,qd), NV*NV row-major  [d_workspace, gravity]
+// coriolis_matrix(q, qd) → C(q,qd), NV*NV row-major  [d_workspace]
 template <bool MUJOCO>
 static ffi::Error grid_rbd_jax_coriolis_matrix_impl(
     cudaStream_t stream,
     ffi::Buffer<GRID_FFI_T> q,
     ffi::Buffer<GRID_FFI_T> qd,
     ffi::ResultBuffer<GRID_FFI_T> out,
-    T gravity,
     int64_t ctx_id)
 {
     GRID_RBD_CTX_OR_FFI(ctx_id);
@@ -5472,30 +5470,29 @@ static ffi::Error grid_rbd_jax_coriolis_matrix_impl(
     constexpr int stride = 3 * grid::NUM_JOINTS;
     grid::coriolis_matrix_kernel<T, grid::launch_cfg<grid::GRID_ALGO_CORIOLIS_MATRIX>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO><<<
         grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(grid::coriolis_matrix_kernel<T, grid::launch_cfg<grid::GRID_ALGO_CORIOLIS_MATRIX>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_CORIOLIS_MATRIX>(g_ctx, batch)), grid::CORIOLIS_MATRIX_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_CORIOLIS_MATRIX>::TIER>(), stream>>>(
-            g_data->d_coriolis, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, gravity, batch);
+            g_data->d_coriolis, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, batch);
     GRID_RBD_FFI_CHECK_LAUNCH("coriolis_matrix_kernel");
     cudaMemcpyAsync(out->typed_data(), g_data->d_coriolis, batch * nv * nv * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     return ffi::Error::Success();
 }
 
-GRID_RBD_JAX_BIND_2IN_GRAV(grid_rbd_jax_coriolis_matrix, grid_rbd_jax_coriolis_matrix_impl<false>);
+GRID_RBD_JAX_BIND_2IN(grid_rbd_jax_coriolis_matrix, grid_rbd_jax_coriolis_matrix_impl<false>);
 
 #ifdef GRID_RBD_WITH_MUJOCO
-GRID_RBD_JAX_BIND_2IN_GRAV(grid_rbd_jax_coriolis_matrix_mujoco, grid_rbd_jax_coriolis_matrix_impl<true>);
+GRID_RBD_JAX_BIND_2IN(grid_rbd_jax_coriolis_matrix_mujoco, grid_rbd_jax_coriolis_matrix_impl<true>);
 #endif  // GRID_RBD_WITH_MUJOCO
 #endif  // GRID_HAS_CORIOLIS_MATRIX
 // [[unit: end]]
 
 // [[unit: regressors; surface: jax]]
 #if GRID_HAS_KINETIC_ENERGY_REGRESSOR
-// kinetic_energy_regressor(q, qd) → y_KE, 10*NUM_BODIES  [gravity, no workspace]
+// kinetic_energy_regressor(q, qd) → y_KE, 10*NUM_BODIES  [no workspace]
 template <bool MUJOCO>
 static ffi::Error grid_rbd_jax_kinetic_energy_regressor_impl(
     cudaStream_t stream,
     ffi::Buffer<GRID_FFI_T> q,
     ffi::Buffer<GRID_FFI_T> qd,
     ffi::ResultBuffer<GRID_FFI_T> out,
-    T gravity,
     int64_t ctx_id)
 {
     GRID_RBD_CTX_OR_FFI(ctx_id);
@@ -5512,16 +5509,16 @@ static ffi::Error grid_rbd_jax_kinetic_energy_regressor_impl(
     constexpr int stride = 3 * grid::NUM_JOINTS;
     grid::kinetic_energy_regressor_kernel<T, grid::launch_cfg<grid::GRID_ALGO_KINETIC_ENERGY_REGRESSOR>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO><<<
         grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(grid::kinetic_energy_regressor_kernel<T, grid::launch_cfg<grid::GRID_ALGO_KINETIC_ENERGY_REGRESSOR>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_KINETIC_ENERGY_REGRESSOR>(g_ctx, batch)), grid::KINETIC_ENERGY_REGRESSOR_DYNAMIC_SHARED_MEM_BYTES<T>(), stream>>>(
-            g_data->d_ke_regressor, g_data->d_q_qd_u, stride, g_robot, gravity, batch);
+            g_data->d_ke_regressor, g_data->d_q_qd_u, stride, g_robot, batch);
     GRID_RBD_FFI_CHECK_LAUNCH("kinetic_energy_regressor_kernel");
     cudaMemcpyAsync(out->typed_data(), g_data->d_ke_regressor, batch * 10 * nb * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     return ffi::Error::Success();
 }
 
-GRID_RBD_JAX_BIND_2IN_GRAV(grid_rbd_jax_kinetic_energy_regressor, grid_rbd_jax_kinetic_energy_regressor_impl<false>);
+GRID_RBD_JAX_BIND_2IN(grid_rbd_jax_kinetic_energy_regressor, grid_rbd_jax_kinetic_energy_regressor_impl<false>);
 
 #ifdef GRID_RBD_WITH_MUJOCO
-GRID_RBD_JAX_BIND_2IN_GRAV(grid_rbd_jax_kinetic_energy_regressor_mujoco, grid_rbd_jax_kinetic_energy_regressor_impl<true>);
+GRID_RBD_JAX_BIND_2IN(grid_rbd_jax_kinetic_energy_regressor_mujoco, grid_rbd_jax_kinetic_energy_regressor_impl<true>);
 #endif  // GRID_RBD_WITH_MUJOCO
 #endif  // GRID_HAS_KINETIC_ENERGY_REGRESSOR
 // [[unit: end]]
@@ -7421,7 +7418,7 @@ static torch::Tensor torch_aba(torch::Tensor q, torch::Tensor qd, torch::Tensor 
 // [[unit: dyn_values; surface: torch]]
 #if GRID_HAS_CRBA
 template <bool MUJOCO>
-static torch::Tensor torch_crba(torch::Tensor q, double gravity, int64_t ctx_id) {
+static torch::Tensor torch_crba(torch::Tensor q, int64_t ctx_id) {
     GRID_RBD_CTX_OR_THROW(ctx_id);
     const int nj = grid::NUM_JOINTS, nv = grid::NUM_VEL;
     grid_torch_check(q, "crba: q", nj);
@@ -7433,7 +7430,7 @@ static torch::Tensor torch_crba(torch::Tensor q, double gravity, int64_t ctx_id)
     auto out = grid_torch_empty(batch, nv * nv, q);
     constexpr int stride = 3 * grid::NUM_JOINTS;
     grid::crba_kernel<T, grid::launch_cfg<grid::GRID_ALGO_CRBA>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(grid::crba_kernel<T, grid::launch_cfg<grid::GRID_ALGO_CRBA>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_CRBA>(g_ctx, batch)), grid::CRBA_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_CRBA>::TIER>(), stream>>>(
-        g_data->d_M, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, (T)gravity, batch);
+        g_data->d_M, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, batch);
     grid_torch_check_launch("crba_kernel");
     cudaMemcpyAsync(out.data_ptr<T>(), g_data->d_M, batch * nv * nv * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     return out;
@@ -7675,7 +7672,7 @@ static torch::Tensor torch_nonlinear_effects(torch::Tensor q, torch::Tensor qd, 
 // [[unit: dyn_values; surface: torch]]
 #if GRID_HAS_CORIOLIS_MATRIX
 template <bool MUJOCO>
-static torch::Tensor torch_coriolis_matrix(torch::Tensor q, torch::Tensor qd, double gravity, int64_t ctx_id) {
+static torch::Tensor torch_coriolis_matrix(torch::Tensor q, torch::Tensor qd, int64_t ctx_id) {
     GRID_RBD_CTX_OR_THROW(ctx_id);
     const int nj = grid::NUM_JOINTS, nv = grid::NUM_VEL;
     grid_torch_check(q, "coriolis_matrix: q", nj); grid_torch_check(qd, "coriolis_matrix: qd", nv);
@@ -7685,7 +7682,7 @@ static torch::Tensor torch_coriolis_matrix(torch::Tensor q, torch::Tensor qd, do
     auto out = grid_torch_empty(batch, nv * nv, q);
     constexpr int stride = 3 * grid::NUM_JOINTS;
     grid::coriolis_matrix_kernel<T, grid::launch_cfg<grid::GRID_ALGO_CORIOLIS_MATRIX>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(grid::coriolis_matrix_kernel<T, grid::launch_cfg<grid::GRID_ALGO_CORIOLIS_MATRIX>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_CORIOLIS_MATRIX>(g_ctx, batch)), grid::CORIOLIS_MATRIX_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_CORIOLIS_MATRIX>::TIER>(), stream>>>(
-        g_data->d_coriolis, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, (T)gravity, batch);
+        g_data->d_coriolis, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, batch);
     grid_torch_check_launch("coriolis_matrix_kernel");
     cudaMemcpyAsync(out.data_ptr<T>(), g_data->d_coriolis, batch * nv * nv * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     return out;
@@ -7696,7 +7693,7 @@ static torch::Tensor torch_coriolis_matrix(torch::Tensor q, torch::Tensor qd, do
 // [[unit: regressors; surface: torch]]
 #if GRID_HAS_KINETIC_ENERGY_REGRESSOR
 template <bool MUJOCO>
-static torch::Tensor torch_kinetic_energy_regressor(torch::Tensor q, torch::Tensor qd, double gravity, int64_t ctx_id) {
+static torch::Tensor torch_kinetic_energy_regressor(torch::Tensor q, torch::Tensor qd, int64_t ctx_id) {
     GRID_RBD_CTX_OR_THROW(ctx_id);
     const int nj = grid::NUM_JOINTS, nv = grid::NUM_VEL, nb = grid::NUM_BODIES;
     grid_torch_check(q, "kinetic_energy_regressor: q", nj); grid_torch_check(qd, "kinetic_energy_regressor: qd", nv);
@@ -7706,7 +7703,7 @@ static torch::Tensor torch_kinetic_energy_regressor(torch::Tensor q, torch::Tens
     auto out = grid_torch_empty(batch, 10 * nb, q);
     constexpr int stride = 3 * grid::NUM_JOINTS;
     grid::kinetic_energy_regressor_kernel<T, grid::launch_cfg<grid::GRID_ALGO_KINETIC_ENERGY_REGRESSOR>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(grid::kinetic_energy_regressor_kernel<T, grid::launch_cfg<grid::GRID_ALGO_KINETIC_ENERGY_REGRESSOR>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_KINETIC_ENERGY_REGRESSOR>(g_ctx, batch)), grid::KINETIC_ENERGY_REGRESSOR_DYNAMIC_SHARED_MEM_BYTES<T>(), stream>>>(
-        g_data->d_ke_regressor, g_data->d_q_qd_u, stride, g_robot, (T)gravity, batch);
+        g_data->d_ke_regressor, g_data->d_q_qd_u, stride, g_robot, batch);
     grid_torch_check_launch("kinetic_energy_regressor_kernel");
     cudaMemcpyAsync(out.data_ptr<T>(), g_data->d_ke_regressor, batch * 10 * nb * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     return out;
@@ -8618,7 +8615,7 @@ static std::vector<torch::Tensor> torch_momentum_cost(torch::Tensor q, torch::Te
 #define GRID_TORCH_ROW_ABA(X)
 #endif
 #if GRID_HAS_CRBA
-#define GRID_TORCH_ROW_CRBA(X) X(crba, "(Tensor q, float gravity, int ctx_id=0) -> Tensor")
+#define GRID_TORCH_ROW_CRBA(X) X(crba, "(Tensor q, int ctx_id=0) -> Tensor")
 #else
 #define GRID_TORCH_ROW_CRBA(X)
 #endif
@@ -8683,12 +8680,12 @@ static std::vector<torch::Tensor> torch_momentum_cost(torch::Tensor q, torch::Te
 #define GRID_TORCH_ROW_NONLINEAR_EFFECTS(X)
 #endif
 #if GRID_HAS_CORIOLIS_MATRIX
-#define GRID_TORCH_ROW_CORIOLIS_MATRIX(X) X(coriolis_matrix, "(Tensor q, Tensor qd, float gravity, int ctx_id=0) -> Tensor")
+#define GRID_TORCH_ROW_CORIOLIS_MATRIX(X) X(coriolis_matrix, "(Tensor q, Tensor qd, int ctx_id=0) -> Tensor")
 #else
 #define GRID_TORCH_ROW_CORIOLIS_MATRIX(X)
 #endif
 #if GRID_HAS_KINETIC_ENERGY_REGRESSOR
-#define GRID_TORCH_ROW_KINETIC_ENERGY_REGRESSOR(X) X(kinetic_energy_regressor, "(Tensor q, Tensor qd, float gravity, int ctx_id=0) -> Tensor")
+#define GRID_TORCH_ROW_KINETIC_ENERGY_REGRESSOR(X) X(kinetic_energy_regressor, "(Tensor q, Tensor qd, int ctx_id=0) -> Tensor")
 #else
 #define GRID_TORCH_ROW_KINETIC_ENERGY_REGRESSOR(X)
 #endif

@@ -809,7 +809,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         return self._differentiable(self._resolve_convention(_convention))["aba"](
             gravity, q, qd, u, self._f_ext_or_zeros(q, f_ext))
 
-    def crba(self, q, *, gravity: float = -9.81, _convention=None):
+    def crba(self, q, *, _convention=None):
         """Mass matrix M(q) via composite rigid body algorithm. Returns (B, NV, NV).
 
         Tangent-space (pinocchio-convention) mass matrix. FIXED base: NV == NJ
@@ -823,7 +823,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         (q,) = self._prep_2d("crba", q)
         nv = self.num_vel
         flat = self._ffi(target, self._out(q, nv * nv), vmap_method="broadcast_all")(
-            q, gravity=self._np_dt(gravity))
+            q)
         return self._shape_out("crba", flat)
 
     # ─── centroidal / energy / kinematics value methods (numpy-handle parity) ──
@@ -909,7 +909,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         return self._direct_call(
             "cmm_time_variation", _convention, q, qd, width=6 * self.num_vel, shape_output=True)
 
-    def coriolis_matrix(self, q, qd, *, gravity: float = -9.81, _convention=None):
+    def coriolis_matrix(self, q, qd, *, _convention=None):
         """Coriolis matrix C(q,qd). Returns ``(B, NV, NV)`` row-major, with
         ``C·qd + g(q) = nonlinear_effects(q, qd)`` (gravity unused by C; the
         kwarg mirrors the host wrapper signature).
@@ -917,16 +917,16 @@ class JaxRobotHandle(BaseDelegateMixin):
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention and the returned ``C`` is the mjx-frame Coriolis matrix."""
         return self._direct_call(
-            "coriolis_matrix", _convention, q, qd, gravity=gravity, width=self.num_vel * self.num_vel, shape_output=True)
+            "coriolis_matrix", _convention, q, qd, width=self.num_vel * self.num_vel, shape_output=True)
 
-    def kinetic_energy_regressor(self, q, qd, *, gravity: float = -9.81, _convention=None):
+    def kinetic_energy_regressor(self, q, qd, *, _convention=None):
         """Kinetic-energy regressor y_KE, length ``10*num_bodies``, with
         ``KE = y_KE · π``. Returns ``(B, 10*num_bodies)`` (gravity unused).
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention; the regressor is frame-INVARIANT (inputs converted in-kernel)."""
         return self._direct_call(
-            "kinetic_energy_regressor", _convention, q, qd, gravity=gravity, width=10 * self.num_bodies)
+            "kinetic_energy_regressor", _convention, q, qd, width=10 * self.num_bodies)
 
     def potential_energy_regressor(self, q, *, gravity: float = -9.81, _convention=None):
         """Potential-energy regressor y_PE, length ``10*num_bodies``, with

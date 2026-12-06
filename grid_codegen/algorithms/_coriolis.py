@@ -246,10 +246,10 @@ def gen_coriolis_matrix_inner_temp_mem_size(self):
 
 def gen_coriolis_matrix_inner_function_call(self, updated_var_names=None):
     var_names = call_arguments(
-        updated_var_names, "s_coriolis", "s_q", "s_qd", "s_temp", "gravity")
+        updated_var_names, "s_coriolis", "s_q", "s_qd", "s_temp")
     code_start = "coriolis_matrix_inner<T>(" + ordered_arguments(var_names, "s_coriolis", "s_q", "s_qd") + ", "
     code_middle = self.gen_insert_helpers_function_call()
-    code_end = ordered_arguments(var_names, "s_temp", "gravity") + ");"
+    code_end = ordered_arguments(var_names, "s_temp") + ");"
     self.gen_add_code_line(code_start + code_middle + code_end)
 
 
@@ -269,14 +269,14 @@ def gen_coriolis_matrix_inner(self):
         "s_q is the vector of joint positions",
         "s_qd is the vector of joint velocities",
         "s_temp is helper shared memory of size " + str(gen_coriolis_matrix_inner_temp_mem_size(self)),
-        "gravity is the gravity constant (unused; C is gravity-independent)",
+
     ]
     func_notes = [
         "Assumes the XI matricies have already been updated for the given q",
         "C qd + g = nonlinear_effects ; port of pin computeCoriolisMatrix (world frame)",
     ]
     func_def_start = "void coriolis_matrix_inner(T *s_coriolis, const T *s_q, const T *s_qd, "
-    func_def_end = "T *s_temp, const T gravity) {"
+    func_def_end = "T *s_temp) {"
     func_def_middle, func_params = self.gen_insert_helpers_func_def_params("", func_params, -1)
     func_def = func_def_start + func_def_middle + func_def_end
 
@@ -284,7 +284,6 @@ def gen_coriolis_matrix_inner(self):
     self.gen_add_code_line("template <typename T>")
     self.gen_add_code_line("__device__")
     self.gen_add_code_line(func_def, True)
-    self.gen_add_code_line("(void)gravity;")
 
     # ---- baked topology tables (read-only; in registers/const, NOT per-thread const[]) ----
     self.gen_add_code_lines([
@@ -621,10 +620,10 @@ def gen_coriolis_matrix_device(self):
         "s_q is the vector of joint positions",
         "s_qd is the vector of joint velocities",
         "d_robotModel is the pointer to the initialized model specific helpers on the GPU",
-        "gravity is the gravity constant (unused)",
+
     ]
     func_def = ("void coriolis_matrix_device(T *s_coriolis, const T *s_q, const T *s_qd, "
-                "const robotModel<T> *d_robotModel, const T gravity) {")
+                "const robotModel<T> *d_robotModel) {")
     shared_mem_size = gen_coriolis_matrix_inner_temp_mem_size(self)
     self.gen_device_wrapper(
         "Compute the Coriolis matrix C(q, qd)", func_def,
@@ -715,7 +714,7 @@ def gen_coriolis_matrix_kernel(self, single_call_timing=False):
         "d_q_qd is the vector of joint positions, velocities (q|qd)",
         "stride_q_qd is the stride between each (q, qd) pair",
         "d_robotModel is the pointer to the initialized model specific helpers on the GPU",
-        "gravity is the gravity constant (unused)",
+
         "num_timesteps is the length of the trajectory points",
     ]
     func_def = kernel_definition("coriolis_matrix")
@@ -747,7 +746,7 @@ def gen_coriolis_matrix_host(self, mode=0):
     func_params = [
         "hd_data is the packaged input and output pointers (q/qd inputs; output written to hd_data->d_coriolis, nv*nv*num_timesteps floats)",
         "d_robotModel is the pointer to the initialized model specific helpers on the GPU",
-        "gravity is the gravity constant (unused)",
+
         "num_timesteps is the length of the trajectory points",
         "streams are pointers to CUDA streams for async memory transfers",
     ]
@@ -759,7 +758,7 @@ def gen_coriolis_matrix_host(self, mode=0):
     mjx_host = gen_host_wrapper(self, host, single_call_timing, compute_only)
     coriolis_kernel_tmpl = "coriolis_matrix_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "coriolis_matrix_kernel<T, RESOURCE_TIER>"
     func_call_start = coriolis_kernel_tmpl + "<<<block_dimms,thread_dimms,CORIOLIS_MATRIX_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_coriolis,hd_data->d_workspace,hd_data->d_q_qd,stride_q_qd,"
-    func_call_end = "d_robotModel,gravity,num_timesteps);"
+    func_call_end = "d_robotModel,num_timesteps);"
     if single_call_timing:
         func_call_start = func_call_start.replace("coriolis_matrix_kernel<", "coriolis_matrix_kernel_single_timing<")
     if not compute_only:

@@ -40,13 +40,13 @@ def gen_kinetic_energy_regressor_inner_temp_mem_size(self):
 
 def gen_kinetic_energy_regressor_inner_function_call(self, updated_var_names=None):
     var_names = call_arguments(
-        updated_var_names, "s_vaf", "s_q", "s_qd", "s_temp", "gravity", "d_robotModel", s_y="s_y_ke")
+        updated_var_names, "s_vaf", "s_q", "s_qd", "s_temp", "d_robotModel", s_y="s_y_ke")
     code_start = "kinetic_energy_regressor_inner<T>(" + ordered_arguments(var_names, "s_y", "s_vaf", "s_q", "s_qd") + ", "
     code_middle = self.gen_insert_helpers_function_call()
     # runtime_joint_dynamics: forward d_robotModel into the inner (trailing defaulted
     # param) so its reused ID bias can read the mutable table; omitted when off.
     _rt_jd = (", " + var_names["d_robotModel_name"]) if self._emits_model_ptr() else ""
-    code_end = ordered_arguments(var_names, "s_temp", "gravity") + _rt_jd + ");"
+    code_end = ordered_arguments(var_names, "s_temp") + _rt_jd + ");"
     self.gen_add_code_line(code_start + code_middle + code_end)
 
 
@@ -60,7 +60,7 @@ def gen_kinetic_energy_regressor_inner(self):
         "s_q is the vector of joint positions",
         "s_qd is the vector of joint velocities",
         "s_temp is helper shared memory of size " + str(self.gen_kinetic_energy_regressor_inner_temp_mem_size()),
-        "gravity is the gravity constant (unused; KE is gravity-independent)",
+
     ]
     func_notes = [
         "Assumes the XI matricies have already been updated for the given q",
@@ -73,9 +73,9 @@ def gen_kinetic_energy_regressor_inner(self):
     # regressor consumes only s_vaf v|a, so the added bias on the scratch torque is
     # discarded, but d_robotModel must be in scope for the read to compile.
     if self._emits_model_ptr():
-        func_def_end = "T *s_temp, const T gravity, const robotModel<T> *d_robotModel = nullptr) {"
+        func_def_end = "T *s_temp, const robotModel<T> *d_robotModel = nullptr) {"
     else:
-        func_def_end = "T *s_temp, const T gravity) {"
+        func_def_end = "T *s_temp) {"
     func_def_middle, func_params = self.gen_insert_helpers_func_def_params("", func_params, -1)
     func_def = func_def_start + func_def_middle + func_def_end
 
@@ -84,7 +84,6 @@ def gen_kinetic_energy_regressor_inner(self):
     self.gen_add_code_line("template <typename T>")
     self.gen_add_code_line("__device__")
     self.gen_add_code_line(func_def, True)
-    self.gen_add_code_line("(void)gravity;")
 
     # 1) RNEA forward sweep -> s_vaf v|a (we only consume v). qdd is irrelevant to
     #    v, so reuse the bias variant (compute_c=True, use_qdd_input=False).
@@ -126,10 +125,10 @@ def gen_kinetic_energy_regressor_device(self):
         "s_q is the vector of joint positions",
         "s_qd is the vector of joint velocities",
         "d_robotModel is the pointer to the initialized model specific helpers on the GPU",
-        "gravity is the gravity constant (unused)",
+
     ]
     func_def = ("void kinetic_energy_regressor_device(T *s_y_ke, const T *s_q, const T *s_qd, "
-                "const robotModel<T> *d_robotModel, const T gravity) {")
+                "const robotModel<T> *d_robotModel) {")
     shared_mem_size = self.gen_kinetic_energy_regressor_inner_temp_mem_size()
     # s_vaf is body-indexed (18*NB for mimic robots, else 18*NUM_POS); the RNEA
     # inner writes f for every body, so 18*NUM_POS overflows into s_XImats.
@@ -154,7 +153,7 @@ def gen_kinetic_energy_regressor_kernel(self, single_call_timing=False):
         "d_q_qd is the vector of joint positions, velocities (q|qd)",
         "stride_q_qd is the stride between each (q, qd) pair",
         "d_robotModel is the pointer to the initialized model specific helpers on the GPU",
-        "gravity is the gravity constant (unused)",
+
         "num_timesteps is the length of the trajectory points",
     ]
     func_def = kernel_definition("kinetic_energy_regressor")
@@ -210,7 +209,7 @@ def gen_kinetic_energy_regressor_host(self, mode=0):
     func_params = [
         "hd_data is the packaged input and output pointers (q/qd inputs; output written to hd_data->d_ke_regressor, 10*NB*num_timesteps floats)",
         "d_robotModel is the pointer to the initialized model specific helpers on the GPU",
-        "gravity is the gravity constant (unused)",
+
         "num_timesteps is the length of the trajectory points",
         "streams are pointers to CUDA streams for async memory transfers",
     ]
@@ -222,7 +221,7 @@ def gen_kinetic_energy_regressor_host(self, mode=0):
     mjx_host = gen_host_wrapper(self, host, single_call_timing, compute_only)
     kernel_tmpl = "kinetic_energy_regressor_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "kinetic_energy_regressor_kernel<T, RESOURCE_TIER>"
     func_call_start = kernel_tmpl + "<<<block_dimms,thread_dimms,KINETIC_ENERGY_REGRESSOR_DYNAMIC_SHARED_MEM_BYTES<T>()>>>(hd_data->d_ke_regressor,hd_data->d_q_qd,stride_q_qd,"
-    func_call_end = "d_robotModel,gravity,num_timesteps);"
+    func_call_end = "d_robotModel,num_timesteps);"
     if single_call_timing:
         func_call_start = func_call_start.replace("kinetic_energy_regressor_kernel<", "kinetic_energy_regressor_kernel_single_timing<")
     if not compute_only:

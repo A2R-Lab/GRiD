@@ -120,22 +120,17 @@ __global__ void spherical_id_device_runner(
 // s_M is NV x NV (column-major).
 template <typename T>
 __global__ void spherical_crba_device_runner(
-    T *d_M, const T *d_q, const T *d_qd,
-    const grid::robotModel<T> *d_robot_model, const T gravity
+    T *d_M, const T *d_q,
+    const grid::robotModel<T> *d_robot_model
 ) {
     __shared__ T s_q[grid::NUM_JOINTS];      // NUM_JOINTS == nq for this codegen
-    __shared__ T s_qd[grid::NUM_VEL];
     __shared__ T s_M[grid::NUM_VEL * grid::NUM_VEL];
     for (int ind = threadIdx.x + threadIdx.y * blockDim.x;
          ind < grid::NUM_JOINTS; ind += blockDim.x * blockDim.y) {
         s_q[ind] = d_q[ind];
     }
-    for (int ind = threadIdx.x + threadIdx.y * blockDim.x;
-         ind < grid::NUM_VEL; ind += blockDim.x * blockDim.y) {
-        s_qd[ind] = d_qd[ind];
-    }
     __syncthreads();
-    grid::crba_device<T>(s_M, s_q, s_qd, d_robot_model, gravity);
+    grid::crba_device<T>(s_M, s_q, d_robot_model);
     __syncthreads();
     for (int ind = threadIdx.x + threadIdx.y * blockDim.x;
          ind < grid::NUM_VEL * grid::NUM_VEL; ind += blockDim.x * blockDim.y) {
@@ -363,7 +358,7 @@ void run() {
     gpuErrchk(cudaFuncSetAttribute(spherical_crba_device_runner<T>,
                                    cudaFuncAttributeMaxDynamicSharedMemorySize,
                                    static_cast<int>(crba_smem)));
-    spherical_crba_device_runner<T><<<1, g_num_threads, crba_smem>>>(d_M, d_q, d_qd, d_robot_model, gravity);
+    spherical_crba_device_runner<T><<<1, g_num_threads, crba_smem>>>(d_M, d_q, d_robot_model);
     gpuErrchk(cudaPeekAtLastError());
     gpuErrchk(cudaDeviceSynchronize());
     gpuErrchk(cudaMemcpy(h_M.data(), d_M, nv * nv * sizeof(T), cudaMemcpyDeviceToHost));
@@ -373,7 +368,7 @@ void run() {
     // (the h_q_qd_u / h_q_qd packs filled above are reused). Each timestep writes
     // an NV x NV block at h_M[k*nv*nv]; every block must match the device M.
     grid::crba<T, false, grid::GRID_DATA_ALL>(
-        hd_data, d_robot_model, gravity, B, block_dimms, thread_dimms, streams);
+        hd_data, d_robot_model, B, block_dimms, thread_dimms, streams);
     gpuErrchk(cudaPeekAtLastError());
     for (int k = 0; k < B; ++k) {
         std::vector<T> blk(nv * nv);

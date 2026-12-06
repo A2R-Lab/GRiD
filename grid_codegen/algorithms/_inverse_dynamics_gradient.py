@@ -1623,7 +1623,7 @@ def gen_inverse_dynamics_gradient_device(self, use_qdd_input = False):
         # unit). Gated on mjx_device so fixed-base headers stay byte-identical.
         self.gen_add_code_line("template <typename T, bool TEMP_IN_SMEM>")
         self.gen_add_code_line("__device__")
-        self.gen_add_code_line("void crba_inner(T *s_M, const T *s_q, const T *s_qd, T *s_XImats, int *s_topology_helpers, T *s_temp, T *d_workspace, const T gravity);  // fwd decl (default arg lives on the definition)")
+        self.gen_add_code_line("void crba_inner(T *s_M, const T *s_q, T *s_XImats, int *s_topology_helpers, T *s_temp, T *d_workspace);  // fwd decl (default arg lives on the definition)")
     if mjx_device:
         self.gen_add_code_line("template <typename T, bool SCRATCH_IN_SMEM = true, bool USE_DA_DF_SPILL = false, bool MUJOCO_OUTPUT = false>")
     else:
