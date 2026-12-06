@@ -42,6 +42,9 @@ for the ordered checklist.
 - Fixed: a caller-owned `out` passed to a first-order gradient under a
   world-fixed load on a floating base is validated like every other `out`
   (dtype, shape, contiguity, writeable) before anything is computed.
+- Fixed: a robot with a ball joint followed by a scalar joint with a skew axis
+  generates inverse dynamics, forward dynamics and their gradients. Second
+  order on that layout raises `NotImplementedError` and names the algorithm.
 - Fixed: the PyTorch parameter-gradient backward pass ignored `f_ext`.
 - Fixed: a PyTorch call that raised after loading an external force could leave
   that force applied to the next call.

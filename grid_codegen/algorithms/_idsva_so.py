@@ -184,6 +184,17 @@ def _idsva_so_unit_axis(column):
             return row, (1 if value > 0.0 else -1)
     raise ValueError("Floating IDSVA-SO expected unit joint subspace columns.")
 
+def _idsva_so_velocity_columns(robot):
+    """(body_v_start, n_int): the running count of velocity columns per body and
+    their total. The arena sizes need these counts only. They read no joint
+    axis, so a robot sizes its scratch whatever its motion subspaces are; the
+    unit-column tables of `_idsva_so_floating_velocity_metadata` are built only
+    when a second-order inner is emitted."""
+    body_v_start = [0]
+    for body_id in range(robot.get_num_bodies()):
+        body_v_start.append(body_v_start[-1] + len(_idsva_so_as_index_list(robot.get_joint_index_v(body_id))))
+    return body_v_start, body_v_start[-1]
+
 def _idsva_so_floating_velocity_metadata(robot):
     num_bodies = robot.get_num_bodies()
     body_v_start = [0]
@@ -411,7 +422,7 @@ def gen_idsva_so_body_frame_inner_temp_mem_size(self):
         # 4*NV^3 caller output. So the vel-indexed bands are sized by n_int and the internal
         # slab is appended. Non-mimic: n_int == NV and no slab, so the size is unchanged.
         if self.robot_has_mimic_joints():
-            n_int = _idsva_so_floating_velocity_metadata(self.robot)["n_int"]
+            n_int = _idsva_so_velocity_columns(self.robot)[1]
             vel_n = n_int
             internal_slab = 4 * n_int ** 3
         else:
@@ -3101,7 +3112,7 @@ def _idsva_so_wf_pairs(robot):
     """(WF_MAX_PAIRS, wf_anc_v_count) for the L1a fused stage: wf_anc_v_count[b] = the
     number of velocity columns on body b's ancestor-or-self chain (= the (j, t) pairs of
     an (i = b, p) round = the kr items of a pair (j = b, t)); WF_MAX_PAIRS = its max."""
-    body_v_start = _idsva_so_floating_velocity_metadata(robot)["body_v_start"]
+    body_v_start = _idsva_so_velocity_columns(robot)[0]
     NB = robot.get_num_bodies()
     parent = [robot.get_parent_id(b) for b in range(NB)]
     counts = []
@@ -3138,7 +3149,7 @@ def gen_idsva_so_world_frame_temp_mem_size(self):
     # RBDReference.idsva_so_world_frame's has_mimic path). Non-mimic: n_int == NV,
     # internal_slab == 0 => byte-identical to the legacy size.
     if self.robot_has_mimic_joints():
-        n_int = _idsva_so_floating_velocity_metadata(self.robot)["n_int"]
+        n_int = _idsva_so_velocity_columns(self.robot)[1]
         internal_slab = 4 * n_int ** 3
     else:
         n_int = NV
