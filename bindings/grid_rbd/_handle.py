@@ -197,7 +197,9 @@ class _MujocoView(MujocoDerivativeViewMixin, MujocoViewBase):
     output convention applied PER CALL — it forwards an explicit
     ``_convention="mujoco"`` rather than mutating the handle's shared
     ``output_convention``, so it is thread-safe alongside pinocchio-convention
-    calls. On a fixed base the convention is a no-op (no free-flyer).
+    calls. Every configuration is in MuJoCo's order (``wxyz`` for the free root
+    and for each ball joint); on a fixed base without ball joints the
+    convention changes nothing.
 
     A4 roster unification (2026-09-09): the full shared surface — values,
     centroidal/energy (now on MujocoViewBase), and the derivative / kinematics
@@ -372,7 +374,7 @@ class RobotHandle(ConventionMixin):
             self._dt = np.float32
             self._runner = _load_artifact(self._so_path, _core.Runner)
         # Output convention: "pinocchio" (default, native) or "mujoco" (mjx parity).
-        # Only affects FLOATING-base robots; a no-op (byte-identical) on fixed base.
+        # A no-op (byte-identical) on a fixed base without ball joints.
         self._output_convention = "pinocchio"
 
         # Sanity-check that the .so's reported constants match meta.json.
@@ -476,7 +478,11 @@ class RobotHandle(ConventionMixin):
         spatial-local free-joint velocity) or ``"mujoco"`` (mjx parity — wxyz quat,
         global-linear free-joint velocity). Setting ``"mujoco"`` makes the value
         methods take and return MuJoCo-convention ``q``/``qd``/``qdd``/``M``/... for
-        a FLOATING base; it is a byte-identical no-op for a fixed base. See
+        a FLOATING base. The quaternion of each ball joint is ``wxyz`` under
+        ``"mujoco"`` as well, on fixed and floating bases, for every configuration
+        a method takes or returns; derivatives are in tangent coordinates and do
+        not change. On a fixed base without ball joints it is a byte-identical
+        no-op. See
         ``external/RBDReference/equivalents/mujoco_convention.md`` for the exact transforms.
         Applies to the VALUE methods (inverse_dynamics, forward_dynamics, aba,
         crba, minv, ...) AND to the gradient / second-order / regressor surfaces
@@ -510,10 +516,12 @@ class RobotHandle(ConventionMixin):
         return view
 
     def _mjx_active(self, convention=None) -> bool:
-        """True when mjx-convention transforms should actually run (mujoco AND a
-        floating base — fixed base has no free-flyer, so the flag is a no-op).
-        ``convention`` is an optional per-call override (thread-safe; the
-        :py:attr:`mujoco` view passes it instead of mutating shared state)."""
+        """True when the free-root transforms should run (mujoco AND a floating
+        base). ``convention`` is an optional per-call override (thread-safe; the
+        :py:attr:`mujoco` view passes it instead of mutating shared state).
+        The quaternion order of ball joints does not depend on this flag: the
+        public boundary converts it on fixed and floating bases alike
+        (``_surface_common._mujoco_boundary``)."""
         return self._resolve_convention(convention) == "mujoco" and self.floating_base
 
     _MJX_TWINS_ADVICE = (

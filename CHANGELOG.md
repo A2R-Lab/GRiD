@@ -29,6 +29,11 @@ for the ordered checklist.
 - External force `f_ext` is accepted by the second-order methods, nonlinear
   effects, the integrators, the plant step and its derivatives, and the
   parameter gradients, with one validated layout.
+- Fixed: under the MuJoCo convention a ball joint's quaternion is read and
+  returned in MuJoCo's order (`wxyz`) on fixed and floating bases, on the NumPy,
+  PyTorch and JAX handles. Through 0.7.5 only the free root was reordered, so a
+  fixed-base robot with a ball joint read `xyzw` there. Derivatives are
+  unchanged.
 - Fixed: the PyTorch parameter-gradient backward pass ignored `f_ext`.
 - Fixed: a PyTorch call that raised after loading an external force could leave
   that force applied to the next call.
