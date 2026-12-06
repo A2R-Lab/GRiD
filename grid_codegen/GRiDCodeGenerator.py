@@ -596,7 +596,15 @@ class GRiDCodeGenerator:
                              # intra-joint rev-rev pair blocks the floating root
                              # uses. Requires the URDFParser forward hom composition
                              # (origin ∘ exp(q), pinocchio placement convention).
-                             "end_effector_pose_gradient", "end_effector_pose_hessian"}
+                             "end_effector_pose_gradient", "end_effector_pose_hessian",
+                             # inertial-parameter identification slice (2026-12-06):
+                             # the regressor walk projects a ball joint's three
+                             # angular-identity S columns onto its three v-slots (the
+                             # ID s_c extraction's rule); the state gradient reads the
+                             # dense id_du staging; the forward parameter gradient
+                             # composes the CRBA-inverse minv with that regressor.
+                             "inverse_dynamics_regressor", "inverse_dynamics_regressor_gradient",
+                             "forward_dynamics_parameter_gradient"}
             _unported = sorted(a for a in algorithms if a not in _SPHERICAL_OK)
             if _unported:
                 raise NotImplementedError(
@@ -605,7 +613,9 @@ class GRiDCodeGenerator:
                     f"end_effector_pose + its gradient/hessian + frame_jacobian + integrator + "
                     f"integrator_gradient/with_gradient (single-stage IT) + "
                     f"inverse_dynamics_gradient + forward_dynamics_gradient + aba + "
-                    f"idsva_so + fdsva_so + forward_dynamics_armature_gradient; requested unsupported algorithm(s) "
+                    f"idsva_so + fdsva_so + forward_dynamics_armature_gradient + "
+                    f"inverse_dynamics_regressor + its gradient + forward_dynamics_parameter_gradient; "
+                    f"requested unsupported algorithm(s) "
                     f"{_unported}. Remaining algorithms are follow-on slices "
                     "(see docs/open-tasks/archive/joint_types_plan.md)."
                 )
