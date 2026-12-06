@@ -1804,7 +1804,7 @@ class RobotHandle(ConventionMixin):
         """True when ``arr``'s buffer is page-locked (as returned by :meth:`pinned_empty`)."""
         return bool(self._runner.is_pinned(np.asarray(arr)))
 
-    def idsva_so(self, q, qd, qdd=None, *, gravity: float = -9.81, out=None, _convention=None) -> SecondOrderID:
+    def idsva_so(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None, out=None, _convention=None) -> SecondOrderID:
         """Second-order inverse dynamics. Returns a :class:`SecondOrderID`
         NamedTuple ``(d2tau_dqdq, d2tau_dvdq, d2tau_dvdv, dM_dq)``, each tensor
         shape ``(B, NV, NV, NV)``. (NamedTuple is a plain tuple — positional
@@ -1828,15 +1828,17 @@ class RobotHandle(ConventionMixin):
         qdd_in = qdd if qdd is not None else np.zeros_like(qd)
         qdd_arr = np.ascontiguousarray(qdd_in, dtype=self._dt)
         NV = self.num_vel
+        if self._mjx_active(_convention) and f_ext is not None:
+            raise NotImplementedError("World-fixed force Hessians require the MuJoCo force adapter")
         if self._mjx_active(_convention) and getattr(self._runner, "has_idsva_so_mujoco", False):
-            flat = self._runner.idsva_so_mujoco(q, qd, qdd_arr, 4 * NV ** 3, gravity, out)
+            flat = self._runner.idsva_so_mujoco(q, qd, qdd_arr, 4 * NV ** 3, gravity, self._prep_f_ext(q, f_ext), out)
         elif self._mjx_active(_convention):
             raise NotImplementedError(
                 "idsva_so(output_convention='mujoco') " + self._MJX_TWINS_ADVICE)
         else:
             self._check_nv_width(qd, "qd")
             self._check_nv_width(qdd_arr, "qdd")
-            flat = self._runner.idsva_so(q, qd, qdd_arr, 4 * NV ** 3, gravity, out)
+            flat = self._runner.idsva_so(q, qd, qdd_arr, 4 * NV ** 3, gravity, self._prep_f_ext(q, f_ext), out)
         # 4 NV^3 slabs ("so_slabs" in the shared out-layout module).
         return SecondOrderID(*self._shape_out("idsva_so", flat))
 

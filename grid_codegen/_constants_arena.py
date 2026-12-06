@@ -7,7 +7,7 @@ restructuring internals)."""
 import numpy as np
 
 from .helpers._gpu_err import legacy_wrapper_lines
-from .algorithms._idsva_so import idsva_so_body_frame_tot_span
+from .algorithms._idsva_so import _idsva_so_use_world_frame, idsva_so_body_frame_tot_span
 from .algo_registry import (arena_ctx_from_codegen, compose_arena_full,
                             compose_arena_rungs, ARENA_COMPOSED_KEYS, ARENA_RUNG_KEYS)
 
@@ -655,7 +655,12 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
 
     # world-frame path has its own (smaller) scratch — no gravity-shim shared, no
     # main-sweep extras. Sized via gen_idsva_so_world_frame_temp_mem_size.
-    idsva_so_world_frame_inner_temp_count = self.gen_idsva_so_world_frame_temp_mem_size() if self.robot.floating_base else idsva_so_body_frame_inner_temp_count
+    inline_world = _idsva_so_use_world_frame(self)
+    idsva_so_world_frame_inner_temp_count = (
+        self.gen_idsva_so_world_frame_temp_mem_size()
+        if inline_world or self.generate_idsva_so_world_frame else idsva_so_body_frame_inner_temp_count)
+    inline_so_temp = (idsva_so_world_frame_inner_temp_count if inline_world
+                      else idsva_so_body_frame_inner_temp_count)
     idsva_so_world_frame_base_t_count = (3*n) + idsva_so_world_frame_inner_temp_count + XI_size + rt_xfixed_reserve
     idsva_so_world_frame_full_t_count = idsva_so_world_frame_base_t_count + 4*nv**3
     # ----- idsva_so WORLD-frame per-tier spill ladder -----
@@ -1326,13 +1331,13 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
                              "        : grid_shared_arena_bytes<T>(" + str(inverse_dynamics_gradient_device_t_count - inverse_dynamics_gradient_temp_count) + ", TOPOLOGY_HELPERS_COUNT);",
                              "}",
                              "template <typename T, int TIER = GRID_DEFAULT_RESOURCE_TIER> __host__ __device__ constexpr size_t INVERSE_DYNAMICS_GRADIENT_DEVICE_INLINE_WORKSPACE_BYTES() { return (TIER == TIER_SHARED) ? static_cast<size_t>(0) : sizeof(T) * static_cast<size_t>(" + str(inverse_dynamics_gradient_temp_count) + "); }",
-                             "// Per-tier sizes for idsva_so_device (inline-CUDA users only). At TIER_SHARED temp lives in s_temp; at TIER_LITE/MINIMAL it moves to d_workspace, freeing " + str(idsva_so_world_frame_inner_temp_count if self.robot.floating_base else idsva_so_body_frame_inner_temp_count) + "*sizeof(T) bytes of smem. Frame picked at codegen time: " + ("world_frame" if self.robot.floating_base else "body_frame") + ".",
+                             "// Per-tier sizes for idsva_so_device (inline-CUDA users only). At TIER_SHARED temp lives in s_temp; at TIER_LITE/MINIMAL it moves to d_workspace, freeing " + str(inline_so_temp) + "*sizeof(T) bytes of smem. Frame picked at codegen time: " + ("world_frame" if inline_world else "body_frame") + ".",
                              "template <typename T, int TIER = GRID_DEFAULT_RESOURCE_TIER> __host__ __device__ constexpr size_t IDSVA_SO_DEVICE_INLINE_SMEM_BYTES() {",
                              "    return (TIER == TIER_SHARED)",
-                             "        ? grid_shared_arena_bytes<T>(" + str((idsva_so_world_frame_inner_temp_count if self.robot.floating_base else idsva_so_body_frame_inner_temp_count) + XI_size) + ", TOPOLOGY_HELPERS_COUNT)",
+                             "        ? grid_shared_arena_bytes<T>(" + str(inline_so_temp + XI_size) + ", TOPOLOGY_HELPERS_COUNT)",
                              "        : grid_shared_arena_bytes<T>(" + str(XI_size) + ", TOPOLOGY_HELPERS_COUNT);",
                              "}",
-                             "template <typename T, int TIER = GRID_DEFAULT_RESOURCE_TIER> __host__ __device__ constexpr size_t IDSVA_SO_DEVICE_INLINE_WORKSPACE_BYTES() { return (TIER == TIER_SHARED) ? static_cast<size_t>(0) : sizeof(T) * static_cast<size_t>(" + str(idsva_so_world_frame_inner_temp_count if self.robot.floating_base else idsva_so_body_frame_inner_temp_count) + "); }",
+                             "template <typename T, int TIER = GRID_DEFAULT_RESOURCE_TIER> __host__ __device__ constexpr size_t IDSVA_SO_DEVICE_INLINE_WORKSPACE_BYTES() { return (TIER == TIER_SHARED) ? static_cast<size_t>(0) : sizeof(T) * static_cast<size_t>(" + str(inline_so_temp) + "); }",
                              "template <typename T> __host__ __device__ constexpr size_t GRID_GRAD_WORKSPACE_BYTES_PER_TIMESTEP() { return sizeof(T) * static_cast<size_t>(" + str(grad_spill_workspace_t_count) + "); }"] + (
                              # SO-REGION band gating v2 (2026-08-23, the "why 30 GB" fix): the
                              # SO section is a UNION region — its size is the max over the

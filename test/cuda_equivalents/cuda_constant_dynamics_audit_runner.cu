@@ -27,10 +27,10 @@ template<int MODE> __global__ void probe(T *out,const T *input,T *workspace,cons
     }
     if constexpr(MODE==1) grid::inverse_dynamics_gradient_device_qdd<T>(out+1,q,v,vaf,a,xi,topology,scratch,nullptr,nullptr,model,nullptr,T(-9.81));
     if constexpr(MODE==2){
-        grid::idsva_so_body_frame_inner<T>(out+1,q,v,a,xi,topology,scratch,workspace,model,T(-9.81));
+        grid::idsva_so_body_frame_inner<T>(out+1,q,v,a,xi,topology,scratch,workspace,model,nullptr,T(-9.81));
         grid::audit_public_body_layout<T>(out+1);
     }
-    if constexpr(MODE==3) grid::idsva_so_world_frame_inner<T>(out+1,q,v,a,xi,topology,scratch,nullptr,model,T(-9.81));
+    if constexpr(MODE==3) grid::idsva_so_world_frame_inner<T>(out+1,q,v,a,xi,topology,scratch,nullptr,model,nullptr,T(-9.81));
 }
 int main(int argc,char **argv){
     if(argc!=4)return 1;

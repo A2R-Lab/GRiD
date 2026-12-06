@@ -411,10 +411,10 @@ ABI_SPECS: dict[str, AbiSpec] = {
         "idsva_so",
         cabi_direct=True,
         inputs=(("q", "const T*"), ("qd", "const T*"), ("qdd", "const T*"),
-                ("out", "T*"), ("batch", "int"), ("gravity", "T")),
+                ("out", "T*"), ("batch", "int"), ("gravity", "T"), ("f_ext", "const T*")),
         pack_mode="qdd_u_slot",   # pack_q_qd_u(q, qd, qdd): kernel reads s_qdd from u-slot
         qdd_route="u_slot",       # qdd is REQUIRED positional (no null fork, no return-4)
-        takes_gravity=True,
+        takes_gravity=True, f_ext_mode="optional", mjx_rejects_f_ext=True,
         sig_mjx_macro="GRID_RBD_SIG_MJX_IDSVA_SO",
         template_shape="so4",
         out_buffer="h_idsva_so", out_copy="memcpy_h",
@@ -1281,6 +1281,7 @@ _KERNEL_SYMBOL = {
 # zero-force gradient; a fixed body-local wrench still has q-dependent effects),
 # and id/id_grad take a required qdd buffer.
 _JAX_BUFFER_INPUTS = {
+    "idsva_so": ("q", "qd", "qdd", "f_ext"),
     "forward_dynamics_parameter_gradient": ("q", "qd", "u", "f_ext"),
     "inverse_dynamics": ("q", "qd", "qdd", "f_ext"),
     "inverse_dynamics_gradient": ("q", "qd", "qdd", "f_ext"),

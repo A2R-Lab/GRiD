@@ -510,10 +510,10 @@ int grid_rbd_family_idsva_so_kernel_ceiling(const char* algo) {
         // differ (different register footprints) — correct, we want the one that runs.
 #if GRID_HAS_IDSVA_SO_WORLD_FRAME
         return GRID_KERNEL_CEIL(idsva_so_world_frame_kernel, GRID_ALGO_IDSVA_SO_WORLD_FRAME,
-                                void(*)(T*, unsigned char*, const T*, const int, RM, const T, const int));
+                                void(*)(T*, unsigned char*, const T*, const int, RM, T*, const T, const int));
 #elif GRID_HAS_IDSVA_SO_BODY_FRAME
         return GRID_KERNEL_CEIL(idsva_so_body_frame_kernel, GRID_ALGO_IDSVA_SO_BODY_FRAME,
-                                void(*)(T*, unsigned char*, const T*, const int, RM, const T, const int));
+                                void(*)(T*, unsigned char*, const T*, const int, RM, T*, const T, const int));
 #else
         return -1;
 #endif
@@ -2069,7 +2069,7 @@ extern "C" int grid_rbd_end_effector_pose_hessian(long long ctx_id, const T* q, 
 // [[unit: end]]
 
 // [[unit: idsva_so]]
-extern "C" int grid_rbd_idsva_so(long long ctx_id, const T* q, const T* qd, const T* qdd, T* out, int batch, T gravity) {
+extern "C" int grid_rbd_idsva_so(long long ctx_id, const T* q, const T* qd, const T* qdd, T* out, int batch, T gravity, const T* f_ext) {
 #if GRID_HAS_IDSVA_SO
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
@@ -2080,6 +2080,7 @@ extern "C" int grid_rbd_idsva_so(long long ctx_id, const T* q, const T* qd, cons
     // D2H straight into the caller's buffer: the host wrapper copies into g_data->h_idsva_so;
     // retarget it at `out` for this call (scope-restored). See _mirror_swap.
     GridMirrorRetarget _retarget_h_idsva_so(&g_data->h_idsva_so, out);  // (size_t)batch * grid::SECOND_ORDER_TENSOR_SIZE elements
+    if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;
 
 // signature switch: the host template carries MUJOCO_OUTPUT on floating
 // builds regardless of enable_mujoco_kernels — keyed on the per-fn
@@ -2093,13 +2094,20 @@ extern "C" int grid_rbd_idsva_so(long long ctx_id, const T* q, const T* qd, cons
 #else
     grid::idsva_so<T, /*KIND=*/grid::GRID_DATA_ALL, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_IDSVA_SO>::TIER>(
 #endif
-        g_data, g_robot, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_IDSVA_SO>(g_ctx, batch), g_streams);
+        g_data, g_robot, f_ext ? g_data->d_f_ext : nullptr, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_IDSVA_SO>(g_ctx, batch), g_streams);
 
-    if (int rc = grid_rbd_sync_consume()) return rc;
+    cudaError_t e = cudaDeviceSynchronize();
+    // NO_EXIT builds: a LAUNCH-time failure inside a generated host wrapper is
+    // recorded in the sticky slot (the stream stays empty, so the sync above
+    // returns success — the silent stale-buffer class). Consume it here so the
+    // caller gets a loud rc instead of plausible garbage.
+    if (e == cudaSuccess) e = grid_consume_last_error();
+    reset_f_ext(g_ctx, f_ext, batch);
+    if (e != cudaSuccess) return 100 + (int)e;
 
     return 0;
 #else
-    (void)q; (void)qd; (void)qdd; (void)out; (void)batch; (void)gravity;
+    (void)q; (void)qd; (void)qdd; (void)out; (void)batch; (void)gravity; (void)f_ext;
     return 3;  // idsva_so not built into this .so (subset profile)
 #endif
 }
@@ -2922,18 +2930,26 @@ extern "C" int grid_rbd_end_effector_pose_hessian_mujoco(long long ctx_id, const
 // 2nd-order tensors to the mjx frame (explicit-analytic SO transform + dM_dq closed
 // form), reusing the id/crba/id-grad inners. The mjx kernel is register-heavy; the
 // post-launch error check surfaces a silent launch-config failure as rc!=0.
-extern "C" int grid_rbd_idsva_so_mujoco(long long ctx_id, const T* q, const T* qd, const T* qdd, T* out, int batch, T gravity) {
+extern "C" int grid_rbd_idsva_so_mujoco(long long ctx_id, const T* q, const T* qd, const T* qdd, T* out, int batch, T gravity, const T* f_ext) {
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
     pack_q_qd_u(g_ctx, q, qd, qdd, batch, grid::NUM_JOINTS, grid::NUM_VEL);
+    if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;
     // D2H straight into the caller's buffer: the host wrapper copies into g_data->h_idsva_so;
     // retarget it at `out` for this call (scope-restored). See _mirror_swap.
     GridMirrorRetarget _retarget_h_idsva_so(&g_data->h_idsva_so, out);  // (size_t)batch * grid::SECOND_ORDER_TENSOR_SIZE elements
     grid::idsva_so<T, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/true, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_IDSVA_SO>::TIER>(
-        g_data, g_robot, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_IDSVA_SO>(g_ctx, batch), g_streams);
+        g_data, g_robot, f_ext ? g_data->d_f_ext : nullptr, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_IDSVA_SO>(g_ctx, batch), g_streams);
     { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
-    if (int rc = grid_rbd_sync_consume()) return rc;
+    cudaError_t e = cudaDeviceSynchronize();
+    // NO_EXIT builds: a LAUNCH-time failure inside a generated host wrapper is
+    // recorded in the sticky slot (the stream stays empty, so the sync above
+    // returns success — the silent stale-buffer class). Consume it here so the
+    // caller gets a loud rc instead of plausible garbage.
+    if (e == cudaSuccess) e = grid_consume_last_error();
+    reset_f_ext(g_ctx, f_ext, batch);
+    if (e != cudaSuccess) return 100 + (int)e;
     return 0;
 }
 #endif  // GRID_RBD_WITH_MUJOCO && GRID_HAS_IDSVA_SO
@@ -6272,9 +6288,9 @@ static ffi::Error grid_rbd_jax_idsva_so_impl(
     ffi::Buffer<GRID_FFI_T> q,
     ffi::Buffer<GRID_FFI_T> qd,
     ffi::Buffer<GRID_FFI_T> qdd,
+    ffi::Buffer<GRID_FFI_T> f_ext,
     ffi::ResultBuffer<GRID_FFI_T> out,
-    T gravity,
-    int64_t ctx_id)
+    T gravity, int64_t ctx_id)
 {
     GRID_RBD_CTX_OR_FFI(ctx_id);
     GRID_RBD_FFI_VALIDATE_2D(q, "idsva_so: q", grid::NUM_JOINTS);
@@ -6284,6 +6300,8 @@ static ffi::Error grid_rbd_jax_idsva_so_impl(
     if (batch > kMaxBatch) return ffi::Error::InvalidArgument("idsva_so: batch > max_batch");
     GRID_RBD_FFI_VALIDATE_ROWS(qd, "idsva_so: qd", grid::NUM_VEL, batch);
     GRID_RBD_FFI_VALIDATE_ROWS(qdd, "idsva_so: qdd", grid::NUM_VEL, batch);
+
+    GRID_RBD_FFI_VALIDATE_ROWS(f_ext, "idsva_so: f_ext", 6 * grid::NUM_BODIES, batch);
 
     // Public velocity/acceleration rows are NV wide; the device arena retains
     // NQ-wide slots. Floating/spherical configurations have NQ != NV.
@@ -6318,7 +6336,7 @@ static ffi::Error grid_rbd_jax_idsva_so_impl(
         stream>>>(
             g_data->d_idsva_so, g_data->d_workspace,
             g_data->d_q_qd_u, stride_q_qd_u,
-            g_robot, /*gravity=*/gravity, batch);
+            g_robot, f_ext.typed_data(), /*gravity=*/gravity, batch);
 #else
     static_assert(!MUJOCO, "mjx idsva_so is floating-base only");
     grid::idsva_so_world_frame_kernel<T, grid::launch_cfg<grid::GRID_ALGO_IDSVA_SO_WORLD_FRAME>::TIER><<<
@@ -6327,7 +6345,7 @@ static ffi::Error grid_rbd_jax_idsva_so_impl(
         stream>>>(
             g_data->d_idsva_so, g_data->d_workspace,
             g_data->d_q_qd_u, stride_q_qd_u,
-            g_robot, /*gravity=*/gravity, batch);
+            g_robot, f_ext.typed_data(), /*gravity=*/gravity, batch);
 #endif
     GRID_RBD_FFI_CHECK_LAUNCH("idsva_so_world_frame_kernel");
 #else
@@ -6338,7 +6356,7 @@ static ffi::Error grid_rbd_jax_idsva_so_impl(
         stream>>>(
             g_data->d_idsva_so, g_data->d_workspace,
             g_data->d_q_qd_u, stride_q_qd_u,
-            g_robot, /*gravity=*/gravity, batch);
+            g_robot, f_ext.typed_data(), /*gravity=*/gravity, batch);
     GRID_RBD_FFI_CHECK_LAUNCH("idsva_so_body_frame_kernel");
 #endif
 
@@ -6348,11 +6366,11 @@ static ffi::Error grid_rbd_jax_idsva_so_impl(
     return ffi::Error::Success();
 }
 
-GRID_RBD_JAX_BIND_3IN_GRAV(grid_rbd_jax_idsva_so, grid_rbd_jax_idsva_so_impl<false>);
+GRID_RBD_JAX_BIND_4IN_GRAV(grid_rbd_jax_idsva_so, grid_rbd_jax_idsva_so_impl<false>);
 
 #ifdef GRID_RBD_WITH_MUJOCO
 // MuJoCo-convention idsva_so (floating only): world-frame kernel launched with MUJOCO_OUTPUT=true.
-GRID_RBD_JAX_BIND_3IN_GRAV(grid_rbd_jax_idsva_so_mujoco, grid_rbd_jax_idsva_so_impl<true>);
+GRID_RBD_JAX_BIND_4IN_GRAV(grid_rbd_jax_idsva_so_mujoco, grid_rbd_jax_idsva_so_impl<true>);
 #endif  // GRID_RBD_WITH_MUJOCO
 #endif  // GRID_HAS_IDSVA_SO
 // [[unit: end]]
@@ -8020,12 +8038,13 @@ static torch::Tensor torch_inverse_dynamics_gradient(torch::Tensor q, torch::Ten
 // [[unit: idsva_so; surface: torch]]
 #if GRID_HAS_IDSVA_SO
 template <bool MUJOCO>
-static torch::Tensor torch_idsva_so(torch::Tensor q, torch::Tensor qd, torch::Tensor qdd, double gravity, int64_t ctx_id) {
+static torch::Tensor torch_idsva_so(torch::Tensor q, torch::Tensor qd, torch::Tensor qdd, double gravity, c10::optional<torch::Tensor> f_ext, int64_t ctx_id) {
     GRID_RBD_CTX_OR_THROW(ctx_id);
     const int nj = grid::NUM_JOINTS, nv = grid::NUM_VEL;
     grid_torch_check(q, "idsva_so: q", nj); grid_torch_check(qd, "idsva_so: qd", nv);
     grid_torch_check(qdd, "idsva_so: qdd", nv);
     int batch = grid_torch_batch(q);
+    T* force_ptr = grid_torch_force_ptr(batch, f_ext);
     cudaStream_t stream = at::cuda::getCurrentCUDAStream();
     // qdd is packed into the acceleration (u) slot, read by the kernel as s_qdd
     // (mirrors numpy pack_q_qd_u(g_ctx, q, qd, qdd)). The Python surface passes explicit
@@ -8041,17 +8060,17 @@ static torch::Tensor torch_idsva_so(torch::Tensor q, torch::Tensor qd, torch::Te
 #if GRID_IDSVA_SO_DISPATCHES_WORLD_FRAME
 #ifdef GRID_RBD_SIG_MJX_IDSVA_SO
     grid::idsva_so_world_frame_kernel<T, grid::launch_cfg<grid::GRID_ALGO_IDSVA_SO_WORLD_FRAME>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(grid::idsva_so_world_frame_kernel<T, grid::launch_cfg<grid::GRID_ALGO_IDSVA_SO_WORLD_FRAME>::TIER, /*MUJOCO_OUTPUT=*/MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_IDSVA_SO_WORLD_FRAME>(g_ctx, batch)), grid::IDSVA_SO_WORLD_FRAME_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_IDSVA_SO_WORLD_FRAME>::TIER>(), stream>>>(
-        g_data->d_idsva_so, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, (T)gravity, batch);
+        g_data->d_idsva_so, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, force_ptr, (T)gravity, batch);
 #else
     static_assert(!MUJOCO, "mjx idsva_so is floating-base only");
     grid::idsva_so_world_frame_kernel<T, grid::launch_cfg<grid::GRID_ALGO_IDSVA_SO_WORLD_FRAME>::TIER><<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(grid::idsva_so_world_frame_kernel<T, grid::launch_cfg<grid::GRID_ALGO_IDSVA_SO_WORLD_FRAME>::TIER>, grid_rbd_launch_threads_n<grid::GRID_ALGO_IDSVA_SO_WORLD_FRAME>(g_ctx, batch)), grid::IDSVA_SO_WORLD_FRAME_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_IDSVA_SO_WORLD_FRAME>::TIER>(), stream>>>(
-        g_data->d_idsva_so, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, (T)gravity, batch);
+        g_data->d_idsva_so, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, force_ptr, (T)gravity, batch);
 #endif
     grid_torch_check_launch("idsva_so_world_frame_kernel");
 #else
     static_assert(!MUJOCO, "mjx idsva_so is floating-base only");
     grid::idsva_so_body_frame_kernel<T, grid::launch_cfg<grid::GRID_ALGO_IDSVA_SO_BODY_FRAME>::TIER><<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(grid::idsva_so_body_frame_kernel<T, grid::launch_cfg<grid::GRID_ALGO_IDSVA_SO_BODY_FRAME>::TIER>, grid_rbd_launch_threads_n<grid::GRID_ALGO_IDSVA_SO_BODY_FRAME>(g_ctx, batch)), grid::IDSVA_SO_BODY_FRAME_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_IDSVA_SO_BODY_FRAME>::TIER>(), stream>>>(
-        g_data->d_idsva_so, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, (T)gravity, batch);
+        g_data->d_idsva_so, g_data->d_workspace, g_data->d_q_qd_u, stride, g_robot, force_ptr, (T)gravity, batch);
     grid_torch_check_launch("idsva_so_body_frame_kernel");
 #endif
     cudaMemcpyAsync(out.data_ptr<T>(), g_data->d_idsva_so, batch * grid::SECOND_ORDER_TENSOR_SIZE * sizeof(T), cudaMemcpyDeviceToDevice, stream);
@@ -8546,7 +8565,7 @@ static std::vector<torch::Tensor> torch_momentum_cost(torch::Tensor q, torch::Te
 #define GRID_TORCH_ROW_FORWARD_DYNAMICS_GRADIENT(X)
 #endif
 #if GRID_HAS_IDSVA_SO
-#define GRID_TORCH_ROW_IDSVA_SO(X) X(idsva_so, "(Tensor q, Tensor qd, Tensor qdd, float gravity, int ctx_id=0) -> Tensor")
+#define GRID_TORCH_ROW_IDSVA_SO(X) X(idsva_so, "(Tensor q, Tensor qd, Tensor qdd, float gravity, Tensor? f_ext=None, int ctx_id=0) -> Tensor")
 #else
 #define GRID_TORCH_ROW_IDSVA_SO(X)
 #endif

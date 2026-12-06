@@ -153,10 +153,10 @@ _CEIL_DISPATCH_BLOCK = """\
         // differ (different register footprints) — correct, we want the one that runs.
 #if GRID_HAS_IDSVA_SO_WORLD_FRAME
         return GRID_KERNEL_CEIL(idsva_so_world_frame_kernel, GRID_ALGO_IDSVA_SO_WORLD_FRAME,
-                                void(*)(T*, unsigned char*, const T*, const int, RM, const T, const int));
+                                void(*)(T*, unsigned char*, const T*, const int, RM, T*, const T, const int));
 #elif GRID_HAS_IDSVA_SO_BODY_FRAME
         return GRID_KERNEL_CEIL(idsva_so_body_frame_kernel, GRID_ALGO_IDSVA_SO_BODY_FRAME,
-                                void(*)(T*, unsigned char*, const T*, const int, RM, const T, const int));
+                                void(*)(T*, unsigned char*, const T*, const int, RM, T*, const T, const int));
 #else
         return -1;
 #endif
@@ -462,13 +462,14 @@ def _gen_expanded(spec: AbiSpec, L: list[str]) -> str:
 
     grav = "gravity, " if spec.takes_gravity else ""
 
+    load = "f_ext ? g_data->d_f_ext : nullptr, " if spec.key == "idsva_so" else ""
     def launch_lines(qdd_flag=None, indent="    "):
         out = ([f"#if defined({spec.sig_mjx_macro})",
                f"{indent}{sym}<T, {mid(qdd_flag)}, /*MUJOCO_OUTPUT=*/false, {tier}>(",
                "#else"] if spec.sig_mjx_macro else []) + [
                f"{indent}{sym}<T, {mid(qdd_flag)}, {tier}>(",
                ] + (["#endif"] if spec.sig_mjx_macro else []) + [
-               f"{indent}    g_data, g_robot, {grav}batch, dim3((unsigned)batch, 1, 1), "
+               f"{indent}    g_data, g_robot, {load}{grav}batch, dim3((unsigned)batch, 1, 1), "
                f"grid_rbd_launch_threads_n<grid::{launch}>(g_ctx, batch), g_streams);"]
         return out
 
@@ -621,8 +622,9 @@ def gen_mjx_body(spec: AbiSpec) -> str:
         trail = "".join(", " + a for a in spec.trailing_runtime_args)
         tier = ("" if spec.mjx_omits_tier
                 else f", /*RESOURCE_TIER=*/grid::launch_cfg<grid::{launch}>::TIER")
+        load = "f_ext ? g_data->d_f_ext : nullptr, " if spec.key == "idsva_so" else ""
         L.append(f"    {sym}<T, {_mjx_mid(spec)}, /*MUJOCO_OUTPUT=*/true{tier}>(")
-        L.append(f"        g_data, g_robot, {grav}batch, dim3((unsigned)batch, 1, 1), "
+        L.append(f"        g_data, g_robot, {load}{grav}batch, dim3((unsigned)batch, 1, 1), "
                  f"grid_rbd_launch_threads_n<grid::{launch}>(g_ctx, batch), g_streams{trail});")
     if spec.pre_launch_check or spec.mjx_post_launch_check:
         L.append(_POST_LAUNCH)

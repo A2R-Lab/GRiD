@@ -1197,7 +1197,7 @@ class JaxRobotHandle(BaseDelegateMixin):
             q, qd, u, self._f_ext_or_zeros(q, f_ext), gravity=self._np_dt(gravity))
         return self._shape_out("forward_dynamics_gradient", raw)
 
-    def idsva_so(self, q, qd, qdd=None, *, gravity: float = -9.81, _convention=None):
+    def idsva_so(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None, _convention=None):
         """Second-order inverse dynamics at joint acceleration ``qdd``.
 
         Returns a :class:`grid_rbd.SecondOrderID` NamedTuple of 4 jax.Arrays
@@ -1213,6 +1213,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         """
         import jax
         import jax.numpy as jnp
+        self._refuse_mjx_f_ext("idsva_so", f_ext, _convention)
         target = self._mt(_convention, "idsva_so", "grid_rbd_jax_idsva_so")
         if qdd is None:
             qdd = jnp.zeros_like(jnp.asarray(qd, dtype=self._np_dt))
@@ -1220,7 +1221,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         nv = self.num_vel
         out_type = self._out(q, 4 * nv ** 3)
         flat = self._ffi(target, out_type, vmap_method="broadcast_all")(
-            q, qd, qdd, gravity=self._np_dt(gravity))
+            q, qd, qdd, self._f_ext_or_zeros(q, f_ext), gravity=self._np_dt(gravity))
         return SecondOrderID(*self._shape_out("idsva_so", flat))
 
     def fdsva_so(self, q, qd, u, *, gravity: float = -9.81, _convention=None):

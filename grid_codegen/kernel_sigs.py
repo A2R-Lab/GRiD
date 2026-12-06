@@ -53,6 +53,7 @@ ID_GRAD_WITH_QDD = ("OUT", "WS", "QQDU", "STRIDE", "QDD", "FEXT", "ROBOT", "GRAV
 FD_GRAD_WITH_INPUTS = ("OUT", "WS", "QQDU", "STRIDE", "QDD", "MINV", "FEXT", "ROBOT", "GRAV", "BATCH")
 FORCE_GRAD = ("OUT", "FD_FORCE", "WS", "QQDU", "STRIDE", "ROBOT", "BATCH")
 ENERGY_REGRESSOR = ("OUT", "QQDU", "STRIDE", "ROBOT", "GRAV", "BATCH")
+LOADED_SECOND_ORDER = ("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "FEXT", "GRAV", "BATCH")
 FD_SECOND_ORDER = ("OUT", "WS", "QQDU", "STRIDE", "IDSVA", "ROBOT", "GRAV", "BATCH")
 STEP = ("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "FEXT", "GRAV", "DT", "BATCH")
 STEP_PAIR = ("OUT", "NEXT", "WS", "QQDU", "STRIDE", "ROBOT", "FEXT", "GRAV", "DT", "BATCH")
@@ -112,8 +113,8 @@ SIGNATURES = {
     "kinetic_energy_regressor": (_sig(ENERGY_REGRESSOR, "d_y_ke", "d_q_qd"),),
     "potential_energy_regressor": (_sig(ENERGY_REGRESSOR, "d_y_pe", "d_q"),),
     "forward_dynamics_parameter_gradient": (_sig(("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "FEXT", "GRAV", "BATCH"), "d_dqdd_dpi", "d_q_qd_u"),),
-    "idsva_so_body_frame": (_sig(GRAVITY, "d_idsva_so", "d_q_qd_u"),),
-    "idsva_so_world_frame": (_sig(GRAVITY, "d_idsva_so", "d_q_qd_u"),),
+    "idsva_so_body_frame": (_sig(LOADED_SECOND_ORDER, "d_idsva_so", "d_q_qd_u"),),
+    "idsva_so_world_frame": (_sig(LOADED_SECOND_ORDER, "d_idsva_so", "d_q_qd_u"),),
     "fdsva_so": (_sig(FD_SECOND_ORDER, "d_df2", "d_q_qd_u"),),
     "integrator": (_sig(STEP, "d_x_kp1", "d_q_qd_u"),),
     "integrator_gradient": (_sig(STEP, "d_dAB", "d_q_qd_u"),),
@@ -211,7 +212,7 @@ class HostSpec:
         roles = SIGNATURES[kernel][0].roles
         name = self.name or self.key
         args = ["gridData<T, KIND> *hd_data", "const robotModel<T> *d_robotModel"]
-        if self.key == "forward_dynamics_parameter_gradient":
+        if self.key in ("forward_dynamics_parameter_gradient", "idsva_so", "idsva_so_body_frame", "idsva_so_world_frame"):
             args.append("T *d_f_ext")
         if "GRAV" in roles:
             args.append("const T gravity")

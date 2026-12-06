@@ -85,7 +85,7 @@ int main() {
 
     // idsva_so FIRST: fills hd_data->d_idsva_so on device, which fdsva_so then
     // consumes as a full-N INPUT — outputs never shrink under slot clamping.
-    grid::idsva_so<T>(hd_data, d_robotModel, gravity, B, block_dimms, thread_dimms, streams);
+    grid::idsva_so<T>(hd_data, d_robotModel, nullptr, gravity, B, block_dimms, thread_dimms, streams);
     gpuErrchk(cudaPeekAtLastError());
     dump_bits("IDSVA_SO", hd_data->h_idsva_so, (size_t)grid::SECOND_ORDER_TENSOR_SIZE * B);
 

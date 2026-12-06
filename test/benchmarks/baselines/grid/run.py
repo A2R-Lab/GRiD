@@ -561,9 +561,9 @@ PER_ALGO_SPECS: dict[str, dict] = {
         "shared_mem_skip": "END_EFFECTOR_POSE_HESSIAN_DYNAMIC_SHARED_MEM_BYTES",
     },
     "idsva_so": {
-        "single_call":        "grid::idsva_so_single_timing<float>(hd_data,d_robotModel,GRAVITY,SINGLE_CALL_ITERS_GLOBAL,dim3(1,1,1),dimms,streams)",
-        "batch_with_mem":     "grid::idsva_so<float>(d,m,GRAVITY,N,dim3(N,1,1),dimms,streams)",
-        "batch_compute_only": "grid::idsva_so_compute_only<float>(d,m,GRAVITY,N,dim3(N,1,1),dimms)",
+        "single_call":        "grid::idsva_so_single_timing<float>(hd_data,d_robotModel,nullptr,GRAVITY,SINGLE_CALL_ITERS_GLOBAL,dim3(1,1,1),dimms,streams)",
+        "batch_with_mem":     "grid::idsva_so<float>(d,m,nullptr,GRAVITY,N,dim3(N,1,1),dimms,streams)",
+        "batch_compute_only": "grid::idsva_so_compute_only<float>(d,m,nullptr,GRAVITY,N,dim3(N,1,1),dimms)",
         "batch_label": "IDSVA_SO",
         "gate": "GRID_HAS_IDSVA_SO",
         # grid::idsva_so forwards at CODEGEN time (world for floating/spherical/
@@ -577,17 +577,17 @@ PER_ALGO_SPECS: dict[str, dict] = {
                                      "IDSVA_SO_WORLD_FRAME_DYNAMIC_SHARED_MEM_BYTES"),
     },
     "idsva_so_body_frame": {
-        "single_call":        "grid::idsva_so_body_frame_single_timing<float>(hd_data,d_robotModel,GRAVITY,SINGLE_CALL_ITERS_GLOBAL,dim3(1,1,1),dimms,streams)",
-        "batch_with_mem":     "grid::idsva_so_body_frame<float>(d,m,GRAVITY,N,dim3(N,1,1),dimms,streams)",
-        "batch_compute_only": "grid::idsva_so_body_frame_compute_only<float>(d,m,GRAVITY,N,dim3(N,1,1),dimms)",
+        "single_call":        "grid::idsva_so_body_frame_single_timing<float>(hd_data,d_robotModel,nullptr,GRAVITY,SINGLE_CALL_ITERS_GLOBAL,dim3(1,1,1),dimms,streams)",
+        "batch_with_mem":     "grid::idsva_so_body_frame<float>(d,m,nullptr,GRAVITY,N,dim3(N,1,1),dimms,streams)",
+        "batch_compute_only": "grid::idsva_so_body_frame_compute_only<float>(d,m,nullptr,GRAVITY,N,dim3(N,1,1),dimms)",
         "batch_label": "IDSVA_SO_BODY_FRAME",
         "gate": "GRID_HAS_IDSVA_SO_BODY_FRAME",
         "shared_mem_skip": "IDSVA_SO_BODY_FRAME_DYNAMIC_SHARED_MEM_BYTES",
     },
     "idsva_so_world_frame": {
-        "single_call":        "grid::idsva_so_world_frame_single_timing<float>(hd_data,d_robotModel,GRAVITY,SINGLE_CALL_ITERS_GLOBAL,dim3(1,1,1),dimms,streams)",
-        "batch_with_mem":     "grid::idsva_so_world_frame<float>(d,m,GRAVITY,N,dim3(N,1,1),dimms,streams)",
-        "batch_compute_only": "grid::idsva_so_world_frame_compute_only<float>(d,m,GRAVITY,N,dim3(N,1,1),dimms)",
+        "single_call":        "grid::idsva_so_world_frame_single_timing<float>(hd_data,d_robotModel,nullptr,GRAVITY,SINGLE_CALL_ITERS_GLOBAL,dim3(1,1,1),dimms,streams)",
+        "batch_with_mem":     "grid::idsva_so_world_frame<float>(d,m,nullptr,GRAVITY,N,dim3(N,1,1),dimms,streams)",
+        "batch_compute_only": "grid::idsva_so_world_frame_compute_only<float>(d,m,nullptr,GRAVITY,N,dim3(N,1,1),dimms)",
         "batch_label": "IDSVA_SO_WORLD_FRAME",
         "gate": "GRID_HAS_IDSVA_SO_WORLD_FRAME",
         "shared_mem_skip": "IDSVA_SO_WORLD_FRAME_DYNAMIC_SHARED_MEM_BYTES",
@@ -608,9 +608,9 @@ PER_ALGO_SPECS: dict[str, dict] = {
     # wires the attr: _attr_init_call emits grid::init_grid_kernel_attr_<algo>_mjx<float>().
     # Pair each with its pin row for a clean mjx-vs-pin A/B.
     "idsva_so_world_frame_mjx": {
-        "single_call":        "grid::idsva_so_world_frame_single_timing<float,grid::GRID_DATA_ALL,true>(hd_data,d_robotModel,GRAVITY,SINGLE_CALL_ITERS_GLOBAL,dim3(1,1,1),dimms,streams)",
-        "batch_with_mem":     "grid::idsva_so_world_frame<float,grid::GRID_DATA_ALL,true>(d,m,GRAVITY,N,dim3(N,1,1),dimms,streams)",
-        "batch_compute_only": "grid::idsva_so_world_frame_compute_only<float,grid::GRID_DATA_ALL,true>(d,m,GRAVITY,N,dim3(N,1,1),dimms)",
+        "single_call":        "grid::idsva_so_world_frame_single_timing<float,grid::GRID_DATA_ALL,true>(hd_data,d_robotModel,nullptr,GRAVITY,SINGLE_CALL_ITERS_GLOBAL,dim3(1,1,1),dimms,streams)",
+        "batch_with_mem":     "grid::idsva_so_world_frame<float,grid::GRID_DATA_ALL,true>(d,m,nullptr,GRAVITY,N,dim3(N,1,1),dimms,streams)",
+        "batch_compute_only": "grid::idsva_so_world_frame_compute_only<float,grid::GRID_DATA_ALL,true>(d,m,nullptr,GRAVITY,N,dim3(N,1,1),dimms)",
         "batch_label": "IDSVA_SO_WORLD_FRAME(mjx)",
         "gate": "GRID_HAS_IDSVA_SO_WORLD_FRAME && GRID_RBD_WITH_MUJOCO",
         "shared_mem_skip": "IDSVA_SO_WORLD_FRAME_DYNAMIC_SHARED_MEM_BYTES",

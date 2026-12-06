@@ -51,7 +51,7 @@ static void run() {
     // shared memory, manages d_workspace, launches idsva_so_body_frame_kernel
     // (one block here), and memcpys the result into hd_data->h_idsva_so.
     grid::idsva_so_body_frame<T>(
-        hd_data, d_robotModel, gravity, /*num_timesteps=*/1,
+        hd_data, d_robotModel, nullptr, gravity, /*num_timesteps=*/1,
         block_dimms, thread_dimms, streams);
     gpuErrchk(cudaPeekAtLastError());
     gpuErrchk(cudaDeviceSynchronize());

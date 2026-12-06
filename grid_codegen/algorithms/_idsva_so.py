@@ -1122,7 +1122,7 @@ def gen_floating_gravity_d2tau_dq_lie_inline(self):
 
 def gen_idsva_so_body_frame_inner_function_call(self, updated_var_names = None, bc_in_smem_expr = None, scratch_in_smem_expr = None, tp_in_smem_expr = None):
     var_names = call_arguments(
-        updated_var_names, "s_idsva_so", "s_q", "s_qd", "s_qdd", "s_temp", "d_temp_spill", "d_robotModel", "gravity")
+        updated_var_names, "s_idsva_so", "s_q", "s_qd", "s_qdd", "s_temp", "d_temp_spill", "d_robotModel", "gravity", d_f_ext="nullptr")
     # Template args: <T> | <T, SCRATCH_IN_SMEM> | <T, SCRATCH_IN_SMEM, BC_IN_SMEM>
     #   | <T, SCRATCH_IN_SMEM, BC_IN_SMEM, TP_IN_SMEM>.
     # SCRATCH_IN_SMEM defaults true; if a caller only passes bc_in_smem_expr / tp_in_smem_expr
@@ -1143,7 +1143,7 @@ def gen_idsva_so_body_frame_inner_function_call(self, updated_var_names = None, 
     # Unified signature: both fixed and floating inners take
     # (s_temp, d_workspace, d_robotModel, gravity). `d_temp_spill` is the kernel-local
     # typed view into d_workspace; the inner loads s_XImats from d_robotModel internally.
-    id_so_code_end = ordered_arguments(var_names, "s_temp", "d_temp_spill", "d_robotModel", "gravity") + ");"
+    id_so_code_end = ordered_arguments(var_names, "s_temp", "d_temp_spill", "d_robotModel", "d_f_ext", "gravity") + ");"
     id_so_code = id_so_code_start + id_so_code_middle + id_so_code_end
     self.gen_add_code_line(id_so_code)
 
@@ -1396,11 +1396,11 @@ def gen_idsva_so_body_frame_floating_reference_inner(self):
                    "s_temp is a pointer to helper shared memory of size  = " + \
                             str(self.gen_idsva_so_body_frame_inner_temp_mem_size()), \
                    "gravity is the gravity constant"]
-    func_def_start = "void idsva_so_body_frame_inner(T *s_idsva_so, const T *s_q, const T *s_qd, T *s_qdd, "
+    func_def_start = "void idsva_so_body_frame_inner(T *s_idsva_so, const T *s_q, const T *s_qd, const T *s_qdd, "
     func_params.insert(-1, "d_workspace is a pointer to global-memory scratch (per-timestep) of size = " + \
                             str(gen_floating_gravity_d2tau_dq_spill_count(self)) + " floats")
     # Signature parity with the fixed inner: take d_robotModel and load XImats internally.
-    func_def_end = "T *s_temp, T *d_workspace, const robotModel<T> *d_robotModel, const T gravity) {"
+    func_def_end = "T *s_temp, T *d_workspace, const robotModel<T> *d_robotModel, const T *d_f_ext, const T gravity) {"
     func_params.insert(-1, "d_robotModel holds XImats/topology (the inner loads s_XImats internally)")
     func_def_start, func_params = self.gen_insert_helpers_func_def_params(func_def_start, func_params, -2)
     func_notes = [
@@ -1630,6 +1630,7 @@ def gen_idsva_so_body_frame_floating_reference_inner(self):
     self.gen_add_code_line("BC[jid*36 + idx] = dot_prod<T, 6, 6, 1>(&crf_v[jid*36 + row], &IC[jid*36 + col*6]) + icrf<T>(idx, &IC_v[jid*6]) - dot_prod<T, 6, 6, 1>(&IC[jid*36 + row], &crm_v[jid*36 + col*6]);")
     self.gen_add_end_control_flow()
     self.gen_add_code_line("for (int row = 0; row < 6; ++row) f[jid*6 + row] = dot_prod<T, 6, 6, 1>(&IC[jid*36 + row], &a[jid*6]) + dot_prod<T, 6, 6, 1>(&crf_v[jid*36 + row], &IC_v[jid*6]);")
+    self.gen_add_code_line("if (d_f_ext) for (int row = 0; row < 6; ++row) f[jid*6 + row] -= dot_prod<T, 6, 1, 1>(&Xup[jid*36 + 6*row], &d_f_ext[6*jid]);")
     self.gen_add_end_control_flow()
 
     self.gen_add_code_line("// Backward accumulation of body-indexed composite quantities.")
@@ -1843,11 +1844,11 @@ def gen_idsva_so_body_frame_inner(self):
                             str(self.gen_idsva_so_body_frame_inner_temp_mem_size()), \
                    "d_workspace is the global scratch pool: routes the whole s_temp arena (when !SCRATCH_IN_SMEM) or just the cold BC slab (when !BC_IN_SMEM)", \
                    "gravity is the gravity constant"]
-    func_def_start = "void idsva_so_body_frame_inner(T *s_idsva_so, const T *s_q, const T *s_qd, T *s_qdd, "
+    func_def_start = "void idsva_so_body_frame_inner(T *s_idsva_so, const T *s_q, const T *s_qd, const T *s_qdd, "
     # The inner now loads/updates XImats internally, so it takes d_robotModel (mirrors
     # fdsva_so_device). It still receives s_XImats/s_topology_helpers (the smem dest
     # buffers) via gen_insert_helpers_func_def_params.
-    func_def_end = "T *s_temp, T *d_workspace, const robotModel<T> *d_robotModel, const T gravity) {"
+    func_def_end = "T *s_temp, T *d_workspace, const robotModel<T> *d_robotModel, const T *d_f_ext, const T gravity) {"
     func_params.insert(-1, "d_robotModel holds XImats/topology (the inner loads s_XImats internally)")
     func_def_start, func_params = self.gen_insert_helpers_func_def_params(func_def_start, func_params, -2)
     # Inner-owns-placement: the whole s_temp pool placement (and the XImats helper's
@@ -2293,6 +2294,19 @@ def gen_idsva_so_body_frame_inner(self):
     self.gen_add_sync()
 
 
+    # At some tiers BC reuses Xup. Finish reading the transform before any BC write.
+    # Next f = IC @ a + crf(v) @ IC @ v
+    self.gen_add_code_line("\n\n")
+    self.gen_add_code_line('// Compute f = IC @ a + crf(v) @ IC @ v')
+    self.gen_add_parallel_loop('i','6*NUM_BODIES')
+    self.gen_add_code_line('int jid = i / 6;')
+    self.gen_add_code_line('int row = i % 6;')
+    self.gen_add_code_line('f[i] = dot_prod<T, 6, 6, 1>(&IC[jid*36 + row], &a[jid*6]) +')
+    self.gen_add_code_line('        dot_prod<T, 6, 6, 1>(&crf_v[jid*36 + row], &IC_v[jid*6]);')
+    self.gen_add_code_line('if (d_f_ext) f[i] -= dot_prod<T, 6, 1, 1>(&Xup[jid*36 + 6*row], &d_f_ext[6*jid]);')
+    self.gen_add_end_control_flow()
+    self.gen_add_sync()
+
     # Finish BC = crf(v) @ IC + icrf(IC @ v) - IC @ crm(v)
     self.gen_add_code_line("\n\n")
     self.gen_add_code_line('// Finish BC = crf(v) @ IC + icrf(IC @ v) - IC @ crm(v)')
@@ -2303,17 +2317,6 @@ def gen_idsva_so_body_frame_inner(self):
     self.gen_add_code_line('BC[i] = dot_prod<T, 6, 6, 1>(&crf_v[jid*36 + row], &IC[col_idx]) +')
     self.gen_add_code_line('        icrf<T>(i % 36, &IC_v[jid*6]) -')
     self.gen_add_code_line('        dot_prod<T, 6, 6, 1>(&IC[jid*36 + row], &crm_v[col_idx]);')
-    self.gen_add_end_control_flow()
-    # NO sync: f below reads IC/a/crf_v/IC_v (all published at the crm_v barrier), never BC.
-
-    # Next f = IC @ a + crf(v) @ IC @ v
-    self.gen_add_code_line("\n\n")
-    self.gen_add_code_line('// Compute f = IC @ a + crf(v) @ IC @ v')
-    self.gen_add_parallel_loop('i','6*NUM_BODIES')
-    self.gen_add_code_line('int jid = i / 6;')
-    self.gen_add_code_line('int row = i % 6;')
-    self.gen_add_code_line('f[i] = dot_prod<T, 6, 6, 1>(&IC[jid*36 + row], &a[jid*6]) +')
-    self.gen_add_code_line('        dot_prod<T, 6, 6, 1>(&crf_v[jid*36 + row], &IC_v[jid*6]);')
     self.gen_add_end_control_flow()
     self.gen_add_sync()
 
@@ -2926,7 +2929,7 @@ def _emit_idsva_so_body_frame_kernel_body_for_flags(self, n, NUM_POS, use_qdd_in
         if use_global_output:
             self.gen_add_code_line("// Write directly to RAM due to output tensor size")
             self.gen_add_code_line(f"T *s_idsva_so = &d_idsva_so[k*{4*n**3}];")
-        self.gen_idsva_so_body_frame_inner_function_call(bc_in_smem_expr = bc_in_smem_expr, scratch_in_smem_expr = scratch_in_smem_expr, tp_in_smem_expr = tp_in_smem_expr)
+        self.gen_idsva_so_body_frame_inner_function_call({"d_f_ext_name": "(d_f_ext ? d_f_ext + static_cast<size_t>(k)*6*NUM_BODIES : nullptr)"}, bc_in_smem_expr = bc_in_smem_expr, scratch_in_smem_expr = scratch_in_smem_expr, tp_in_smem_expr = tp_in_smem_expr)
         self.gen_idsva_so_body_frame_public_dvdq_layout_repair()
         _emit_public_idsva_slabs(self)
         if not use_global_output: self.gen_kernel_save_result("idsva_so",str(4*n**3),stride=str(4*n**3))
@@ -2947,7 +2950,7 @@ def _emit_idsva_so_body_frame_kernel_body_for_flags(self, n, NUM_POS, use_qdd_in
         if use_global_output:
             self.gen_add_code_line("// Write directly to RAM due to output tensor size")
             self.gen_add_code_line("T *s_idsva_so = d_idsva_so;")
-        self.gen_idsva_so_body_frame_inner_function_call(bc_in_smem_expr = bc_in_smem_expr, scratch_in_smem_expr = scratch_in_smem_expr, tp_in_smem_expr = tp_in_smem_expr)
+        self.gen_idsva_so_body_frame_inner_function_call({"d_f_ext_name": "d_f_ext"}, bc_in_smem_expr = bc_in_smem_expr, scratch_in_smem_expr = scratch_in_smem_expr, tp_in_smem_expr = tp_in_smem_expr)
         self.gen_idsva_so_body_frame_public_dvdq_layout_repair()
         _emit_public_idsva_slabs(self)
         self.gen_add_end_control_flow()
@@ -2970,7 +2973,7 @@ def gen_idsva_so_body_frame_kernel(self, use_qdd_input = False, single_call_timi
     # and surgical BC); at TIER_SHARED for a robot that fits, it is unused.
     func_def_start = "void idsva_so_body_frame_kernel(T *d_idsva_so, unsigned char *d_workspace, const T *d_q_qd_u, const int stride_q_qd_u, "
     func_params.insert(1, "d_workspace is a per-timestep global-memory scratch buffer (gravity shim + LITE/MINIMAL spill rungs)")
-    func_def_end = "const robotModel<T> *d_robotModel, const T gravity, const int NUM_TIMESTEPS) {"
+    func_def_end = "const robotModel<T> *d_robotModel, T *d_f_ext, const T gravity, const int NUM_TIMESTEPS) {"
     if use_qdd_input:
         func_def_start += "const T *d_qdd, "
         func_params.insert(-2,"d_qdd is the vector of joint accelerations")
@@ -3023,7 +3026,7 @@ def gen_idsva_so_body_frame_host(self, mode = 0):
         mujoco=False, compressed=False)
     func_call_start = "idsva_so_body_frame_kernel<T, RESOURCE_TIER><<<block_dimms,thread_dimms,IDSVA_SO_BODY_FRAME_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_idsva_so," + \
         "hd_data->d_workspace,hd_data->d_q_qd_u,stride_q_qd,"
-    func_call_end = "d_robotModel,gravity,num_timesteps);"
+    func_call_end = "d_robotModel,d_f_ext,gravity,num_timesteps);"
     if single_call_timing:
         func_call_start = func_call_start.replace("kernel<T, RESOURCE_TIER>","kernel_single_timing<T, RESOURCE_TIER>")
 
@@ -3107,7 +3110,7 @@ def _idsva_so_wf_pairs(robot):
         while j >= 0:
             c += body_v_start[j + 1] - body_v_start[j]; j = parent[j]
         counts.append(c)
-    return max(counts), counts
+    return max(counts, default=0), counts
 
 
 def gen_idsva_so_world_frame_temp_mem_size(self):
@@ -3197,14 +3200,13 @@ def gen_idsva_so_world_frame_inner(self):
     # id-value / id-gradient / crba inners (M, tau, dtau_dq, dtau_dqd) from a carve of
     # d_mjx_scratch (the SO-temp region of d_workspace; dead post-assembly).
     mjx_inner = self.robot.floating_base and not (self.robot_has_mimic_joints() or self.robot.robot_has_skew_axis())
-    # qdd is mutated in place by gen_mjx_input_convert (accel reframe), so s_qdd is
-    # non-const here regardless (it already is: T *s_qdd).
-    func_def_start = "void idsva_so_world_frame_inner(T *s_idsva_so, const T *s_q, const T *s_qd, T *s_qdd, "
+    # The kernel converts its local inputs before calling the shared inner.
+    func_def_start = "void idsva_so_world_frame_inner(T *s_idsva_so, const T *s_q, const T *s_qd, const T *s_qdd, "
     if mjx_inner:
-        func_def_end = "T *s_temp, T *d_workspace, const robotModel<T> *d_robotModel, const T gravity, T *d_mjx_scratch = nullptr) {"
+        func_def_end = "T *s_temp, T *d_workspace, const robotModel<T> *d_robotModel, const T *d_f_ext, const T gravity, T *d_mjx_scratch = nullptr) {"
         func_params.append("d_mjx_scratch is the mjx-epilogue scratch arena (SO-temp region of d_workspace; only read when MUJOCO_OUTPUT)")
     else:
-        func_def_end = "T *s_temp, T *d_workspace, const robotModel<T> *d_robotModel, const T gravity) {"
+        func_def_end = "T *s_temp, T *d_workspace, const robotModel<T> *d_robotModel, const T *d_f_ext, const T gravity) {"
     func_def_start, func_params = self.gen_insert_helpers_func_def_params(func_def_start, func_params, -2)
     func_notes = [
         "world-frame propagation, gravity baked into main sweep.",
@@ -3582,6 +3584,7 @@ def gen_idsva_so_world_frame_inner(self):
     self.gen_add_code_line("T crf_v_row2[6];")
     self.gen_add_code_line("for (int kk = 0; kk < 6; ++kk) crf_v_row2[kk] = -crm<T>(kk + 6*row, &v_w[jid*6]);")
     self.gen_add_code_line("f_w[jid*6 + row] = dot_prod<T, 6, 6, 1>(&IC[jid*36 + row], &a_w[jid*6]) + dot_prod<T, 6, 1, 1>(crf_v_row2, icv);")
+    self.gen_add_code_line('if (d_f_ext) f_w[jid*6 + row] -= dot_prod<T, 6, 1, 1>(&Xup[jid*36 + 6*row], &d_f_ext[6*jid]);')
     self.gen_add_end_control_flow()
     # NO loop-end sync: the next body's thread-0 prologue writes v_w/a_w[jid+1] and fs_vJ/fs_aJ,
     # none of which the still-running BC/f stages of body jid read (they read v_w/a_w[jid],
@@ -4058,7 +4061,7 @@ def _emit_idsva_so_mjx_output(self):
     self.gen_add_code_line("// reuse the id-value / crba / id-gradient inners for tau, M, dtau_dq|dtau_dqd")
     self.gen_inverse_dynamics_inner_function_call(
         compute_c=False, use_qdd_input=True,
-        updated_var_names=dict(s_vaf_name="s_vaf", s_temp_name="s_mjx_tmp", d_f_ext_name="nullptr"))
+        updated_var_names=dict(s_vaf_name="s_vaf", s_temp_name="s_mjx_tmp", d_f_ext_name="d_f_ext"))
     self.gen_add_sync()
     self.gen_crba_inner_function_call(
         updated_var_names=dict(s_M_name="s_M", s_temp_name="s_mjx_tmp", d_workspace_name="nullptr"),
@@ -4712,7 +4715,7 @@ def _emit_idsva_so_mjx_dM_blockpar(self, n):
 
 def gen_idsva_so_world_frame_inner_function_call(self, scratch_in_smem_expr = "true",
                                                  cold_in_smem_expr = "true",
-                                                 mujoco_output_expr = None):
+                                                 mujoco_output_expr = None, force_expr = "nullptr"):
     """Emit the call to `idsva_so_world_frame_inner` mirroring the existing call helper.
     scratch_in_smem_expr selects the inner's scratch placement (s_temp vs d_workspace);
     cold_in_smem_expr selects the surgical cold-trio placement (Xdown/v_w/a_w in smem vs
@@ -4734,9 +4737,9 @@ def gen_idsva_so_world_frame_inner_function_call(self, scratch_in_smem_expr = "t
     # `d_temp_spill` is the kernel-local typed view into d_workspace (nullptr at the full
     # rung). d_robotModel is forwarded so the inner can own the XImats load.
     if mujoco_output_expr is not None:
-        id_so_code_end = "s_temp, d_temp_spill, d_robotModel, gravity, d_mjx_scratch);"
+        id_so_code_end = f"s_temp, d_temp_spill, d_robotModel, {force_expr}, gravity, d_mjx_scratch);"
     else:
-        id_so_code_end = "s_temp, d_temp_spill, d_robotModel, gravity);"
+        id_so_code_end = f"s_temp, d_temp_spill, d_robotModel, {force_expr}, gravity);"
     self.gen_add_code_line(id_so_code_start + id_so_code_middle + id_so_code_end)
 
 
@@ -4818,7 +4821,7 @@ def _emit_idsva_so_world_frame_kernel_body_for_flags(self, n, NUM_POS, single_ca
         _emit_mjx_input_and_scratch(ts_off)
         if use_global_output:
             self.gen_add_code_line(f"T *s_idsva_so = &d_idsva_so[k*{4*n**3}];")
-        self.gen_idsva_so_world_frame_inner_function_call(scratch_in_smem_expr, cold_in_smem_expr, mjx_expr)
+        self.gen_idsva_so_world_frame_inner_function_call(scratch_in_smem_expr, cold_in_smem_expr, mjx_expr, force_expr="(d_f_ext ? d_f_ext + static_cast<size_t>(k)*6*NUM_BODIES : nullptr)")
         _emit_public_idsva_slabs(self)
         if not use_global_output:
             self.gen_kernel_save_result("idsva_so",str(4*n**3),stride=str(4*n**3))
@@ -4839,7 +4842,7 @@ def _emit_idsva_so_world_frame_kernel_body_for_flags(self, n, NUM_POS, single_ca
             self.gen_add_end_control_flow()
         if use_global_output:
             self.gen_add_code_line("T *s_idsva_so = d_idsva_so;")
-        self.gen_idsva_so_world_frame_inner_function_call(scratch_in_smem_expr, cold_in_smem_expr, mjx_expr)
+        self.gen_idsva_so_world_frame_inner_function_call(scratch_in_smem_expr, cold_in_smem_expr, mjx_expr, force_expr="d_f_ext")
         _emit_public_idsva_slabs(self)
         self.gen_add_end_control_flow()
         if not use_global_output:
@@ -4900,7 +4903,7 @@ def gen_idsva_so_world_frame_host(self, mode = 0):
     kernel_tmpl = "idsva_so_world_frame_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "idsva_so_world_frame_kernel<T, RESOURCE_TIER>"
     func_call_start = kernel_tmpl + "<<<block_dimms,thread_dimms,IDSVA_SO_WORLD_FRAME_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_idsva_so," + \
         "hd_data->d_workspace,hd_data->d_q_qd_u,stride_q_qd,"
-    func_call_end = "d_robotModel,gravity,num_timesteps);"
+    func_call_end = "d_robotModel,d_f_ext,gravity,num_timesteps);"
     if single_call_timing:
         func_call_start = func_call_start.replace("kernel<T", "kernel_single_timing<T")
     self.gen_add_code_line("int stride_q_qd = Q_QD_U_STRIDE;")
@@ -4981,7 +4984,7 @@ def gen_idsva_so_device(self):
                    "gravity is the gravity constant", \
                    "d_workspace is the global scratch buffer; size IDSVA_SO_DEVICE_INLINE_WORKSPACE_BYTES<T, RESOURCE_TIER>() bytes (= 0 at TIER_SHARED, " + str(inner_temp_size) + "*sizeof(T) at TIER_LITE+). Pass nullptr at TIER_SHARED"]
     func_def_start = "void idsva_so_device(T *s_idsva_so, const T *s_q, const T *s_qd, const T *s_qdd, "
-    func_def_end = "const robotModel<T> *d_robotModel, const T gravity, T *d_workspace = nullptr) {"
+    func_def_end = "const robotModel<T> *d_robotModel, const T *d_f_ext, const T gravity, T *d_workspace = nullptr) {"
     if use_world:
         _frame_reason = "world for floating-base" if self.robot.floating_base else "world for spherical"
     else:
@@ -4996,9 +4999,9 @@ def gen_idsva_so_device(self):
         # inner's per-buffer spill pointer is unused here (pass nullptr).
         self.gen_add_code_line("T *d_temp_spill = nullptr; (void)d_temp_spill;")
         if use_world:
-            self.gen_idsva_so_world_frame_inner_function_call()
+            self.gen_idsva_so_world_frame_inner_function_call(force_expr="d_f_ext")
         else:
-            self.gen_idsva_so_body_frame_inner_function_call()
+            self.gen_idsva_so_body_frame_inner_function_call({"d_f_ext_name": "d_f_ext"})
             self.gen_idsva_so_body_frame_public_dvdq_layout_repair()
         _emit_public_idsva_slabs(self)
     self.gen_device_wrapper(
@@ -5089,7 +5092,7 @@ def gen_idsva_so_dispatcher_host(self, mode = 0):
         self.gen_add_code_line(f"gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"idsva_so\", {smem_macro}));")
         self.gen_add_code_line("struct timespec start, end; clock_gettime(CLOCK_MONOTONIC,&start);")
         self.gen_add_code_line(
-            f"{kernel_tmpl}<<<block_dimms,thread_dimms,{smem_macro}>>>(hd_data->d_idsva_so,{kernel_workspace_arg}hd_data->d_q_qd_u,stride_q_qd,d_robotModel,gravity,num_timesteps);"
+            f"{kernel_tmpl}<<<block_dimms,thread_dimms,{smem_macro}>>>(hd_data->d_idsva_so,{kernel_workspace_arg}hd_data->d_q_qd_u,stride_q_qd,d_robotModel,d_f_ext,gravity,num_timesteps);"
         )
         self.gen_add_code_line("gpuErrchkKernel();")
         self.gen_add_code_line("clock_gettime(CLOCK_MONOTONIC,&end);")
@@ -5108,7 +5111,7 @@ def gen_idsva_so_dispatcher_host(self, mode = 0):
         target = f"idsva_so_{frame_suffix}"
         if compute_only:
             target += "_compute_only"
-        forward_args = "hd_data, d_robotModel, gravity, num_timesteps, block_dimms, thread_dimms"
+        forward_args = "hd_data, d_robotModel, d_f_ext, gravity, num_timesteps, block_dimms, thread_dimms"
         if not compute_only:
             forward_args += ", streams"
         # forward MUJOCO_OUTPUT + RESOURCE_TIER to the underlying host wrapper

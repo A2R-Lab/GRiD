@@ -1102,7 +1102,7 @@ class TorchRobotHandle(BaseDelegateMixin):
         flat = self._ops.forward_dynamics_armature_gradient(q, qd, u, float(gravity), f_ext)
         return flat.reshape(flat.shape[0], self.num_vel, self.num_armature_params)
 
-    def idsva_so(self, q, qd, qdd=None, *, gravity: float = -9.81, _convention=None):
+    def idsva_so(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None, _convention=None):
         """Second-order ID at joint acceleration ``qdd``. Returns a
         :class:`grid_rbd.SecondOrderID` NamedTuple of 4 tensors each
         (B, NV, NV, NV) (a plain tuple — positional unpacking / indexing work).
@@ -1117,7 +1117,8 @@ class TorchRobotHandle(BaseDelegateMixin):
         if qdd is None:
             qd = torch.as_tensor(qd)
             qdd = torch.zeros_like(qd)
-        flat = self._op(_convention, "idsva_so")(q, qd, qdd, float(gravity))
+        self._refuse_mjx_f_ext("idsva_so", f_ext, _convention)
+        flat = self._op(_convention, "idsva_so")(q, qd, qdd, float(gravity), self._prep_f_ext(q, f_ext))
         return SecondOrderID(*self._shape_out("idsva_so", flat))
 
     def fdsva_so(self, q, qd, u, *, gravity: float = -9.81, _convention=None):
