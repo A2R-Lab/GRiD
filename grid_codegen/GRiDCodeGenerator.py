@@ -604,7 +604,11 @@ class GRiDCodeGenerator:
                              # dense id_du staging; the forward parameter gradient
                              # composes the CRBA-inverse minv with that regressor.
                              "inverse_dynamics_regressor", "inverse_dynamics_regressor_gradient",
-                             "forward_dynamics_parameter_gradient"}
+                             "forward_dynamics_parameter_gradient",
+                             # the step Hessian is composed from fdsva_so and the
+                             # single-stage integrator, both ported above; checked
+                             # against the reference in test_mujoco_world_wrench.py
+                             "integrator_hessian"}
             _unported = sorted(a for a in algorithms if a not in _SPHERICAL_OK)
             if _unported:
                 raise NotImplementedError(
@@ -614,7 +618,8 @@ class GRiDCodeGenerator:
                     f"integrator_gradient/with_gradient (single-stage IT) + "
                     f"inverse_dynamics_gradient + forward_dynamics_gradient + aba + "
                     f"idsva_so + fdsva_so + forward_dynamics_armature_gradient + "
-                    f"inverse_dynamics_regressor + its gradient + forward_dynamics_parameter_gradient; "
+                    f"inverse_dynamics_regressor + its gradient + forward_dynamics_parameter_gradient + "
+                    f"integrator_hessian (single-stage IT); "
                     f"requested unsupported algorithm(s) "
                     f"{_unported}. Remaining algorithms are follow-on slices "
                     "(see docs/open-tasks/archive/joint_types_plan.md)."

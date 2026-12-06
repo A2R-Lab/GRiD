@@ -109,10 +109,7 @@ class Case:
 @pytest.fixture(scope="module", params=MODELS, ids=lambda m: f"{m[0]}-{'floating' if m[1] else 'fixed'}")
 def case(request):
     model, floating = request.param
-    # The generator refuses the key "integrator_hessian" for a robot with a ball joint,
-    # yet emits the step Hessian there whenever "fdsva_so" and "integrator" are built.
-    skip = {"integrator_hessian"} if model == "mixed_spherical_arm" else set()
-    return Case(model, floating, algorithms=[name for name in ALGORITHMS if name not in skip])
+    return Case(model, floating)
 
 
 @pytest.fixture(scope="module")
