@@ -136,38 +136,38 @@ class MujocoDerivativeViewMixin:
         return self._h.inverse_dynamics_regressor(qpos, qvel, qacc, gravity=gravity, _convention="mujoco")
 
     # ── first / second-order derivatives ──────────────────────────────────
-    def inverse_dynamics_gradient(self, qpos, qvel, qacc=None, *, gravity: float = -9.81):
+    def inverse_dynamics_gradient(self, qpos, qvel, qacc=None, *, gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com"):
         """∂τ/∂(q,qd) in the mjx convention."""
-        return self._h.inverse_dynamics_gradient(qpos, qvel, qacc, gravity=gravity, _convention="mujoco")
+        return self._h.inverse_dynamics_gradient(qpos, qvel, qacc, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, _convention="mujoco")
 
-    def forward_dynamics_gradient(self, qpos, qvel, qfrc, *, gravity: float = -9.81):
+    def forward_dynamics_gradient(self, qpos, qvel, qfrc, *, gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com"):
         """∂qacc/∂(q,qd) in the mjx convention."""
-        return self._h.forward_dynamics_gradient(qpos, qvel, qfrc, gravity=gravity, _convention="mujoco")
+        return self._h.forward_dynamics_gradient(qpos, qvel, qfrc, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, _convention="mujoco")
 
-    def idsva_so(self, qpos, qvel, qacc=None, *, gravity: float = -9.81):
+    def idsva_so(self, qpos, qvel, qacc=None, *, gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com"):
         """Second-order inverse dynamics (4 tensors) in the mjx convention."""
-        return self._h.idsva_so(qpos, qvel, qacc, gravity=gravity, _convention="mujoco")
+        return self._h.idsva_so(qpos, qvel, qacc, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, _convention="mujoco")
 
-    def fdsva_so(self, qpos, qvel, qfrc, *, gravity: float = -9.81):
+    def fdsva_so(self, qpos, qvel, qfrc, *, gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com"):
         """Second-order forward dynamics (4 tensors) in the mjx convention."""
-        return self._h.fdsva_so(qpos, qvel, qfrc, gravity=gravity, _convention="mujoco")
+        return self._h.fdsva_so(qpos, qvel, qfrc, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, _convention="mujoco")
 
     # ── integrator / plant ────────────────────────────────────────────────
     def integrator(self, qpos, qvel, qfrc, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com"):
         """One integration step in the mjx convention (global-additive retract)."""
         return self._h.integrator(qpos, qvel, qfrc, dt, integrator_type=integrator_type, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, _convention="mujoco")
 
-    def integrator_gradient(self, qpos, qvel, qfrc, dt, *, integrator_type: str = "euler", gravity: float = -9.81):
+    def integrator_gradient(self, qpos, qvel, qfrc, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com"):
         """Integrator state-transition Jacobian in the mjx convention."""
-        return self._h.integrator_gradient(qpos, qvel, qfrc, dt, integrator_type=integrator_type, gravity=gravity, _convention="mujoco")
+        return self._h.integrator_gradient(qpos, qvel, qfrc, dt, integrator_type=integrator_type, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, _convention="mujoco")
 
     def plant_step(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com"):
         """Plant step x_{k+1} in the mjx convention."""
         return self._h.plant_step(x, u, dt, integrator_type=integrator_type, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, _convention="mujoco")
 
-    def plant_step_gradient(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81):
+    def plant_step_gradient(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com"):
         """Plant-step state-transition Jacobian in the mjx convention."""
-        return self._h.plant_step_gradient(x, u, dt, integrator_type=integrator_type, gravity=gravity, _convention="mujoco")
+        return self._h.plant_step_gradient(x, u, dt, integrator_type=integrator_type, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, _convention="mujoco")
 
     def quadratic_state_cost(self, x, x_des, Q):
         """Quadratic state cost (value/grad/GN-hess) in the mjx convention."""

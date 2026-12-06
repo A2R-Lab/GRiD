@@ -356,6 +356,11 @@ def test_first_order_under_a_world_fixed_wrench(case):
         kwargs = dict(gravity=GRAVITY, f_ext=load, _convention="mujoco")
         id_grad = h.inverse_dynamics_gradient(case.q, case.v, case.a, **kwargs)
         fd_grad = h.forward_dynamics_gradient(case.q, case.v, case.u, **kwargs)
+        # The MuJoCo view forwards the load on its derivative methods too.
+        np.testing.assert_array_equal(
+            h.mujoco.inverse_dynamics_gradient(case.q, case.v, case.a, gravity=GRAVITY, f_ext=load), id_grad)
+        np.testing.assert_array_equal(
+            h.mujoco.forward_dynamics_gradient(case.q, case.v, case.u, gravity=GRAVITY, f_ext=load), fd_grad)
         for i in range(2):
             oracle = case.view(rows[i])
             want_id = np.asarray(oracle.inverse_dynamics_gradient(case.q[i], case.v[i], case.a[i], gravity=GRAVITY))

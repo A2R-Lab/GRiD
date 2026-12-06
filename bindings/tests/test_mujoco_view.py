@@ -93,3 +93,31 @@ def test_concurrent_pin_and_mujoco_calls_do_not_clobber():
     t_pin.start(); t_mjx.start(); t_pin.join(); t_mjx.join()
     assert results == {"pin": False, "mjx": True}
     assert h._output_convention == "pinocchio"
+
+
+def test_every_forwarded_keyword_is_accepted_by_every_handle():
+    """The view is shared by the numpy, jax and torch handles. A keyword it forwards
+    must be a parameter of the same method on all three, and a method that takes an
+    external force on the handle must take it on the view."""
+    import inspect
+    from grid_rbd import _surface_common
+    from grid_rbd.jax import JaxRobotHandle
+    from grid_rbd.torch import TorchRobotHandle
+
+    checked = 0
+    for cls in (_surface_common.MujocoViewBase, _surface_common.MujocoDerivativeViewMixin):
+        for name, method in vars(cls).items():
+            if name.startswith("_") or not inspect.isfunction(method):
+                continue
+            keywords = {p.name for p in inspect.signature(method).parameters.values()
+                        if p.kind is inspect.Parameter.KEYWORD_ONLY}
+            for handle in (RobotHandle, JaxRobotHandle, TorchRobotHandle):
+                target = getattr(handle, name, None)
+                if target is None:
+                    continue
+                accepted = set(inspect.signature(target).parameters)
+                assert keywords <= accepted, (handle.__name__, name, keywords - accepted)
+                for forced in ("f_ext", "wrench_convention"):
+                    assert (forced in accepted) == (forced in keywords), (handle.__name__, name, forced)
+                checked += 1
+    assert checked > 30
