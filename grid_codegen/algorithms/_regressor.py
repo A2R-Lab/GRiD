@@ -252,6 +252,14 @@ def gen_inverse_dynamics_regressor_inner(self):
                         self.gen_add_code_line(
                             "s_Y[" + str(fidx) + "*" + str(10 * NB) + " + col] += " +
                             scale_pref + sgn_pref + "f[" + str(int(row)) + "];")
+            elif self.robot.joint_is_spherical(j):
+                # Tier C (ball): S is the angular identity (cols 0..2 = rows 0..2), so
+                # the three v-slots of the joint take f[0..2] (the ID s_c extraction's
+                # rule: c[v_block[m]] = f[m]).
+                vblk_f = self.robot.get_joint_index_f(j)
+                for m in range(3):
+                    self.gen_add_code_line(
+                        "s_Y[" + str(int(vblk_f[m])) + "*" + str(10 * NB) + " + col] += f[" + str(m) + "];")
             elif not self.robot.S_is_cardinal_by_id(j):
                 # Tier B (skew): project f onto the dense S column: Y[fidx,col] +=
                 # scale * (S^T f) = scale * sum_r S[r]*f[r].

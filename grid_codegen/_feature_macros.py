@@ -156,8 +156,14 @@ def emit_feature_macros(gen, algorithms):
     # enable_mujoco_kernels=False suppresses this define -> the binding's mjx
     # entry points compile out -> the mjx twins are never instantiated (trigger 2
     # of 2; see gen_all_code). getattr keeps legacy callers that never set it.
+    # A spherical joint is excluded with them (2026-12-06): the inverse-dynamics
+    # gradient emits no mjx overload for it (`floating and not (mimic or skew or
+    # spherical)`), so the default floating build of a robot with a ball joint
+    # failed in the wrapper ("no instance of grid::inverse_dynamics_gradient"),
+    # and the input convert reorders the root quaternion only.
     if getattr(gen, "enable_mujoco_kernels", True) and gen.robot.floating_base and not (
-            gen.robot_has_mimic_joints() or gen.robot.robot_has_skew_axis()):
+            gen.robot_has_mimic_joints() or gen.robot.robot_has_skew_axis()
+            or gen.robot.robot_has_spherical()):
         gen.gen_add_code_line("#define GRID_RBD_WITH_MUJOCO 1")
         # Warn BEFORE the multi-hour compile rather than after the OOM. The mjx twins
         # dominate a big floating-base build (~2.1M of ~2.4M SASS lines on

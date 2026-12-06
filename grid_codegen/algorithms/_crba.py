@@ -218,19 +218,6 @@ def _gen_crba_inner_spherical_fixed(self, NB, n_bfs_levels):
     nv = self.robot.get_num_vel()
     ImatOffset = 36 * NB  # Imats start here in s_XImats
 
-    # Per-joint motion-subspace columns, each a flat 6-vector. get_S_by_id is a
-    # 6 x ncols numpy matrix (spherical -> 3 angular-identity cols; cardinal -> 1
-    # signed-unit col); a 1-DoF joint may come back 1-D (shape (6,)).
-    def _S_cols(jid):
-        S = np.asarray(self.robot.get_S_by_id(jid), dtype=np.float64)
-        if S.ndim == 1:
-            S = S.reshape(6, 1)
-        ncols = S.shape[1]
-        return [[float(S[r, c]) for r in range(6)] for c in range(ncols)]
-
-    def _Scol_cpp(col):
-        return "{" + ", ".join("static_cast<T>(" + repr(v) + ")" for v in col) + "}"
-
     # IC band lives in s_temp[0, 36*NB) — same as the cardinal `alpha` buffer.
     self.gen_add_code_line("// === Tier-C spherical CRBA (serial generalized-block fold) ===")
     self.gen_add_code_line("// Clear reduced mass matrix M (NV x NV)")
@@ -261,12 +248,43 @@ def _gen_crba_inner_spherical_fixed(self, NB, n_bfs_levels):
             self.gen_add_code_line(f"grid_linalg_gemm<T,6,6,6,false,true>(&s_XImats[{36*jid}], &alpha[{36*jid}], &s_temp[{36*NB}], static_cast<T>(1), static_cast<T>(0));")
             self.gen_add_code_line(f"grid_linalg_gemm<T,6,6,6>(&s_temp[{36*NB}], &s_XImats[{36*jid}], &alpha[{36*parent_ind}], static_cast<T>(1), static_cast<T>(1));")
 
-    # Phase 2 — S projection, serial per body. fh / fh2 hold up to 3 columns.
+    _gen_crba_spherical_phase2(self, NB)
+
+
+def _gen_crba_spherical_phase2(self, NB):
+    """Tier-C generalized-block S projection shared by both bases.
+
+    Assumes `alpha` points at the composite inertias IC[jid] (column-major 6x6
+    per body) and s_M (NV x NV column-major) is zero. Every joint contributes
+    its motion-subspace columns from the parser (ball joint: three
+    angular-identity columns; cardinal joint: one signed unit column; free-flyer
+    root: the six columns that map the public [linear; angular] velocity slots
+    onto the internal [angular; linear] rows), so the root block, the
+    root<->joint coupling and the joint blocks come out of one fold in the
+    public velocity order. Serial per body (correctness-first)."""
+    nv = self.robot.get_num_vel()
+
+    # Per-joint motion-subspace columns, each a flat 6-vector. get_S_by_id is a
+    # 6 x ncols numpy matrix (spherical -> 3 angular-identity cols; cardinal -> 1
+    # signed-unit col; free-flyer -> 6); a 1-DoF joint may come back 1-D (shape (6,)).
+    def _S_cols(jid):
+        S = np.asarray(self.robot.get_S_by_id(jid), dtype=np.float64)
+        if S.ndim == 1:
+            S = S.reshape(6, 1)
+        ncols = S.shape[1]
+        return [[float(S[r, c]) for r in range(6)] for c in range(ncols)]
+
+    def _Scol_cpp(col):
+        return "{" + ", ".join("static_cast<T>(" + repr(v) + ")" for v in col) + "}"
+
+    # Phase 2 — S projection, serial per body. fh / fh2 hold up to 3 columns
+    # (6 when a free-flyer root is present).
+    max_cols = max(len(_S_cols(j)) for j in range(NB))
     self.gen_add_code_line("//")
     self.gen_add_code_line("// Calculation of M (Tier-C generalized-block S^T (IC chain) S)")
     self.gen_add_code_line("//")
     self.gen_add_serial_ops()
-    self.gen_add_code_line("T s_fh[18]; T s_fh2[18];   // up to 6x3 per joint")
+    self.gen_add_code_line("T s_fh[" + str(6 * max_cols) + "]; T s_fh2[" + str(6 * max_cols) + "];   // up to 6x" + str(max_cols) + " per joint")
     for ind in range(NB):
         vi = self.robot.get_joint_index_v(ind)
         if not isinstance(vi, (list, tuple)):
@@ -676,6 +694,18 @@ def gen_crba_inner_floating(self):
     # root<->joint cross block. The IC band above is already correct.
     if self.robot_has_mimic_joints():
         _gen_crba_mimic_floating_phase2(self, NJ)
+        _gen_crba_armature_epilogue(self)
+        self.gen_add_end_function()
+        return
+
+    # Phase 2 (spherical) — a ball joint owns three velocity slots and the joints
+    # after it are shifted off jid+5, so the per-jid scalar walk below does not
+    # apply. Use the generalized-block fold of the fixed-base spherical inner;
+    # the free-flyer root enters it as one more multi-column joint. The IC band
+    # and the cleared M above are exactly its preconditions.
+    if self.robot.robot_has_spherical():
+        self.gen_add_code_line("T *alpha = &s_temp[" + str(ICOffset) + "];   // [0, 36*NJ) composite inertia IC")
+        _gen_crba_spherical_phase2(self, NJ)
         _gen_crba_armature_epilogue(self)
         self.gen_add_end_function()
         return
