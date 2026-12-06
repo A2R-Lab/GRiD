@@ -98,7 +98,7 @@ def test_attach_payload_matches_oracle(iiwa_tool, samples):
     grid_M = iiwa_tool.crba(q)
     for i, (qi, qdi) in enumerate(zip(q, qd)):
         c_ref, *_ = oracle.inverse_dynamics(qi.astype(np.float64), qdi.astype(np.float64),
-                                            GRAVITY=-9.81)
+                                            gravity=-9.81)
         M_ref = oracle.crba(qi.astype(np.float64))
         assert _max_rel_err(grid_c[i], c_ref) < 5e-3
         assert _max_rel_err(np.asarray(grid_M[i]).reshape(M_ref.shape), M_ref) < 5e-3

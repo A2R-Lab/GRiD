@@ -14,7 +14,7 @@ Gravity convention
 ------------------
 `gravity` is the **signed** gravitational acceleration along world +z, default
 ``-9.81`` (standard downward gravity) — the same convention as pinocchio and
-``RBDReference`` (``GRAVITY=-9.81``). Pass the same value to both for matching
+``RBDReference`` (``gravity=-9.81``). Pass the same value to both for matching
 results; the default already matches.
 """
 from __future__ import annotations
@@ -2209,7 +2209,7 @@ class RobotHandle(ConventionMixin):
 
     def generalized_gravity(self, q, *, gravity: float = -9.81, _convention=None):
         """Generalized gravity torque g(q) = RNEA(q, 0, 0). Returns ``(B, NV)``.
-        Matches ``RBDReference.generalized_gravity(q, GRAVITY=gravity)``.
+        Matches ``RBDReference.generalized_gravity(q, gravity=gravity)``.
 
         With ``output_convention="mujoco"`` (floating base) ``q`` is MuJoCo-convention
         and the returned g is in the mjx frame (the base rows are rotated in-kernel).
@@ -2272,7 +2272,7 @@ class RobotHandle(ConventionMixin):
     def potential_energy_regressor(self, q, *, gravity: float = -9.81, _convention=None):
         """Potential-energy regressor y_PE, length ``10*num_bodies``, with
         ``PE = y_PE · π``. Returns ``(B, 10*num_bodies)``. Matches
-        ``RBDReference.potential_energy_regressor(q, GRAVITY=gravity)`` (PE uses
+        ``RBDReference.potential_energy_regressor(q, gravity=gravity)`` (PE uses
         ``gravity``; only the mass + first-moment columns are nonzero).
 
         With ``output_convention="mujoco"`` (floating base) ``q`` is MuJoCo-convention;

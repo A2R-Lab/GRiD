@@ -155,7 +155,7 @@ def _random_q(robot, fixture, rng):
 def _oracle_so(ref, q, qd, qdd):
     """World-frame SO oracle, flattened to [d2tau_dq2 | d2tau_dqd2 | d2tau_dvdq |
     dM_dq] (each nv^3, C-order) to match the CUDA s_idsva_so pack."""
-    tensors = ref.idsva_so_world_frame(q.copy(), qd.copy(), qdd.copy(), GRAVITY=-9.81)
+    tensors = ref.idsva_so_world_frame(q.copy(), qd.copy(), qdd.copy(), gravity=-9.81)
     return [np.asarray(t, dtype=np.float64) for t in tensors]
 
 

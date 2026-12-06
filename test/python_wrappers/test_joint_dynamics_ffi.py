@@ -214,7 +214,7 @@ def test_second_order_damping_contract(handles):
             if i == 1:   # inside the width, off rest: the term is present
                 assert float(np.max(np.abs(so))) > 1.0
             blocks = ref_t.idsva_so(q[i].astype(np.float64), qd[i].astype(np.float64),
-                                    u[i].astype(np.float64), GRAVITY=-9.81)
+                                    u[i].astype(np.float64), gravity=-9.81)
             for k, (c, r) in enumerate(zip(on, blocks)):
                 r = np.asarray(r, np.float64)
                 rel = np.abs(np.asarray(c[i], np.float64) - r).max() / max(1.0, np.abs(r).max())

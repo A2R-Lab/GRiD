@@ -128,7 +128,7 @@ def _reference_loss(ref, nb, w, method, u, f_ext):
         q0 = np.asarray(qq, dtype=np.float64)[0]
         qd0 = np.asarray(qqd, dtype=np.float64)[0]
         if method == "inverse_dynamics":
-            out, *_ = ref.inverse_dynamics(q0, qd0, GRAVITY=-9.81, f_ext=fe)
+            out, *_ = ref.inverse_dynamics(q0, qd0, gravity=-9.81, f_ext=fe)
         else:
             out = ref.forward_dynamics(q0, qd0, np.asarray(u, dtype=np.float64)[0], f_ext=fe)
         return float(w @ np.asarray(out, dtype=np.float64).reshape(-1))

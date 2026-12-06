@@ -810,7 +810,7 @@ def test_cuda_cost_menu_matches_reference(tmp_path, robot_id, base_mode):
         tag = f"{robot_id}:{base_mode} @ {sample.name}"
 
         frames = _cost_frames(project_model)
-        close(np.asarray(out["menu_gravity"], dtype=np.float64).reshape(-1), ref.gravity_torque(q, GRAVITY=_GRAVITY),
+        close(np.asarray(out["menu_gravity"], dtype=np.float64).reshape(-1), ref.gravity_torque(q, gravity=_GRAVITY),
               f"{tag} gravity_torque == RNEA(q, 0, 0)")
 
         val, grad, hess = _unpack_term(out["menu_state"], nx)

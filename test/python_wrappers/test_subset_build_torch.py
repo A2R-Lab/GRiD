@@ -149,7 +149,7 @@ def test_subset_requested_algos_match_oracle(subset_handle, ref, samples):
     qn, qdn, un = samples["q"], samples["qd"], samples["u"]
     for i in range(qn.shape[0]):
         qi, qdi, ui = qn[i].astype(np.float64), qdn[i].astype(np.float64), un[i].astype(np.float64)
-        assert _max_err(id_out[i], ref.inverse_dynamics(qi, qdi, GRAVITY=-9.81)[0]) < _TOL
+        assert _max_err(id_out[i], ref.inverse_dynamics(qi, qdi, gravity=-9.81)[0]) < _TOL
         assert _max_err(fd_out[i], ref.forward_dynamics(qi, qdi, ui)) < _TOL
 
 
@@ -165,7 +165,7 @@ def test_subset_transitive_deps_work(subset_handle, ref, samples):
     for i in range(qn.shape[0]):
         qi, qdi = qn[i].astype(np.float64), qdn[i].astype(np.float64)
         assert _max_err(minv_out[i], ref.minv(qi)) < _TOL
-        assert _max_err(idg_out[i], ref.inverse_dynamics_gradient(qi, qdi, GRAVITY=-9.81)) < _TOL
+        assert _max_err(idg_out[i], ref.inverse_dynamics_gradient(qi, qdi, gravity=-9.81)) < _TOL
 
 
 def test_subset_forward_dynamics_backward_vjp(subset_handle, samples):

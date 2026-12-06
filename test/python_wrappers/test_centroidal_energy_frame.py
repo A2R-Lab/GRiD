@@ -146,7 +146,7 @@ def test_energy(robot):
     assert en.shape == (_B, 3)
     for i, (q, qd) in enumerate(zip(s["q"], s["qd"])):
         ke = ref.kinetic_energy(q.astype(np.float64), qd.astype(np.float64))
-        pe = ref.potential_energy(q.astype(np.float64), GRAVITY=-9.81)
+        pe = ref.potential_energy(q.astype(np.float64), gravity=-9.81)
         assert _max_err(en[i, 0], ke) < _TOL
         assert _max_err(en[i, 1], pe) < _TOL
         assert _max_err(en[i, 2], ke + pe) < _TOL
@@ -159,7 +159,7 @@ def test_generalized_gravity(robot):
     gg = handle.generalized_gravity(s["q"], gravity=-9.81)
     assert gg.shape == (_B, handle.num_vel)
     for i, q in enumerate(s["q"]):
-        assert _max_err(gg[i], ref.generalized_gravity(q.astype(np.float64), GRAVITY=-9.81)) < _TOL
+        assert _max_err(gg[i], ref.generalized_gravity(q.astype(np.float64), gravity=-9.81)) < _TOL
 
 
 def test_nonlinear_effects(robot):
@@ -167,7 +167,7 @@ def test_nonlinear_effects(robot):
     nle = handle.nonlinear_effects(s["q"], s["qd"], gravity=-9.81)
     assert nle.shape == (_B, handle.num_vel)
     for i, (q, qd) in enumerate(zip(s["q"], s["qd"])):
-        ref_nle = ref.nonlinear_effects(q.astype(np.float64), qd.astype(np.float64), GRAVITY=-9.81)
+        ref_nle = ref.nonlinear_effects(q.astype(np.float64), qd.astype(np.float64), gravity=-9.81)
         assert _max_err(nle[i], ref_nle) < _TOL
 
 

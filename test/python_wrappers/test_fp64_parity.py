@@ -104,7 +104,7 @@ def test_dtype_roundtrip(h64, samples64):
 def test_fp64_inverse_dynamics_tight(h64, ref, samples64):
     grid = h64.inverse_dynamics(samples64["q"], samples64["qd"])
     for i, (q, qd) in enumerate(zip(samples64["q"], samples64["qd"])):
-        c_ref, *_ = ref.inverse_dynamics(q, qd, GRAVITY=-9.81)
+        c_ref, *_ = ref.inverse_dynamics(q, qd, gravity=-9.81)
         assert _rel(grid[i], c_ref) < _FP64_REL["inverse_dynamics"], f"id[{i}]: {_rel(grid[i], c_ref):.2e}"
 
 
@@ -157,7 +157,7 @@ def test_fp64_materially_tighter_than_fp32(h64, h32, ref, samples64):
     # inverse_dynamics — exercises the gravity arg; the path the fix targets.
     contrast("inverse_dynamics",
              h64.inverse_dynamics(q64, qd64), h32.inverse_dynamics(q32, qd32),
-             lambda i: ref.inverse_dynamics(q64[i], qd64[i], GRAVITY=-9.81)[0])
+             lambda i: ref.inverse_dynamics(q64[i], qd64[i], gravity=-9.81)[0])
     # forward_dynamics — also gravity-dependent.
     contrast("forward_dynamics",
              h64.forward_dynamics(q64, qd64, u64), h32.forward_dynamics(q32, qd32, u32),
@@ -207,7 +207,7 @@ def test_fp64_torch_dtype_and_tight(h64_torch, ref, samples64):
     assert out.dtype == torch.float64
     got = out.cpu().numpy()
     for i in range(len(q64)):
-        c_ref, *_ = ref.inverse_dynamics(q64[i], qd64[i], GRAVITY=-9.81)
+        c_ref, *_ = ref.inverse_dynamics(q64[i], qd64[i], gravity=-9.81)
         assert _rel(got[i], c_ref) < _FP64_REL["inverse_dynamics"], \
             f"torch fp64 id[{i}]: rel {_rel(got[i], c_ref):.2e}"
     # fp32 tensors must be REJECTED by the op dtype check (no silent downcast).
@@ -232,7 +232,7 @@ def test_fp64_jax_dtype_and_tight(h64_jax, ref, samples64):
     out = np.asarray(h64_jax.inverse_dynamics(q, qd, gravity=-9.81))
     assert out.dtype == np.float64
     for i in range(len(q64)):
-        c_ref, *_ = ref.inverse_dynamics(q64[i], qd64[i], GRAVITY=-9.81)
+        c_ref, *_ = ref.inverse_dynamics(q64[i], qd64[i], gravity=-9.81)
         # This is the assertion that catches an fp32 gravity attr (caps at ~4e-8).
         assert _rel(out[i], c_ref) < _FP64_REL["inverse_dynamics"], \
             f"jax fp64 id[{i}]: rel {_rel(out[i], c_ref):.2e}"

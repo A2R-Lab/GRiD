@@ -204,7 +204,7 @@ def test_cuda_spherical_inverse_dynamics_matches_reference(tmp_path, fixture):
         tag = f"{fixture} trial {trial}"
 
         ref_c = np.asarray(
-            ref.inverse_dynamics(q, qd, zeros, GRAVITY=-9.81)[0], dtype=np.float64
+            ref.inverse_dynamics(q, qd, zeros, gravity=-9.81)[0], dtype=np.float64
         ).reshape(-1)
 
         cuda_dev = np.asarray(out["inverse_dynamics"], dtype=np.float64).reshape(-1)
@@ -275,7 +275,7 @@ def test_cuda_spherical_inverse_dynamics_matches_reference(tmp_path, fixture):
                         f"{tag} minv batch[{k}] vs device: max|d|={np.max(np.abs(blk - cuda_Minv)):.3e}")
 
         # --- forward_dynamics: qdd = Minv*(u-c) vs pinocchio-validated ref.aba ---
-        ref_qdd = np.asarray(ref.aba(q, qd, u, GRAVITY=-9.81), dtype=np.float64).reshape(-1)
+        ref_qdd = np.asarray(ref.aba(q, qd, u, gravity=-9.81), dtype=np.float64).reshape(-1)
         cuda_qdd = np.asarray(out["forward_dynamics"], dtype=np.float64).reshape(-1)
         if cuda_qdd.shape != ref_qdd.shape:
             failures.append(f"{tag} fd device: shape {cuda_qdd.shape} != {ref_qdd.shape}")
@@ -435,7 +435,7 @@ def test_cuda_spherical_inverse_dynamics_gradient_matches_reference(tmp_path, fi
 
         # Oracle dc_du in reduced v-space: [dc_dq (nv x nv) | dc_dqd (nv x nv)].
         dc_du = ref.inverse_dynamics_gradient(
-            q.copy(), qd.copy(), qdd.copy(), GRAVITY=-9.81)
+            q.copy(), qd.copy(), qdd.copy(), gravity=-9.81)
         ref_dq, ref_dqd = np.hsplit(np.asarray(dc_du, dtype=np.float64), [nv])
 
         dev = np.asarray(out["inverse_dynamics_gradient"], dtype=np.float64).reshape(-1)
@@ -544,10 +544,10 @@ def test_cuda_spherical_forward_dynamics_gradient_matches_reference(tmp_path, fi
         # pieces (ref.minv raises on a ball joint; see docstring). qdd from the
         # pinocchio-validated ABA; dc_du from the (spherical-aware) dense id-grad;
         # Minv = inv(CRBA(q)) — exactly the CUDA orchestration.
-        qdd = np.asarray(ref.aba(q.copy(), qd.copy(), u.copy(), GRAVITY=-9.81),
+        qdd = np.asarray(ref.aba(q.copy(), qd.copy(), u.copy(), gravity=-9.81),
                          dtype=np.float64).reshape(-1)
         dc_du = ref.inverse_dynamics_gradient(
-            q.copy(), qd.copy(), qdd.copy(), GRAVITY=-9.81)
+            q.copy(), qd.copy(), qdd.copy(), gravity=-9.81)
         dc_dq, dc_dqd = np.hsplit(np.asarray(dc_du, dtype=np.float64), [nv])
         minv = np.linalg.inv(np.asarray(ref.crba(q.copy()), dtype=np.float64))
         ref_dq = -minv @ dc_dq
@@ -685,7 +685,7 @@ def test_cuda_spherical_fdsva_so_matches_reference(tmp_path, fixture, dtype):
 
         # ref.fdsva_so for the dqdq / dvdq / dtdq blocks (it is correct for those).
         daba_dqdq, daba_dvdq, daba_dvdv, daba_dtdq = ref.fdsva_so(
-            q.copy(), qd.copy(), u.copy(), GRAVITY=-9.81)
+            q.copy(), qd.copy(), u.copy(), gravity=-9.81)
         ref_blocks = [np.asarray(t, dtype=np.float64) for t in
                       (daba_dqdq, daba_dvdq, daba_dvdv, daba_dtdq)]
         names = ["daba_dqdq", "daba_dvdq", "daba_dvdv", "daba_dtdq"]

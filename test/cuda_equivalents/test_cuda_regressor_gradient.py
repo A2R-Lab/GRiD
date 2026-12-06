@@ -144,7 +144,7 @@ def test_cuda_regressor_gradient_matches_reference(robot_id, base_mode, tmp_path
         dY_dqd_cuda = flat[nv * nv:].reshape(nv, nv, W)
 
         dY_dq_ref, dY_dqd_ref = reference.inverse_dynamics_regressor_gradient(
-            q, qd, qdd, GRAVITY=-9.81
+            q, qd, qdd, gravity=-9.81
         )
         dY_dq_ref = np.asarray(dY_dq_ref, dtype=np.float64)
         dY_dqd_ref = np.asarray(dY_dqd_ref, dtype=np.float64)
@@ -168,7 +168,7 @@ def test_cuda_regressor_gradient_matches_reference(robot_id, base_mode, tmp_path
 
         # B.0 structural identity vs the oracle's analytic RNEA gradient.
         # public output is the hstacked (nv, 2*nv) [dc_dq | dc_dqd] matrix
-        grad = np.asarray(reference.inverse_dynamics_gradient(q, qd, qdd, GRAVITY=-9.81),
+        grad = np.asarray(reference.inverse_dynamics_gradient(q, qd, qdd, gravity=-9.81),
                           dtype=np.float64)
         dtau_dq, dtau_dqd = grad[:, :nv], grad[:, nv:]
         proj_q = np.stack([dY_dq_cuda[c] @ pi for c in range(nv)], axis=1)

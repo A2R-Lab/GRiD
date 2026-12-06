@@ -119,7 +119,7 @@ def test_armature_matches_reference_and_restores(builds):
     ref.set_armature(a)
     try:
         got = _outputs(h_rt, q, qd, qdd, u)
-        tau, *_ = ref.inverse_dynamics(q, qd, qdd, GRAVITY=-9.81)
+        tau, *_ = ref.inverse_dynamics(q, qd, qdd, gravity=-9.81)
         _close(got["inverse_dynamics"][0], tau, f"{name}: inverse_dynamics with armature")
         _close(got["crba"][0], ref.crba(q), f"{name}: crba with armature")
         _close(got["minv"][0], ref.minv(q), f"{name}: minv with armature")

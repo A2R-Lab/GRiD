@@ -142,11 +142,11 @@ def test_default_value_methods_match_oracle(default_handle, ref, samples):
     for i in range(q.shape[0]):
         qi, qdi, ui = q[i].astype(np.float64), qd[i].astype(np.float64), u[i].astype(np.float64)
         assert _max_err(h.inverse_dynamics(q, qd)[i],
-                        ref.inverse_dynamics(qi, qdi, GRAVITY=-9.81)[0]) < _TOL
+                        ref.inverse_dynamics(qi, qdi, gravity=-9.81)[0]) < _TOL
         assert _max_err(h.forward_dynamics(q, qd, u)[i],
                         ref.forward_dynamics(qi, qdi, ui)) < _TOL
         assert _max_err(h.aba(q, qd, u)[i],
-                        ref.aba(qi, qdi, ui, GRAVITY=-9.81)) < _TOL
+                        ref.aba(qi, qdi, ui, gravity=-9.81)) < _TOL
         assert _max_err(h.minv(q)[i], ref.minv(qi)) < _TOL
         assert _max_err(h.crba(q)[i], ref.crba(qi)) < _TOL
 
@@ -160,7 +160,7 @@ def test_default_derivative_methods_match_oracle(default_handle, ref, samples):
     g_ee = h.end_effector_pose_gradient(q)
     for i in range(q.shape[0]):
         qi, qdi, ui = q[i].astype(np.float64), qd[i].astype(np.float64), u[i].astype(np.float64)
-        assert _max_err(g_id[i], ref.inverse_dynamics_gradient(qi, qdi, GRAVITY=-9.81)) < _TOL
+        assert _max_err(g_id[i], ref.inverse_dynamics_gradient(qi, qdi, gravity=-9.81)) < _TOL
         dq, dqd = ref.forward_dynamics_gradient(qi, qdi, ui)
         assert _max_err(g_fd[i][:, :NJ], dq) < _TOL
         assert _max_err(g_fd[i][:, NJ:], dqd) < _TOL
@@ -190,7 +190,7 @@ def test_subset_requested_algos_match_oracle(subset_handle, ref, samples):
     for i in range(q.shape[0]):
         qi, qdi, ui = q[i].astype(np.float64), qd[i].astype(np.float64), u[i].astype(np.float64)
         assert _max_err(h.inverse_dynamics(q, qd)[i],
-                        ref.inverse_dynamics(qi, qdi, GRAVITY=-9.81)[0]) < _TOL
+                        ref.inverse_dynamics(qi, qdi, gravity=-9.81)[0]) < _TOL
         assert _max_err(h.forward_dynamics(q, qd, u)[i],
                         ref.forward_dynamics(qi, qdi, ui)) < _TOL
 
@@ -206,7 +206,7 @@ def test_subset_transitive_deps_work(subset_handle, ref, samples):
         qi, qdi = q[i].astype(np.float64), qd[i].astype(np.float64)
         assert _max_err(h.minv(q)[i], ref.minv(qi)) < _TOL
         assert _max_err(h.inverse_dynamics_gradient(q, qd)[i],
-                        ref.inverse_dynamics_gradient(qi, qdi, GRAVITY=-9.81)) < _TOL
+                        ref.inverse_dynamics_gradient(qi, qdi, gravity=-9.81)) < _TOL
 
 
 @pytest.mark.parametrize("method,call", [
