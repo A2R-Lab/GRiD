@@ -7,6 +7,7 @@ restructuring internals)."""
 import numpy as np
 
 from .helpers._gpu_err import legacy_wrapper_lines
+from .algorithms._fdsva_so import _fdsva_so_use_world_idsva
 from .algorithms._idsva_so import _idsva_so_use_world_frame, idsva_so_body_frame_tot_span
 from .algo_registry import (arena_ctx_from_codegen, compose_arena_full,
                             compose_arena_rungs, ARENA_COMPOSED_KEYS, ARENA_RUNG_KEYS)
@@ -724,10 +725,9 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
     fdsva_so_contract_temp_count = 4*nv**3
     fdsva_so_fd_gradient_inline_temp_count = self.gen_fdsva_so_fd_gradient_inline_temp_mem_size()
     fdsva_so_fd_gradient_inline_spilled_count = self.gen_fdsva_so_fd_gradient_inline_temp_mem_size_spilled()
-    # fdsva_so dispatches to world_frame_inner for floating-base (smaller
-    # footprint + no grav-shim spill) and body_frame_inner for fixed-base.
+    # Size the composed sweep for the same frame selected by the device emitter.
     fdsva_so_inner_idsva_so_temp_count = (
-        idsva_so_world_frame_inner_temp_count if self.robot.floating_base
+        idsva_so_world_frame_inner_temp_count if _fdsva_so_use_world_idsva(self)
         else idsva_so_body_frame_inner_temp_count
     )
     # runtime_transform: the composed XImats helper rebuilds Xfixed into this

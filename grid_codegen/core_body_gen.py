@@ -286,7 +286,7 @@ _PY_DEFAULTS = {
 # Each public function-pointer alias is named for one existing ABI. Operators
 # with the same ordered native parameter types can load through the same alias.
 _NATIVE_ALIASES = {
-    "fn_dyn_t": "inverse_dynamics", "fn_dyn_no_fext_t": "idsva_so",
+    "fn_dyn_t": "inverse_dynamics", "fn_dyn_no_fext_t": "inverse_dynamics_regressor",
     "fn_q_out_grav_t": "crba", "fn_q_qd_out_grav_t": "energy",
     "fn_integrator_t": "integrator", "fn_q_out_t": "minv", "fn_q_qd_out_t": "ccrba",
     "fn_fk_batched_t": "fk_batched", "fn_frame_jac_t": "frame_jacobian",

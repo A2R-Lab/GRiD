@@ -298,8 +298,8 @@ public:
         fn_idsva_so_mujoco_  = reinterpret_cast<fn_dyn_t>(opt_sym("grid_rbd_idsva_so_mujoco"));  // floating only
         fn_id_regressor_        = reinterpret_cast<fn_dyn_no_fext_t>(require_sym("grid_rbd_inverse_dynamics_regressor"));
         fn_id_regressor_mujoco_ = reinterpret_cast<fn_dyn_no_fext_t>(opt_sym("grid_rbd_inverse_dynamics_regressor_mujoco"));  // floating only
-        fn_fdsva_so_         = reinterpret_cast<fn_dyn_no_fext_t>  (require_sym("grid_rbd_fdsva_so"));
-        fn_fdsva_so_mujoco_  = reinterpret_cast<fn_dyn_no_fext_t>  (opt_sym("grid_rbd_fdsva_so_mujoco"));  // floating only
+        fn_fdsva_so_         = reinterpret_cast<fn_dyn_t>  (require_sym("grid_rbd_fdsva_so"));
+        fn_fdsva_so_mujoco_  = reinterpret_cast<fn_dyn_t>  (opt_sym("grid_rbd_fdsva_so_mujoco"));  // floating only
         // page-locked host buffers (2026-10-01; optional: an older .so lacks them)
         fn_pinned_alloc_ = reinterpret_cast<fn_pinned_alloc_t>(opt_sym("grid_rbd_pinned_alloc"));
         fn_pinned_free_  = reinterpret_cast<fn_pinned_free_t>(opt_sym("grid_rbd_pinned_free"));
@@ -969,7 +969,7 @@ public:
         return out;
     }
 
-    // idsva_so(q, qd, qdd_opt, second_order_tensor_size, gravity, out_opt) -> (batch, second_order_tensor_size)
+    // idsva_so(q, qd, qdd_opt, second_order_tensor_size, gravity, f_ext_opt, out_opt) -> (batch, second_order_tensor_size)
     py::array_t<CT> idsva_so(arr_t q, arr_t qd, py::object qdd_opt, int second_order_tensor_size, CT gravity, py::object f_ext_opt, py::object out_opt)
     {
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
@@ -979,9 +979,9 @@ public:
             check_array_2d(qdd, batch, num_vel_, "qdd");
             qdd_ptr = qdd.data();
         }
-        py::array_t<CT> out = grid_py_out<CT>(out_opt, batch, second_order_tensor_size, "idsva_so");
         arr_t fe_hold;
         const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
+        py::array_t<CT> out = grid_py_out<CT>(out_opt, batch, second_order_tensor_size, "idsva_so");
         int rc = fn_idsva_so_(ctx_id_, q.data(), qd.data(), qdd_ptr, out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "idsva_so",
             "idsva_so not built into this robot .so — add 'idsva_so_body_frame' "
@@ -990,7 +990,7 @@ public:
     }
 
     bool has_idsva_so_mujoco() const { return fn_idsva_so_mujoco_ != nullptr; }
-    // idsva_so_mujoco(q, qd, qdd_opt, second_order_tensor_size, gravity, out_opt) -> (batch, second_order_tensor_size)
+    // idsva_so_mujoco(q, qd, qdd_opt, second_order_tensor_size, gravity, f_ext_opt, out_opt) -> (batch, second_order_tensor_size)
     py::array_t<CT> idsva_so_mujoco(arr_t q, arr_t qd, py::object qdd_opt, int second_order_tensor_size, CT gravity, py::object f_ext_opt, py::object out_opt)
     {
         if (!fn_idsva_so_mujoco_) throw std::runtime_error(
@@ -1002,22 +1002,24 @@ public:
             check_array_2d(qdd, batch, num_vel_, "qdd");
             qdd_ptr = qdd.data();
         }
-        py::array_t<CT> out = grid_py_out<CT>(out_opt, batch, second_order_tensor_size, "idsva_so_mujoco");
         arr_t fe_hold;
         const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
+        py::array_t<CT> out = grid_py_out<CT>(out_opt, batch, second_order_tensor_size, "idsva_so_mujoco");
         int rc = fn_idsva_so_mujoco_(ctx_id_, q.data(), qd.data(), qdd_ptr, out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "idsva_so_mujoco",
             nullptr));
         return out;
     }
 
-    // fdsva_so(q, qd, u, second_order_tensor_size, gravity, out_opt) -> (batch, second_order_tensor_size)
-    py::array_t<CT> fdsva_so(arr_t q, arr_t qd, arr_t u, int second_order_tensor_size, CT gravity, py::object out_opt)
+    // fdsva_so(q, qd, u, second_order_tensor_size, gravity, f_ext_opt, out_opt) -> (batch, second_order_tensor_size)
+    py::array_t<CT> fdsva_so(arr_t q, arr_t qd, arr_t u, int second_order_tensor_size, CT gravity, py::object f_ext_opt, py::object out_opt)
     {
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         check_array_2d(u, batch, num_vel_, "u");
+        arr_t fe_hold;
+        const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out = grid_py_out<CT>(out_opt, batch, second_order_tensor_size, "fdsva_so");
-        int rc = fn_fdsva_so_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity);
+        int rc = fn_fdsva_so_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "fdsva_so",
             "fdsva_so not built into this robot .so — add 'fdsva_so' to "
             "algorithm_list in register_robot() and rebuild"));
@@ -1025,15 +1027,17 @@ public:
     }
 
     bool has_fdsva_so_mujoco() const { return fn_fdsva_so_mujoco_ != nullptr; }
-    // fdsva_so_mujoco(q, qd, u, second_order_tensor_size, gravity, out_opt) -> (batch, second_order_tensor_size)
-    py::array_t<CT> fdsva_so_mujoco(arr_t q, arr_t qd, arr_t u, int second_order_tensor_size, CT gravity, py::object out_opt)
+    // fdsva_so_mujoco(q, qd, u, second_order_tensor_size, gravity, f_ext_opt, out_opt) -> (batch, second_order_tensor_size)
+    py::array_t<CT> fdsva_so_mujoco(arr_t q, arr_t qd, arr_t u, int second_order_tensor_size, CT gravity, py::object f_ext_opt, py::object out_opt)
     {
         if (!fn_fdsva_so_mujoco_) throw std::runtime_error(
             "fdsva_so_mujoco unavailable: floating-base .so only");
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         check_array_2d(u, batch, num_vel_, "u");
+        arr_t fe_hold;
+        const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out = grid_py_out<CT>(out_opt, batch, second_order_tensor_size, "fdsva_so_mujoco");
-        int rc = fn_fdsva_so_mujoco_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity);
+        int rc = fn_fdsva_so_mujoco_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "fdsva_so_mujoco",
             nullptr));
         return out;
@@ -2450,8 +2454,8 @@ private:
     fn_dyn_t fn_idsva_so_mujoco_ = nullptr;  // floating mjx (optional)
     fn_dyn_no_fext_t fn_id_regressor_ = nullptr;         // (q, qd, qdd) -> Y (optional)
     fn_dyn_no_fext_t fn_id_regressor_mujoco_ = nullptr;  // floating mjx (optional)
-    fn_dyn_no_fext_t   fn_fdsva_so_ = nullptr;
-    fn_dyn_no_fext_t   fn_fdsva_so_mujoco_ = nullptr;  // floating mjx (optional)
+    fn_dyn_t   fn_fdsva_so_ = nullptr;
+    fn_dyn_t   fn_fdsva_so_mujoco_ = nullptr;  // floating mjx (optional)
     fn_integrator_t fn_integrator_      = nullptr;
     fn_integrator_t fn_integrator_mujoco_ = nullptr;  // floating-base mjx integrator (optional)
     fn_integrator_t fn_integrator_grad_ = nullptr;
@@ -2746,12 +2750,14 @@ static void register_runner(py::module_& m, const char* cls_name) {
              py::arg("q"), py::arg("qd"), py::arg("u"),
              py::arg("second_order_tensor_size"),
              py::arg("gravity") = -9.81,
+             py::arg("f_ext") = py::none(),
              py::arg("out") = py::none())
         .def_property_readonly("has_fdsva_so_mujoco", &R::has_fdsva_so_mujoco)
         .def("fdsva_so_mujoco", &R::fdsva_so_mujoco,
              py::arg("q"), py::arg("qd"), py::arg("u"),
              py::arg("second_order_tensor_size"),
              py::arg("gravity") = -9.81,
+             py::arg("f_ext") = py::none(),
              py::arg("out") = py::none())
         .def("integrator", &R::integrator,
              py::arg("q"), py::arg("qd"), py::arg("u"),

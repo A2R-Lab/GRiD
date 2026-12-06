@@ -82,7 +82,7 @@ int run(const int req_threads) {
 
 #if GRID_CUDA_SECOND_ORDER_ENABLE_FDSVA
     grid::fdsva_so<T>(
-        hd_data, d_robot_model, gravity, 1, block_dimms, thread_dimms, streams
+        hd_data, d_robot_model, nullptr, gravity, 1, block_dimms, thread_dimms, streams
     );
     gpuErrchk(cudaPeekAtLastError());
 #endif

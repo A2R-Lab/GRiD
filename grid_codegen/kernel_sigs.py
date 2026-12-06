@@ -54,7 +54,7 @@ FD_GRAD_WITH_INPUTS = ("OUT", "WS", "QQDU", "STRIDE", "QDD", "MINV", "FEXT", "RO
 FORCE_GRAD = ("OUT", "FD_FORCE", "WS", "QQDU", "STRIDE", "ROBOT", "BATCH")
 ENERGY_REGRESSOR = ("OUT", "QQDU", "STRIDE", "ROBOT", "GRAV", "BATCH")
 LOADED_SECOND_ORDER = ("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "FEXT", "GRAV", "BATCH")
-FD_SECOND_ORDER = ("OUT", "WS", "QQDU", "STRIDE", "IDSVA", "ROBOT", "GRAV", "BATCH")
+FD_SECOND_ORDER = ("OUT", "WS", "QQDU", "STRIDE", "IDSVA", "ROBOT", "FEXT", "GRAV", "BATCH")
 STEP = ("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "FEXT", "GRAV", "DT", "BATCH")
 STEP_PAIR = ("OUT", "NEXT", "WS", "QQDU", "STRIDE", "ROBOT", "FEXT", "GRAV", "DT", "BATCH")
 POSE_HESSIAN = ("OUT", "EEGRAD", "WS", "QQDU", "STRIDE", "ROBOT", "BATCH")
@@ -212,7 +212,7 @@ class HostSpec:
         roles = SIGNATURES[kernel][0].roles
         name = self.name or self.key
         args = ["gridData<T, KIND> *hd_data", "const robotModel<T> *d_robotModel"]
-        if self.key in ("forward_dynamics_parameter_gradient", "idsva_so", "idsva_so_body_frame", "idsva_so_world_frame"):
+        if roles in (LOADED_SECOND_ORDER, FD_SECOND_ORDER):
             args.append("T *d_f_ext")
         if "GRAV" in roles:
             args.append("const T gravity")

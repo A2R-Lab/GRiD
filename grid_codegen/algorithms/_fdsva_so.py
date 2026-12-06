@@ -252,7 +252,7 @@ def gen_fdsva_so_fd_gradient_inline(self, use_spill = False, spill_ptr_expr = "n
             s_qd_name = "s_qd",
             s_qdd_name = "s_qdd",
             s_temp_name = "s_fd_temp",
-            d_f_ext_name = "nullptr",  # fdsva_so does not support external forces
+            d_f_ext_name = "d_f_ext",
             gravity_name = "gravity",
         ),
     )
@@ -299,7 +299,7 @@ def gen_fdsva_so_device_function_call(self,
                                           mujoco_output_expr = None,
                                           d_mjx_scratch_name = "nullptr",
                                           idsva_cold_in_smem_expr = "true",
-                                          d_idsva_cold_spill_name = "nullptr"):
+                                          d_idsva_cold_spill_name = "nullptr", force_expr = "nullptr"):
     """Emit the call to `fdsva_so_device`. Arg order MUST match the def in
     gen_fdsva_so_device. Pool/spill regions default to nullptr (unused under
     the matching if-constexpr); the kernel passes real pointers per tier.
@@ -330,7 +330,7 @@ def gen_fdsva_so_device_function_call(self,
     # mjx kernel). Only emit when active, so the legacy call stays byte-identical.
     cold_arg = (", " + d_idsva_cold_spill_name) if cold else ""
     end = ("s_temp, " + d_workspace_pool_name + ", " + d_fd_grad_spill_name + ", "
-           + s_fdsva_temp_name + ", d_robotModel, gravity" + mjx_arg + cold_arg + ");")
+           + s_fdsva_temp_name + ", d_robotModel, " + force_expr + ", gravity" + mjx_arg + cold_arg + ");")
     self.gen_add_code_line(start + middle + end)
 
 def gen_fdsva_so_device(self):
@@ -379,12 +379,12 @@ def gen_fdsva_so_device(self):
     mjx_inner_sig = self.robot.floating_base and not (self.robot_has_mimic_joints() or self.robot.robot_has_skew_axis())
     if mjx_inner_sig:
         func_def_end = ("T *s_temp, T *d_workspace, T *d_fd_grad_spill, T *s_fdsva_temp, "
-                        "const robotModel<T> *d_robotModel, const T gravity, T *d_mjx_scratch = nullptr, "
+                        "const robotModel<T> *d_robotModel, T *d_f_ext, const T gravity, T *d_mjx_scratch = nullptr, "
                         "T *d_idsva_cold_spill = nullptr) {")
         func_params.append("d_mjx_scratch is the mjx-epilogue scratch arena (SO-temp region of d_workspace; only read when MUJOCO_OUTPUT)")
     else:
         func_def_end = ("T *s_temp, T *d_workspace, T *d_fd_grad_spill, T *s_fdsva_temp, "
-                        "const robotModel<T> *d_robotModel, const T gravity, "
+                        "const robotModel<T> *d_robotModel, T *d_f_ext, const T gravity, "
                         "T *d_idsva_cold_spill = nullptr) {")
     func_params.append("d_idsva_cold_spill is the SO-temp d_workspace region backing the WORLD idsva_so inner's cold trio (only read when !IDSVA_COLD_IN_SMEM)")
     func_def_middle, func_params = self.gen_insert_helpers_func_def_params(func_def_middle, func_params, -2)
@@ -429,7 +429,7 @@ def gen_fdsva_so_device(self):
     # runtime_joint_dynamics: the reused ID inner's bias reads the mutable table
     # through d_robotModel (in scope here); the positional call used to stop at
     # gravity, so the ON build dereferenced the inner's nullptr default (2026-11-03).
-    fd_tail = "s_temp, nullptr, nullptr, gravity" + (", d_robotModel" if self._emits_model_ptr() else "") + ");"
+    fd_tail = "s_temp, nullptr, d_f_ext, gravity" + (", d_robotModel" if self._emits_model_ptr() else "") + ");"
     self.gen_add_code_line("forward_dynamics_inner<T, true>(s_qdd, s_q, s_qd, s_u, " + self.gen_insert_helpers_function_call() + fd_tail)
     self.gen_add_sync()
     # fd-gradient inline; the band-spill variant is a compile-time choice.
@@ -448,11 +448,11 @@ def gen_fdsva_so_device(self):
         # A4: thread the surgical cold-trio placement to the WORLD inner. Default true
         # (every legacy/non-cold rung) -> COLD_IN_SMEM=true (byte-identical). The cold
         # rung passes IDSVA_COLD_IN_SMEM=false + d_temp_spill (= d_idsva_cold_spill).
-        self.gen_idsva_so_world_frame_inner_function_call(cold_in_smem_expr="IDSVA_COLD_IN_SMEM")
+        self.gen_idsva_so_world_frame_inner_function_call(cold_in_smem_expr="IDSVA_COLD_IN_SMEM", force_expr="d_f_ext")
     else:
         # Body-frame (fixed-base non-spherical): keep existing defaults — the body inner
         # has no exposed cold trio (its surgical levers are BC/TP). A4 leaves it untouched.
-        self.gen_idsva_so_body_frame_inner_function_call()
+        self.gen_idsva_so_body_frame_inner_function_call({"d_f_ext_name": "d_f_ext"})
         self.gen_idsva_so_body_frame_public_dvdq_layout_repair()
     self.gen_fdsva_so_contract_function_call(
         updated_var_names = dict(d_workspace_name = "s_fdsva_temp"),
@@ -592,7 +592,7 @@ def _emit_fdsva_so_mjx_output(self):
     self.gen_add_code_line("// recompute Minv / qdd / dqdd_dq|dqdd_dqd FRESH (the spilled in-flight copies may be clobbered)")
     self.gen_forward_dynamics_inner_function_call(
         updated_var_names=dict(s_qdd_name="s_mjx_qdd", s_temp_name="s_mjx_tmp",
-                               d_workspace_name="nullptr", d_f_ext_name="nullptr"))
+                               d_workspace_name="nullptr", d_f_ext_name="d_f_ext"))
     self.gen_add_sync()
     # ---- 2) recompute dense M (crba_inner), then Minv = inv(M) (dense symmetric) ----
     self.gen_crba_inner_function_call(
@@ -607,7 +607,7 @@ def _emit_fdsva_so_mjx_output(self):
     self.gen_inverse_dynamics_inner_function_call(
         compute_c=False, use_qdd_input=True,
         updated_var_names=dict(s_vaf_name="s_vaf", s_qdd_name="s_mjx_qdd",
-                               s_temp_name="s_mjx_tmp", d_f_ext_name="nullptr"))
+                               s_temp_name="s_mjx_tmp", d_f_ext_name="d_f_ext"))
     self.gen_add_sync()
     self.gen_inverse_dynamics_gradient_inner_function_call(
         dict(s_dc_du_name="s_dc_du", s_vaf_name="s_vaf", s_temp_name="s_mjx_tmp",
@@ -805,6 +805,7 @@ def _emit_fdsva_so_kernel_body_for_flags(self, n, NUM_POS, use_global_tensors, u
             # Pool->global reuses the (non-concurrent) fdsva SO-temp region; the
             # contraction uses the same region in its later phase. See full inner.
         self.gen_fdsva_so_device_function_call(
+            force_expr="d_f_ext" if timing else "(d_f_ext ? d_f_ext + static_cast<size_t>(k)*6*NUM_BODIES : nullptr)",
             scratch_in_smem_expr = "false" if use_workspace_idsva_temp else "true",
             fd_grad_use_spill_expr = "true" if fd_grad_use_spill else "false",
             contract_in_smem_expr = "false" if use_workspace_temp else "true",
@@ -898,7 +899,7 @@ def gen_fdsva_so_host(self, mode = 0):
 
     kernel_tmpl = "fdsva_so_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "fdsva_so_kernel<T, RESOURCE_TIER>"
     func_call_start = kernel_tmpl + "<<<block_dimms,thread_dimms,FDSVA_SO_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_df2,hd_data->d_workspace,hd_data->d_q_qd_u,stride_q_qd_qdd,hd_data->d_idsva_so,"
-    func_call_end = "d_robotModel,gravity,num_timesteps);"
+    func_call_end = "d_robotModel,d_f_ext,gravity,num_timesteps);"
     self.gen_add_code_line("int stride_q_qd_qdd = Q_QD_U_STRIDE;")
     if single_call_timing:
         func_call_start = func_call_start.replace("fdsva_so_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>","fdsva_so_kernel_single_timing<T, RESOURCE_TIER, MUJOCO_OUTPUT>").replace("fdsva_so_kernel<T, RESOURCE_TIER>","fdsva_so_kernel_single_timing<T, RESOURCE_TIER>")

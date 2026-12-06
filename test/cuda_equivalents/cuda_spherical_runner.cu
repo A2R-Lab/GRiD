@@ -629,7 +629,7 @@ void run() {
     // row must match the RBDReference oracle AND row 0 (the §1e nq-stride check).
     const int so_len = 4 * nv * nv * nv;
     grid::fdsva_so<T>(
-        hd_data, d_robot_model, gravity, B, block_dimms, thread_dimms, streams);
+        hd_data, d_robot_model, nullptr, gravity, B, block_dimms, thread_dimms, streams);
     gpuErrchk(cudaPeekAtLastError());
     for (int k = 0; k < B; ++k) {
         std::vector<T> blk(so_len);

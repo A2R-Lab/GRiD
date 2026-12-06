@@ -434,9 +434,9 @@ ABI_SPECS: dict[str, AbiSpec] = {
         "fdsva_so",
         cabi_direct=True,
         inputs=(("q", "const T*"), ("qd", "const T*"), ("u", "const T*"),
-                ("out", "T*"), ("batch", "int"), ("gravity", "T")),
+                ("out", "T*"), ("batch", "int"), ("gravity", "T"), ("f_ext", "const T*")),
         pack_mode="q_qd_u",
-        takes_gravity=True,
+        takes_gravity=True, f_ext_mode="optional", mjx_rejects_f_ext=True,
         sig_mjx_macro="GRID_RBD_SIG_MJX_FDSVA_SO",
         template_shape="so4",
         out_buffer="h_df2", out_copy="memcpy_h",
@@ -1281,6 +1281,7 @@ _KERNEL_SYMBOL = {
 # zero-force gradient; a fixed body-local wrench still has q-dependent effects),
 # and id/id_grad take a required qdd buffer.
 _JAX_BUFFER_INPUTS = {
+    "fdsva_so": ("q", "qd", "u", "f_ext"),
     "idsva_so": ("q", "qd", "qdd", "f_ext"),
     "forward_dynamics_parameter_gradient": ("q", "qd", "u", "f_ext"),
     "inverse_dynamics": ("q", "qd", "qdd", "f_ext"),

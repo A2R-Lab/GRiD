@@ -89,7 +89,7 @@ int main() {
     gpuErrchk(cudaPeekAtLastError());
     dump_bits("IDSVA_SO", hd_data->h_idsva_so, (size_t)grid::SECOND_ORDER_TENSOR_SIZE * B);
 
-    grid::fdsva_so<T>(hd_data, d_robotModel, gravity, B, block_dimms, thread_dimms, streams);
+    grid::fdsva_so<T>(hd_data, d_robotModel, nullptr, gravity, B, block_dimms, thread_dimms, streams);
     gpuErrchk(cudaPeekAtLastError());
     dump_bits("FDSVA_SO", hd_data->h_df2, (size_t)grid::SECOND_ORDER_TENSOR_SIZE * B);
 

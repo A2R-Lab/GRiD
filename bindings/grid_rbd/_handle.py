@@ -1870,7 +1870,7 @@ class RobotHandle(ConventionMixin):
         B = flat.shape[0]
         return flat.reshape(B, NV, ncol)  # (B, NV, 10*NUM_BODIES)
 
-    def fdsva_so(self, q, qd, u, *, gravity: float = -9.81, out=None, _convention=None) -> SecondOrderFD:
+    def fdsva_so(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, out=None, _convention=None) -> SecondOrderFD:
         """Second-order forward dynamics. Returns a :class:`SecondOrderFD`
         NamedTuple of 4 tensors each shape ``(B, NV, NV, NV)`` (a plain tuple,
         so positional unpacking / indexing still work). ``out``: see
@@ -1884,18 +1884,20 @@ class RobotHandle(ConventionMixin):
         qd = np.ascontiguousarray(qd, dtype=self._dt)
         u  = np.ascontiguousarray(u,  dtype=self._dt)
         NV = self.num_vel
+        if self._mjx_active(_convention) and f_ext is not None:
+            raise NotImplementedError("World-fixed force Hessians require the MuJoCo force adapter")
         if self._mjx_active(_convention) and getattr(self._runner, "has_fdsva_so_mujoco", False):
             # The fdsva_so mjx epilogue recomputes Minv / qdd / dqdd_du FRESH into a
             # disjoint d_mjx_scratch band (mirrors idsva_so) so it never reads the
             # possibly-spilled in-flight buffers — the §1g/§1h liveness bug is fixed.
-            flat = self._runner.fdsva_so_mujoco(q, qd, u, 4 * NV ** 3, gravity, out)
+            flat = self._runner.fdsva_so_mujoco(q, qd, u, 4 * NV ** 3, gravity, self._prep_f_ext(q, f_ext), out)
         elif self._mjx_active(_convention):
             raise NotImplementedError(
                 "fdsva_so(output_convention='mujoco') " + self._MJX_TWINS_ADVICE)
         else:
             self._check_nv_width(qd, "qd")
             self._check_nv_width(u, "u")
-            flat = self._runner.fdsva_so(q, qd, u, 4 * NV ** 3, gravity, out)
+            flat = self._runner.fdsva_so(q, qd, u, 4 * NV ** 3, gravity, self._prep_f_ext(q, f_ext), out)
         return SecondOrderFD(*self._shape_out("fdsva_so", flat))
 
     def integrator(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, _convention=None):

@@ -1121,7 +1121,7 @@ class TorchRobotHandle(BaseDelegateMixin):
         flat = self._op(_convention, "idsva_so")(q, qd, qdd, float(gravity), self._prep_f_ext(q, f_ext))
         return SecondOrderID(*self._shape_out("idsva_so", flat))
 
-    def fdsva_so(self, q, qd, u, *, gravity: float = -9.81, _convention=None):
+    def fdsva_so(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, _convention=None):
         """Second-order FD. Returns a :class:`grid_rbd.SecondOrderFD` NamedTuple
         of 4 tensors each (B, NV, NV, NV) (a plain tuple, positional-compatible).
 
@@ -1131,7 +1131,8 @@ class TorchRobotHandle(BaseDelegateMixin):
         # mjx fdsva_so LANDED: _op routes to fdsva_so_mujoco (MUJOCO_OUTPUT=true kernel;
         # epilogue recomputes Minv/qdd/dqdd_du fresh into a disjoint scratch band — the
         # §1g/§1h liveness bug is fixed).
-        flat = self._op(_convention, "fdsva_so")(q, qd, u, float(gravity))
+        self._refuse_mjx_f_ext("fdsva_so", f_ext, _convention)
+        flat = self._op(_convention, "fdsva_so")(q, qd, u, float(gravity), self._prep_f_ext(q, f_ext))
         return SecondOrderFD(*self._shape_out("fdsva_so", flat))
 
     def integrator_gradient(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81,

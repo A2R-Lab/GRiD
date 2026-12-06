@@ -1224,7 +1224,7 @@ class JaxRobotHandle(BaseDelegateMixin):
             q, qd, qdd, self._f_ext_or_zeros(q, f_ext), gravity=self._np_dt(gravity))
         return SecondOrderID(*self._shape_out("idsva_so", flat))
 
-    def fdsva_so(self, q, qd, u, *, gravity: float = -9.81, _convention=None):
+    def fdsva_so(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, _convention=None):
         """Second-order forward dynamics.
 
         Returns a :class:`grid_rbd.SecondOrderFD` NamedTuple of 4 jax.Arrays
@@ -1240,12 +1240,13 @@ class JaxRobotHandle(BaseDelegateMixin):
         # mjx fdsva_so LANDED: _mt routes to grid_rbd_jax_fdsva_so_mujoco (the
         # MUJOCO_OUTPUT=true kernel; epilogue recomputes Minv/qdd/dqdd_du fresh into a
         # disjoint scratch band — the §1g/§1h liveness bug is fixed).
+        self._refuse_mjx_f_ext("fdsva_so", f_ext, _convention)
         target = self._mt(_convention, "fdsva_so", "grid_rbd_jax_fdsva_so")
         (q, qd, u) = self._prep_2d("fdsva_so", q, qd, u)
         nv = self.num_vel
         out_type = self._out(q, 4 * nv ** 3)
         flat = self._ffi(target, out_type, vmap_method="broadcast_all")(
-            q, qd, u, gravity=self._np_dt(gravity))
+            q, qd, u, self._f_ext_or_zeros(q, f_ext), gravity=self._np_dt(gravity))
         return SecondOrderFD(*self._shape_out("fdsva_so", flat))
 
     def integrator(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81,

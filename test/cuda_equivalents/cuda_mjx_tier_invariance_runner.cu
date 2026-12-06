@@ -33,7 +33,7 @@ static void launch(gridData<T>* hd, const robotModel<T>* rm, int threads){
     size_t smem = FDSVA_SO_DYNAMIC_SHARED_MEM_BYTES<T,TIER>();
     cudaFuncSetAttribute(fdsva_so_kernel<T,TIER,true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
     fdsva_so_kernel<T,TIER,true><<<dim3(1),dim3(threads),smem>>>(
-        hd->d_df2, hd->d_workspace, hd->d_q_qd_u, Q_QD_U_STRIDE, hd->d_idsva_so, rm, (T)-9.81, 1);
+        hd->d_df2, hd->d_workspace, hd->d_q_qd_u, Q_QD_U_STRIDE, hd->d_idsva_so, rm, nullptr, (T)-9.81, 1);
 #else
     size_t smem = IDSVA_SO_WORLD_FRAME_DYNAMIC_SHARED_MEM_BYTES<T,TIER>();
     cudaFuncSetAttribute(idsva_so_world_frame_kernel<T,TIER,true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
