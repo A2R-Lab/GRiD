@@ -225,18 +225,19 @@ def _ee_jacobian_and_pos(project_model, q):
     return pose[:3], J[:3, :]
 
 
-def _check_tracking_chart(out, project_model, q, v, u):
+def _check_tracking_chart(out, project_model, q, v, u, target=None):
     """Differentiate model values after retraction, independent of emitted Jacobians."""
     from grid_codegen.model_descriptor import descriptor_from_robot
 
     ref = project_model.reference
     nq, nv = q.size, v.size
     nx = 2 * nv
-    target = _x_des(nq + nv)
-    for block in descriptor_from_robot(project_model.robot)["configuration_layout"]:
-        if block["nq"] != block["nv"]:
-            start = block["q_start"] + block["nq"] - 4
-            target[start:start+4] = [0, 0, 0, 1]
+    if target is None:
+        target = _x_des(nq + nv)
+        for block in descriptor_from_robot(project_model.robot)["configuration_layout"]:
+            if block["nq"] != block["nv"]:
+                start = block["q_start"] + block["nq"] - 4
+                target[start:start+4] = [0, 0, 0, 1]
     frame = project_model.robot.get_joint_by_id(project_model.robot.get_leaf_nodes()[_PLANT_EE]).get_name()
     weights = np.concatenate([_Qw(nx), _Ww()])
     def residual(d):
@@ -950,20 +951,26 @@ def test_tracking_preset_quaternion_chain(tmp_path, floating):
         exe_name="tracking_chart", fallback_dir=tmp_path, what="tracking chart")
     nq = q.size
     target = _x_des(nq+nv)
-    for b in descriptor_from_robot(robot)["configuration_layout"]:
-        if b["nq"] != b["nv"]:
-            start = b["q_start"] + b["nq"]-4
-            target[start:start+4] = [0, 0, 0, 1]
+    target[:nq] = ref.integrate(neutral, np.linspace(0.35, -0.4, nv))
     lower = q-1
     lower[0] = -np.inf
-    inputs = np.r_[q, v, target, u, _u_des(nv), np.zeros(3), _Qw(2*nv), _Rw(nv),
-                   _Ww(), lower, q+1.4, v-1, v+1, u-1, u+1]
-    import subprocess
-    data = subprocess.run([exe], input=inputs.astype(np.float64).tobytes(),
-                          capture_output=True, check=True).stdout
+    def evaluate(goal):
+        inputs = np.r_[q, v, goal, u, _u_des(nv), np.zeros(3), _Qw(2*nv), _Rw(nv),
+                       _Ww(), lower, q+1.4, v-1, v+1, u-1, u+1]
+        import subprocess
+        data = subprocess.run([exe], input=inputs.astype(np.float64).tobytes(),
+                              capture_output=True, check=True).stdout
+        return np.frombuffer(data, dtype=np.float64)
+
+    raw = evaluate(target)
     sizes = [1, 2*nv, nv, 4*nv**2, nv**2]
-    raw = np.frombuffer(data, dtype=np.float64)
     assert raw.size == sum(sizes)
     fields = np.split(raw, np.cumsum(sizes[:-1]))
     out = dict(zip(("tracking_preset_"+k for k in ("value","qk","rk","Qk","Rk")), fields))
-    _check_tracking_chart(out, model, q, v, u)
+    _check_tracking_chart(out, model, q, v, u, target=target)
+    for block in descriptor_from_robot(robot)["configuration_layout"]:
+        if block["nq"] != block["nv"]:
+            flipped = target.copy()
+            end = block["q_start"] + block["nq"]
+            flipped[end-4:end] *= -1
+            np.testing.assert_allclose(evaluate(flipped), raw, rtol=1e-12, atol=1e-12)
