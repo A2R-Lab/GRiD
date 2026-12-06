@@ -172,12 +172,12 @@ def _generate_header(project_model, build_dir):
     return header
 
 
-def _compile_runner(build_dir):
+def _compile_runner(build_dir, base_mode):
     arch = _detect_cuda_arch()
     glass_inc = Path(__file__).resolve().parents[2] / "external" / "GLASS" / "include"
     return cached_nvcc_executable(
         [RUNNER_SOURCE, build_dir / "grid.cuh"],
-        [*kernel_flags(), "-gencode", f"arch=compute_{arch},code=sm_{arch}"],
+        [*kernel_flags(), f"-DGRID_TEST_FLOATING_BASE={int(base_mode == 'floating')}", "-gencode", f"arch=compute_{arch},code=sm_{arch}"],
         exe_name="cuda_plant_smoke_runner.exe", fallback_dir=build_dir,
         include_dirs=[glass_inc], what="CUDA plant smoke runner",
     )
@@ -289,7 +289,7 @@ def test_cuda_plant_matches_reference(tmp_path, robot_id, base_mode):
     build_dir = tmp_path / f"{robot_id}_{base_mode}_plant"
     build_dir.mkdir()
     _generate_header(project_model, build_dir)
-    executable, cmd = _compile_runner(build_dir)
+    executable, cmd = _compile_runner(build_dir, base_mode)
 
     nq, nv = project_model.nq, project_model.nv
     nx, nu = nq + nv, nv
@@ -495,7 +495,7 @@ def test_cuda_plant_step_hessian_matches_reference(tmp_path, robot_id, base_mode
     build_dir = tmp_path / f"{robot_id}_{base_mode}_plant_hessian"
     build_dir.mkdir()
     _generate_header(project_model, build_dir)
-    executable, cmd = _compile_runner(build_dir)
+    executable, cmd = _compile_runner(build_dir, base_mode)
 
     nv = project_model.nv
     nz = 3 * nv
@@ -606,7 +606,7 @@ def test_cuda_plant_centroidal_costs_match_reference(tmp_path, robot_id, base_mo
     build_dir = tmp_path / f"{robot_id}_{base_mode}_plant_centroidal"
     build_dir.mkdir()
     _generate_header(project_model, build_dir)
-    executable, cmd = _compile_runner(build_dir)
+    executable, cmd = _compile_runner(build_dir, base_mode)
 
     nq, nv = project_model.nq, project_model.nv
     nx = nq + nv
@@ -686,7 +686,7 @@ def test_cuda_tangent_state_cost_matches_reference(tmp_path):
     build_dir = tmp_path / f"{robot_id}_{base_mode}_tangent"
     build_dir.mkdir()
     _generate_header(project_model, build_dir)
-    executable, cmd = _compile_runner(build_dir)
+    executable, cmd = _compile_runner(build_dir, base_mode)
 
     nq, nv = project_model.nq, project_model.nv
     tn = 2 * nv
@@ -780,7 +780,7 @@ def test_cuda_cost_menu_matches_reference(tmp_path, robot_id, base_mode):
     build_dir = tmp_path / f"{robot_id}_{base_mode}_menu"
     build_dir.mkdir()
     _generate_header(project_model, build_dir)
-    executable, cmd = _compile_runner(build_dir)
+    executable, cmd = _compile_runner(build_dir, base_mode)
     ref = project_model.reference
 
     nq, nv = project_model.nq, project_model.nv

@@ -1504,16 +1504,13 @@ def gen_momentum_cost(self):
 # cleanly (barrier mu=0 => 0 value/grad/hess; EE/quadratic zero weight => 0), so
 # the single preset covers the whole family by weight selection.
 #
-# FIXED-BASE ONLY (NUM_POS == NUM_VEL): the mjx-output reframe must be applied
-# ONCE to the composed blocks (per-term reframing would double-rotate), so the
-# floating-base preset is a follow-up. gen_grid_plant gates the emit on the
-# fixed-base profile; the per-term inners still carry their own MUJOCO_OUTPUT
-# path for users who compose floating costs manually with a single final reframe.
+# Quaternion profiles compose the state and bound terms in the native tangent
+# chart. Euclidean profiles use the scalar-coordinate composition below.
 # ---------------------------------------------------------------------------
 
 def gen_tracking_cost_preset(self):
     """Emit `tracking_cost` / `tracking_cost_gradient` / `tracking_cost_hessian`
-    (fixed-base): the GATO BSQP tracking recipe composed from the per-term cost
+    for the GATO BSQP tracking recipe composed from the per-term cost
     inners via the uniform ACCUMULATE contract. Caller-scratch throughout."""
     nq = self.robot.get_num_pos()
     nv = self.robot.get_num_vel()
@@ -1533,7 +1530,7 @@ def gen_tracking_cost_preset(self):
     weight_doc = [
         "s_x / s_u are the current state [q; qd] and control (sizes " + str(nq + nv) + " / " + NU + ")",
         "s_x_des / s_u_des / s_ee_des are the targets (state " + str(nq + nv) + ", input " + NU + ", EE position 3)",
-        "s_Q / s_R are the quadratic state/input diagonal weights (sizes " + str(nq + nv) + " / " + NU + "); "
+        "s_Q / s_R are the quadratic state/input diagonal weights (sizes " + NX + " / " + NU + "); "
         "s_W is the per-axis EE position weight (3). Zero a weight to disable that term.",
         "s_q_lower/upper + mu_q, s_qd_lower/upper + mu_qd, s_u_lower/upper + mu_u are the "
         "position / velocity / torque log-barrier bounds + weights (mu=0 or +/-inf bound disables).",
@@ -2850,14 +2847,11 @@ def gen_grid_plant(self, algorithms):
     else:
         self.gen_add_code_line("// [grid_plant] ee_pos_cost skipped: requires both 'end_effector_pose' and 'end_effector_pose_gradient' (grid::end_effector_pose[_gradient]_device) — not generated.")
 
-    # tracking_cost PRESET (GATO BSQP recipe): composes the EE-pose cost + the
-    # always-present quadratic state/input costs + the three barriers. Needs the EE
-    # cost (=> the ee_pose deps) and is FIXED-BASE only (the mjx single-reframe
-    # composition is a follow-up); floating profiles emit a skip note.
+    # The preset needs an EE value and Jacobian and a supported state chart.
     if ee_cost_ok and (self.robot.using_quaternion or (not self.robot.floating_base and self.robot.get_num_pos() == self.robot.get_num_vel())):
         gen_tracking_cost_preset(self)
     elif ee_cost_ok:
-        self.gen_add_code_line("// [grid_plant] tracking_cost preset skipped: fixed-base only (NUM_POS == NUM_VEL); floating-base composition is a follow-up.")
+        self.gen_add_code_line("// [grid_plant] tracking_cost preset skipped: requires scalar Euclidean coordinates or a quaternion configuration chart.")
     else:
         self.gen_add_code_line("// [grid_plant] tracking_cost preset skipped: requires ee_pos_cost (both 'end_effector_pose' and 'end_effector_pose_gradient').")
 
