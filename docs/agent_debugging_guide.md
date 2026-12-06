@@ -4618,3 +4618,50 @@ For the shared-memory poison smoke test, inspect the nested JUnit results.
 Each robot should pass all six selected value cells at 32 threads. A dynamics
 gradient produces both q and qd blocks from one launch, so count launches by
 enabled algorithm when checking how many times shared memory was poisoned.
+
+### A ball joint behind a free-flyer breaks every `jid + 5` and `jid + 6` (2026-12-06)
+
+Removing the generator gate for the parameter identification family on
+spherical joints (`inverse_dynamics_regressor`, its state gradient,
+`forward_dynamics_parameter_gradient`) took one projection branch on a fixed
+base: the regressor walk had the free-flyer, skew and cardinal projections and
+no branch for a ball joint, whose three angular-identity columns are row picks
+onto its three velocity slots. The floating layout failed earlier and for a
+different reason. No dynamics kernel had ever generated for a floating root with
+a ball joint inside the chain, although the gate listed the algorithms as
+supported. Four sites assumed that body `jid` owns velocity slot `jid + 5` and
+position slot `jid + 6`:
+
+- the transform update read `sin`/`cos` of `s_q[jid + 6]` for every single-DoF
+  body (`_config_symbol_subst`), so the joint after the ball joint used a
+  quaternion component as its angle. Outputs were finite and wrong only in the
+  columns of the bodies after the ball joint, which is how it was found: print
+  the error per (row, body) block, not the maximum;
+- inverse dynamics read `s_qd[jid + 5]` in the level sweep and in the Coriolis
+  term, called the single-index topology helper on the ball joint's level in
+  the backward pass, and had no free-flyer branch in the spherical bias
+  extraction;
+- floating CRBA walked scalar joints by `jid + 5`. It now ends in the
+  generalized-block fold of the fixed spherical inner, with the root as a
+  six-column joint from the parser's motion subspace, which also gives the
+  public [linear; angular] order without a separate reindex.
+
+Fix pattern: on a robot with a ball joint read the parser's maps
+(`get_joint_index_q`, `get_joint_index_v`, `get_S_by_id`) on both bases and
+keep the `jid + 5` spelling only for all-cardinal floating robots, where it is
+byte-identical. Two fixed-base sites had the same mistake and no robot that
+reached them: the Coriolis term of a skew joint after a ball joint, and of a
+level with several scalar joints after one, read `s_qd[jid]`.
+Audit rule: grep an emitter for `+ 5`, `+ 6` and bare `s_qd[jid` before
+trusting it on a model whose bodies and velocity slots are not in step.
+Once inverse dynamics generated on that layout, every algorithm that composes
+it started to generate too (integrator, second-order kernels, armature
+gradient), none of them checked there. The gate now has a second list for a
+ball joint behind a floating base, holding only what is validated against the
+reference; the rest raise `NotImplementedError` as they effectively did before.
+Widening an emitter that others compose widens them all: probe the whole
+supported list on the new layout and gate what is not validated.
+Not covered: the MuJoCo-convention twins on a floating robot with a ball joint
+(the tests build pin-only), and any robot with both a skew axis and a ball
+joint through `gen_all_code`, which stops in the second-order sizing
+(`_idsva_so_floating_velocity_metadata`) whatever algorithm is requested.

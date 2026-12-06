@@ -546,7 +546,7 @@ def _mjx_signature_flags(cuh_path: Path) -> list[str]:
     (fdsva_so/fd_gradient skip it on mimic/skew; id_gradient also on spherical)
     and does NOT depend on enable_mujoco_kernels — so the wrapper cannot infer
     the signature from GRID_RBD_WITH_MUJOCO (that macro is the mjx-KERNELS
-    gate: enable_mujoco_kernels AND floating AND non-mimic/skew). Keying the
+    gate: enable_mujoco_kernels AND floating AND non-mimic/skew/spherical). Keying the
     signature switch on it broke every pin-only floating build (TIER landed in
     the MUJOCO_OUTPUT bool slot: hard error at TIER=2, silently-wrong
     MUJOCO_OUTPUT=true at TIER=1).

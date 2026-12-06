@@ -527,9 +527,12 @@ def gen_inverse_dynamics_inner(self, compute_c = False, use_qdd_input = False):
             # v-slot for each level joint's qd read. Floating: jid+5 (root offset).
             # Spherical robots: the dense v-map (downstream joints shifted off jid).
             # All-cardinal fixed base: jid (byte-identical).
+            # A spherical robot reads the dense v-map on EITHER base: after a ball
+            # joint a body's slot is neither jid nor jid+5 (checked first, so the
+            # all-cardinal floating jid+5 emission is byte-identical).
             qd_idxs = [
-                str(jid_val + 5) if self.robot.floating_base
-                else (str(_v_idx(jid_val)) if HAS_SPHERICAL else str(jid_val))
+                str(_v_idx(jid_val)) if HAS_SPHERICAL
+                else (str(jid_val + 5) if self.robot.floating_base else str(jid_val))
                 for jid_val in inds
             ]
             tag = "lvl" + str(bfs_level)
@@ -627,7 +630,9 @@ def gen_inverse_dynamics_inner(self, compute_c = False, use_qdd_input = False):
                     # Mimic first: the v-slot/alpha tables already carry the
                     # floating offset, while jid+5 is only the v-slot of a body
                     # when no mimic joint precedes it (mimic joints have no slot).
-                    qd_term = (_id_qd(jid) if HAS_MIMIC
+                    # A spherical robot also reads the dense v-map (_id_qd): a skew
+                    # joint after a ball joint owns a velocity slot, not its body id.
+                    qd_term = (_id_qd(jid) if (HAS_MIMIC or HAS_SPHERICAL)
                                else ("s_qd[" + str(jid + 5) + "]" if self.robot.floating_base
                                      else "s_qd[" + str(jid) + "]"))
                     self.gen_add_code_line("{ const T S_skew[6] = " + S_arr + ";")
@@ -640,11 +645,16 @@ def gen_inverse_dynamics_inner(self, compute_c = False, use_qdd_input = False):
             self.gen_add_parallel_loop("ind",str(len(inds)))
             if len(inds) > 1:
                 select_var_vals = [("int", "jid", [str(jid) for jid in inds])]
+                if HAS_SPHERICAL and not HAS_MIMIC:
+                    # v-slot of each level joint from the parser's dense v-map: after a
+                    # ball joint it is neither jid (fixed) nor jid+5 (floating)
+                    select_var_vals.append(("int", "vslot", [str(_v_idx(j)) for j in inds]))
                 self.gen_add_multi_threaded_select("ind", "==", [str(i) for i in range(len(inds))], select_var_vals)
                 dst_name = "&s_vaf[" + str(6*n) + " + 6*jid]"
                 src_name = "&s_vaf[6*jid]"
                 # Mimic first (see qd_term above): jid+5 is wrong after the first mimic joint.
                 if HAS_MIMIC: scale_name = "(" + S_sign_cpp + ") * " + _id_qd("jid")
+                elif HAS_SPHERICAL: scale_name = "(" + S_sign_cpp + ") * s_qd[vslot]"
                 elif self.robot.floating_base: scale_name = "(" + S_sign_cpp + ") * s_qd[jid + 5]" # dof offset for fb
                 else: scale_name = "(" + S_sign_cpp + ") * s_qd[jid]"
             else:
@@ -652,8 +662,8 @@ def gen_inverse_dynamics_inner(self, compute_c = False, use_qdd_input = False):
                 dst_name = "&s_vaf[" + str(6*n + 6*jid) + "]"
                 src_name = "&s_vaf[" + str(6*jid) + "]"
                 if HAS_MIMIC: scale_name = "(" + S_sign_cpp + ") * " + _id_qd(jid)
-                elif self.robot.floating_base: scale_name = "(" + S_sign_cpp + ") * s_qd[" + str(jid + 5) + "]" # dof offset due to fb
                 elif HAS_SPHERICAL: scale_name = "(" + S_sign_cpp + ") * s_qd[" + str(_v_idx(jid)) + "]"
+                elif self.robot.floating_base: scale_name = "(" + S_sign_cpp + ") * s_qd[" + str(jid + 5) + "]" # dof offset due to fb
                 else: scale_name = "(" + S_sign_cpp + ") * s_qd[" + str(jid) + "]"
             updated_var_names = dict(S_ind_name = S_ind_cpp, s_dst_name = dst_name, s_src_name = src_name, s_scale_name = scale_name)
             self.gen_mx_func_call_for_cpp(inds, PEQ_FLAG = True, SCALE_FLAG = True, updated_var_names = updated_var_names)
@@ -725,7 +735,10 @@ def gen_inverse_dynamics_inner(self, compute_c = False, use_qdd_input = False):
         inds = self.robot.get_ids_by_bfs_level(bfs_level)
         joint_names = [self.robot.get_joint_by_id(ind).get_name() for ind in inds]
         link_names = [self.robot.get_link_by_id(ind).get_name() for ind in inds]
-        parent_ind_cpp, _  = self.gen_topology_helpers_pointers_for_cpp(inds, NO_GRAD_FLAG = True)
+        # (the result is unused by the per-joint GEMVs below; a ball joint has no
+        # single S index for the floating branch of the helper to resolve)
+        if not any(self.robot.joint_is_spherical(j) for j in inds):
+            parent_ind_cpp, _  = self.gen_topology_helpers_pointers_for_cpp(inds, NO_GRAD_FLAG = True)
         
         self.gen_add_code_line("// s_f update where bfs_level is " + str(bfs_level))
         self.gen_add_code_line("//     joints are: " + ", ".join(joint_names))
@@ -820,7 +833,17 @@ def gen_inverse_dynamics_inner(self, compute_c = False, use_qdd_input = False):
         self.gen_add_sync()
         self.gen_add_serial_ops()
         for jid in range(n):
-            if self.robot.joint_is_spherical(jid):
+            if self.robot.floating_base and jid == 0:
+                # free-flyer root: c[k] = S0[:, k]^T f over its six v-slots (the
+                # mimic fold's rule; internal [moment; force] -> public [force; moment])
+                import numpy as _np
+                S0 = _np.array(self.robot.get_S_by_id(0))
+                vblk = self.robot.get_joint_index_v(0)
+                for k in range(S0.shape[1]):
+                    terms = ["static_cast<T>(" + repr(float(S0[row, k])) + ") * s_vaf[" + str(12*n + int(row)) + "]"
+                             for row in _np.nonzero(S0[:, k])[0]]
+                    self.gen_add_code_line("s_c[" + str(vblk[k]) + "] = " + " + ".join(terms) + ";")
+            elif self.robot.joint_is_spherical(jid):
                 vblk = self.robot.get_joint_index_v(jid)
                 for k in range(3):  # angular-identity columns -> rows 0,1,2 of f
                     self.gen_add_code_line(

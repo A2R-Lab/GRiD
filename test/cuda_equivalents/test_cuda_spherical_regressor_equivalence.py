@@ -7,7 +7,10 @@ Covers `inverse_dynamics_regressor` (Y, tau = Y . pi), its state derivative
 acceleration), on a root ball joint (`spherical_arm`) and a ball joint in the
 middle of a chain (`mixed_spherical_arm`: revolute, ball, revolute), where the
 joints after the ball own velocity slots that differ from their body ids and
-NUM_POS exceeds NUM_VEL on a fixed base.
+NUM_POS exceeds NUM_VEL on a fixed base. Both run on a fixed and on a floating
+base (two quaternion blocks: the free-flyer root and the ball joint), and the
+mixed chain also as a tree whose levels put a prismatic joint beside the ball
+joint and two revolute joints after it.
 
 A ball joint's motion subspace is the angular identity, so the regressor walk
 projects the propagated force column onto the joint's three velocity slots by
@@ -21,8 +24,8 @@ Oracle: RBDReference (`inverse_dynamics_regressor`,
 at a non-default gravity and, for the parameter gradient, with and without a
 link-frame external wrench per body. Structural checks: Y . pi equals the
 reference inverse dynamics and dY/dx . pi equals the reference inverse-dynamics
-gradient. Compared in float and in double (the fp64 alpha tier), at thread
-counts {1, 32, 256}.
+gradient. Compared in float and in double (the fp64 alpha tier) at 32 threads;
+the outputs at thread counts {1, 32, 256} must be bitwise equal.
 """
 from grid_codegen.nvcc_flags import kernel_flags
 import contextlib
@@ -56,20 +59,60 @@ FIXDIR = Path(__file__).resolve().parents[2] / "external" / "URDFParser" / "test
 ALGORITHMS = ["inverse_dynamics_regressor", "inverse_dynamics_regressor_gradient",
               "forward_dynamics_parameter_gradient"]
 GRAVITY = -2.3
-# (fixture, floating_base)
+
+
+def _tree(text):
+    """Two more bodies: a prismatic joint beside the ball joint (same tree level)
+    and a second revolute joint after it (two scalar joints on one level, both
+    with a velocity slot that is not their body id)."""
+    extra = """
+  <link name="link4">
+    <inertial>
+      <origin xyz="0.02 0.05 -0.03" rpy="0 0 0"/>
+      <mass value="0.7"/>
+      <inertia ixx="0.03" ixy="0.002" ixz="0.001" iyy="0.025" iyz="0.003" izz="0.02"/>
+    </inertial>
+  </link>
+  <link name="link5">
+    <inertial>
+      <origin xyz="-0.03 0.01 0.07" rpy="0 0 0"/>
+      <mass value="0.5"/>
+      <inertia ixx="0.02" ixy="0.001" ixz="0.002" iyy="0.03" iyz="0.001" izz="0.018"/>
+    </inertial>
+  </link>
+  <joint name="joint_4" type="prismatic">
+    <parent link="link1"/>
+    <child link="link4"/>
+    <origin xyz="0.1 0 0.05" rpy="0.3 0 0.2"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="100" velocity="10" lower="-1.0" upper="1.0"/>
+  </joint>
+  <joint name="joint_5" type="revolute">
+    <parent link="link2"/>
+    <child link="link5"/>
+    <origin xyz="0 0.12 0.05" rpy="0 0.4 0"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="100" velocity="10" lower="-3.0" upper="3.0"/>
+  </joint>
+</robot>"""
+    assert text.rstrip().endswith("</robot>")
+    return text.rstrip()[: -len("</robot>")] + extra + "\n"
+
+
+# (id, fixture, floating_base, URDF text rewrite or None)
 CASES = [
-    ("spherical_arm.urdf", False),
-    ("mixed_spherical_arm.urdf", False),
+    ("spherical_arm-fixed", "spherical_arm.urdf", False, None),
+    ("spherical_arm-floating", "spherical_arm.urdf", True, None),
+    ("mixed_spherical_arm-fixed", "mixed_spherical_arm.urdf", False, None),
+    ("mixed_spherical_arm-floating", "mixed_spherical_arm.urdf", True, None),
+    ("mixed_spherical_tree-fixed", "mixed_spherical_arm.urdf", False, _tree),
+    ("mixed_spherical_tree-floating", "mixed_spherical_arm.urdf", True, _tree),
 ]
 
 
-def _case_id(case):
-    return case[0].split(".")[0] + ("-floating" if case[1] else "-fixed")
-
-
-def _parse(name, floating):
+def _parse(path, floating):
     with open(os.devnull, "w") as devnull, contextlib.redirect_stdout(devnull):
-        return URDFParser().parse(str(FIXDIR / name), floating_base=floating)
+        return URDFParser().parse(str(path), floating_base=floating)
 
 
 def _generate_header(robot, build_dir):
@@ -161,12 +204,16 @@ def _pi(robot):
     return pi
 
 
-@pytest.fixture(scope="module", params=CASES, ids=_case_id)
+@pytest.fixture(scope="module", params=CASES, ids=[case[0] for case in CASES])
 def spherical_case(request, tmp_path_factory):
-    fixture, floating = request.param
-    robot = _parse(fixture, floating)
+    name, fixture, floating, rewrite = request.param
+    build_dir = tmp_path_factory.mktemp("sph_regressor_" + name.replace("-", "_"))
+    path = FIXDIR / fixture
+    if rewrite is not None:
+        path = build_dir / (name + ".urdf")
+        path.write_text(rewrite((FIXDIR / fixture).read_text()))
+    robot = _parse(path, floating)
     assert robot is not None
-    build_dir = tmp_path_factory.mktemp("sph_regressor_" + _case_id(request.param).replace("-", "_"))
     _generate_header(robot, build_dir)
     exes = {}
 
@@ -175,7 +222,7 @@ def spherical_case(request, tmp_path_factory):
             exes[equiv_t] = _compile_runner(build_dir, floating, equiv_t)
         return exes[equiv_t]
 
-    return _case_id(request.param), robot, exe_for
+    return name, robot, exe_for
 
 
 def _close(label, got, expected, equiv_t):

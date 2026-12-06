@@ -709,9 +709,18 @@ def _config_symbol_subst(self, str_val, ind, spherical):
             str_val = str_val.replace("theta","s_temp[" + str(ind) + "]")
         else:
             n_pos = self.robot.get_num_pos()
-            str_val = str_val.replace("sin(theta)","s_temp[" + str(ind + 6) + "]")
-            str_val = str_val.replace("cos(theta)","s_temp[" + str(ind + n_pos + 6) + "]")
-            str_val = str_val.replace("theta","s_q[" + str(ind + 6) + "]")
+            # A single-DoF body's q-slot is ind+6 behind a free-flyer root unless a
+            # ball joint (four coordinates, one body) precedes it; then read the
+            # parser's q-map (the fixed-base branch's rule). ind+6 is kept verbatim
+            # for all-cardinal floating robots.
+            qslot = ind + 6
+            if self.robot.robot_has_spherical():
+                qslot = self.robot.get_joint_index_q(ind)
+                if isinstance(qslot, (list, tuple)):
+                    qslot = qslot[0]
+            str_val = str_val.replace("sin(theta)","s_temp[" + str(qslot) + "]")
+            str_val = str_val.replace("cos(theta)","s_temp[" + str(qslot + n_pos) + "]")
+            str_val = str_val.replace("theta","s_q[" + str(qslot) + "]")
         str_val = str_val.replace("x_fb", "s_q[0]")
         str_val = str_val.replace("y_fb", "s_q[1]")
         str_val = str_val.replace("z_fb", "s_q[2]")

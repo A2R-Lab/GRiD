@@ -619,6 +619,30 @@ class GRiDCodeGenerator:
                     f"{_unported}. Remaining algorithms are follow-on slices "
                     "(see docs/open-tasks/archive/joint_types_plan.md)."
                 )
+            # A ball joint BEHIND A FREE-FLYER ROOT (2026-12-06): the root owns six
+            # velocity slots and the ball joint three, so every later body's slot is
+            # neither jid+5 nor its fixed-base slot. Only the algorithms below read the
+            # parser's q/v maps on this layout and are validated against the reference
+            # (test_cuda_spherical_regressor_equivalence.py); before this slice every
+            # dynamics request for such a robot raised inside the inverse-dynamics
+            # emitter. The pose family is listed because it generated before and is
+            # left as it was. The rest stay refused instead of emitted unvalidated.
+            if self.robot.floating_base:
+                _SPHERICAL_FLOATING_OK = {
+                    "inverse_dynamics", "crba", "minv", "forward_dynamics",
+                    "inverse_dynamics_gradient", "forward_dynamics_gradient",
+                    "inverse_dynamics_regressor", "inverse_dynamics_regressor_gradient",
+                    "forward_dynamics_parameter_gradient",
+                    "end_effector_pose", "end_effector_pose_gradient", "end_effector_pose_hessian"}
+                _unported = sorted(a for a in algorithms if a not in _SPHERICAL_FLOATING_OK)
+                if _unported:
+                    raise NotImplementedError(
+                        "Spherical (ball) joint behind a floating base: CUDA codegen currently supports "
+                        "inverse_dynamics + crba + minv + forward_dynamics + inverse_dynamics_gradient + "
+                        "forward_dynamics_gradient + inverse_dynamics_regressor + its gradient + "
+                        "forward_dynamics_parameter_gradient; requested unsupported algorithm(s) "
+                        f"{_unported}. They are ported for a fixed base only."
+                    )
         if "idsva_so_world_frame" in algorithms:
             enable_idsva_so_world_frame = True
         # A6 (2026-09-08): the body-frame family defaults OFF when it is dead code —

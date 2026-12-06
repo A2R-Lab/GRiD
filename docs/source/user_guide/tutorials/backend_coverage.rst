@@ -81,6 +81,12 @@ type, algorithm, backend and GPU resource budget.
   scalar-joint chains by the parser; mimic joints retain dependent bodies but
   reduce coordinates. Mimic and spherical ``minv`` use a dense inverse of the
   reduced CRBA matrix rather than the scalar-joint direct-inverse recursion.
+  A spherical joint behind a floating base generates inverse and forward
+  dynamics, their first-order gradients, ``crba``, ``minv`` and the
+  inertial-parameter family (``inverse_dynamics_regressor``, its gradient and
+  ``forward_dynamics_parameter_gradient``); the other spherical algorithms
+  are generated for a fixed base only, and no MuJoCo-output twin is validated
+  for a model with a spherical joint.
 * NumPy-only methods: ``fk_batched`` is a NumPy-only, restricted
   single-leaf pose helper; it is not emitted for spherical models or models
   with more than 32 joints. ``plant_step_hessian`` is available on the NumPy
