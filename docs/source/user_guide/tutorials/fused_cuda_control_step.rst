@@ -186,7 +186,7 @@ around it:
        }
    // stage 2: host-to-device copies, the generated kernel, device-to-host copy
    grid::inverse_dynamics<T, /*USE_QDD_FLAG=*/true, /*USE_COMPRESSED_MEM=*/true>(
-       hd_data, d_robotModel, gravity, B, dim3(B), dim3(threads), streams);
+       hd_data, d_robotModel, nullptr, gravity, B, dim3(B), dim3(threads), streams);
    // stage 3 on the host
    for (int e = 0; e < B * n; ++e) {
        tau[e] = hd_data->h_c[e];

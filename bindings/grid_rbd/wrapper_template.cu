@@ -1498,7 +1498,7 @@ static void launch_integrator_host(GridCtx *ctx, int batch, T gravity, T dt) {
 #else
     grid::integrator<T, IT, /*KIND=*/grid::GRID_DATA_ALL, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR>::TIER>(
 #endif
-        g_data, g_robot, /*gravity=*/gravity,
+        g_data, g_robot, nullptr, /*gravity=*/gravity,
         dt, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_INTEGRATOR>(g_ctx, batch), g_streams);
 }
 #ifdef GRID_RBD_WITH_MUJOCO
@@ -1506,7 +1506,7 @@ template <grid::IntegratorType IT>
 static void launch_integrator_host_mujoco(GridCtx *ctx, int batch, T gravity, T dt) {
     GRID_RBD_CTX_LOCALS(ctx);
     grid::integrator<T, IT, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/true, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR>::TIER>(
-        g_data, g_robot, /*gravity=*/gravity,
+        g_data, g_robot, nullptr, /*gravity=*/gravity,
         dt, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_INTEGRATOR>(g_ctx, batch), g_streams);
 }
 #endif
@@ -1517,7 +1517,7 @@ static void launch_integrator_host_mujoco(GridCtx *ctx, int batch, T gravity, T 
 template <grid::IntegratorType IT>
 static void launch_integrator_grad_host(GridCtx *ctx, int batch, T gravity, T dt) {
     GRID_RBD_CTX_LOCALS(ctx);
-    grid::integrator_gradient<T, IT>(g_data, g_robot, /*gravity=*/gravity,
+    grid::integrator_gradient<T, IT>(g_data, g_robot, nullptr, /*gravity=*/gravity,
                                      dt, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_INTEGRATOR_GRADIENT>(g_ctx, batch), g_streams);
 }
 #ifdef GRID_RBD_WITH_MUJOCO
@@ -1525,7 +1525,7 @@ template <grid::IntegratorType IT>
 static void launch_integrator_grad_host_mujoco(GridCtx *ctx, int batch, T gravity, T dt) {
     GRID_RBD_CTX_LOCALS(ctx);
     grid::integrator_gradient<T, IT, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/true, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR_GRADIENT>::TIER>(
-        g_data, g_robot, /*gravity=*/gravity,
+        g_data, g_robot, nullptr, /*gravity=*/gravity,
         dt, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_INTEGRATOR_GRADIENT>(g_ctx, batch), g_streams);
 }
 #endif
@@ -1554,7 +1554,7 @@ extern "C" int grid_rbd_forward_dynamics_armature_gradient(long long ctx_id, con
 // GRID_RBD_SIG_MJX_* flag _compile.py derives from the generated header
 // (NOT on GRID_RBD_WITH_MUJOCO, the mjx-KERNELS gate).
     grid::forward_dynamics_armature_gradient<T, /*KIND=*/grid::GRID_DATA_ALL, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_COUNT>::TIER>(
-        g_data, g_robot, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch), g_streams);
+        g_data, g_robot, f_ext ? g_data->d_f_ext : nullptr, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch), g_streams);
 
     cudaError_t e = cudaDeviceSynchronize();
     // NO_EXIT builds: a LAUNCH-time failure inside a generated host wrapper is
@@ -2172,7 +2172,7 @@ extern "C" int grid_rbd_forward_dynamics(long long ctx_id, const T* q, const T* 
 #else
     grid::forward_dynamics<T, /*KIND=*/grid::GRID_DATA_ALL, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_FORWARD_DYNAMICS>::TIER>(
 #endif
-        g_data, g_robot, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_FORWARD_DYNAMICS>(g_ctx, batch), g_streams);
+        g_data, g_robot, f_ext ? g_data->d_f_ext : nullptr, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_FORWARD_DYNAMICS>(g_ctx, batch), g_streams);
 
     cudaError_t e = cudaDeviceSynchronize();
     // NO_EXIT builds: a LAUNCH-time failure inside a generated host wrapper is
@@ -2210,7 +2210,7 @@ extern "C" int grid_rbd_aba(long long ctx_id, const T* q, const T* qd, const T* 
 #else
     grid::aba<T, /*KIND=*/grid::GRID_DATA_ALL, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_ABA>::TIER>(
 #endif
-        g_data, g_robot, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_ABA>(g_ctx, batch), g_streams);
+        g_data, g_robot, f_ext ? g_data->d_f_ext : nullptr, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_ABA>(g_ctx, batch), g_streams);
 
     cudaError_t e = cudaDeviceSynchronize();
     // NO_EXIT builds: a LAUNCH-time failure inside a generated host wrapper is
@@ -2251,14 +2251,14 @@ extern "C" int grid_rbd_inverse_dynamics(long long ctx_id, const T* q, const T* 
 #else
         grid::inverse_dynamics<T, /*USE_QDD_FLAG=*/true, /*USE_COMPRESSED_MEM=*/false, /*KIND=*/grid::GRID_DATA_ALL, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS>::TIER>(
 #endif
-            g_data, g_robot, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS>(g_ctx, batch), g_streams);
+            g_data, g_robot, f_ext ? g_data->d_f_ext : nullptr, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS>(g_ctx, batch), g_streams);
     } else {
 #if defined(GRID_RBD_SIG_MJX_INVERSE_DYNAMICS)
         grid::inverse_dynamics<T, /*USE_QDD_FLAG=*/false, /*USE_COMPRESSED_MEM=*/false, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/false, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS>::TIER>(
 #else
         grid::inverse_dynamics<T, /*USE_QDD_FLAG=*/false, /*USE_COMPRESSED_MEM=*/false, /*KIND=*/grid::GRID_DATA_ALL, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS>::TIER>(
 #endif
-            g_data, g_robot, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS>(g_ctx, batch), g_streams);
+            g_data, g_robot, f_ext ? g_data->d_f_ext : nullptr, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS>(g_ctx, batch), g_streams);
     }
 
     cudaError_t e = cudaDeviceSynchronize();
@@ -2303,14 +2303,14 @@ extern "C" int grid_rbd_inverse_dynamics_gradient(long long ctx_id, const T* q, 
 #else
         grid::inverse_dynamics_gradient<T, /*USE_QDD_FLAG=*/true, /*USE_COMPRESSED_MEM=*/false, /*KIND=*/grid::GRID_DATA_ALL, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER>(
 #endif
-            g_data, g_robot, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>(g_ctx, batch), g_streams);
+            g_data, g_robot, f_ext ? g_data->d_f_ext : nullptr, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>(g_ctx, batch), g_streams);
     } else {
 #if defined(GRID_RBD_SIG_MJX_INVERSE_DYNAMICS_GRADIENT)
         grid::inverse_dynamics_gradient<T, /*USE_QDD_FLAG=*/false, /*USE_COMPRESSED_MEM=*/false, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/false, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER>(
 #else
         grid::inverse_dynamics_gradient<T, /*USE_QDD_FLAG=*/false, /*USE_COMPRESSED_MEM=*/false, /*KIND=*/grid::GRID_DATA_ALL, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER>(
 #endif
-            g_data, g_robot, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>(g_ctx, batch), g_streams);
+            g_data, g_robot, f_ext ? g_data->d_f_ext : nullptr, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>(g_ctx, batch), g_streams);
     }
 
     cudaError_t e = cudaDeviceSynchronize();
@@ -2351,7 +2351,7 @@ extern "C" int grid_rbd_forward_dynamics_gradient(long long ctx_id, const T* q, 
 #else
     grid::forward_dynamics_gradient<T, /*USE_QDD_MINV_FLAG=*/false, /*KIND=*/grid::GRID_DATA_ALL, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_FORWARD_DYNAMICS_GRADIENT>::TIER>(
 #endif
-        g_data, g_robot, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_FORWARD_DYNAMICS_GRADIENT>(g_ctx, batch), g_streams);
+        g_data, g_robot, f_ext ? g_data->d_f_ext : nullptr, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_FORWARD_DYNAMICS_GRADIENT>(g_ctx, batch), g_streams);
 
     cudaError_t e = cudaDeviceSynchronize();
     // NO_EXIT builds: a LAUNCH-time failure inside a generated host wrapper is
@@ -3009,7 +3009,7 @@ extern "C" int grid_rbd_forward_dynamics_mujoco(long long ctx_id, const T* q, co
     pack_q_qd_u(g_ctx, q, qd, u, batch, grid::NUM_JOINTS, grid::NUM_VEL);
     if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;
     grid::forward_dynamics<T, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/true, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_FORWARD_DYNAMICS>::TIER>(
-        g_data, g_robot, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_FORWARD_DYNAMICS>(g_ctx, batch), g_streams);
+        g_data, g_robot, f_ext ? g_data->d_f_ext : nullptr, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_FORWARD_DYNAMICS>(g_ctx, batch), g_streams);
     cudaError_t e = cudaDeviceSynchronize();
     // NO_EXIT builds: a LAUNCH-time failure inside a generated host wrapper is
     // recorded in the sticky slot (the stream stays empty, so the sync above
@@ -3036,7 +3036,7 @@ extern "C" int grid_rbd_aba_mujoco(long long ctx_id, const T* q, const T* qd, co
     pack_q_qd_u(g_ctx, q, qd, u, batch, grid::NUM_JOINTS, grid::NUM_VEL);
     if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;
     grid::aba<T, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/true, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_ABA>::TIER>(
-        g_data, g_robot, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_ABA>(g_ctx, batch), g_streams);
+        g_data, g_robot, f_ext ? g_data->d_f_ext : nullptr, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_ABA>(g_ctx, batch), g_streams);
     cudaError_t e = cudaDeviceSynchronize();
     // NO_EXIT builds: a LAUNCH-time failure inside a generated host wrapper is
     // recorded in the sticky slot (the stream stays empty, so the sync above
@@ -3076,7 +3076,7 @@ extern "C" int grid_rbd_inverse_dynamics_mujoco(long long ctx_id, const T* q, co
     // NUM_VEL-wide rows into the NUM_JOINTS-pitched h_qdd (host wrapper copies h_qdd->d_qdd).
     pack_qdd(g_ctx, qdd_opt, batch);
     grid::inverse_dynamics<T, /*USE_QDD_FLAG=*/true, /*USE_COMPRESSED_MEM=*/false, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/true, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS>::TIER>(
-        g_data, g_robot, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS>(g_ctx, batch), g_streams);
+        g_data, g_robot, f_ext ? g_data->d_f_ext : nullptr, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS>(g_ctx, batch), g_streams);
     cudaError_t e = cudaDeviceSynchronize();
     // NO_EXIT builds: a LAUNCH-time failure inside a generated host wrapper is
     // recorded in the sticky slot (the stream stays empty, so the sync above
@@ -3111,7 +3111,7 @@ extern "C" int grid_rbd_inverse_dynamics_gradient_mujoco(long long ctx_id, const
     // retarget it at `dc_du_out` for this call (scope-restored). See _mirror_swap.
     GridMirrorRetarget _retarget_h_dc_du(&g_data->h_dc_du, dc_du_out);  // (size_t)batch * 2*grid::NUM_VEL*grid::NUM_VEL elements
     grid::inverse_dynamics_gradient<T, /*USE_QDD_FLAG=*/true, /*USE_COMPRESSED_MEM=*/false, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/true, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>::TIER>(
-        g_data, g_robot, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>(g_ctx, batch), g_streams);
+        g_data, g_robot, f_ext ? g_data->d_f_ext : nullptr, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS_GRADIENT>(g_ctx, batch), g_streams);
     cudaError_t e = cudaDeviceSynchronize();
     // NO_EXIT builds: a LAUNCH-time failure inside a generated host wrapper is
     // recorded in the sticky slot (the stream stays empty, so the sync above
@@ -3141,7 +3141,7 @@ extern "C" int grid_rbd_forward_dynamics_gradient_mujoco(long long ctx_id, const
     // retarget it at `df_du_out` for this call (scope-restored). See _mirror_swap.
     GridMirrorRetarget _retarget_h_df_du(&g_data->h_df_du, df_du_out);  // (size_t)batch * 2*grid::NUM_VEL*grid::NUM_VEL elements
     grid::forward_dynamics_gradient<T, /*USE_QDD_MINV_FLAG=*/false, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/true, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_FORWARD_DYNAMICS_GRADIENT>::TIER>(
-        g_data, g_robot, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_FORWARD_DYNAMICS_GRADIENT>(g_ctx, batch), g_streams);
+        g_data, g_robot, f_ext ? g_data->d_f_ext : nullptr, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_FORWARD_DYNAMICS_GRADIENT>(g_ctx, batch), g_streams);
     cudaError_t e = cudaDeviceSynchronize();
     // NO_EXIT builds: a LAUNCH-time failure inside a generated host wrapper is
     // recorded in the sticky slot (the stream stays empty, so the sync above

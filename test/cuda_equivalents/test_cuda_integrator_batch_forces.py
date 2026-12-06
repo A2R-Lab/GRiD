@@ -49,7 +49,8 @@ def test_integrator_batch_forces(tmp_path, robot, base):
         order = [3, 1, 0, 2] if pattern == "permuted" else list(range(4))
         if pattern == "repeated":
             f[:] = f[0]
-        elif pattern in ("zero", "null"):
+        # Leave nonzero wrenches in the device buffer for the null-pointer case.
+        elif pattern == "zero":
             f[:] = 0
         rows = np.concatenate([q[order], v[order], u[order]], axis=1)
         stdin = " ".join(map(str, np.concatenate([rows.ravel(), [dt], f[order].ravel()])))

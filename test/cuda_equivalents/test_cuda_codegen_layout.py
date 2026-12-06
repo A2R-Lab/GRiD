@@ -729,17 +729,17 @@ int main() {
     dim3 blocks(1, 1, 1);
     dim3 threads(32, 1, 1);
     grid::inverse_dynamics<T, false, false, grid::GRID_DATA_DYNAMICS>(
-        data, model, static_cast<T>(-9.81), 1, blocks, threads, streams);
+        data, model, nullptr, static_cast<T>(-9.81), 1, blocks, threads, streams);
     grid::minv<T, false, grid::GRID_DATA_DYNAMICS>(
         data, model, 1, blocks, threads, streams);
     grid::forward_dynamics<T, grid::GRID_DATA_DYNAMICS>(
-        data, model, static_cast<T>(-9.81), 1, blocks, threads, streams);
+        data, model, nullptr, static_cast<T>(-9.81), 1, blocks, threads, streams);
     grid::inverse_dynamics_gradient<T, false, false, grid::GRID_DATA_DYNAMICS>(
-        data, model, static_cast<T>(-9.81), 1, blocks, threads, streams);
+        data, model, nullptr, static_cast<T>(-9.81), 1, blocks, threads, streams);
     grid::forward_dynamics_gradient<T, false, grid::GRID_DATA_DYNAMICS>(
-        data, model, static_cast<T>(-9.81), 1, blocks, threads, streams);
+        data, model, nullptr, static_cast<T>(-9.81), 1, blocks, threads, streams);
     grid::dynamics_only<T, grid::GRID_DATA_DYNAMICS>(
-        data, model, static_cast<T>(-9.81), 1, blocks, threads, streams);
+        data, model, nullptr, static_cast<T>(-9.81), 1, blocks, threads, streams);
     return 0;
 }
 '''
@@ -848,7 +848,7 @@ int main() {
     dim3 blocks(1, 1, 1);
     dim3 threads(32, 1, 1);
     grid::inverse_dynamics<T, false, false, grid::GRID_DATA_KINEMATICS>(
-        data, model, static_cast<T>(-9.81), 1, blocks, threads, streams);
+        data, model, nullptr, static_cast<T>(-9.81), 1, blocks, threads, streams);
     return 0;
 }
 ''',

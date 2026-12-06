@@ -38,7 +38,7 @@ void test(){
     printMat<T,1,grid::NUM_JOINTS>(&hd_data->h_q_qd_u[2*grid::NUM_JOINTS],1);
 
     printf("c via inverse dynamics\n");
-    grid::inverse_dynamics<T,false,false>(hd_data,d_robotModel,gravity,1,dim3(1,1,1),dimms,streams);
+    grid::inverse_dynamics<T,false,false>(hd_data,d_robotModel,nullptr,gravity,1,dim3(1,1,1),dimms,streams);
     printMat<T,1,grid::NUM_JOINTS>(hd_data->h_c,1);
 
     printf("Minv via direct minv\n");
@@ -46,24 +46,24 @@ void test(){
     printMat<T,grid::NUM_JOINTS,grid::NUM_JOINTS>(hd_data->h_Minv,grid::NUM_JOINTS);
 
     printf("qdd via forward dynamics\n");
-    grid::forward_dynamics<T>(hd_data,d_robotModel,gravity,1,dim3(1,1,1),dimms,streams);
+    grid::forward_dynamics<T>(hd_data,d_robotModel,nullptr,gravity,1,dim3(1,1,1),dimms,streams);
     printMat<T,1,grid::NUM_JOINTS>(hd_data->h_qdd,1);
 
     printf("qdd via aba\n");
-    grid::aba<T>(hd_data,d_robotModel,gravity,1,dim3(1,1,1),dimms,streams);
+    grid::aba<T>(hd_data,d_robotModel,nullptr,gravity,1,dim3(1,1,1),dimms,streams);
     printMat<T,1,grid::NUM_JOINTS>(hd_data->h_qdd,1);
 
     printf("M via crba\n");
     grid::crba<T>(hd_data,d_robotModel,gravity,1,dim3(1,1,1),dimms,streams);
     printMat<T,grid::NUM_JOINTS,grid::NUM_JOINTS>(hd_data->h_M,grid::NUM_JOINTS);
 
-    grid::inverse_dynamics_gradient<T,true,false>(hd_data,d_robotModel,gravity,1,dim3(1,1,1),dimms,streams);
+    grid::inverse_dynamics_gradient<T,true,false>(hd_data,d_robotModel,nullptr,gravity,1,dim3(1,1,1),dimms,streams);
     printf("dc_dq\n");
     printMat<T,grid::NUM_JOINTS,grid::NUM_JOINTS>(hd_data->h_dc_du,grid::NUM_JOINTS);
     printf("dc_dqd\n");
     printMat<T,grid::NUM_JOINTS,grid::NUM_JOINTS>(&hd_data->h_dc_du[grid::NUM_JOINTS*grid::NUM_JOINTS],grid::NUM_JOINTS);
 
-    grid::forward_dynamics_gradient<T,false>(hd_data,d_robotModel,gravity,1,dim3(1,1,1),dimms,streams);
+    grid::forward_dynamics_gradient<T,false>(hd_data,d_robotModel,nullptr,gravity,1,dim3(1,1,1),dimms,streams);
     printf("df_dq\n");
     printMat<T,grid::NUM_JOINTS,grid::NUM_JOINTS>(hd_data->h_df_du,grid::NUM_JOINTS);
     printf("df_dqd\n");

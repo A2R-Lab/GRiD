@@ -322,10 +322,10 @@ void with_mem(KernelCtx &c, int op, T gravity, int n, dim3 thr) {
     const dim3 blocks((unsigned)n, 1, 1);
     switch (op) {
 #if GRID_HAS_INVERSE_DYNAMICS
-        case OP_ID: grid::inverse_dynamics<KB_ID_ARGS>(c.data, c.model, gravity, n, blocks, thr, c.streams); break;
+        case OP_ID: grid::inverse_dynamics<KB_ID_ARGS>(c.data, c.model, nullptr, gravity, n, blocks, thr, c.streams); break;
 #endif
 #if GRID_HAS_INVERSE_DYNAMICS_GRADIENT
-        case OP_ID_GRAD: grid::inverse_dynamics_gradient<KB_GRAD_ARGS>(c.data, c.model, gravity, n, blocks, thr, c.streams); break;
+        case OP_ID_GRAD: grid::inverse_dynamics_gradient<KB_GRAD_ARGS>(c.data, c.model, nullptr, gravity, n, blocks, thr, c.streams); break;
 #endif
 #if GRID_HAS_IDSVA_SO
         case OP_IDSVA_SO: grid::idsva_so<KB_SO_ARGS>(c.data, c.model, nullptr, gravity, n, blocks, thr, c.streams); break;
@@ -334,10 +334,10 @@ void with_mem(KernelCtx &c, int op, T gravity, int n, dim3 thr) {
         case OP_MINV: grid::minv<KB_MINV_ARGS>(c.data, c.model, n, blocks, thr, c.streams); break;
 #endif
 #if GRID_HAS_FORWARD_DYNAMICS
-        case OP_FD: grid::forward_dynamics<KB_FD_ARGS>(c.data, c.model, gravity, n, blocks, thr, c.streams); break;
+        case OP_FD: grid::forward_dynamics<KB_FD_ARGS>(c.data, c.model, nullptr, gravity, n, blocks, thr, c.streams); break;
 #endif
 #if GRID_HAS_FORWARD_DYNAMICS_GRADIENT
-        case OP_FD_GRAD: grid::forward_dynamics_gradient<KB_FDG_ARGS>(c.data, c.model, gravity, n, blocks, thr, c.streams); break;
+        case OP_FD_GRAD: grid::forward_dynamics_gradient<KB_FDG_ARGS>(c.data, c.model, nullptr, gravity, n, blocks, thr, c.streams); break;
 #endif
 #if GRID_HAS_FDSVA_SO
         case OP_FDSVA_SO: grid::fdsva_so<KB_FDSO_ARGS>(c.data, c.model, nullptr, gravity, n, blocks, thr, c.streams); break;
@@ -374,10 +374,10 @@ void compute_only(KernelCtx &c, int op, T gravity, int n, dim3 thr) {
     const dim3 blocks((unsigned)n, 1, 1);
     switch (op) {
 #if GRID_HAS_INVERSE_DYNAMICS
-        case OP_ID: grid::inverse_dynamics_compute_only<KB_ID_ARGS>(c.data, c.model, gravity, n, blocks, thr); break;
+        case OP_ID: grid::inverse_dynamics_compute_only<KB_ID_ARGS>(c.data, c.model, nullptr, gravity, n, blocks, thr); break;
 #endif
 #if GRID_HAS_INVERSE_DYNAMICS_GRADIENT
-        case OP_ID_GRAD: grid::inverse_dynamics_gradient_compute_only<KB_GRAD_ARGS>(c.data, c.model, gravity, n, blocks, thr); break;
+        case OP_ID_GRAD: grid::inverse_dynamics_gradient_compute_only<KB_GRAD_ARGS>(c.data, c.model, nullptr, gravity, n, blocks, thr); break;
 #endif
 #if GRID_HAS_IDSVA_SO
         case OP_IDSVA_SO: grid::idsva_so_compute_only<KB_SO_ARGS>(c.data, c.model, nullptr, gravity, n, blocks, thr); break;
@@ -386,10 +386,10 @@ void compute_only(KernelCtx &c, int op, T gravity, int n, dim3 thr) {
         case OP_MINV: grid::minv_compute_only<KB_MINV_ARGS>(c.data, c.model, n, blocks, thr); break;
 #endif
 #if GRID_HAS_FORWARD_DYNAMICS
-        case OP_FD: grid::forward_dynamics_compute_only<KB_FD_ARGS>(c.data, c.model, gravity, n, blocks, thr); break;
+        case OP_FD: grid::forward_dynamics_compute_only<KB_FD_ARGS>(c.data, c.model, nullptr, gravity, n, blocks, thr); break;
 #endif
 #if GRID_HAS_FORWARD_DYNAMICS_GRADIENT
-        case OP_FD_GRAD: grid::forward_dynamics_gradient_compute_only<KB_FDG_ARGS>(c.data, c.model, gravity, n, blocks, thr); break;
+        case OP_FD_GRAD: grid::forward_dynamics_gradient_compute_only<KB_FDG_ARGS>(c.data, c.model, nullptr, gravity, n, blocks, thr); break;
 #endif
 #if GRID_HAS_FDSVA_SO
         case OP_FDSVA_SO: grid::fdsva_so_compute_only<KB_FDSO_ARGS>(c.data, c.model, nullptr, gravity, n, blocks, thr); break;

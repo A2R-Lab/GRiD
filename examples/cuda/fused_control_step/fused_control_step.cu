@@ -133,7 +133,7 @@ static void layered_control_step(
         }
     // stage 2: host-to-device copies, the generated kernel, device-to-host copy
     grid::inverse_dynamics<T, /*USE_QDD_FLAG=*/true, /*USE_COMPRESSED_MEM=*/true>(
-        hd_data, d_robotModel, gravity, b.B, dim3(b.B), dim3(threads), streams);
+        hd_data, d_robotModel, nullptr, gravity, b.B, dim3(b.B), dim3(threads), streams);
     // stage 3 on the host
     for (int e = 0; e < b.B * n; ++e) {
         b.tau[e] = hd_data->h_c[e];

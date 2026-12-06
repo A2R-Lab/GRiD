@@ -462,7 +462,7 @@ def _gen_expanded(spec: AbiSpec, L: list[str]) -> str:
 
     grav = "gravity, " if spec.takes_gravity else ""
 
-    load = "f_ext ? g_data->d_f_ext : nullptr, " if spec.key in ("idsva_so", "fdsva_so") else ""
+    load = "f_ext ? g_data->d_f_ext : nullptr, " if spec.f_ext_mode == "optional" else ""
     def launch_lines(qdd_flag=None, indent="    "):
         out = ([f"#if defined({spec.sig_mjx_macro})",
                f"{indent}{sym}<T, {mid(qdd_flag)}, /*MUJOCO_OUTPUT=*/false, {tier}>(",
@@ -622,7 +622,7 @@ def gen_mjx_body(spec: AbiSpec) -> str:
         trail = "".join(", " + a for a in spec.trailing_runtime_args)
         tier = ("" if spec.mjx_omits_tier
                 else f", /*RESOURCE_TIER=*/grid::launch_cfg<grid::{launch}>::TIER")
-        load = "f_ext ? g_data->d_f_ext : nullptr, " if spec.key in ("idsva_so", "fdsva_so") else ""
+        load = "f_ext ? g_data->d_f_ext : nullptr, " if spec.f_ext_mode == "optional" else ""
         L.append(f"    {sym}<T, {_mjx_mid(spec)}, /*MUJOCO_OUTPUT=*/true{tier}>(")
         L.append(f"        g_data, g_robot, {load}{grav}batch, dim3((unsigned)batch, 1, 1), "
                  f"grid_rbd_launch_threads_n<grid::{launch}>(g_ctx, batch), g_streams{trail});")

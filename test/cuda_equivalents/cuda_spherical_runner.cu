@@ -336,7 +336,7 @@ void run() {
     const dim3 thread_dimms(g_num_threads, 1, 1);
 #if RUN_INVERSE_DYNAMICS
     grid::inverse_dynamics<T, false, true>(
-        hd_data, d_robot_model, gravity, B, block_dimms, thread_dimms, streams);
+        hd_data, d_robot_model, nullptr, gravity, B, block_dimms, thread_dimms, streams);
     gpuErrchk(cudaPeekAtLastError());
     // Output c is NUM_JOINTS(=nq)-wide per timestep; the first nv entries carry
     // the meaningful generalized forces. Emit every batch row's first nv.
@@ -429,7 +429,7 @@ void run() {
 
     // ----- (8) forward_dynamics host batch wrapper over B IDENTICAL timesteps ---
     // Output qdd slot is NUM_JOINTS(=nq)-wide per timestep; first nv carry accel.
-    grid::forward_dynamics<T>(hd_data, d_robot_model, gravity, B, block_dimms, thread_dimms, streams);
+    grid::forward_dynamics<T>(hd_data, d_robot_model, nullptr, gravity, B, block_dimms, thread_dimms, streams);
     gpuErrchk(cudaPeekAtLastError());
     for (int k = 0; k < B; ++k) {
         std::vector<T> row(nv);
@@ -465,7 +465,7 @@ void run() {
     // filled above. Output qdd slot is NUM_JOINTS(=nq)-wide per timestep; first nv
     // carry accel. Every batch row must match the device single-call result (§1e).
     grid::aba<T, grid::GRID_DATA_ALL>(
-        hd_data, d_robot_model, gravity, B, block_dimms, thread_dimms, streams);
+        hd_data, d_robot_model, nullptr, gravity, B, block_dimms, thread_dimms, streams);
     gpuErrchk(cudaPeekAtLastError());
     for (int k = 0; k < B; ++k) {
         std::vector<T> row(nv);
@@ -537,7 +537,7 @@ void run() {
             hd_data->h_qdd[k * nq + i] = (i < nv) ? h_u[i] : static_cast<T>(0);
     }
     grid::inverse_dynamics_gradient<T, true, false>(
-        hd_data, d_robot_model, gravity, B, block_dimms, thread_dimms, streams);
+        hd_data, d_robot_model, nullptr, gravity, B, block_dimms, thread_dimms, streams);
     gpuErrchk(cudaPeekAtLastError());
     for (int k = 0; k < B; ++k) {
         std::vector<T> blk(idg_len);
@@ -605,7 +605,7 @@ void run() {
     // above carries q@[0,nq), qd@[nq,2nq), u@[2nq,3nq) — exactly what the u-input
     // forward_dynamics_gradient<T,false> wrapper consumes (it computes qdd/Minv).
     grid::forward_dynamics_gradient<T, false>(
-        hd_data, d_robot_model, gravity, B, block_dimms, thread_dimms, streams);
+        hd_data, d_robot_model, nullptr, gravity, B, block_dimms, thread_dimms, streams);
     gpuErrchk(cudaPeekAtLastError());
     for (int k = 0; k < B; ++k) {
         std::vector<T> blk(fdg_len);

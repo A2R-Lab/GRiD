@@ -1036,10 +1036,10 @@ void run() {
         for (int i = 0; i < NV; ++i) { packed[NQ + i] = h_qd[i]; packed[NQ + NV + i] = h_u[i]; }
         const dim3 bd(1, 1, 1), td(nthreads, 1, 1);
         std::memcpy(hd_data->h_q_qd_u, packed.data(), input_count * sizeof(T));
-        grid::integrator<T, grid::IntegratorType::EULER>(hd_data, d_robotModel, gravity, dt, 1, bd, td, streams);
+        grid::integrator<T, grid::IntegratorType::EULER>(hd_data, d_robotModel, nullptr, gravity, dt, 1, bd, td, streams);
         print_vector("integrator_x_kp1", hd_data->h_x_kp1, NX);
         std::memcpy(hd_data->h_q_qd_u, packed.data(), input_count * sizeof(T));
-        grid::integrator_gradient<T, grid::IntegratorType::EULER>(hd_data, d_robotModel, gravity, dt, 1, bd, td, streams);
+        grid::integrator_gradient<T, grid::IntegratorType::EULER>(hd_data, d_robotModel, nullptr, gravity, dt, 1, bd, td, streams);
         print_matrix_col_major("integrator_dAB", hd_data->h_dAB, 2 * NV, 3 * NV);
     } else {
         std::cout << "BEGIN plant_step_skipped 1 1\n1\nEND plant_step_skipped\n";

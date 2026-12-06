@@ -128,7 +128,7 @@ void run_one(const std::string &tag, const std::vector<T> &h_q,
     const dim3 block_dimms(1, 1, 1);
     const dim3 thread_dimms(g_num_threads, 1, 1);
     grid::integrator<T, IT, grid::GRID_DATA_ALL>(
-        hd_data, d_robot_model, gravity, dt, B, block_dimms, thread_dimms, streams_global);
+        hd_data, d_robot_model, nullptr, gravity, dt, B, block_dimms, thread_dimms, streams_global);
     gpuErrchk(cudaPeekAtLastError());
     for (int k = 0; k < B; ++k) {
         std::vector<T> row(nx);

@@ -858,7 +858,7 @@ def gen_integrator_host(self, mode=0):
         mujoco=mjx_host, compressed=False, extra_tparams='IntegratorType IT = IntegratorType::EULER, ')
     integrator_kernel_tmpl = "integrator_kernel<T, IT, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "integrator_kernel<T, IT, RESOURCE_TIER>"
     func_call_start = integrator_kernel_tmpl + "<<<block_dimms,thread_dimms,INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_x_kp1,hd_data->d_workspace,hd_data->d_q_qd_u,stride_q_qd_u,"
-    func_call_end = "d_robotModel,hd_data->d_f_ext,gravity,dt,num_timesteps);"
+    func_call_end = "d_robotModel,d_f_ext,gravity,dt,num_timesteps);"
     if single_call_timing:
         func_call_start = func_call_start.replace("integrator_kernel<", "integrator_kernel_single_timing<")
     self.gen_add_code_line("int stride_q_qd_u = 3*NUM_JOINTS;")

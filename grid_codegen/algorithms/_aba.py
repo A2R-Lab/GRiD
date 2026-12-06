@@ -1534,7 +1534,7 @@ def gen_aba_host(self, mode = 0):
     # mjx-capable launch names the tier positionally to reach the trailing flag.
     aba_kernel_tmpl = "aba_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "aba_kernel<T, RESOURCE_TIER>"
     func_call_start = aba_kernel_tmpl + "<<<block_dimms,thread_dimms,ABA_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_qdd,hd_data->d_workspace,hd_data->d_q_qd_u,stride_q_qd,"
-    func_call_end = "hd_data->d_f_ext,d_robotModel,gravity,num_timesteps);"
+    func_call_end = "d_f_ext,d_robotModel,gravity,num_timesteps);"
     # Canonical GRiD per-timestep stride: q/qd/u each in a NUM_JOINTS-wide slot
     # (mirrors id/crba/forward_dynamics + the binding's pack_q_qd_u). NUM_JOINTS +
     # 2*NUM_VEL coincides for a FIXED base (NUM_JOINTS==NUM_VEL) but is a

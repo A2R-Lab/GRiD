@@ -212,7 +212,7 @@ class HostSpec:
         roles = SIGNATURES[kernel][0].roles
         name = self.name or self.key
         args = ["gridData<T, KIND> *hd_data", "const robotModel<T> *d_robotModel"]
-        if roles in (LOADED_SECOND_ORDER, FD_SECOND_ORDER):
+        if "FEXT" in roles:
             args.append("T *d_f_ext")
         if "GRAV" in roles:
             args.append("const T gravity")

@@ -1040,7 +1040,7 @@ def gen_inverse_dynamics_host(self, mode = 0):
     # the caller-chosen tier, which it must name positionally to reach the trailing flag).
     qdd_kernel_tmpl = "inverse_dynamics_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "inverse_dynamics_kernel<T, RESOURCE_TIER>"
     func_call_qdd_start = qdd_kernel_tmpl + "<<<block_dimms,thread_dimms,INVERSE_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T>()>>>(hd_data->d_c,hd_data->d_q_qd,stride_q_qd,"
-    func_call_end = "hd_data->d_f_ext,d_robotModel,gravity,num_timesteps);"
+    func_call_end = "d_f_ext,d_robotModel,gravity,num_timesteps);"
     if single_call_timing:
         func_call_start = func_call_start.replace("inverse_dynamics_kernel<","inverse_dynamics_kernel_single_timing<")
         func_call_qdd_start = func_call_qdd_start.replace("inverse_dynamics_kernel<","inverse_dynamics_kernel_single_timing<")

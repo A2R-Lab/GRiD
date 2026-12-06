@@ -1523,7 +1523,7 @@ def gen_integrator_gradient_host(self, mode=0, compute_x_kp1=False):
     kernel_tmpl = ("<T, IT, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "<T, IT, RESOURCE_TIER>")
     func_call_start = (base_name + "_kernel" + kernel_tmpl + "<<<block_dimms,thread_dimms,INTEGRATOR_DU_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(" +
                        "hd_data->d_dAB," + kernel_args_x_kp1 + "hd_data->d_workspace,hd_data->d_q_qd_u,stride_q_qd_u,")
-    func_call_end = "d_robotModel,hd_data->d_f_ext,gravity,dt,num_timesteps);"
+    func_call_end = "d_robotModel,d_f_ext,gravity,dt,num_timesteps);"
     if single_call_timing:
         func_call_start = func_call_start.replace(base_name + "_kernel" + kernel_tmpl,
                                                   base_name + "_kernel_single_timing" + kernel_tmpl)

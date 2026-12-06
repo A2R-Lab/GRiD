@@ -875,7 +875,7 @@ void run() {
     const dim3 thr_inverse_dynamics = grid_runner_launch_dims(static_cast<grid_runner_id_kernel_t<T>>(&grid::inverse_dynamics_kernel<T>), "inverse_dynamics");
     maybe_poison_smem();
     grid::inverse_dynamics<T, false, true>(
-        hd_data, d_robot_model, gravity, 1, block_dimms, thr_inverse_dynamics, streams
+        hd_data, d_robot_model, hd_data->d_f_ext, gravity, 1, block_dimms, thr_inverse_dynamics, streams
     );
     gpuErrchk(cudaPeekAtLastError());
     print_vector("inverse_dynamics", hd_data->h_c, grid::NUM_JOINTS);
@@ -897,7 +897,7 @@ void run() {
     const dim3 thr_forward_dynamics = grid_runner_launch_dims(grid::forward_dynamics_kernel<T>, "forward_dynamics");
     maybe_poison_smem();
     grid::forward_dynamics<T>(
-        hd_data, d_robot_model, gravity, 1, block_dimms, thr_forward_dynamics, streams
+        hd_data, d_robot_model, hd_data->d_f_ext, gravity, 1, block_dimms, thr_forward_dynamics, streams
     );
     gpuErrchk(cudaPeekAtLastError());
     print_vector("forward_dynamics", hd_data->h_qdd, grid::NUM_JOINTS);
@@ -913,7 +913,7 @@ void run() {
     const dim3 thr_inverse_dynamics_gradient = grid_runner_launch_dims(static_cast<grid_runner_grad_kernel_t<T>>(&grid::inverse_dynamics_gradient_kernel<T>), "inverse_dynamics_gradient");
     maybe_poison_smem();
     grid::inverse_dynamics_gradient<T, false, true>(
-        hd_data, d_robot_model, gravity, 1, block_dimms, thr_inverse_dynamics_gradient, streams
+        hd_data, d_robot_model, hd_data->d_f_ext, gravity, 1, block_dimms, thr_inverse_dynamics_gradient, streams
     );
     gpuErrchk(cudaPeekAtLastError());
     print_matrix_col_major(
@@ -934,7 +934,7 @@ void run() {
     const dim3 thr_forward_dynamics_gradient = grid_runner_launch_dims(static_cast<grid_runner_grad_kernel_t<T>>(&grid::forward_dynamics_gradient_kernel<T>), "forward_dynamics_gradient");
     maybe_poison_smem();
     grid::forward_dynamics_gradient<T, false>(
-        hd_data, d_robot_model, gravity, 1, block_dimms, thr_forward_dynamics_gradient, streams
+        hd_data, d_robot_model, hd_data->d_f_ext, gravity, 1, block_dimms, thr_forward_dynamics_gradient, streams
     );
     gpuErrchk(cudaPeekAtLastError());
     print_matrix_col_major(
@@ -956,7 +956,7 @@ void run() {
     const dim3 thr_aba = grid_runner_launch_dims(grid::aba_kernel<T>, "aba");
     maybe_poison_smem();
     grid::aba<T>(
-        hd_data, d_robot_model, gravity, 1, block_dimms, thr_aba, streams
+        hd_data, d_robot_model, hd_data->d_f_ext, gravity, 1, block_dimms, thr_aba, streams
     );
     gpuErrchk(cudaPeekAtLastError());
     print_vector("aba", hd_data->h_qdd, grid::NUM_JOINTS);
@@ -1026,7 +1026,7 @@ void run() {
 #if RUN_INVERSE_DYNAMICS
         maybe_poison_smem();
         grid::inverse_dynamics<T, false, true>(
-            hd_data, d_robot_model, gravity, 1, block_dimms, thr_inverse_dynamics, streams
+            hd_data, d_robot_model, hd_data->d_f_ext, gravity, 1, block_dimms, thr_inverse_dynamics, streams
         );
         gpuErrchk(cudaPeekAtLastError());
         print_vector("inverse_dynamics_fext", hd_data->h_c, grid::NUM_JOINTS);
@@ -1035,7 +1035,7 @@ void run() {
 #if RUN_FORWARD_DYNAMICS
         maybe_poison_smem();
         grid::forward_dynamics<T>(
-            hd_data, d_robot_model, gravity, 1, block_dimms, thr_forward_dynamics, streams
+            hd_data, d_robot_model, hd_data->d_f_ext, gravity, 1, block_dimms, thr_forward_dynamics, streams
         );
         gpuErrchk(cudaPeekAtLastError());
         print_vector("forward_dynamics_fext", hd_data->h_qdd, grid::NUM_JOINTS);
@@ -1044,7 +1044,7 @@ void run() {
 #if RUN_ABA
         maybe_poison_smem();
         grid::aba<T>(
-            hd_data, d_robot_model, gravity, 1, block_dimms, thr_aba, streams
+            hd_data, d_robot_model, hd_data->d_f_ext, gravity, 1, block_dimms, thr_aba, streams
         );
         gpuErrchk(cudaPeekAtLastError());
         print_vector("aba_fext", hd_data->h_qdd, grid::NUM_JOINTS);
@@ -1054,7 +1054,7 @@ void run() {
 #if RUN_INVERSE_DYNAMICS_GRADIENT
         maybe_poison_smem();
         grid::inverse_dynamics_gradient<T, false, true>(
-            hd_data, d_robot_model, gravity, 1, block_dimms, thr_inverse_dynamics_gradient, streams
+            hd_data, d_robot_model, hd_data->d_f_ext, gravity, 1, block_dimms, thr_inverse_dynamics_gradient, streams
         );
         gpuErrchk(cudaPeekAtLastError());
         print_matrix_col_major("inverse_dynamics_gradient_q_fext",
@@ -1067,7 +1067,7 @@ void run() {
 #if RUN_FORWARD_DYNAMICS_GRADIENT
         maybe_poison_smem();
         grid::forward_dynamics_gradient<T, false>(
-            hd_data, d_robot_model, gravity, 1, block_dimms, thr_forward_dynamics_gradient, streams
+            hd_data, d_robot_model, hd_data->d_f_ext, gravity, 1, block_dimms, thr_forward_dynamics_gradient, streams
         );
         gpuErrchk(cudaPeekAtLastError());
         print_matrix_col_major("forward_dynamics_gradient_q_fext",
