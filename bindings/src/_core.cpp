@@ -431,7 +431,10 @@ public:
     static std::mutex& owners_mutex() { static std::mutex m; return m; }
     struct RuntimeOwner {
         int count = 0;
-        py::object pool;  // shared allocator keepalive; released AFTER native close
+        // Own one Python reference until the last Runner closes. A framework can
+        // retain a Runner through interpreter shutdown. In that case the static
+        // map must not decref its pool after CPython has finalized.
+        PyObject *pool = nullptr;
     };
     static std::unordered_map<std::string, RuntimeOwner>& owners() {
         static std::unordered_map<std::string, RuntimeOwner> m; return m;
@@ -453,7 +456,7 @@ public:
             auto it = owners().find(so_key_);
             if (it != owners().end() && --(it->second.count) <= 0) {
                 last = true;
-                pool_raw = it->second.pool.release().ptr();
+                pool_raw = it->second.pool;
                 owners().erase(it);
             }
         }
@@ -580,7 +583,7 @@ public:
         // A live cudaMalloc arena cannot be migrated implicitly: it may contain
         // parameter updates / attached tools belonging to another backend.
         if (rc != 0) return false;
-        owner.pool = std::move(pool);
+        owner.pool = pool.release().ptr();
         return true;
     }
     void close_arena() {
