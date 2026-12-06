@@ -14,8 +14,9 @@ pytestmark = [pytest.mark.python_wrappers, pytest.mark.fp64_alpha]
 GRAVITY = -2.3
 MODELS = [("signed_axis_arm", False), ("signed_axis_arm", True),
           ("fr3", False), ("mixed_spherical_arm", False)]
-ALGORITHMS = ["inverse_dynamics", "forward_dynamics", "aba", "nonlinear_effects", "minv",
+ALGORITHMS = ["inverse_dynamics", "forward_dynamics", "aba", "nonlinear_effects", "minv", "crba",
               "inverse_dynamics_gradient", "forward_dynamics_gradient",
+              "idsva_so_body_frame", "fdsva_so",
               "integrator", "integrator_gradient"]
 
 
@@ -187,6 +188,50 @@ def test_selector_is_validated(case):
 
 
 SCHEMES = ["euler", "semi_implicit_euler", "midpoint", "trapezoidal", "rk4"]
+SINGLE_STAGE = ("euler", "semi_implicit_euler", "constant_acceleration")
+
+
+def _check_floating_step(case, scheme, dt):
+    """The MuJoCo free-joint step is defined for the two single-stage Euler schemes.
+    They evaluate the dynamics once, at the initial configuration, so the world rows
+    are converted there; the MuJoCo velocity and position steps follow."""
+    h, mc = case.handle, case.mc
+    nq = h.num_joints
+    qpos, qvel, qfrc = case.qpos(), case.qvel(), case.qfrc()
+    state = np.concatenate((qpos, qvel), axis=1)
+    args = dict(integrator_type=scheme, gravity=GRAVITY)
+    if scheme not in ("euler", "semi_implicit_euler"):
+        with pytest.raises(NotImplementedError, match="integrator under the MuJoCo convention on a floating base"):
+            h.mujoco.integrator(qpos, qvel, qfrc, dt, **args, f_ext=case.xfrc)
+        with pytest.raises(NotImplementedError, match="plant_step under the MuJoCo convention on a floating base"):
+            h.mujoco.plant_step(state, qfrc, dt, **args, f_ext=case.xfrc)
+        return
+
+    def mujoco_step(reference, i):
+        # the reference's MuJoCo step: pin step for the quaternion and the joints, the
+        # velocity stepped with the MuJoCo-frame acceleration, the base position added globally
+        x = np.asarray(reference.integrator(case.q[i], case.v[i], case.u[i], dt, scheme, gravity=GRAVITY), float)
+        q_next = mc.q_pin_to_mjx(x[:nq])
+        acc = case.acc_out(reference.forward_dynamics(case.q[i], case.v[i], case.u[i], gravity=GRAVITY), i)
+        v_next = qvel[i] + dt * acc
+        q_next[:3] = qpos[i, :3] + dt * (qvel[i, :3] if scheme == "euler" else v_next[:3])
+        return np.concatenate((q_next, v_next))
+
+    free = np.stack([mujoco_step(case.ref, i) for i in range(2)])
+    for label, load in (("per row", case.xfrc), ("shared", case.xfrc[0])):
+        rows = np.broadcast_to(load, case.xfrc.shape)
+        want = np.stack([mujoco_step(case.view(rows[i]), i) for i in range(2)])
+        got = h.mujoco.integrator(qpos, qvel, qfrc, dt, **args, f_ext=load)
+        np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-9, err_msg=label)
+        np.testing.assert_array_equal(h.mujoco.plant_step(state, qfrc, dt, **args, f_ext=load), got)
+        assert np.max(np.abs(got - free)) > 1e-3
+        # Negative control: the same rows read as link-frame wrenches move the joints
+        # differently (joint velocities are the same coordinates in both conventions).
+        link = h.integrator(case.q, case.v, case.u, dt, **args, f_ext=rows)
+        assert np.max(np.abs(link[:, nq + 6:] - got[:, nq + 6:])) > 1e-3
+    # A link-frame load is still not accepted in MuJoCo coordinates on a floating base.
+    with pytest.raises(NotImplementedError, match="f_ext"):
+        h.mujoco.integrator(qpos, qvel, qfrc, dt, **args, f_ext=case.xfrc, wrench_convention="grid_link_origin")
 
 
 @pytest.mark.parametrize("scheme", SCHEMES)
@@ -196,10 +241,7 @@ def test_integrators_convert_the_wrench_at_every_stage(case, scheme):
     h = case.handle
     dt = 0.05
     if case.floating:
-        # The MuJoCo convention on a floating base takes no load in the integrators.
-        with pytest.raises(NotImplementedError, match="f_ext"):
-            h.mujoco.integrator(case.qpos(), case.qvel(), case.qfrc(), dt, integrator_type=scheme,
-                                gravity=GRAVITY, f_ext=case.xfrc)
+        _check_floating_step(case, scheme, dt)
         return
     # a fast arm under transverse world forces
     v = 4.0 * case.v
@@ -234,16 +276,79 @@ def test_integrators_convert_the_wrench_at_every_stage(case, scheme):
             assert gap > 1e-4, gap
 
 
+def _check_floating_first_order(case):
+    """MuJoCo coordinates on a floating base: a derivative in qpos holds qvel, qacc (or
+    the applied generalized force) fixed in MuJoCo coordinates and the load fixed in the world."""
+    h, mc = case.handle, case.mc
+    nv = h.num_vel
+    qpos, qvel, qacc, qfrc = case.qpos(), case.qvel(), case.qacc(), case.qfrc()
+    kwargs = dict(gravity=GRAVITY, f_ext=case.xfrc, _convention="mujoco")
+    id_grad = h.inverse_dynamics_gradient(qpos, qvel, qacc, **kwargs)
+    fd_grad = h.forward_dynamics_gradient(qpos, qvel, qfrc, **kwargs)
+    assert id_grad.shape == fd_grad.shape == (2, nv, 2 * nv)
+    link = h.xfrc_to_link_wrench(case.q, case.xfrc)
+    id_link = h.inverse_dynamics_gradient(case.q, case.v, case.a, gravity=GRAVITY, f_ext=link)
+    fd_link = h.forward_dynamics_gradient(case.q, case.v, case.u, gravity=GRAVITY, f_ext=link)
+    for i in range(2):
+        q, v, a, u, R = case.q[i], case.v[i], case.a[i], case.u[i], case.rotation(i)
+        oracle = case.view(case.xfrc[i])
+        M, Minv = np.asarray(case.ref.crba(q)), np.asarray(case.ref.minv(q))
+        tau = np.ravel(oracle.inverse_dynamics(q, v, a, gravity=GRAVITY)[0])
+        acc = np.ravel(oracle.forward_dynamics(q, v, u, gravity=GRAVITY))
+        pin_id = np.asarray(oracle.inverse_dynamics_gradient(q, v, a, gravity=GRAVITY))
+        pin_fd = oracle.forward_dynamics_gradient(q, v, u, gravity=GRAVITY)
+        want_id = np.hstack(mc.id_gradient_pin_to_mjx(pin_id[:, :nv], pin_id[:, nv:], M, tau, v, a, R))
+        want_fd = np.hstack(mc.fd_gradient_pin_to_mjx(np.asarray(pin_fd[0]), np.asarray(pin_fd[1]), Minv, acc, v, u, R))
+        np.testing.assert_allclose(id_grad[i], want_id, rtol=1e-9, atol=1e-9)
+        np.testing.assert_allclose(fd_grad[i], want_fd, rtol=1e-9, atol=1e-9)
+        # Negative control: the link-constant pin gradients through the same coordinate
+        # change miss the configuration block.
+        ctl_id = mc.id_gradient_pin_to_mjx(id_link[i][:, :nv], id_link[i][:, nv:], M, tau, v, a, R)[0]
+        ctl_fd = mc.fd_gradient_pin_to_mjx(fd_link[i][:, :nv], fd_link[i][:, nv:], Minv, acc, v, u, R)[0]
+        assert np.max(np.abs(ctl_id - id_grad[i][:, :nv])) > 1e-2
+        assert np.max(np.abs(ctl_fd - fd_grad[i][:, :nv])) > 1e-2
+
+    # The library's own MuJoCo-coordinate values, differenced along the MuJoCo retract
+    # (global base translation) and along a velocity direction.
+    direction = case.rng.normal(size=(2, 2 * nv))
+    eps = 1e-6
+    value = dict(gravity=GRAVITY, f_ext=case.xfrc)
+
+    def moved(sign):
+        pos = np.stack([mc.q_pin_to_mjx(mc.mjx_retract(case.q[i], sign * eps * direction[i, :nv], case.ref))
+                        for i in range(2)])
+        vel = qvel + sign * eps * direction[:, nv:]
+        return (h.mujoco.inverse_dynamics(pos, vel, qacc, **value), h.mujoco.forward_dynamics(pos, vel, qfrc, **value))
+
+    (tau_p, acc_p), (tau_m, acc_m) = moved(1), moved(-1)
+    np.testing.assert_allclose(np.einsum("bij,bj->bi", id_grad, direction), (tau_p - tau_m) / (2 * eps),
+                               rtol=2e-6, atol=2e-6)
+    scale = max(1.0, np.max(np.abs(fd_grad)))
+    np.testing.assert_allclose(np.einsum("bij,bj->bi", fd_grad, direction), (acc_p - acc_m) / (2 * eps),
+                               rtol=2e-6, atol=2e-6 * scale)
+    # The caller-owned output path.
+    out = np.zeros((2, 2 * nv * nv))
+    mine = h.inverse_dynamics_gradient(qpos, qvel, qacc, out=out, **kwargs)
+    np.testing.assert_array_equal(mine, id_grad)
+    assert np.shares_memory(mine, out)
+    # MuJoCo coordinates need an explicit acceleration, and take no link-frame load.
+    with pytest.raises(NotImplementedError, match="explicit"):
+        h.inverse_dynamics_gradient(qpos, qvel, **kwargs)
+    with pytest.raises(NotImplementedError, match="f_ext"):
+        h.inverse_dynamics_gradient(qpos, qvel, qacc, gravity=GRAVITY, f_ext=case.xfrc,
+                                    wrench_convention="grid_link_origin", _convention="mujoco")
+    with pytest.raises(NotImplementedError, match="f_ext"):
+        h.forward_dynamics_gradient(qpos, qvel, qfrc, gravity=GRAVITY, f_ext=case.xfrc,
+                                    wrench_convention="grid_link_origin", _convention="mujoco")
+
+
 def test_first_order_under_a_world_fixed_wrench(case):
     """A force fixed in the world turns in the link frame as the robot moves, so the
     configuration blocks gain the derivative of the conversion; the velocity blocks do not."""
     h = case.handle
     nv = h.num_vel
     if case.floating:
-        # MuJoCo coordinates on a floating base take no load in the gradients.
-        with pytest.raises(NotImplementedError, match="f_ext"):
-            h.mujoco._h.inverse_dynamics_gradient(case.qpos(), case.qvel(), case.qacc(), gravity=GRAVITY,
-                                                  f_ext=case.xfrc, _convention="mujoco")
+        _check_floating_first_order(case)
         return
     free = h.inverse_dynamics_gradient(case.q, case.v, case.a, gravity=GRAVITY)
     for label, load in (("per row", case.xfrc), ("shared", case.xfrc[1])):
@@ -290,28 +395,203 @@ def test_first_order_under_a_world_fixed_wrench(case):
         h.inverse_dynamics_gradient(case.q, case.v, case.a, gravity=GRAVITY, _convention="mujoco"), free)
 
 
+def test_second_order_under_a_world_fixed_wrench(case):
+    """Only the configuration block of second-order inverse dynamics sees how the force
+    is held: it loses H, the second derivative of the applied generalized force. Forward
+    dynamics follows through the implicit relation M qdd + bias = u."""
+    h = case.handle
+    nv = h.num_vel
+    if case.floating:
+        for name, call in (("idsva_so", lambda: h.idsva_so(case.qpos(), case.qvel(), case.qacc(), gravity=GRAVITY,
+                                                           f_ext=case.xfrc, _convention="mujoco")),
+                           ("fdsva_so", lambda: h.fdsva_so(case.qpos(), case.qvel(), case.qfrc(), gravity=GRAVITY,
+                                                           f_ext=case.xfrc, _convention="mujoco"))):
+            with pytest.raises(NotImplementedError, match=name + " does not implement wrench_convention='mujoco_world_com'"):
+                call()
+        return
+    free = h.idsva_so(case.q, case.v, case.a, gravity=GRAVITY)
+    for label, load in (("per row", case.xfrc), ("shared", case.xfrc[1])):
+        rows = np.broadcast_to(load, case.xfrc.shape)
+        kwargs = dict(gravity=GRAVITY, f_ext=load, _convention="mujoco")
+        got_id = h.idsva_so(case.q, case.v, case.a, **kwargs)
+        got_fd = h.fdsva_so(case.q, case.v, case.u, **kwargs)
+        for i in range(2):
+            oracle = case.view(rows[i])
+            want_id = oracle.idsva_so(case.q[i], case.v[i], case.a[i], gravity=GRAVITY)
+            want_fd = oracle.fdsva_so(case.q[i], case.v[i], case.u[i], gravity=GRAVITY)
+            for block in range(4):
+                np.testing.assert_allclose(got_id[block][i], want_id[block], rtol=1e-9, atol=1e-9,
+                                           err_msg=f"{label} idsva_so block {block}")
+                np.testing.assert_allclose(got_fd[block][i], want_fd[block], rtol=1e-9, atol=1e-9,
+                                           err_msg=f"{label} fdsva_so block {block}")
+        # Negative control: the link-constant result at the converted wrench misses the
+        # configuration block and agrees on the other three.
+        link = h.xfrc_to_link_wrench(case.q, rows)
+        id_link = h.idsva_so(case.q, case.v, case.a, gravity=GRAVITY, f_ext=link)
+        fd_link = h.fdsva_so(case.q, case.v, case.u, gravity=GRAVITY, f_ext=link)
+        assert np.max(np.abs(id_link[0] - got_id[0])) > 1e-2
+        assert np.max(np.abs(fd_link[0] - got_fd[0])) > 1e-2
+        for block in range(1, 4):
+            np.testing.assert_allclose(id_link[block], got_id[block], rtol=1e-12, atol=1e-12)
+            np.testing.assert_array_equal(fd_link[block], got_fd[block])
+        # The explicit term, and the caller-owned output path.
+        np.testing.assert_allclose(free[0] - got_id[0], h.world_wrench_hessian(case.q, rows), rtol=1e-12, atol=1e-12)
+        out = np.zeros((2, 4 * nv ** 3))
+        for got, mine in zip(got_id, h.idsva_so(case.q, case.v, case.a, out=out, **kwargs)):
+            np.testing.assert_array_equal(mine, got)
+            assert np.shares_memory(mine, out)
+        for got, mine in zip(got_fd, h.fdsva_so(case.q, case.v, case.u, out=out, **kwargs)):
+            np.testing.assert_array_equal(mine, got)
+            assert np.shares_memory(mine, out)
+
+    # The library's own first-order blocks, differenced along a tangent direction with
+    # the load fixed in the world.
+    direction = case.rng.normal(size=(2, nv))
+    eps = 1e-6
+    step = lambda sign: np.stack([case.ref.integrate(case.q[i], sign * eps * direction[i]) for i in range(2)])
+    kwargs = dict(gravity=GRAVITY, f_ext=case.xfrc, _convention="mujoco")
+    id_so = h.idsva_so(case.q, case.v, case.a, **kwargs)
+    fd_so = h.fdsva_so(case.q, case.v, case.u, **kwargs)
+    d_id = (h.inverse_dynamics_gradient(step(1), case.v, case.a, **kwargs)
+            - h.inverse_dynamics_gradient(step(-1), case.v, case.a, **kwargs))[:, :, :nv] / (2 * eps)
+    d_fd = (h.forward_dynamics_gradient(step(1), case.v, case.u, **kwargs)
+            - h.forward_dynamics_gradient(step(-1), case.v, case.u, **kwargs))[:, :, :nv] / (2 * eps)
+    scale = max(1.0, np.max(np.abs(d_fd)))
+    np.testing.assert_allclose(np.einsum("bijk,bk->bij", id_so[0], direction), d_id, rtol=2e-6, atol=2e-6)
+    np.testing.assert_allclose(np.einsum("bijk,bk->bij", fd_so[0], direction), d_fd, rtol=2e-6, atol=2e-6 * scale)
+    # No load after loaded calls.
+    for got, want in zip(h.idsva_so(case.q, case.v, case.a, gravity=GRAVITY, _convention="mujoco"), free):
+        np.testing.assert_array_equal(got, want)
+
+
+@pytest.mark.parametrize("scheme", ["euler", "semi_implicit_euler", "constant_acceleration",
+                                    "midpoint", "trapezoidal", "rk4"])
+def test_step_gradients_under_a_world_fixed_wrench(case, scheme):
+    """The step Jacobian is the derivative of the step that converts the wrench at
+    every stage configuration."""
+    h = case.handle
+    nq, nv = h.num_joints, h.num_vel
+    dt = 0.05
+    args = dict(integrator_type=scheme, gravity=GRAVITY)
+    if case.floating:
+        state = np.concatenate((case.qpos(), case.qvel()), axis=1)
+        for name, call in (
+            ("integrator_gradient", lambda: h.integrator_gradient(case.qpos(), case.qvel(), case.qfrc(), dt, **args,
+                                                                  f_ext=case.xfrc, _convention="mujoco")),
+            ("plant_step_gradient", lambda: h.plant_step_gradient(state, case.qfrc(), dt, **args,
+                                                                  f_ext=case.xfrc, _convention="mujoco")),
+        ):
+            with pytest.raises(NotImplementedError, match=name + " does not implement wrench_convention='mujoco_world_com'"):
+                call()
+        return
+    v = 2.0 * case.v
+    state = np.concatenate((case.q, v), axis=1)
+    world = dict(args, f_ext=case.xfrc, _convention="mujoco")
+    if scheme not in SINGLE_STAGE and nq != nv:
+        # Multistage step gradients are generated for scalar joints only.
+        with pytest.raises(NotImplementedError, match="integrator_gradient with integrator_type"):
+            h.integrator_gradient(case.q, v, case.u, dt, **world)
+        with pytest.raises(NotImplementedError, match="plant_step_gradient with integrator_type"):
+            h.plant_step_gradient(state, case.u, dt, **world)
+        return
+    free = h.integrator_gradient(case.q, v, case.u, dt, **args)
+    for label, load in (("per row", case.xfrc), ("shared", case.xfrc[1])):
+        rows = np.broadcast_to(load, case.xfrc.shape)
+        kwargs = dict(args, f_ext=load, _convention="mujoco")
+        got = h.integrator_gradient(case.q, v, case.u, dt, **kwargs)
+        assert got.shape == (2, 2 * nv, 3 * nv)
+        want = np.stack([np.asarray(case.view(rows[i]).integrator_gradient(case.q[i], v[i], case.u[i], dt, scheme,
+                                                                           gravity=GRAVITY)) for i in range(2)])
+        np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-9, err_msg=label)
+        np.testing.assert_array_equal(h.plant_step_gradient(state, case.u, dt, **kwargs), got)
+        # Negative control: the link-constant Jacobian at the converted wrench misses the
+        # configuration columns.
+        link = h.integrator_gradient(case.q, v, case.u, dt, **args, f_ext=h.xfrc_to_link_wrench(case.q, rows))
+        assert np.max(np.abs(link[:, :, :nv] - got[:, :, :nv])) > 1e-3
+        if scheme in SINGLE_STAGE:
+            # one dynamics evaluation: the velocity and input columns are the kernel's own
+            np.testing.assert_array_equal(link[:, :, nv:], got[:, :, nv:])
+
+    # Central differences of the library's own step along one direction of
+    # (configuration tangent, velocity, input), with the load fixed in the world.
+    got = h.integrator_gradient(case.q, v, case.u, dt, **world)
+    direction = case.rng.normal(size=(2, 3 * nv))
+    eps = 1e-6
+    nominal = h.mujoco.integrator(case.q, v, case.u, dt, **args, f_ext=case.xfrc)
+
+    def moved(sign):
+        q = np.stack([case.ref.integrate(case.q[i], sign * eps * direction[i, :nv]) for i in range(2)])
+        x = h.mujoco.integrator(q, v + sign * eps * direction[:, nv:2 * nv], case.u + sign * eps * direction[:, 2 * nv:],
+                                dt, **args, f_ext=case.xfrc)
+        tangent = np.stack([case.ref.difference(nominal[i, :nq], x[i, :nq]) for i in range(2)])
+        return np.concatenate((tangent, x[:, nq:]), axis=1)
+
+    np.testing.assert_allclose(np.einsum("bij,bj->bi", got, direction), (moved(1) - moved(-1)) / (2 * eps),
+                               rtol=2e-6, atol=2e-6)
+    # A zero world load takes the world-fixed path and must reproduce the unloaded kernel
+    # (for the multistage schemes this checks the composed stage recurrence against it).
+    np.testing.assert_allclose(h.integrator_gradient(case.q, v, case.u, dt, **args, f_ext=np.zeros_like(case.xfrc),
+                                                     _convention="mujoco"), free, rtol=1e-10, atol=1e-10)
+    # The link-frame selector and the unloaded call are the standard interface's.
+    np.testing.assert_array_equal(h.integrator_gradient(case.q, v, case.u, dt, **args, _convention="mujoco"), free)
+    link = case.rng.normal(size=(2, h.num_bodies, 6))
+    np.testing.assert_array_equal(
+        h.integrator_gradient(case.q, v, case.u, dt, **args, f_ext=link, wrench_convention="grid_link_origin",
+                              _convention="mujoco"),
+        h.integrator_gradient(case.q, v, case.u, dt, **args, f_ext=link))
+    np.testing.assert_array_equal(
+        h.plant_step_gradient(state, case.u, dt, **args, f_ext=link, wrench_convention="grid_link_origin",
+                              _convention="mujoco"),
+        h.plant_step_gradient(state, case.u, dt, **args, f_ext=link))
+
+
+def test_world_form_kernels_match_the_reference_at_any_thread_count(case):
+    """The first- and second-order world terms against the reference's world-frame form
+    on every layout (pin coordinates, floating base included), and bit for bit the same
+    at every block size."""
+    from RBDReference.equivalents.mujoco_wrench import applied_force_world_form
+    h = case.handle
+
+    def run():
+        return (h.xfrc_to_link_wrench(case.q, case.xfrc), h.world_wrench_gradient(case.q, case.xfrc),
+                h.world_wrench_hessian(case.q, case.xfrc))
+
+    base = run()
+    transposed = 0.0
+    for i in range(2):
+        _, C, H = applied_force_world_form(case.ref, case.q[i], case.xfrc[i])
+        np.testing.assert_allclose(base[1][i], C, rtol=1e-11, atol=1e-11)
+        np.testing.assert_allclose(base[2][i], H, rtol=1e-11, atol=1e-11)
+        transposed = max(transposed, np.max(np.abs(base[2][i] - H.transpose(0, 2, 1))))
+    if h.num_joints != h.num_vel:
+        # A free or spherical joint: the two derivative directions do not commute, so
+        # the block with its last two indices exchanged is another tensor.
+        assert transposed > 1e-2
+    try:
+        for threads in (1, 7, 32, 128):
+            h.set_threads_per_block(threads)
+            for got, want in zip(run(), base):
+                np.testing.assert_array_equal(got, want, err_msg=f"{threads} threads")
+    finally:
+        h.set_threads_per_block(0)
+    assert h.threads_per_block == -1
+
+
 def test_world_fixed_wrench_is_refused_where_it_is_not_implemented(case):
     """No method may apply a world-fixed load with link-frame semantics."""
     h = case.handle
     if case.floating:
+        # MuJoCo coordinates on a floating base: no world-fixed load beyond values and single-stage steps.
+        state = np.concatenate((case.qpos(), case.qvel()), axis=1)
+        with pytest.raises(NotImplementedError, match="plant_step_hessian does not implement"):
+            h.plant_step_hessian(state, case.qfrc(), 0.01, f_ext=case.xfrc, _convention="mujoco")
+        with pytest.raises(NotImplementedError, match="world_wrench_hessian is not available in MuJoCo coordinates"):
+            h.world_wrench_hessian(case.qpos(), case.xfrc, _convention="mujoco")
         return
     state = np.concatenate((case.q, case.v), axis=1)
-    for name, call in (
-        ("integrator_gradient", lambda **k: h.integrator_gradient(case.q, case.v, case.u, 0.01, _convention="mujoco", **k)),
-        ("plant_step_gradient", lambda **k: h.plant_step_gradient(state, case.u, 0.01, _convention="mujoco", **k)),
-    ):
-        with pytest.raises(NotImplementedError, match="mujoco_world_com"):
-            call(f_ext=case.xfrc)
-        assert np.all(np.isfinite(call(f_ext=case.xfrc, wrench_convention="grid_link_origin"))), name
-        np.testing.assert_array_equal(call(), call(wrench_convention="grid_link_origin"))
-    # refused before any kernel is reached, whether or not the robot was built with them
-    for refused in (
-        lambda: h.idsva_so(case.q, case.v, case.a, f_ext=case.xfrc, _convention="mujoco"),
-        lambda: h.fdsva_so(case.q, case.v, case.u, f_ext=case.xfrc, _convention="mujoco"),
-        lambda: h.plant_step_hessian(state, case.u, 0.01, f_ext=case.xfrc, _convention="mujoco"),
-    ):
-        with pytest.raises(NotImplementedError, match="mujoco_world_com"):
-            refused()
+    # refused before any kernel is reached, whether or not the robot was built with it
+    with pytest.raises(NotImplementedError, match="plant_step_hessian does not implement wrench_convention='mujoco_world_com'"):
+        h.plant_step_hessian(state, case.u, 0.01, f_ext=case.xfrc, _convention="mujoco")
 
 
 def test_torch_and_jax_share_the_selector(case):

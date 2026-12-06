@@ -154,6 +154,7 @@ WORLD_WRENCH_SIGNATURES = {
     "xfrc_to_link_wrench": (_sig(WRENCH_IN_PLACE, "", "d_q"),),
     "integrator_world_wrench": (_sig(STEP_WORLD, "d_x_kp1", "d_q_qd_u"),),
     "world_wrench_gradient": (_sig(WRENCH_GRADIENT, "d_C", "d_q"),),
+    "world_wrench_hessian": (_sig(WRENCH_GRADIENT, "d_H", "d_q"),),
 }
 
 INTEGRATOR_TYPES = ("EULER", "SEMI_IMPLICIT_EULER", "MIDPOINT", "RK4", "TRAPEZOIDAL", "CONSTANT_ACCELERATION")
