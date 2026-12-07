@@ -164,7 +164,12 @@ def gen_xfrc_to_link_wrench_kernel(self):
 # First order: C = d(tau_ext)/dq for a wrench held fixed in the world, with
 # tau = ID - tau_ext. World-frame closed form (reference:
 # mujoco_wrench.applied_force_world_form, order 1). Spatial vectors are
-# [angular; linear] about the world origin.
+# [angular; linear] about one common point with world-aligned axes: the world
+# origin on a fixed base, the base origin on a floating base. The pairings
+# below do not depend on that point, and positions measured from the base keep
+# single precision independent of the distance of the base from the world
+# origin (moments about the world origin lose it in proportion to that
+# distance).
 #
 #   column a on body b(a):   s_a = [R S_w ; R S_v + p x (R S_w)]
 #   W_a = sum over bodies i at or below b(a) of [T_i + x_i x F_i ; F_i]
@@ -207,10 +212,12 @@ def world_wrench_gradient_supported(robot):
 
 
 def _emit_world_form_prologue(self, key, *, runtime_point=False, wrench=True):
-    """Open kernel ``key`` and fill, per sample, the world frame of every body
-    (``s_frame``, ``s_x``) and the world motion vector and subtree wrench of
-    every joint column (``s_col``, ``s_W``). Leaves the sample loop open and
-    returns the arena layout. Shared by the first- and second-order kernels.
+    """Open kernel ``key`` and fill, per sample, the world-aligned frame of every
+    body (``s_frame``, ``s_x``; positions from the world origin on a fixed base
+    and from the base origin on a floating base) and the motion vector and
+    subtree wrench of every joint column (``s_col``, ``s_W``). Leaves the sample
+    loop open and returns the arena layout. Shared by the first- and
+    second-order kernels.
 
     ``runtime_point`` reads the application points from the kernel's
     ``d_point`` argument when it is not null (the baked centres of mass
@@ -261,8 +268,9 @@ def _emit_world_form_prologue(self, key, *, runtime_point=False, wrench=True):
     if runtime_point:
         self.gen_add_code_line("// a caller's table (3 per body, one table per sample) replaces the baked points")
         self.gen_add_code_line("const T *ww_pt = d_point ? d_point + static_cast<size_t>(k) * 3 * NUM_BODIES : ww_point;")
-    # world frame of every body: R (link to world, row-major) and origin p; application point x
-    self.gen_add_code_line("// world rotation R (link to world), origin p and application point x of every body")
+    # frame of every body: R (link to world, row-major) and origin p; application point x
+    self.gen_add_code_line("// world rotation R (link to world), origin p and application point x of every body"
+                           + (", positions measured from the base origin" if floating else ""))
     self.gen_add_parallel_loop("b", str(NB))
     self.gen_add_code_lines([
         "T R[9] = {static_cast<T>(1), static_cast<T>(0), static_cast<T>(0), static_cast<T>(0), static_cast<T>(1), static_cast<T>(0), static_cast<T>(0), static_cast<T>(0), static_cast<T>(1)};",
@@ -273,9 +281,11 @@ def _emit_world_form_prologue(self, key, *, runtime_point=False, wrench=True):
     if floating:
         self.gen_add_code_lines([
             "if (ww_chain[a] == 0) {", True,
-            "// free joint: the base position is the first three coordinates, and the X slot",
-            "// keeps the base rotation R (link to world) itself in its upper-left block",
-            "p[0] = s_q[0]; p[1] = s_q[1]; p[2] = s_q[2];",
+            "// free joint: the X slot keeps the base rotation R (link to world) itself in its",
+            "// upper-left block. The origin stays at the base (p = 0), not at the world origin:",
+            "// every output pairs motion vectors with wrenches about one common point and does",
+            "// not depend on that point, so the base position is left out and the result is the",
+            "// same bits wherever the base is",
             "for (int i = 0; i < 3; i++) { for (int j = 0; j < 3; j++) { R[3*i + j] = X[6*j + i]; } }",
             "continue;",
         ])
