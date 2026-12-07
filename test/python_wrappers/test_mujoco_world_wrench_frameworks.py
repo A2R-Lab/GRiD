@@ -368,7 +368,7 @@ def test_point_of_application_on_every_method(case):
         for got, want in zip(id_so, want_id_so):
             np.testing.assert_allclose(got[i], want, rtol=1e-9, atol=1e-9)
         for got, want in zip(fd_so, want_fd_so):
-            np.testing.assert_allclose(got[i], want, rtol=1e-8, atol=1e-8)
+            np.testing.assert_allclose(got[i], want, rtol=1e-9, atol=1e-9)
 
     state = np.concatenate((qpos, qvel), axis=1)
     ball = nq != nv and not case.floating
@@ -400,7 +400,7 @@ def test_point_of_application_on_every_method(case):
                              if hess is not None else None)
             np.testing.assert_allclose(grad[i], want_grad, rtol=1e-9, atol=1e-9, err_msg=scheme)
             if hess is not None:
-                np.testing.assert_allclose(hess[i], want_hess, rtol=1e-8, atol=1e-8, err_msg=scheme)
+                np.testing.assert_allclose(hess[i], want_hess, rtol=1e-9, atol=1e-9, err_msg=scheme)
     # A point belongs to the world layout.
     with pytest.raises(ValueError, match="point= is the application point"):
         m.inverse_dynamics(qpos, qvel, qacc, gravity=GRAVITY, f_ext=case.xfrc, wrench_convention="grid_link_origin",
@@ -557,7 +557,7 @@ def test_frameworks_differentiate_through_a_world_fixed_wrench(surface_case):
     th = grid_rbd.get_robot(case.name, backend="torch")
     tensor = lambda x: torch.as_tensor(np.asarray(x), device="cuda")
     ball = nq != nv and not case.floating
-    close = lambda got, want, what: np.testing.assert_allclose(_host(got), want, rtol=1e-8, atol=1e-8, err_msg=what)
+    close = lambda got, want, what: np.testing.assert_allclose(_host(got), want, rtol=1e-9, atol=1e-9, err_msg=what)
 
     def load_difference(value):
         """Directional derivative of a numpy value in the load, by central differences."""
