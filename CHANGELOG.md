@@ -16,6 +16,9 @@ Public interfaces are uniform across the generated header, the NumPy, PyTorch
 and JAX handles and the CPU reference. See the 0.7.5 to 0.7.6 migration guide
 for the ordered checklist.
 
+- Development: the GPU receipt now compares the MuJoCo interfaces with MuJoCo
+  itself, so `mujoco` is listed in `install/requirements-dev.txt`. It is not a
+  runtime dependency.
 - Breaking: `idsva_so` returns its blocks in the order of `fdsva_so`
   (configuration-configuration, velocity-configuration, velocity-velocity,
   fourth). Code that unpacks the 0.7.5 order by position keeps running and uses

@@ -70,9 +70,10 @@ all = [
     "grid-rbd[torch]",
 ]
 # Test deps for the bindings suite (imports grid_rbd.jax / grid_rbd.torch to
-# exercise the jax<->torch parity + autograd paths). The optional real-MuJoCo
-# cross-check is importorskip-guarded, so `mujoco` stays optional. The Pinocchio
-# oracle stack lives in install/requirements-dev.txt; frax and the GPU frameworks
+# exercise the jax<->torch parity + autograd paths). `mujoco` is not a runtime
+# dependency. The GPU receipt compares the MuJoCo interfaces with MuJoCo itself,
+# so `mujoco` is a development requirement, listed with the Pinocchio oracle
+# stack in install/requirements-dev.txt; frax and the GPU frameworks
 # come from install/developer_install.sh.
 dev = [
     "grid-rbd[all]",
