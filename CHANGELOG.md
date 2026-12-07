@@ -42,6 +42,16 @@ for the ordered checklist.
   they need the MuJoCo kernel twins. Their derivative methods run the NumPy
   handle's composition on concrete arrays. The migration guide lists what
   raises.
+- Breaking: on the PyTorch and JAX handles `inverse_dynamics` is differentiated
+  in `qdd`, with `d tau / d qdd = M(q)` in the convention of the call, and
+  every differentiable method is differentiated in a link-frame `f_ext`. Through
+  0.7.5 both gradients were zero on JAX and absent on PyTorch, without an
+  error. A step is differentiated in the load for the schemes that evaluate the
+  dynamics once; a multistage scheme raises when that cotangent is requested.
+  The `qdd` gradient needs `crba` in the build and raises by name without it.
+  A backward pass launches only the kernels of the inputs it differentiates.
+- Fixed: the JAX error for a gradient kernel missing from a subset build names
+  the algorithm to add, not the internal handler.
 - `point=` on the MuJoCo interfaces moves the point of application of a
   world-fixed load from the baked centre of mass to a caller's link-frame point
   per body, on the conversion and on every method that takes the load. New

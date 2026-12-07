@@ -185,6 +185,33 @@ def test_subset_forward_dynamics_backward_vjp(subset_handle, samples):
     assert float(u.grad.abs().max()) > 0, "u VJP is identically zero"
 
 
+def test_subset_acceleration_cotangent_names_the_missing_kernel(subset_handle, samples):
+    """``d tau / d qdd = M(q)`` needs the ``crba`` kernel, which this subset leaves
+    out. Differentiating inverse dynamics in the acceleration raises at
+    differentiation time, naming the method, the kernel and how to register it,
+    and never leaves the gradient empty. The value and the other cotangents need
+    no ``crba``: they still work."""
+    h = subset_handle
+    qdd = _t(samples["u"]).requires_grad_(True)
+    out = h.inverse_dynamics(_t(samples["q"]), _t(samples["qd"]), qdd)     # the value needs no crba
+    assert _torch.isfinite(out).all()
+    with pytest.raises(RuntimeError) as ei:
+        out.sum().backward()
+    msg = str(ei.value)
+    assert "inverse_dynamics: differentiating with respect to qdd" in msg, msg
+    assert "'crba' not built into this robot .so" in msg and "algorithm_list" in msg, msg
+    # the configuration and velocity cotangents come from the gradient kernel alone
+    q, qd = (_t(samples[k]).requires_grad_(True) for k in ("q", "qd"))
+    f_ext = _torch.zeros((q.shape[0], 6 * h.num_bodies), dtype=q.dtype, device=q.device, requires_grad=True)
+    h.inverse_dynamics(q, qd, _t(samples["u"]), f_ext=f_ext).sum().backward()
+    blocks = h.inverse_dynamics_gradient(_t(samples["q"]), _t(samples["qd"]), _t(samples["u"])).sum(dim=1)
+    nv = h.num_vel
+    assert _max_err(q.grad.cpu().numpy(), blocks[:, :nv].cpu().numpy()) < _TOL
+    assert _max_err(qd.grad.cpu().numpy(), blocks[:, nv:].cpu().numpy()) < _TOL
+    # a link-frame load is differentiated from the world-form kernels, which the subset holds
+    assert _torch.isfinite(f_ext.grad).all() and float(f_ext.grad.abs().max()) > 0
+
+
 # ─── (2) un-requested algorithm raises the CLEAN subset error ───────────────
 
 

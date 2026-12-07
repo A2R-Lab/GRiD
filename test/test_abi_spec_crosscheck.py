@@ -326,6 +326,14 @@ def test_vjp_recipes_valid():
             assert "u" in v.residuals, f"{key}: u_via_minv without a saved u"
             assert "minv" in ABI_SPECS
         assert not (set(v.nondiff) & set(v.wrt)), f"{key}: nondiff ∩ wrt"
+        if v.qdd_via_mass:
+            assert "qdd" in v.residuals and "qdd" not in v.nondiff, f"{key}: qdd_via_mass without a saved qdd"
+        assert v.f_ext_via in (None, "output", "u"), f"{key}: unknown f_ext_via {v.f_ext_via!r}"
+        if v.f_ext_via:
+            assert "f_ext" not in v.nondiff, f"{key}: f_ext both differentiated and nondiff"
+            assert ABI_SPECS[key.removesuffix("_wrt_params")].f_ext_mode != "none", f"{key}: f_ext_via without f_ext"
+        if v.f_ext_via == "u":
+            assert v.u_via_minv or "u" in v.wrt, f"{key}: f_ext through u without a cotangent of u"
 
 
 # ── A1 surface-emitter field referees (2026-09-11) ──────────────────────────

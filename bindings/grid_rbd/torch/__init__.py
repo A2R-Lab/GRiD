@@ -192,7 +192,8 @@ class _CtxOps:
         return _call
 
 
-def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_id_fn=lambda: 0):
+def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_id_fn=lambda: 0,
+                   load_jacobian=None):
     import torch
 
     ops = _CtxOps(getattr(torch.ops, ns), ctx_id_fn)
@@ -212,7 +213,7 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
     # ABI_SPECS[key].vjp and runs through the shared _vjp_common.vjp_backward
     # driver, identical to the jax surface.
     from grid_codegen.abi_specs import ABI_SPECS
-    from .._vjp_common import integrator_state_cotangent, vjp_backward
+    from .._vjp_common import integrator_state_cotangent, mass_kernel_missing, vjp_backward
 
 
     # B2 (K4): every forward allocates an int32 model-version stamp that the op
@@ -231,8 +232,13 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
         signature = surface_signature(ABI_SPECS[native], "torch")
         native_names = tuple("qdd" if n == "qdd_opt" else n
                              for n in signature[:signature.index("ctx_id")])
-        state = tuple(n for n in recipe.residuals if n not in recipe.nondiff)
+        # the optional acceleration and load ride on ctx (either may be None), not in the saved state
+        state = tuple(n for n in recipe.residuals if n not in ("qdd", "f_ext"))
         names = (*state, "params", "gravity", "f_ext") if recipe.param_grad_op else native_names
+
+        def wanted(ctx):
+            """The inputs autograd asks a gradient for, by name."""
+            return frozenset(n for n, need in zip(names, ctx.needs_input_grad, strict=True) if need)
 
         class NativeVjp(torch.autograd.Function):
             @staticmethod
@@ -251,13 +257,13 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
                 ctx.save_for_backward(*saved)
                 return result
 
-        NativeVjp.backward = staticmethod(backward)
+        NativeVjp.backward = staticmethod(lambda ctx, ct: backward(ctx, ct, wanted(ctx)))
         return NativeVjp
 
     def dynamics_vjp(key):
         recipe = ABI_SPECS[key].vjp
 
-        def backward(ctx, ct):
+        def backward(ctx, ct, wanted):
             *state, stamp = ctx.saved_tensors
             q = state[0]
             scalars = (ctx.gravity, ctx.f_ext) if recipe.u_via_minv else (ctx.gravity, ctx.qdd, ctx.f_ext)
@@ -268,8 +274,19 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
                 terms["minv"] = lambda: apply_out_layout(
                     _op("minv")(q, stamp_expect=stamp), ("minv",), None, nv=nv, mjx=mujoco,
                     eye=torch.eye(nv, dtype=q.dtype, device=q.device))
+            if recipe.qdd_via_mass:
+                # d tau / d qdd = M(q) in the convention of the call: the crba
+                # kernel (its MuJoCo twin on a floating base under that convention).
+                def mass():
+                    try:
+                        op = _op("crba")
+                    except RuntimeError as exc:
+                        raise mass_kernel_missing(key, exc) from exc
+                    return op(q).reshape(q.shape[0], nv, nv)
+                terms["mass"] = mass
+            terms["load"] = lambda: load_jacobian(key, q)
             grads = vjp_backward(recipe, ct, terms, nv=nv, nq=q.shape[1], q=q,
-                                 mjx=mujoco, configuration_layout=configuration_layout)
+                                 mjx=mujoco, configuration_layout=configuration_layout, wanted=wanted)
             if recipe.u_via_minv:
                 return grads["q"], grads["qd"], grads["u"], None, grads["f_ext"]
             return grads["q"], grads["qd"], None, grads["qdd"], grads["f_ext"]
@@ -287,7 +304,7 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
     # model (mirrors the JAX idyn_pi / fd_pi custom_vjp). q/qd[/u] cotangents
     # flow exactly as the plain id / fd VJPs above.
 
-    def inverse_dynamics_wrt_params_backward(ctx, grad_c):
+    def inverse_dynamics_wrt_params_backward(ctx, grad_c, wanted):
         q, qd, stamp = ctx.saved_tensors
         # sysID is the bias linearization (qdd=0): None/zeros thread into
         # the grad op's qdd slot and the regressor.
@@ -297,12 +314,13 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
                 ("grad_concat",), None, nv=nv),
             "param_grad": lambda: ops.inverse_dynamics_regressor(
                 q, qd, torch.zeros_like(qd), ctx.gravity, stamp_expect=stamp).reshape(q.shape[0], nv, -1),
-        }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout)
-        return g["q"], g["qd"], g["params"], None, None
+            "load": lambda: load_jacobian("inverse_dynamics_wrt_params", q),
+        }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout, wanted=wanted)
+        return g["q"], g["qd"], g["params"], None, g["f_ext"]
 
     IDWrtParamsFn = make_vjp("inverse_dynamics_wrt_params", inverse_dynamics_wrt_params_backward)
 
-    def forward_dynamics_wrt_params_backward(ctx, grad_qdd):
+    def forward_dynamics_wrt_params_backward(ctx, grad_qdd, wanted):
         q, qd, u, stamp = ctx.saved_tensors
         g = vjp_backward(ABI_SPECS["forward_dynamics_wrt_params"].vjp, grad_qdd, {
             "grad": lambda: apply_out_layout(
@@ -314,12 +332,13 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
                 eye=torch.eye(nv, dtype=q.dtype, device=q.device)),
             "param_grad": lambda: ops.forward_dynamics_parameter_gradient(
                 q, qd, u, ctx.gravity, ctx.f_ext, stamp_expect=stamp).reshape(q.shape[0], nv, -1),
-        }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout)
-        return g["q"], g["qd"], g["u"], g["params"], None, None
+            "load": lambda: load_jacobian("forward_dynamics_wrt_params", q),
+        }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout, wanted=wanted)
+        return g["q"], g["qd"], g["u"], g["params"], None, g["f_ext"]
 
     FDWrtParamsFn = make_vjp("forward_dynamics_wrt_params", forward_dynamics_wrt_params_backward)
 
-    def integrator_backward(ctx, grad_x):
+    def integrator_backward(ctx, grad_x, wanted):
         q, qd, u, stamp, out = ctx.saved_tensors
         # nq != nv (floating root or spherical joints): the (nq+nv)-wide x
         # cotangent is chained to the tangent (2nv-wide) Jacobian through
@@ -332,18 +351,19 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
             "grad": lambda: apply_out_layout(
                 _op("integrator_gradient")(q, qd, u, ctx.dt, ctx.it, ctx.gravity, ctx.f_ext, stamp_expect=stamp),
                 ("colmajor_whole", None), (2 * nv, 3 * nv), nv=nv),
-        }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout)
-        return g["q"], g["qd"], g["u"], None, None, None, None
+            "load": lambda: load_jacobian("integrator", q, int(ctx.it)),
+        }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout, wanted=wanted)
+        return g["q"], g["qd"], g["u"], None, None, None, g["f_ext"]
 
     IntegratorFn = make_vjp("integrator", integrator_backward)
 
-    def end_effector_pose_backward(ctx, grad_pose):
+    def end_effector_pose_backward(ctx, grad_pose, wanted):
         q, stamp = ctx.saved_tensors
         g = vjp_backward(ABI_SPECS["end_effector_pose"].vjp, grad_pose, {
             "grad": lambda: apply_out_layout(
                 _op("end_effector_pose_gradient")(q, stamp_expect=stamp), ("ee_grad",), (nee,), nv=nv,
                 mjx=mujoco, eye=torch.eye(nv, dtype=q.dtype, device=q.device)),
-        }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout)
+        }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout, wanted=wanted)
         return (g["q"],)
 
     EndEffectorPoseFn = make_vjp("end_effector_pose", end_effector_pose_backward)
@@ -595,7 +615,8 @@ class TorchRobotHandle(BaseDelegateMixin):
             cache[conv] = _make_autograd(self._ns, self._base.num_vel,
                                          mujoco=self._mjx_active(conv), nee=self._base.num_ees,
                                          configuration_layout=self._base.configuration_layout,
-                                         ctx_id_fn=lambda: self._base.ctx_id)
+                                         ctx_id_fn=lambda: self._base.ctx_id,
+                                         load_jacobian=self._link_force_jacobian)
         return cache[conv]
 
     @property
@@ -760,14 +781,18 @@ class TorchRobotHandle(BaseDelegateMixin):
 
     def inverse_dynamics(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None,
                          _convention=None):
-        """Inverse dynamics (RNEA) τ = M·qdd + h − g, returned (B, NV). Autograd-aware wrt (q, qd).
+        """Inverse dynamics (RNEA) τ = M·qdd + h − g, returned (B, NV). Autograd-aware wrt (q, qd, qdd, f_ext).
 
         ``q`` is ``(B, NQ)``; ``qd`` and the optional ``qdd`` are ``(B, NV)`` (tangent
         width, as in Pinocchio and MuJoCo). CUDA tensors in the .so dtype. With
         ``qdd=None`` (default) returns the bias c = h − g; a nonzero ``qdd`` adds
         the M·qdd inertial term (USE_QDD overload). The autograd backward threads
         the saved qdd through, so the q/qd Jacobian includes ∂(M·qdd)/∂q for a
-        nonzero-qdd call; qdd itself is not differentiated.
+        nonzero-qdd call. ``∂τ/∂qdd = M(q)`` comes from the ``crba`` kernel in the
+        convention of the call (an omitted ``qdd`` is a constant zero) and
+        ``∂τ/∂f_ext = -Jᵀ`` for a link-frame load from the world-form kernels. The
+        backward launches only the kernels of the inputs that require a gradient
+        and raises, naming the kernel, when the build lacks one.
 
         ``f_ext`` (optional): per-body external forces, a CUDA float32 tensor
         ``(B, 6*num_bodies)``, body-major, each ``[angular; linear]`` in the
@@ -796,7 +821,7 @@ class TorchRobotHandle(BaseDelegateMixin):
 
     def forward_dynamics(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None,
                          _convention=None):
-        """qdd = M⁻¹(τ − c), returned (B, NV); ``qd``/``u`` are (B, NV). Autograd-aware wrt (q, qd, u).
+        """qdd = M⁻¹(τ − c), returned (B, NV); ``qd``/``u`` are (B, NV). Autograd-aware wrt (q, qd, u, f_ext).
 
         ``f_ext`` (optional): per-body external forces ``(B, 6*num_bodies)``
         CUDA float32 (see :py:meth:`inverse_dynamics`).
@@ -813,7 +838,7 @@ class TorchRobotHandle(BaseDelegateMixin):
         return self._fns_for(_convention)["fd"].apply(q, qd, u, float(gravity), f_ext)
 
     def aba(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None):
-        """qdd via ABA, returned (B, NV); ``qd``/``u`` are (B, NV). Autograd-aware wrt (q, qd, u).
+        """qdd via ABA, returned (B, NV); ``qd``/``u`` are (B, NV). Autograd-aware wrt (q, qd, u, f_ext).
 
         ``f_ext`` (optional): per-body external forces ``(B, 6*num_bodies)``
         CUDA float32 (see :py:meth:`inverse_dynamics`).
@@ -861,7 +886,10 @@ class TorchRobotHandle(BaseDelegateMixin):
 
     def integrator(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81,
                    f_ext=None, wrench_convention=None, point=None, _convention=None):
-        """x_{k+1} (B, NP+NV). Autograd-aware wrt (q, qd, u).
+        """x_{k+1} (B, NP+NV). Autograd-aware wrt (q, qd, u), and wrt a link-frame
+        ``f_ext`` for the schemes that evaluate the dynamics once (``euler``,
+        ``semi_implicit_euler``, ``constant_acceleration``); a multistage scheme
+        raises when that cotangent is requested.
 
         With ``output_convention="mujoco"`` (floating base) inputs/outputs are
         MuJoCo-convention (global-additive base retract + reframed base velocity).
@@ -923,10 +951,22 @@ class TorchRobotHandle(BaseDelegateMixin):
 
     def nonlinear_effects(self, q, qd, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None):
         """Nonlinear (bias) effects c(q,qd) = RNEA(q, qd, 0). Returns (B, NV).
+        Forward only: ``inverse_dynamics(q, qd)`` returns the same bias and is
+        differentiable. Under a world-fixed load a ``q`` or ``qd`` that requires a
+        gradient raises, because the result would carry the gradient of the
+        applied force alone.
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention and the returned bias matches MuJoCo's ``qfrc_bias``."""
         if self._world_load("nonlinear_effects", f_ext, wrench_convention, _convention, point):
+            torch = _require_torch()
+            if any(torch.is_tensor(t) and t.requires_grad for t in (q, qd)):
+                # The bias kernel has no backward pass and the applied force has one:
+                # their difference would carry the force term of the gradient alone.
+                raise NotImplementedError(
+                    "nonlinear_effects has no backward pass in q or qd. inverse_dynamics(q, qd) returns "
+                    "the same bias and is differentiable; to differentiate in the load alone, detach q "
+                    "and qd.")
             return self._world_value("nonlinear_effects", (q, qd), gravity, f_ext, point, _convention)
         self._refuse_mjx_f_ext("nonlinear_effects", f_ext, _convention)
         return self._op(_convention, "nonlinear_effects")(q, qd, float(gravity), self._prep_f_ext(q, f_ext))

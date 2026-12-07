@@ -183,6 +183,35 @@ def test_subset_vmap_compose(subset_handle, samples):
     assert np.all(np.isfinite(out))
 
 
+def test_subset_acceleration_cotangent_names_the_missing_kernel(subset_handle, samples):
+    """``d tau / d qdd = M(q)`` needs the ``crba`` kernel, which this subset leaves
+    out. Differentiating inverse dynamics in the acceleration raises at
+    differentiation time, naming the method, the kernel and how to register it,
+    and never returns a zero. The value and the other cotangents need no
+    ``crba``: they still work."""
+    import jax
+    import jax.numpy as jnp
+    h = subset_handle
+    q, qd, qdd = (jnp.asarray(samples[k]) for k in ("q", "qd", "u"))
+    scalar = lambda q_, v_, a_: h.inverse_dynamics(q_, v_, a_).sum()
+    assert np.all(np.isfinite(np.asarray(h.inverse_dynamics(q, qd, qdd))))
+    for transform in (lambda f: f, jax.jit):
+        with pytest.raises(RuntimeError) as ei:
+            transform(jax.grad(scalar, argnums=2))(q, qd, qdd)
+        msg = str(ei.value)
+        assert "inverse_dynamics: differentiating with respect to qdd" in msg, msg
+        assert "'crba' not built into this robot .so" in msg and "algorithm_list" in msg, msg
+    # the configuration and velocity cotangents come from the gradient kernel alone
+    blocks = np.asarray(h.inverse_dynamics_gradient(q, qd, qdd)).sum(axis=1)
+    nv = h.num_vel
+    for argnum, want in ((0, blocks[:, :nv]), (1, blocks[:, nv:])):
+        assert _max_err(jax.grad(scalar, argnums=argnum)(q, qd, qdd), want) < _TOL
+    # a link-frame load is differentiated from the world-form kernels, which the subset holds
+    f_ext = jnp.zeros((q.shape[0], 6 * h.num_bodies), dtype=q.dtype)
+    g = jax.grad(lambda f: h.inverse_dynamics(q, qd, qdd, f_ext=f).sum())(f_ext)
+    assert np.all(np.isfinite(np.asarray(g))) and float(np.max(np.abs(np.asarray(g)))) > 0
+
+
 # ─── (2) un-requested algorithm raises the CLEAN subset error ───────────────
 
 

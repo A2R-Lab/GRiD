@@ -387,8 +387,12 @@ the `∂(M·q̈)/∂q` term).
   (`[v_lin local, ω local, joints]`, nv-wide). What `jax.grad`/`q.grad` return is the exact
   pullback to the public `q = [pos, quat_xyzw, joints]` layout of `f ∘ normalize` (the kernels
   evaluate `R(p/|p|)`); finite differences over every ambient `q` component agree, unit or not.
-- `f_ext` is non-differentiated, but the `q`/`qd` gradients are taken at the
-  force you pass.
+- A link-frame `f_ext` is differentiated (its cotangent is `-J ct` for inverse dynamics and
+  `J M^-1 ct` for forward dynamics, `J` the stacked link-frame body Jacobians), and the `q`/`qd`
+  gradients are taken at the force you pass. A multistage `integrator` raises when the load
+  cotangent is requested.
+- `inverse_dynamics` is differentiated in `qdd`: `d tau / d qdd = M(q)`. It reads the `crba`
+  kernel, so a subset build needs `"crba"` in its `algorithm_list` for that gradient.
 - `f_ext` has shape `(B, 6*num_bodies)`, body-local; jax materializes `(6nb,)`/`(1, 6nb)`
   broadcasts, and anything else is rejected (natively too).
 

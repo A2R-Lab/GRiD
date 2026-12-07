@@ -568,6 +568,52 @@ class BaseDelegateMixin(ConventionMixin):
                 q_new, v_new = q_new + (dt * b) * v_s, v_new + (dt * b) * a_s
         return _concat_last([q_new, v_new])
 
+    def _link_force_jacobian(self, key, q, integrator_code=None):
+        """``J(q)^T`` as ``(..., nv, 6*num_bodies)``: column ``6*i + r`` is the
+        generalized force of a unit link-frame load on component ``r`` of body
+        ``i`` (``[angular; linear]`` in the link frame, at the link origin). A
+        cotangent contracted with it is the link-frame spatial velocity of every
+        body, which is the load cotangent of every operator the load enters
+        through its generalized force (``_vjp_common.vjp_backward``, role
+        ``"load"``). Composed on the device from the world-form kernels: ``G`` at
+        the link origins pairs with the world velocity of each origin and the world
+        angular velocity, and three conversions of unit world forces give every
+        body rotation (the force part of a converted row is ``R^T`` times the
+        row's force part)."""
+        import numpy as np
+        from ._out_transform import _concat_last
+        if integrator_code is not None and integrator_code not in (0, 1, 5):
+            raise NotImplementedError(
+                f"{key}: a multistage integrator_type is not differentiated with respect to a link-frame "
+                "f_ext, because the load acts again at every stage configuration. Use euler, "
+                "semi_implicit_euler or constant_acceleration, or pass the load as world-fixed rows on "
+                "the MuJoCo interface (wrench_convention='mujoco_world_com'), whose multistage step is "
+                "differentiable on scalar joints.")
+        nb = int(self.num_bodies)
+        try:
+            # (..., nv, 6*nb): per body [force at the link origin; torque], world-aligned
+            world = self._world_form("world_wrench_jacobian", q, None, self._world_points(q, np.zeros((nb, 3))))
+            # column k of R_i^T for every body i, as (..., 3*nb)
+            axes = [self._world_convert(q, self._world_rows(q, np.tile(np.eye(6)[k], nb)))
+                    [..., np.arange(6 * nb).reshape(nb, 6)[:, 3:].ravel()] for k in range(3)]
+        except NotImplementedError as exc:
+            raise NotImplementedError(
+                f"{key}: the cotangent of a link-frame f_ext is built from the world-form kernels "
+                "(world_wrench_jacobian, xfrc_to_link_wrench), which are not in this robot's library. "
+                "They are generated with 'inverse_dynamics' for a robot without polynomial joint "
+                "coupling: add 'inverse_dynamics' to algorithm_list in register_robot() and rebuild "
+                "with force_rebuild=True.") from exc
+        columns = []
+        for body in range(nb):
+            force = world[..., 6 * body:6 * body + 3]          # (..., nv, 3), world components
+            torque = world[..., 6 * body + 3:6 * body + 6]
+            for part in (torque, force):                       # link layout: [angular; linear]
+                for r in range(3):
+                    # component r in the link frame: sum_k R^T[r, k] part_k
+                    columns.append(sum(axes[k][..., None, 3 * body + r:3 * body + r + 1] * part[..., k:k + 1]
+                                       for k in range(3)))
+        return _concat_last(columns)
+
     def _world_delegate(self, key, arrays, f_ext, call):
         """A derivative method under a world-fixed load. The numpy handle composes
         these on the host from several kernels, and this surface runs that same

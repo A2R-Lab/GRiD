@@ -510,12 +510,15 @@ else is forward-only on every backend.
      - Differentiable inputs
      - Notes
    * - ``forward_dynamics`` / ``aba``
-     - ``q``, ``qd``, ``u``
-     - ``f_ext`` is a residual, its cotangent is zero. ``∂qdd/∂u = M⁻¹``.
+     - ``q``, ``qd``, ``u``, ``f_ext``
+     - ``∂qdd/∂u = M⁻¹``. A link-frame load enters through its generalized
+       force, ``∂qdd/∂f_ext = M⁻¹ Jᵀ`` with ``J`` the stacked link-frame body
+       Jacobians.
    * - ``inverse_dynamics``
-     - ``q``, ``qd``
-     - ``qdd`` and ``f_ext`` are residuals (the derivative is taken at the
-       saved acceleration/force); their cotangents are zero.
+     - ``q``, ``qd``, ``qdd``, ``f_ext``
+     - ``∂τ/∂qdd = M(q)``, from the ``crba`` kernel in the convention of the
+       call, and ``∂τ/∂f_ext = -Jᵀ``. An omitted ``qdd`` is a constant zero
+       and has no cotangent.
    * - ``end_effector_pose``
      - ``q``
      - the derivative of the returned coordinates ``[xyz, rpy]`` (6 per EE),
@@ -523,23 +526,39 @@ else is forward-only on every backend.
        ``fk_batched`` is the 7-coordinate position + quaternion surface and is
        forward-only.
    * - ``integrator``
-     - ``q``, ``qd``, ``u``
+     - ``q``, ``qd``, ``u``, ``f_ext``
      - through the baked ``integrator_with_gradient`` kernel (the same fused
        step + Jacobian that ``integrator_gradient`` / ``plant_step_gradient``
-       return); ``dt``/steps are static. On a floating base or a spherical
+       return); ``dt``/steps are static. A link-frame load is differentiated
+       for the schemes that evaluate the dynamics once (``euler``,
+       ``semi_implicit_euler``, ``constant_acceleration``), where it adds
+       ``Jᵀ f_ext`` to ``u``; a multistage scheme raises when its load
+       cotangent is requested. On a floating base or a spherical
        joint the state cotangent of ``x_{k+1}`` is pulled onto the kernel's
        tangent rows at ``q_{k+1}`` by the chart's output map (``R(q_{k+1})``
        on the pin linear block, ``0.5 q (x) (delta, 0)`` on each quaternion
        block), then the ``q`` cotangent is pulled back to the input
        quaternion as for every other op.
    * - ``inverse_dynamics_wrt_params``
-     - ``params``, ``q``, ``qd``
+     - ``params``, ``q``, ``qd``, ``f_ext``
      - local parameter sensitivity (``∂τ/∂π`` via the regressor at
-       ``qdd = 0``) plus the ordinary ``q``/``qd`` cotangents; see below.
+       ``qdd = 0``) plus the ordinary ``q``/``qd``/``f_ext`` cotangents; see
+       below.
    * - ``forward_dynamics_wrt_params``
-     - ``params``, ``q``, ``qd``, ``u``
+     - ``params``, ``q``, ``qd``, ``u``, ``f_ext``
      - local parameter sensitivity (``∂qdd/∂π = -M⁻¹Y``) plus the ordinary
-       ``q``/``qd``/``u`` cotangents; see below.
+       ``q``/``qd``/``u``/``f_ext`` cotangents; see below.
+
+A backward pass launches only the kernels of the inputs that are
+differentiated, and a build is asked only for those. Differentiating
+``inverse_dynamics`` in ``qdd`` needs ``crba`` in the ``algorithm_list``; the
+cotangent of a link-frame ``f_ext`` needs the world-form kernels, which are
+generated with ``inverse_dynamics`` for a robot without polynomial joint
+coupling. A build that lacks the kernel raises at differentiation time and
+names it. No differentiable input returns a zero in place of its derivative.
+The ``qdd`` and ``f_ext`` cotangents are read from kernels that do not check
+the model-version stamp, so a backward pass that differentiates in those
+inputs alone does not detect a runtime model edit made after the forward.
 
 Each of these is a reverse-mode VJP only. There is no forward-mode
 (``jax.jvp`` / ``jax.jacfwd`` through them fails) and no higher-order

@@ -161,6 +161,70 @@ def test_jax_f_ext_parity_vs_numpy(jax_handle, plain_handle, samples):
     assert np.max(np.abs(a - b)) < 1e-6
 
 
+def test_inverse_dynamics_differentiates_in_the_acceleration(jax_handle, plain_handle, samples):
+    """``d tau / d qdd = M(q)``: the acceleration cotangent of inverse dynamics is
+    ``M(q) ct``, against the numpy handle's ``crba``, through ``grad``, ``vjp``,
+    ``jit`` and ``vmap``, with and without a link-frame load. An omitted
+    acceleration is a constant zero. Forward mode stays unsupported, as for
+    every other input of the operator."""
+    import jax
+    import jax.numpy as jnp
+    q, qd, qdd = (jnp.asarray(samples[k]) for k in ("q", "qd", "qdd"))
+    rng = np.random.default_rng(23)
+    weight = rng.standard_normal(samples["q"].shape).astype(np.float32)
+    f_ext = (0.2 * rng.standard_normal((q.shape[0], 6 * jax_handle.num_bodies))).astype(np.float32)
+    want = np.einsum("bk,bkm->bm", weight, plain_handle.crba(samples["q"]))
+    assert np.max(np.abs(want)) > 1e-1
+    for load in ({}, dict(f_ext=jnp.asarray(f_ext))):
+        tau = lambda a: jax_handle.inverse_dynamics(q, qd, a, **load)
+        scalar = lambda a: (tau(a) * jnp.asarray(weight)).sum()
+        assert np.max(np.abs(np.asarray(jax.grad(scalar)(qdd)) - want)) < _TOL
+        assert np.max(np.abs(np.asarray(jax.jit(jax.grad(scalar))(qdd)) - want)) < _TOL
+        assert np.max(np.abs(np.asarray(jax.vjp(tau, qdd)[1](jnp.asarray(weight))[0]) - want)) < _TOL
+    per_sample = jax.vmap(jax.grad(lambda q_, v_, a_, w_: (jax_handle.inverse_dynamics(q_, v_, a_) * w_).sum(), argnums=2))
+    assert np.max(np.abs(np.asarray(per_sample(q, qd, qdd, jnp.asarray(weight))) - want)) < _TOL
+    # the Jacobian in the acceleration is the mass matrix itself
+    jacobian = jax.jacrev(lambda a: jax_handle.inverse_dynamics(q[:1], qd[:1], a))(qdd[:1])
+    assert np.max(np.abs(np.asarray(jacobian)[0, :, 0, :] - plain_handle.crba(samples["q"][:1])[0])) < _TOL
+    # an omitted acceleration is a constant zero: the bias, with the bias gradient
+    bias = lambda v: (jax_handle.inverse_dynamics(q, v) * jnp.asarray(weight)).sum()
+    explicit = lambda v: (jax_handle.inverse_dynamics(q, v, jnp.zeros_like(v)) * jnp.asarray(weight)).sum()
+    assert np.max(np.abs(np.asarray(jax.grad(bias)(qd)) - np.asarray(jax.grad(explicit)(qd)))) < 1e-6
+    with pytest.raises(TypeError, match="forward-mode"):
+        jax.jvp(lambda a: jax_handle.inverse_dynamics(q, qd, a), (qdd,), (jnp.ones_like(qdd),))
+
+
+def test_link_frame_load_is_differentiated(jax_handle, plain_handle, samples):
+    """A link-frame ``f_ext`` enters through its generalized force ``J^T f_ext``:
+    its cotangent is ``-J ct`` for inverse dynamics and ``J Minv ct`` for forward
+    dynamics, on the parameter-sensitivity variants too. Against the numpy handle's
+    ``f_ext_gradient`` blocks."""
+    import jax
+    import jax.numpy as jnp
+    q, qd, u = (jnp.asarray(samples[k]) for k in ("q", "qd", "u"))
+    nb = jax_handle.num_bodies
+    rng = np.random.default_rng(29)
+    weight = jnp.asarray(rng.standard_normal(samples["q"].shape).astype(np.float32))
+    f_ext = jnp.asarray((0.2 * rng.standard_normal((q.shape[0], 6 * nb))).astype(np.float32))
+    params = jnp.asarray(rng.standard_normal((q.shape[0], 10 * nb)).astype(np.float32))
+    blocks = plain_handle.f_ext_gradient(samples["q"])
+    pull = lambda block: np.einsum("bk,bkm->bm", np.asarray(weight), block)
+    calls = {
+        "inverse_dynamics": (lambda f: jax_handle.inverse_dynamics(q, qd, f_ext=f), "dtau_dfext"),
+        "forward_dynamics": (lambda f: jax_handle.forward_dynamics(q, qd, u, f_ext=f), "dqdd_dfext"),
+        "aba": (lambda f: jax_handle.aba(q, qd, u, f_ext=f), "dqdd_dfext"),
+        "inverse_dynamics_wrt_params": (lambda f: jax_handle.inverse_dynamics_wrt_params(q, qd, params, f_ext=f), "dtau_dfext"),
+        "forward_dynamics_wrt_params": (lambda f: jax_handle.forward_dynamics_wrt_params(q, qd, u, params, f_ext=f), "dqdd_dfext"),
+    }
+    for name, (call, block) in calls.items():
+        want = pull(blocks[block])
+        scale = max(1.0, float(np.max(np.abs(want))))
+        for transform in (lambda f: f, jax.jit):
+            got = np.asarray(transform(jax.grad(lambda f: (call(f) * weight).sum()))(f_ext))
+            assert np.max(np.abs(got - want)) < _TOL * scale, f"{name}: f_ext cotangent"
+        assert np.max(np.abs(want)) > 1e-2, name
+
+
 def test_inverse_dynamics_accepts_numpy_input(jax_handle, samples):
     """JAX accepts CPU numpy arrays and moves them to GPU transparently;
     the FFI handler sees device-resident buffers either way."""

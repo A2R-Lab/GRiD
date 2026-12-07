@@ -183,12 +183,19 @@ def _configuration_cotangent(g, q, mjx=False, *, layout):
     return result
 
 
-def vjp_backward(vjp, ct, ops, *, nv, nq, q=None, mjx=False, configuration_layout=None):
+def mass_kernel_missing(key, cause):
+    """The error of a build that cannot give the acceleration cotangent."""
+    return RuntimeError(
+        f"{key}: differentiating with respect to qdd contracts the cotangent with the mass matrix "
+        f"(d tau / d qdd = M(q)), which is the crba kernel. {cause}")
+
+
+def vjp_backward(vjp, ct, ops, *, nv, nq, q=None, mjx=False, configuration_layout=None, wanted=None):
     """Run one recipe: returns ``{input_name: cotangent-or-None}``.
 
     ``vjp`` is the :class:`grid_codegen.abi_specs.VjpSpec` row. ``ct`` is the
     value cotangent (NV-wide for dynamics vectors, 6*NEE for the EE pose, 2NV
-    for the integrator state). ``ops`` maps recipe roles to zero-arg callables
+    for the integrator state). ``ops`` maps recipe roles to callables
     returning SHAPED arrays (built by the calling surface so this module stays
     framework- and dispatch-free):
 
@@ -197,6 +204,22 @@ def vjp_backward(vjp, ct, ops, *, nv, nq, q=None, mjx=False, configuration_layou
                           for ee_grad the contraction runs over its 6*NEE rows).
     - ``"minv"``       → (…, nv, nv), required when ``u_via_minv``.
     - ``"param_grad"`` → (…, nv, 10*NB), required when ``param_grad_op``.
+    - ``"mass"``       → the mass matrix (…, nv, nv) in the convention of the
+                          call, required when ``qdd_via_mass``.
+    - ``"load"``       → ``J(q)^T`` as (…, nv, 6*NB), required when
+                          ``f_ext_via``: column ``6*i + r`` is the generalized
+                          force of a unit link-frame load on component ``r`` of
+                          body ``i``, so a row cotangent contracted with it is
+                          the link-frame spatial velocity of every body.
+
+    Every role takes no argument and depends on the saved inputs only, never
+    on the cotangent, so a surface may launch it from a kernel that has no
+    batching rule of its own (``jax.jacrev`` maps the cotangent alone).
+
+    ``wanted`` names the inputs the caller differentiates (``None``: every
+    one). An input left out gets ``None`` and a role that only serves inputs
+    left out is not called, so its kernel is neither launched nor required of
+    the build.
 
     Velocity-like cotangents (qd/qdd/u) are the tangent blocks as contracted.
     The ``q`` cotangent is tangent-width from the contraction; on a model with
@@ -204,25 +227,46 @@ def vjp_backward(vjp, ct, ops, *, nv, nq, q=None, mjx=False, configuration_layou
     layout by :func:`_configuration_cotangent` (needs the saved ``q`` and
     ``configuration_layout``). Scalar joints: identity.
     """
-    out = {}
-    G = ops["grad"]()
-    g_all = _contract(ct, G)
-    w = G.shape[-1] // len(vjp.wrt)
-    for i, name in enumerate(vjp.wrt):
-        block = g_all[..., i * w:(i + 1) * w]
-        if name == "q" and nq != nv:
-            if q is None:
-                raise ValueError("vjp_backward: a quaternion-joint 'q' cotangent needs the saved q "
-                                 "(pass q=) and its joint layout")
-            if configuration_layout is None:
-                raise ValueError("vjp_backward: quaternion joints need configuration_layout metadata")
-            out[name] = _configuration_cotangent(block, q, mjx=mjx, layout=configuration_layout)
-        else:
-            out[name] = block
-    if vjp.u_via_minv:
-        out["u"] = _contract(ct, ops["minv"]())
-    if vjp.param_grad_op:
+    want = (lambda name: True) if wanted is None else (lambda name: name in wanted)
+    # A load that adds to u takes its cotangent from the cotangent of u.
+    load_u = vjp.f_ext_via == "u" and want("f_ext")
+    need = lambda name: want(name) or (name == "u" and load_u)
+    out = dict.fromkeys((*vjp.residuals, *vjp.nondiff, "f_ext", *(("params",) if vjp.param_grad_op else ())))
+    g_u = None
+    # First, so that a load with no cotangent (a multistage step) is refused by name
+    # before any kernel runs.
+    load = ops["load"]() if vjp.f_ext_via and want("f_ext") else None
+    if any(need(name) for name in vjp.wrt):
+        G = ops["grad"]()
+        g_all = _contract(ct, G)
+        w = G.shape[-1] // len(vjp.wrt)
+        for i, name in enumerate(vjp.wrt):
+            if not need(name):
+                continue
+            block = g_all[..., i * w:(i + 1) * w]
+            if name == "u":
+                g_u = block
+            if not want(name):
+                continue
+            if name == "q" and nq != nv:
+                if q is None:
+                    raise ValueError("vjp_backward: a quaternion-joint 'q' cotangent needs the saved q "
+                                     "(pass q=) and its joint layout")
+                if configuration_layout is None:
+                    raise ValueError("vjp_backward: quaternion joints need configuration_layout metadata")
+                out[name] = _configuration_cotangent(block, q, mjx=mjx, layout=configuration_layout)
+            else:
+                out[name] = block
+    if vjp.u_via_minv and need("u"):
+        g_u = _contract(ct, ops["minv"]())
+        if want("u"):
+            out["u"] = g_u
+    if vjp.qdd_via_mass and want("qdd"):
+        out["qdd"] = _contract(ct, ops["mass"]())      # M is symmetric
+    if vjp.param_grad_op and want("params"):
         out["params"] = _contract(ct, ops["param_grad"]())
-    for name in vjp.nondiff:
-        out[name] = None
+    if vjp.f_ext_via == "output" and want("f_ext"):
+        out["f_ext"] = -_contract(ct, load)
+    elif load_u:
+        out["f_ext"] = _contract(g_u, load)
     return out

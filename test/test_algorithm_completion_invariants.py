@@ -172,6 +172,10 @@ def _spec_differentiable_inputs(spec):
         inputs.append("u")
     if getattr(v, "param_grad_op", None):
         inputs.append("params")
+    if getattr(v, "qdd_via_mass", False):
+        inputs.append("qdd")
+    if getattr(v, "f_ext_via", None):
+        inputs.append("f_ext")
     return set(inputs)
 
 
