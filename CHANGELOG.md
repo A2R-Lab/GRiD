@@ -64,6 +64,14 @@ for the ordered checklist.
   evaluated it at a zero acceleration in GRiD's coordinates, which differs at a
   moving, turning base, and the NumPy `inverse_dynamics_gradient` refused it.
   The PyTorch and JAX handles already used a zero `qacc`.
+- Fixed: under the MuJoCo convention on a floating base, the last block of
+  `fdsva_so` (`d2qdd_dudq`) was returned as [output, configuration, force]. It
+  is now [output, force, configuration], the documented layout and the one
+  every other path returns. The values are unchanged; the last two indices
+  were swapped. This affects the NumPy, PyTorch and JAX handles, the generated
+  `fdsva_so` MuJoCo kernel and `second_order_fd_pin_to_mjx` in RBDReference,
+  and is present in 0.7.5. The other three blocks, `idsva_so` and the step
+  Hessian were correct.
 - Fixed: a caller-owned `out` passed to a first-order gradient under a
   world-fixed load on a floating base is validated like every other `out`
   (dtype, shape, contiguity, writeable) before anything is computed.

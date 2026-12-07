@@ -1035,12 +1035,16 @@ def _emit_fdsva_so_mjx_blockpar_assembly(self, n):
     self.gen_add_end_control_flow()   # k
 
 
-def _fbp_writeback(self, n, src, Oname):
-    """Block-strided transpose writeback: O[i,j,k] = src[j*nv+i], over rows i."""
+def _fbp_writeback(self, n, src, Oname, k_is_middle = False):
+    """Block-strided transpose writeback: O[i,j,k] = src[j*nv+i], over rows i.
+    With ``k_is_middle`` the per-k index is the middle one, O[i,k,j] = src[j*nv+i]:
+    the force-configuration block is [output, force, configuration] and its per-k
+    direction is the force. One writer per element either way (row i, step k)."""
     N = str(n)
+    dst = ("[(i*" + N + " + k)*" + N + " + j]") if k_is_middle else ("[(i*" + N + " + j)*" + N + " + k]")
     self.gen_add_code_lines([
         _bpfor("i", n),
-        "  for (int j = 0; j < " + N + "; j++) " + Oname + "[(i*" + N + " + j)*" + N + " + k] = " + src + "[j*" + N + " + i];",
+        "  for (int j = 0; j < " + N + "; j++) " + Oname + dst + " = " + src + "[j*" + N + " + i];",
         "}",
     ]); self.gen_add_sync()
 
@@ -1198,7 +1202,7 @@ def _emit_fbp_slab_d2qd(self, n):
 def _emit_fbp_slab_dtdq(self, n):
     """dtdq slab, block-parallel. Transcribed from proto_fdsva_so_emit_spec.py. Final in s_work2."""
     N = str(n)
-    self.gen_add_code_line("// --- d2qdd/du dq slab[:,:,k] (force perturb, R fixed) (block-parallel) ---")
+    self.gen_add_code_line("// --- d2qdd/du dq slab[:,k,:] (force perturb k, R fixed; [output, force, configuration]) (block-parallel) ---")
     # du_dq[i,j] = sum_l T_dtdq[i,l,j]*juuk[l] -> s_work1 (over rows i)
     self.gen_add_code_lines([
         _bpfor("i", n),
@@ -1229,7 +1233,8 @@ def _emit_fbp_slab_dtdq(self, n):
         "  s_work2[(3+a)*" + N + "+2] += R[6]*w0 + R[7]*w1 + R[8]*w2;",
         "}",
     ]); self.gen_add_sync()
-    _fbp_writeback(self, n, "s_work2", "O_dtdq")
+    # s_work2[j*nv+i] is d(dqdd_i/dq_j)/du_k: the force direction k is the middle index
+    _fbp_writeback(self, n, "s_work2", "O_dtdq", k_is_middle = True)
 
 
 def _fdsva_reframe_cols(n, src, dst):

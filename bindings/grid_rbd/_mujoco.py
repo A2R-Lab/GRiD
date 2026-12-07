@@ -302,7 +302,9 @@ def second_order_id_pin_to_mjx(blocks, dtau_dq, dtau_dqd, M, tau_pin, qd_pin, qd
 def second_order_fd_pin_to_mjx(blocks, dqdd_dq, dqdd_dqd, Minv, qdd_pin, qd_pin, u_pin, R):
     """The four ``fdsva_so`` tensors ``(d2qdd_dqdq, d2qdd_dvdq, d2qdd_dvdv, d2qdd_dudq)``,
     each ``(B, nv, nv, nv)``, in MuJoCo coordinates from the pin tensors, the pin
-    first-order gradients, the inverse mass matrix, the pin acceleration and the pin inputs."""
+    first-order gradients, the inverse mass matrix, the pin acceleration and the pin inputs.
+    The last tensor is ``[output, generalized force, configuration tangent]``, as on
+    every other path."""
     d2q, cross, d2v, dudq = (np.asarray(t, dtype=np.float64) for t in blocks)
     dqdd_dq = np.asarray(dqdd_dq, dtype=np.float64); dqdd_dqd = np.asarray(dqdd_dqd, dtype=np.float64)
     Minv = np.asarray(Minv, dtype=np.float64); qdd_pin = np.asarray(qdd_pin, dtype=np.float64)
@@ -337,7 +339,7 @@ def second_order_fd_pin_to_mjx(blocks, dqdd_dq, dqdd_dqd, Minv, qdd_pin, qd_pin,
         g0 = fd_gradient_pin_to_mjx(
             dqdd_dq + step * np.einsum('bilj,bl->bij', dudq, ju), dqdd_dqd, Minv,
             qdd_pin + step * np.einsum('bij,bj->bi', Minv, ju), qd_pin, u_pin + step * ju, R)[0]
-        out_u[:, :, :, k] = np.imag(g0) / _STEP
+        out_u[:, :, k, :] = np.imag(g0) / _STEP          # [output, force k, configuration]
     return out_q, out_x, out_v, out_u
 
 
