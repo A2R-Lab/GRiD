@@ -843,7 +843,18 @@ def _check_floating_second_order(case):
     np.testing.assert_allclose(along(fd_so[0]), fd_q[:, :, :nv], rtol=2e-6, atol=2e-6 * scale)
     np.testing.assert_allclose(along(fd_so[1]), fd_q[:, :, nv:], rtol=2e-6, atol=2e-6 * scale)
     np.testing.assert_allclose(along(fd_so[2]), fd_v[:, :, nv:], rtol=2e-6, atol=2e-6 * scale)
-    np.testing.assert_allclose(along(fd_so[3]), fd_u[:, :, :nv], rtol=2e-6, atol=2e-6 * scale)
+    # The last block is [output, force, configuration]: the applied-force direction
+    # contracts its middle index and leaves the configuration columns of the gradient.
+    np.testing.assert_allclose(np.einsum("bijk,bj->bik", fd_so[3], direction), fd_u[:, :, :nv],
+                               rtol=2e-6, atol=2e-6 * scale)
+    # The same block read the other way: the acceleration per unit applied force (the
+    # MuJoCo inverse mass matrix), differenced along the retract.
+    response = lambda pos: np.stack([
+        (h.forward_dynamics(pos, qvel, qfrc + np.eye(nv)[j], **kwargs) - h.forward_dynamics(pos, qvel, qfrc, **kwargs))
+        for j in range(nv)], axis=2)
+    np.testing.assert_allclose(along(fd_so[3]), central(lambda s: response(moved(s))), rtol=2e-6, atol=2e-6 * scale)
+    # The layout is at stake, not only the values: the block is far from symmetric here.
+    assert np.max(np.abs(fd_so[3] - fd_so[3].transpose(0, 1, 3, 2))) > 1e-2
     # dM/dq is the derivative of the applied-force block of the inverse-dynamics
     # gradient in qacc, which is the MuJoCo mass matrix: difference it along the retract.
     mass = lambda pos: np.stack([

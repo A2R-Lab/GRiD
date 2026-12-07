@@ -11,9 +11,13 @@ reference or the bindings' transforms.
 
 The robots are registered through ``test_mujoco_world_wrench.Case``, with the
 same names and options, so the compiled libraries are the ones that module
-builds. The registration requests no joint damping or friction, so the MuJoCo
-model's ``dof_damping`` and ``dof_frictionloss`` are set to zero; gravity is
-matched; the states lie inside the joint limits and no constraint is active
+builds. The floating arm is compared twice: built without the MuJoCo kernel
+twins, where the host composition serves every MuJoCo-coordinate derivative,
+and built with them (the library ``test_mujoco_world_wrench.twin_case``
+builds), where the unloaded calls run the kernel twins. The twins are otherwise
+compared only with the reference's transforms. The registration requests no
+joint damping or friction, so the MuJoCo model's ``dof_damping`` and
+``dof_frictionloss`` are set to zero; gravity is matched; the states lie inside the joint limits and no constraint is active
 (asserted).
 
 Which steps correspond. MuJoCo's ``mjINT_EULER`` updates the velocity first and
@@ -41,7 +45,7 @@ import mujoco
 import numpy as np
 import pytest
 
-from test.python_wrappers.test_mujoco_world_wrench import Case, GRAVITY, _urdf
+from test.python_wrappers.test_mujoco_world_wrench import Case, GRAVITY, TWIN_ALGORITHMS, _urdf
 
 pytestmark = [pytest.mark.python_wrappers, pytest.mark.fp64_alpha]
 
@@ -63,9 +67,11 @@ STENCIL = ((-2, 1 / 12), (-1, -8 / 12), (1, 8 / 12), (2, -1 / 12))
 class Direct:
     """One ``Case`` and the MuJoCo model of the same URDF."""
 
-    def __init__(self, model, floating, tmp):
-        self.case = case = Case(model, floating)
-        self.h, self.floating, self.label = case.handle, floating, f"{model}-{'floating' if floating else 'fixed'}"
+    def __init__(self, model, floating, tmp, *, twins=False):
+        self.case = case = (Case(model, floating, twins=True, algorithms=TWIN_ALGORITHMS) if twins
+                            else Case(model, floating))
+        self.h, self.floating, self.twins = case.handle, floating, twins
+        self.label = f"{model}-{'floating' if floating else 'fixed'}" + ("-twins" if twins else "")
         robot = case.ref.robot
         path = _urdf(model)
         if floating:
@@ -162,10 +168,11 @@ class Direct:
 
     def load_args(self, label, xfrc, *, value=False):
         """Keyword arguments of one library call. Without a load the call passes no
-        ``f_ext``, except on the floating base for steps and derivatives: ``Case``
-        builds it without the MuJoCo kernel twins, which those unloaded methods
-        need, so they take an explicit zero load through the world-load path."""
-        if label == "no load" and (value or not self.floating):
+        ``f_ext``, except on the floating base without the MuJoCo kernel twins for
+        steps and derivatives: those unloaded methods need the twins, so there they
+        take an explicit zero load through the world-load path. With the twins the
+        unloaded call runs the kernel twin and the loaded one the host composition."""
+        if label == "no load" and (value or not self.floating or self.twins):
             return dict(gravity=GRAVITY)
         return dict(gravity=GRAVITY, f_ext=xfrc)
 
@@ -182,6 +189,13 @@ def _rk4(direct):
 @pytest.fixture(scope="module", params=MODELS, ids=lambda m: f"{m[0]}-{'floating' if m[1] else 'fixed'}")
 def direct(request, tmp_path_factory):
     return Direct(*request.param, tmp_path_factory.mktemp("mujoco_direct"))
+
+
+@pytest.fixture(scope="module")
+def twin_direct(tmp_path_factory):
+    """The floating arm built with the MuJoCo kernel twins: an unloaded
+    MuJoCo-coordinate call runs the twin of its kernel."""
+    return Direct("signed_axis_arm", True, tmp_path_factory.mktemp("mujoco_direct_twins"), twins=True)
 
 
 def _close(report, name, got, want, tol, scale=None):
@@ -388,6 +402,30 @@ def check_force_configuration_block(direct, report=lambda *a: None):
                np.einsum("bijk,bj,bk->bi", block, cw, dq), want, FD2_TOL, scale=np.max(np.abs(block)))
 
 
+def check_force_configuration_block_on_the_frameworks(direct, report=lambda *a: None):
+    """The same block from the jax and torch handles, whose unloaded MuJoCo
+    calls run the kernel twin on the device."""
+    import grid_rbd
+    import jax
+    import torch
+    rng = np.random.default_rng(1713)
+    cw, dq = rng.normal(size=(2, 2, direct.nv)) / np.sqrt(direct.nv)
+    xfrc = np.zeros_like(direct.case.xfrc)
+    want = direct.rows_of(lambda i: _second_difference(
+        direct, lambda q, v, u, anchor: direct.mj_forward(q, v, u, xfrc[i]),
+        direct.qpos[i], direct.qvel[i], direct.qfrc[i], ("w", cw[i]), ("q", dq[i])))
+    with jax.enable_x64():
+        view = grid_rbd.get_robot(direct.case.name, backend="jax").mujoco
+        blocks = {"jax": np.asarray(view.fdsva_so(*(jax.numpy.asarray(x) for x in (direct.qpos, direct.qvel, direct.qfrc)),
+                                                  gravity=GRAVITY)[3])}
+    view = grid_rbd.get_robot(direct.case.name, backend="torch").mujoco
+    blocks["torch"] = view.fdsva_so(*(torch.as_tensor(x, device="cuda") for x in (direct.qpos, direct.qvel, direct.qfrc)),
+                                    gravity=GRAVITY)[3].detach().cpu().numpy()
+    for name, block in blocks.items():
+        _close(report, f"{name} fdsva_so dqfrc dq [output, force, configuration] against second differences of mj_forward",
+               np.einsum("bijk,bj,bk->bi", block, cw, dq), want, FD2_TOL, scale=np.max(np.abs(block)))
+
+
 def test_model_matches_the_registered_robot(direct):
     check_model(direct)
 
@@ -410,3 +448,48 @@ def test_second_order_against_second_differences_of_mujoco(direct):
 
 def test_force_configuration_block_against_second_differences_of_mujoco(direct):
     check_force_configuration_block(direct)
+
+
+def check_twins_serve_the_unloaded_calls(direct):
+    """The library holds the twins of the two second-order kernels, and the
+    unloaded MuJoCo-coordinate call is not the host composition: the two paths
+    agree to rounding but are different computations."""
+    h = direct.h
+    assert h._runner.has_idsva_so_mujoco and h._runner.has_fdsva_so_mujoco
+    zero = np.zeros_like(direct.case.xfrc)
+    twin = h.fdsva_so(direct.qpos, direct.qvel, direct.qfrc, gravity=GRAVITY, _convention="mujoco")
+    host = h.fdsva_so(direct.qpos, direct.qvel, direct.qfrc, gravity=GRAVITY, f_ext=zero, _convention="mujoco")
+    for a, b in zip(twin, host):
+        np.testing.assert_allclose(a, b, rtol=1e-9, atol=1e-9 * max(1.0, np.max(np.abs(b))))
+    # the twin returns the same bits at every block size
+    try:
+        for threads in (1, 32, 128):
+            h.set_threads_per_block(threads)
+            again = h.fdsva_so(direct.qpos, direct.qvel, direct.qfrc, gravity=GRAVITY, _convention="mujoco")
+            for a, b in zip(again, twin):
+                np.testing.assert_array_equal(a, b, err_msg=f"{threads} threads")
+    finally:
+        h.set_threads_per_block(0)
+
+
+def test_kernel_twins_values_and_steps_against_mujoco(twin_direct):
+    check_values(twin_direct)
+    check_steps(twin_direct)
+
+
+def test_kernel_twins_first_order_against_differences_of_mujoco(twin_direct):
+    check_first_order(twin_direct)
+
+
+def test_kernel_twins_second_order_against_second_differences_of_mujoco(twin_direct):
+    """The four ``idsva_so`` blocks, the first three ``fdsva_so`` blocks and the
+    step Hessian of the twin path (the "no load" pass) against MuJoCo."""
+    check_twins_serve_the_unloaded_calls(twin_direct)
+    check_second_order(twin_direct)
+
+
+def test_kernel_twin_force_configuration_block_against_second_differences_of_mujoco(twin_direct):
+    """The last ``fdsva_so`` block of the kernel twin, numpy, jax and torch, as
+    [output, force, configuration]."""
+    check_force_configuration_block(twin_direct)
+    check_force_configuration_block_on_the_frameworks(twin_direct)

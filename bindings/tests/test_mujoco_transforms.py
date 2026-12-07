@@ -89,3 +89,40 @@ def test_against_real_mujoco_mass_matrix():
     M_pin = np.diag([2., 2., 2., 0.1, 0.2, 0.3])[None]
     M_grid = bm.mass_matrix_pin_to_mjx(M_pin, R, True)[0]
     assert np.abs(M_grid - M_mj).max() < 1e-9
+
+
+def test_second_order_force_configuration_block_is_output_force_configuration():
+    """The last tensor of ``second_order_fd_pin_to_mjx`` is ``[output, force,
+    configuration]``: the derivative of the MuJoCo-coordinate inverse mass matrix
+    ``G Minv G^T`` along each MuJoCo configuration tangent. The expectation uses the
+    first-order congruence and the MuJoCo retract only, central differences, on the
+    floating signed-axis arm from the reference. The tensor is far from symmetric in
+    its last two indices there, so the transposed layout fails."""
+    import contextlib
+    import io
+    from pathlib import Path
+    from URDFParser import URDFParser
+    from RBDReference import RBDReference
+    from RBDReference.equivalents import mujoco_convention as mc
+    urdf = Path(mc.__file__).resolve().parents[1] / "robot_assets" / "signed_axis_arm.urdf"
+    with contextlib.redirect_stdout(io.StringIO()):
+        ref = RBDReference(URDFParser().parse(str(urdf), floating_base=True))
+    nv = ref.robot.get_num_vel()
+    rng = np.random.default_rng(6)
+    neutral = np.zeros(nv + 1); neutral[6] = 1
+    q = ref.integrate(neutral, rng.normal(0, 0.4, nv))
+    v, u = rng.normal(0, 0.5, (2, nv))
+    fd_dq, fd_dqd = (np.asarray(g) for g in ref.forward_dynamics_gradient(q, v, u))
+    blocks = tuple(np.asarray(t)[None] for t in ref.fdsva_so(q, v, u))
+    got = bm.second_order_fd_pin_to_mjx(
+        blocks, fd_dq[None], fd_dqd[None], np.asarray(ref.minv(q))[None],
+        np.ravel(ref.forward_dynamics(q, v, u))[None], v[None], u[None], bm.base_rotation(q[None]))[3][0]
+
+    def minv_mujoco(k, sign, eps=1e-6):
+        moved = mc.mjx_retract(q, sign * eps * np.eye(nv)[k], ref)
+        return bm.minv_pin_to_mjx(np.asarray(ref.minv(moved))[None], bm.base_rotation(moved[None]), True)[0]
+
+    want = np.stack([(minv_mujoco(k, 1) - minv_mujoco(k, -1)) / 2e-6 for k in range(nv)], axis=2)
+    scale = np.abs(want).max()
+    assert np.abs(got - want).max() < 1e-6 * scale
+    assert np.abs(got.transpose(0, 2, 1) - want).max() > 0.1 * scale
