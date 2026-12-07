@@ -70,7 +70,7 @@ dynamics.
 3. Configurations and omitted accelerations under the MuJoCo convention
 -----------------------------------------------------------------------
 
-Two results change on the MuJoCo interfaces (``handle.mujoco`` or a handle with
+Three results change on the MuJoCo interfaces (``handle.mujoco`` or a handle with
 ``output_convention="mujoco"``).
 
 The quaternion of a ball joint is read and returned in MuJoCo's order, ``wxyz``,
@@ -99,6 +99,18 @@ numpy ``inverse_dynamics_gradient`` takes the same default; in 0.7.5 it refused
 an omitted acceleration there. ``idsva_so``, ``inverse_dynamics_regressor`` and
 the jax and torch handles already followed this rule and are unchanged, as is
 the standard convention.
+
+The last block of ``fdsva_so``, ``d2qdd_dudq``, is ``[output, force,
+configuration]`` on every path. In 0.7.5, under the MuJoCo convention on a
+floating base, it was returned with its last two indices swapped, as
+``[output, configuration, force]``, on the numpy, jax and torch handles and in
+the generated MuJoCo kernel. The values were right and the shape is the same,
+so code that indexed the block as documented ran without an error and read the
+wrong entries. Code that transposed the last two axes to compensate must drop
+the transpose. A fixed base, the standard convention, the other three blocks,
+``idsva_so`` and ``plant_step_hessian`` are unchanged.
+``RBDReference.equivalents.mujoco_convention.second_order_fd_pin_to_mjx`` had
+the same swap and returns the documented layout now.
 
 4. Geometric cost derivatives use the tangent state
 ---------------------------------------------------
@@ -147,6 +159,10 @@ layout at one configuration. The two forms are not interchangeable under
 motion: a world-fixed load turns in the link frame as the robot moves, so the
 integrators convert at every stage and the configuration derivatives carry an
 extra term.
+
+MuJoCo's ``mj_inverse`` includes the applied load in ``qfrc_inverse``, while
+``inverse_dynamics(..., f_ext=xfrc)`` returns the joint force that acts next to
+the load, so the two differ by the load's generalized force.
 
 Rows are GRiD's bodies in joint order, not MuJoCo body ids.
 ``handle.project_body_names()`` lists them,
