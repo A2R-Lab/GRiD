@@ -11,6 +11,6 @@ cmeel-tinyxml2<11
 pyyaml            # gpu-proof verify with a .yaml policy; test_gpu_proof_scope
 matplotlib        # test/benchmarks/test_release_collection (CI installed these by hand before 10-14)
 robot_descriptions>=1.23.0
-mujoco>=3.2        # direct comparisons with MuJoCo in the GPU receipt (test_mujoco_direct.py, test_mujoco_world_wrench_frameworks.py); not a runtime dependency
+mujoco>=3.2        # direct comparisons with MuJoCo: in the GPU receipt (test_mujoco_world_wrench_fp32.py) and in the fp64 lane (test_mujoco_direct.py, test_mujoco_world_wrench_frameworks.py); not a runtime dependency
 xacrodoc          # asset regeneration only (grid_assets/robots/URDF_SOURCES.md); not imported at runtime
 pybind11

@@ -250,6 +250,24 @@ and PyTorch they run on concrete arrays.
 its first and second configuration derivatives, on the device on the three
 handles, in the standard coordinates only.
 
+Precision. The signed receipt runs this surface in single precision
+(``test/python_wrappers/test_mujoco_world_wrench_fp32.py``) on three robots: a
+fixed arm, the same arm on a floating base with the MuJoCo kernel twins, and a
+fixed arm with a ball joint. Values and steps are compared with MuJoCo itself.
+Derivatives are compared with differences of MuJoCo taken in double precision
+and, entry by entry, with the reference's analytic results. The three handles
+are covered, with and without ``point=``. Every comparison is held to ``5e-3``
+of the scale of the quantity, the bound of the other single-precision receipt
+tests. The measured errors are below ``2e-4`` of the scale. The
+double-precision tests of the same surface stay in the fp64 lane, outside the
+receipt.
+
+On a floating base the results under a world-fixed load do not depend on where
+the base is, and neither do their single-precision bits: the three
+``world_wrench_*`` kernels take their moments about the base origin, not the
+world origin. The receipt checks this with the base at 3 m, 10 m and 1000 m.
+A root joined to the world through prismatic joints has not been measured.
+
 Every other combination raises ``NotImplementedError`` under
 ``"mujoco_world_com"`` and names the method; none falls back to the link-frame
 meaning. That covers multistage schemes on a floating base, multistage step

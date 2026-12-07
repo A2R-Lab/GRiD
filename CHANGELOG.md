@@ -16,9 +16,15 @@ Public interfaces are uniform across the generated header, the NumPy, PyTorch
 and JAX handles and the CPU reference. See the 0.7.5 to 0.7.6 migration guide
 for the ordered checklist.
 
-- Development: the GPU receipt now compares the MuJoCo interfaces with MuJoCo
-  itself, so `mujoco` is listed in `install/requirements-dev.txt`. It is not a
-  runtime dependency.
+- Development: the GPU receipt covers the MuJoCo external-force surface in
+  single precision (`test/python_wrappers/test_mujoco_world_wrench_fp32.py`):
+  values and steps against MuJoCo itself, derivatives against differences of
+  MuJoCo taken in double precision and against the reference's analytic
+  results, on the NumPy, JAX and PyTorch handles, for a fixed arm, the same arm
+  on a floating base with the MuJoCo kernel twins, and a fixed arm with a ball
+  joint. `mujoco` is therefore listed in `install/requirements-dev.txt`. It is
+  not a runtime dependency. The double-precision tests of the same surface stay
+  in the fp64 lane, outside the receipt.
 - Breaking: `idsva_so` returns its blocks in the order of `fdsva_so`
   (configuration-configuration, velocity-configuration, velocity-velocity,
   fourth). Code that unpacks the 0.7.5 order by position keeps running and uses
@@ -65,6 +71,13 @@ for the ordered checklist.
   load, including the mixed block `dqdd_dfext_dq`; `xfrc_gradient(q)` returns
   the same for a world-fixed load. `world_wrench_jacobian(q)` returns the
   generalized force of world-fixed rows per unit row. All three handles.
+- On a floating base `world_wrench_jacobian`, `world_wrench_gradient` and
+  `world_wrench_hessian` take their moments about the base origin, so they
+  return the same single-precision bits at any distance of the base from the
+  world origin, like the dynamics kernels since 0.7.3. Every result under a
+  world-fixed load that is composed from them inherits this: the gradients and
+  second-order blocks in MuJoCo coordinates, and the JAX and PyTorch values and
+  cotangents.
 - `plant_step_hessian` is available on the PyTorch and JAX handles, computed
   through the NumPy handle on concrete arrays.
 - Fixed: under the MuJoCo convention a ball joint's quaternion is read and
