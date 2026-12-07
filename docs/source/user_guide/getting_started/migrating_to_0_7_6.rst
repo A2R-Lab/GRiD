@@ -148,40 +148,94 @@ motion: a world-fixed load turns in the link frame as the robot moves, so the
 integrators convert at every stage and the configuration derivatives carry an
 extra term.
 
-Rows are GRiD's bodies in joint order. GRiD merges links joined by fixed
-joints, so the point of application is the centre of mass of the merged body.
-A MuJoCo model that keeps those links separate applies the load at another
-point; the reference adapters in ``RBDReference/equivalents/mujoco_wrench.py``
-take ``point=`` for that case and map rows from a MuJoCo model by body name
-(``xfrc_from_mujoco``). The GPU handles do not yet take a runtime point.
+Rows are GRiD's bodies in joint order, not MuJoCo body ids.
+``handle.project_body_names()`` lists them,
+``handle.xfrc_from_mujoco(mujoco_body_names, xfrc_applied)`` reorders the rows
+of a raw ``data.xfrc_applied`` by link name and ``handle.xfrc_to_mujoco`` is
+its inverse. ``handle.link_wrench_to_xfrc(q, f_ext)`` is the inverse of
+``xfrc_to_link_wrench``. The names, defaults and keyword order are those of the
+reference adapters in ``RBDReference/equivalents/mujoco_wrench.py``.
 
-In this release the NumPy handle implements a world-fixed load for:
+GRiD merges links joined by fixed joints, so by default the load acts at the
+centre of mass of the merged body (``handle.xfrc_points``). That is where
+MuJoCo applies it on a model loaded from the same URDF with its default
+settings. A MuJoCo model that keeps those links separate applies the load at
+another point. Both conversions and every method that takes a world-fixed load
+take ``point=`` for that case: one link-frame point per body, ``(NB, 3)``, or
+one table per sample, ``(B, NB, 3)``, for example ``model.body_ipos`` of the
+matching bodies.
 
-- ``inverse_dynamics``, ``forward_dynamics``, ``aba``, ``nonlinear_effects``,
-  ``inverse_dynamics_gradient``, ``forward_dynamics_gradient``, ``idsva_so``
+.. _world-fixed-loads:
+
+World-fixed loads on the three handles
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The NumPy, JAX and PyTorch handles share one contract for a world-fixed load:
+the same signatures and the same results.
+
+Values. ``inverse_dynamics``, ``forward_dynamics``, ``aba``,
+``nonlinear_effects``, ``integrator`` and ``plant_step`` take the load on a
+fixed base for every scheme and on a floating base for Euler and semi-implicit
+Euler, the two schemes the MuJoCo free-joint step is defined for. On JAX and
+PyTorch they run on the device and work under ``jax.jit`` and ``jax.vmap``. On
+a floating base the JAX and PyTorch handles need the MuJoCo kernel twins in the
+build (``enable_mujoco_kernels=True``); the NumPy handle does not.
+
+Differentiation. ``jax.grad``, ``jax.vjp`` and PyTorch ``backward`` through
+those value methods return first derivatives with the load held fixed in the
+world, with respect to ``q``, ``qd``, ``u`` and the load itself. The cotangent
+in ``q`` carries the whole configuration derivative of the applied force.
+Inverse dynamics is not differentiated in ``qdd``, with or without a load. A
+multistage step is differentiable on scalar joints; on a robot with a
+spherical joint its derivative raises, as the NumPy step gradient does. Second
+derivatives through autodiff are not offered, with or without a load. The
+backward pass of the applied force does not carry the model-version stamp that
+the unloaded operators check, so it does not detect a runtime model edit made
+between the forward and the backward pass.
+
+Derivative methods. The three handles take the load on:
+
+- ``inverse_dynamics_gradient``, ``forward_dynamics_gradient``, ``idsva_so``
   and ``fdsva_so`` on both bases;
-- ``integrator``, ``plant_step``, ``integrator_gradient`` and
-  ``plant_step_gradient`` on a fixed base for every scheme (multistage step
-  gradients are refused for a robot with a spherical joint, with or without a
-  load), and on a floating base for Euler and semi-implicit Euler, the two
-  schemes the MuJoCo free-joint step is defined for;
+- ``integrator_gradient`` and ``plant_step_gradient`` on a fixed base for every
+  scheme (multistage step gradients are refused for a robot with a spherical
+  joint, with or without a load), and on a floating base for Euler and
+  semi-implicit Euler;
 - ``plant_step_hessian`` on both bases for Euler and semi-implicit Euler, the
   two schemes it supports without a load.
 
-On a floating base the derivatives are composed in the standard coordinates
-and mapped to MuJoCo coordinates on the host. They need the standard kernels
-they are composed from in the build (``idsva_so``, ``fdsva_so``, ``crba``,
-``minv``, the first-order gradients, ``integrator`` and
-``integrator_gradient``), not the MuJoCo kernel twins.
+The NumPy handle composes these on the host from several kernels. The JAX and
+PyTorch handles run the same composition on concrete arrays and return
+framework arrays; a traced or gradient-carrying call to one of them raises
+``NotImplementedError`` and names the method. On a floating base the
+derivatives are composed in the standard coordinates and mapped to MuJoCo
+coordinates on the host. They need the standard kernels they are composed from
+in the build (``idsva_so``, ``fdsva_so``, ``crba``, ``minv``, the first-order
+gradients, ``integrator`` and ``integrator_gradient``).
+
+Point of application. ``point=`` is honoured by everything above. One
+combination raises: a multistage ``integrator`` or ``plant_step`` with a point
+on a robot with a spherical joint, because the stage-wise kernel converts at
+the baked centres of mass.
+
+Derivatives in the load. ``f_ext_gradient(q)`` returns the derivatives of the
+dynamics with respect to a link-frame load under the reference's field names,
+including the mixed block ``dqdd_dfext_dq`` of shape ``(B, NV, 6*NB, NV)``.
+``xfrc_gradient(q, point=None)`` on the MuJoCo interfaces returns
+``dtau_dxfrc``, ``dqdd_dxfrc`` and ``dqdd_dxfrc_dq`` for a world-fixed load.
+Both are composed on the host from the dynamics kernels at unit loads; on JAX
+and PyTorch they run on concrete arrays.
+
+``world_wrench_jacobian``, ``world_wrench_gradient`` and
+``world_wrench_hessian`` return the applied generalized force per unit row and
+its first and second configuration derivatives, on the device on the three
+handles, in the standard coordinates only.
 
 Every other combination raises ``NotImplementedError`` under
 ``"mujoco_world_com"`` and names the method; none falls back to the link-frame
-meaning. ``world_wrench_gradient`` and ``world_wrench_hessian`` return their
-terms in the standard coordinates only. On jax and torch a world-fixed load is
-taken on a fixed base by the value methods, the integrators and the two
-first-order gradient methods, through the NumPy handle on concrete arrays; the
-other derivative methods, a floating base, and differentiation through a
-loaded call raise.
+meaning. That covers multistage schemes on a floating base, multistage step
+gradients with a spherical joint, multistage step Hessians, and a link-frame
+load in MuJoCo coordinates on a floating base.
 
 ``f_ext`` is now accepted by ``idsva_so``, ``fdsva_so``, ``nonlinear_effects``,
 ``integrator``, ``integrator_gradient``, ``plant_step``, ``plant_step_gradient``

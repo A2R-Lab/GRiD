@@ -75,8 +75,9 @@ the ``plant_step`` calls take ``x`` of shape ``(B, NQ+NV)`` and ``u`` of shape
 ``NX = NQ + NV``; derivative outputs use the ``2*NV`` tangent state, not
 the ambient quaternion coordinates.
 
-``plant_step_hessian`` is a NumPy/CUDA surface, not a JAX or PyTorch handle
-method. It supports Euler and semi-implicit Euler on fixed and floating
+``plant_step_hessian`` is computed by the NumPy/CUDA surface; the JAX and
+PyTorch handles run it through the NumPy handle on concrete arrays. It
+supports Euler and semi-implicit Euler on fixed and floating
 bases; other scheme Hessians are not implemented. Multi-stage integrator
 gradients are not available for spherical joints. MuJoCo-output integration
 values and gradients currently support Euler and semi-implicit Euler only.
