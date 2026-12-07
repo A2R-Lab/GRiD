@@ -67,9 +67,10 @@ STENCIL = ((-2, 1 / 12), (-1, -8 / 12), (1, 8 / 12), (2, -1 / 12))
 class Direct:
     """One ``Case`` and the MuJoCo model of the same URDF."""
 
-    def __init__(self, model, floating, tmp, *, twins=False):
-        self.case = case = (Case(model, floating, twins=True, algorithms=TWIN_ALGORITHMS) if twins
-                            else Case(model, floating))
+    def __init__(self, model, floating, tmp, *, twins=False, case=None):
+        if case is None:
+            case = Case(model, floating, twins=True, algorithms=TWIN_ALGORITHMS) if twins else Case(model, floating)
+        self.case = case
         self.h, self.floating, self.twins = case.handle, floating, twins
         self.label = f"{model}-{'floating' if floating else 'fixed'}" + ("-twins" if twins else "")
         robot = case.ref.robot
@@ -276,18 +277,18 @@ def _first_differences(direct, fn, qpos, qvel, third, blocks):
     return np.stack(columns, axis=1)
 
 
-def check_first_order(direct, report=lambda *a: None):
+def check_first_order(direct, report=lambda *a: None, tol=None):
     view = direct.h.mujoco
     for label, xfrc in direct.loads():
         load = direct.load_args(label, xfrc)
         got = view.forward_dynamics_gradient(direct.qpos, direct.qvel, direct.qfrc, **load)
         want = direct.rows_of(lambda i: _first_differences(
             direct, lambda q, v, u: direct.mj_forward(q, v, u, xfrc[i]), direct.qpos[i], direct.qvel[i], direct.qfrc[i], "qv"))
-        _close(report, f"forward_dynamics_gradient against differences of mj_forward, {label}", got, want, FD_TOL)
+        _close(report, f"forward_dynamics_gradient against differences of mj_forward, {label}", got, want, FD_TOL if tol is None else tol)
         got = view.inverse_dynamics_gradient(direct.qpos, direct.qvel, direct.qacc, **load)
         want = direct.rows_of(lambda i: _first_differences(
             direct, lambda q, v, a: direct.mj_inverse(q, v, a, xfrc[i]), direct.qpos[i], direct.qvel[i], direct.qacc[i], "qv"))
-        _close(report, f"inverse_dynamics_gradient against differences of mj_inverse, {label}", got, want, FD_TOL)
+        _close(report, f"inverse_dynamics_gradient against differences of mj_inverse, {label}", got, want, FD_TOL if tol is None else tol)
         for scheme in SCHEMES + (("rk4",) if _rk4(direct) and _rk4_gradient(direct) else ()):
             oracle = "mj_step" if scheme != "euler" else "mj_forward and mj_integratePos"
             got = view.integrator_gradient(direct.qpos, direct.qvel, direct.qfrc, DT, integrator_type=scheme, **load)
@@ -299,7 +300,7 @@ def check_first_order(direct, report=lambda *a: None):
                     direct.qpos[i], direct.qvel[i], direct.qfrc[i], "qvw")
 
             _close(report, f"integrator_gradient {scheme} against differences of {oracle}, {label}",
-                   got, direct.rows_of(want_row), FD_TOL)
+                   got, direct.rows_of(want_row), FD_TOL if tol is None else tol)
 
 
 def _rk4_gradient(direct):
@@ -330,7 +331,7 @@ def _second_difference(direct, fn, qpos, qvel, third, column, direction):
     return total / EPS2 ** 2
 
 
-def check_second_order(direct, report=lambda *a: None):
+def check_second_order(direct, report=lambda *a: None, tol=None):
     h, nv = direct.h, direct.nv
     rng = np.random.default_rng(1712)
     c, d = rng.normal(size=(2, 2, 3 * nv)) / np.sqrt(nv)
@@ -355,7 +356,7 @@ def check_second_order(direct, report=lambda *a: None):
                 want = direct.rows_of(lambda i: _second_difference(
                     direct, fn(i), direct.qpos[i], direct.qvel[i], third[i], (cb, cvec[i]), (db, dvec[i])))
                 _close(report, f"{name} {title} against second differences of {oracle}, {label}", got, want,
-                       FD2_TOL, scale=np.max(np.abs(block)))
+                       FD2_TOL if tol is None else tol, scale=np.max(np.abs(block)))
         state = np.concatenate((direct.qpos, direct.qvel), axis=1)
         for scheme in SCHEMES:
             oracle = "mj_step" if scheme != "euler" else "mj_forward and mj_integratePos"
@@ -381,10 +382,10 @@ def check_second_order(direct, report=lambda *a: None):
             # H[output, perturbation, gradient column]
             got = np.einsum("boac,ba,bc->bo", hess, d, c)
             _close(report, f"plant_step_hessian {scheme} against second differences of {oracle}, {label}",
-                   got, direct.rows_of(want_row), FD2_TOL, scale=np.max(np.abs(hess)))
+                   got, direct.rows_of(want_row), FD2_TOL if tol is None else tol, scale=np.max(np.abs(hess)))
 
 
-def check_force_configuration_block(direct, report=lambda *a: None):
+def check_force_configuration_block(direct, report=lambda *a: None, tol=None):
     """The last ``fdsva_so`` block, documented as [output, generalized force,
     configuration tangent]: the derivative along a configuration tangent of the
     acceleration's sensitivity to the applied force. Kept apart from the other
@@ -399,7 +400,7 @@ def check_force_configuration_block(direct, report=lambda *a: None):
             direct, lambda q, v, u, anchor: direct.mj_forward(q, v, u, xfrc[i]),
             direct.qpos[i], direct.qvel[i], direct.qfrc[i], ("w", cw[i]), ("q", dq[i])))
         _close(report, f"fdsva_so dqfrc dq [output, force, configuration] against second differences of mj_forward, {label}",
-               np.einsum("bijk,bj,bk->bi", block, cw, dq), want, FD2_TOL, scale=np.max(np.abs(block)))
+               np.einsum("bijk,bj,bk->bi", block, cw, dq), want, FD2_TOL if tol is None else tol, scale=np.max(np.abs(block)))
 
 
 def check_force_configuration_block_on_the_frameworks(direct, report=lambda *a: None):

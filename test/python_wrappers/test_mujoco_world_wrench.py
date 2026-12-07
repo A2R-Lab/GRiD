@@ -37,7 +37,7 @@ def _urdf(model):
 class Case:
     """One robot: the handle, the reference, and a two-row state in both conventions."""
 
-    def __init__(self, model, floating, *, twins=False, algorithms=ALGORITHMS):
+    def __init__(self, model, floating, *, twins=False, algorithms=ALGORITHMS, dtype="float64"):
         from URDFParser import URDFParser
         from RBDReference import RBDReference
         from RBDReference.equivalents import mujoco_convention as mc
@@ -47,9 +47,10 @@ class Case:
         path = _urdf(model)
         robot = URDFParser().parse(str(path), floating_base=floating)
         self.ref = RBDReference(robot)
-        self.name = f"world_wrench_{model}_{int(floating)}" + ("_twins" if twins else "")
+        self.name = (f"world_wrench_{model}_{int(floating)}" + ("_twins" if twins else "")
+                     + ("" if dtype == "float64" else "_" + dtype))
         self.handle = grid_rbd.register_robot(
-            self.name, str(path), dtype="float64", max_batch_size=2, floating_base=floating,
+            self.name, str(path), dtype=dtype, max_batch_size=2, floating_base=floating,
             enable_mujoco_kernels=twins, algorithm_list=algorithms)
         h = self.handle
         rng = np.random.default_rng(2206)
