@@ -736,21 +736,26 @@ class GRiDCodeGenerator:
         # body gate) — only that second-order was requested at all. The new legal
         # combination is world WITHOUT body (floating/spherical/high-DOF default).
         self.generate_idsva_so_world_frame = bool(enable_idsva_so_world_frame) and requested_second_order
-        # The world-frame second-order inner reads each scalar joint's motion
-        # subspace as one signed unit row (wf_s_index / wf_s_sign). A skew axis
-        # has no such row. The inner is emitted for a floating base, a robot with
-        # a ball joint or a high-DOF fixed base, so second order is refused there
-        # for a skew axis, and only when it is requested: every other algorithm
-        # sizes its arena from column counts and generates.
-        if self.generate_idsva_so_world_frame and self.robot.robot_has_skew_axis():
+        # The world-frame second-order inner forms the world-frame joint columns
+        # S_vel = Xdown @ S_local once. On a fixed base with a ball joint it takes
+        # the whole column of a scalar joint with a skew axis (validated against
+        # the reference in test_armature_mixed_spherical.py). The floating-base
+        # path (its MuJoCo epilogue and the body-frame reference inner) and the
+        # high-DOF fixed-base route still read one signed unit row per joint
+        # axis and are not validated with a skew axis, so second order is refused
+        # there, and only when it is requested: every other algorithm sizes its
+        # arena from column counts and generates.
+        if (self.generate_idsva_so_world_frame and self.robot.robot_has_skew_axis()
+                and (self.robot.floating_base or not self.robot.robot_has_spherical())):
             _second_order = sorted({"idsva_so_body_frame", "idsva_so_world_frame", "fdsva_so"} & set(algorithms))
             raise NotImplementedError(
                 "idsva_so_world_frame (second-order inverse dynamics in the world frame, which also "
-                "serves idsva_so, fdsva_so and the step Hessian on a floating base, on a robot with a "
-                "ball joint and on a high-DOF fixed base) is not generated for a scalar joint with a "
-                "skew axis: its inner needs one signed unit row per joint axis. Requested second-order "
-                f"algorithm(s): {_second_order}. Remove them from algorithm_list; inverse_dynamics, "
-                "forward_dynamics and their gradients generate for this robot.")
+                "serves idsva_so, fdsva_so and the step Hessian on a floating base and on a high-DOF "
+                "fixed base) is not generated for a scalar joint with a skew axis on a floating base "
+                "or on a fixed base without a ball joint: it is validated with a skew axis only on a "
+                f"fixed base with a ball joint. Requested second-order algorithm(s): {_second_order}. "
+                "Remove them from algorithm_list; inverse_dynamics, forward_dynamics and their "
+                "gradients generate for this robot.")
         # fdsva_so on floating-base's body calls idsva_so_world_frame_inner<T>(...)
         # unconditionally — without world_frame emission we'd produce a header
         # that fails at link time. Catch the misconfiguration early so the

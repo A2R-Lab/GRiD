@@ -51,9 +51,13 @@ for the ordered checklist.
 - Fixed: a caller-owned `out` passed to a first-order gradient under a
   world-fixed load on a floating base is validated like every other `out`
   (dtype, shape, contiguity, writeable) before anything is computed.
-- Fixed: a robot with a ball joint followed by a scalar joint with a skew axis
-  generates inverse dynamics, forward dynamics and their gradients. Second
-  order on that layout raises `NotImplementedError` and names the algorithm.
+- Fixed: a fixed-base robot with a ball joint followed by a scalar joint with
+  a skew axis generates inverse dynamics, forward dynamics, their gradients,
+  and second order (`idsva_so`, `fdsva_so` and the step Hessian). The
+  world-frame second-order inner reads the whole joint axis on that layout.
+  Second order with a skew axis is still refused by name on a floating base
+  and where a fixed-base robot without a ball joint uses the world-frame
+  inner.
 - Fixed: the PyTorch parameter-gradient backward pass ignored `f_ext`.
 - Fixed: a PyTorch call that raised after loading an external force could leave
   that force applied to the next call.

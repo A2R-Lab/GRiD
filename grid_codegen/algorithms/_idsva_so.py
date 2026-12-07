@@ -184,6 +184,12 @@ def _idsva_so_unit_axis(column):
             return row, (1 if value > 0.0 else -1)
     raise ValueError("Floating IDSVA-SO expected unit joint subspace columns.")
 
+def _idsva_so_dense_axis(column):
+    """The six entries of one joint subspace column, for a scalar joint whose
+    axis is not a signed unit axis."""
+    values = column.reshape(-1).tolist() if hasattr(column, "reshape") else list(column)
+    return [float(value) for value in values]
+
 def _idsva_so_velocity_columns(robot):
     """(body_v_start, n_int): the running count of velocity columns per body and
     their total. The arena sizes need these counts only. They read no joint
@@ -195,7 +201,12 @@ def _idsva_so_velocity_columns(robot):
         body_v_start.append(body_v_start[-1] + len(_idsva_so_as_index_list(robot.get_joint_index_v(body_id))))
     return body_v_start, body_v_start[-1]
 
-def _idsva_so_floating_velocity_metadata(robot):
+def _idsva_so_floating_velocity_metadata(robot, dense_axes=False):
+    """Velocity-column tables of the second-order inners. With `dense_axes` a
+    column that is not a signed unit axis is accepted: its unit row and sign are
+    recorded as (0, 0) and the caller must read `vel_s_dense` / `int_s_dense`
+    (six entries per column) instead. Without it such a column raises, which is
+    what the emitters that index one row per column rely on."""
     num_bodies = robot.get_num_bodies()
     body_v_start = [0]
     body_v_index = []
@@ -219,6 +230,8 @@ def _idsva_so_floating_velocity_metadata(robot):
     int_alpha = []              # internal slot -> mimic multiplier (1.0 for non-mimic)
     int_s_index = []            # internal slot -> S unit-axis row
     int_s_sign = []             # internal slot -> S unit-axis sign
+    vel_s_dense = [[0.0] * 6 for _ in range(robot.get_num_vel())]   # reduced slot -> S column
+    int_s_dense = []            # internal slot -> S column
 
     for body_id in range(num_bodies):
         v_inds = _idsva_so_as_index_list(robot.get_joint_index_v(body_id))
@@ -236,13 +249,18 @@ def _idsva_so_floating_velocity_metadata(robot):
         alpha = (float(joint.get_mimic_multiplier()) if joint.is_linear_coupling() else 1.0) if is_mimic_body else 1.0  # sizing placeholder for polynomial followers (idsva_so is refused for them)
         for local_col, vel_index in enumerate(v_inds):
             body_v_index.append(vel_index)
-            s_index, s_sign = _idsva_so_unit_axis(S_cols[local_col])
+            s_dense = _idsva_so_dense_axis(S_cols[local_col])
+            if dense_axes and not any(abs(value) == 1.0 for value in s_dense):
+                s_index, s_sign = 0, 0
+            else:
+                s_index, s_sign = _idsva_so_unit_axis(S_cols[local_col])
             # Internal-coords tables: one UNIQUE slot per column regardless of sharing.
             body_vint_index.append(len(int_true_vel))
             int_true_vel.append(vel_index)
             int_alpha.append(alpha)
             int_s_index.append(s_index)
             int_s_sign.append(s_sign)
+            int_s_dense.append(s_dense)
             # vel_to_body / vel_to_local_col / vel_s_* map a reduced velocity
             # slot to its CANONICAL owning body. A mimic joint SHARES its
             # target's v-slot, so it must NOT overwrite the target's assignment
@@ -255,6 +273,7 @@ def _idsva_so_floating_velocity_metadata(robot):
                 vel_to_local_col[vel_index] = local_col
                 vel_s_index[vel_index] = s_index
                 vel_s_sign[vel_index] = s_sign
+                vel_s_dense[vel_index] = s_dense
         body_v_start.append(len(body_v_index))
     n_int = len(int_true_vel)
 
@@ -305,6 +324,8 @@ def _idsva_so_floating_velocity_metadata(robot):
         "int_alpha": int_alpha,
         "int_s_index": int_s_index,
         "int_s_sign": int_s_sign,
+        "vel_s_dense": vel_s_dense,
+        "int_s_dense": int_s_dense,
     }
 
 def gen_idsva_so_xdown_plucker_inverse(self, mode):
@@ -3179,7 +3200,14 @@ def gen_idsva_so_world_frame_inner(self):
     """
     NV = self.robot.get_num_vel()
     NB = self.robot.get_num_bodies()
-    metadata = _idsva_so_floating_velocity_metadata(self.robot)
+    # Dense joint axes: a scalar joint with a skew axis has no signed unit row, so
+    # Step 3 below forms S_vel = Xdown @ S_local from the whole column. It is the
+    # only place this inner reads a joint axis; every later phase works on the
+    # world-frame columns S_vel. Emitted for a fixed base only (the plan refuses
+    # the other layouts), and only when the robot has a skew axis, so every
+    # robot without one keeps its emitted text.
+    dense_axes = self.robot.robot_has_skew_axis() and not self.robot.floating_base
+    metadata = _idsva_so_floating_velocity_metadata(self.robot, dense_axes=dense_axes)
     parent_ids = [self.robot.get_parent_id(body_id) for body_id in range(NB)]
 
     # Mimic-aware INTERNAL-coordinate sweep (mirrors RBDReference.idsva_so_world_frame's
@@ -3344,17 +3372,24 @@ def gen_idsva_so_world_frame_inner(self):
         # non-mimic these are byte-identical to the legacy reduced-vel tables.
         ("constexpr int wf_body_v_index[] = { " + _idsva_so_int_array(
             metadata['body_vint_index'] if is_mimic else metadata['body_v_index']) + " };"),
+    ] + ([] if dense_axes else [
         ("constexpr int wf_vel_s_index[]  = { " + _idsva_so_int_array(
             metadata['int_s_index'] if is_mimic else metadata['vel_s_index']) + " };"),
         ("constexpr int wf_vel_s_sign[]   = { " + _idsva_so_int_array(
             metadata['int_s_sign'] if is_mimic else metadata['vel_s_sign']) + " };"),
-    ] + ([
+    ]) + ([
         # internal slot -> reduced (project NV-space) velocity slot, and -> mimic alpha.
         # Used by the qd/qdd reads (true reduced read, alpha-scaled) and the final fold.
         f"constexpr int wf_int_true[] = {{ {_idsva_so_int_array(metadata['int_true_vel'])} }};",
         "constexpr T wf_int_alpha[] = { " + ", ".join(
             "static_cast<T>(" + repr(a) + ")" for a in metadata['int_alpha']) + " };",
-    ] if is_mimic else []) + [
+    ] if is_mimic else []) + ([
+        # six entries of S_local per velocity column (internal slot when mimic)
+        "constexpr T wf_vel_s_dense[] = { " + ", ".join(
+            "static_cast<T>(" + repr(value) + ")"
+            for column in (metadata['int_s_dense'] if is_mimic else metadata['vel_s_dense'])
+            for value in column) + " };",
+    ] if dense_axes else []) + [
         "",
     ])
 
@@ -3466,7 +3501,10 @@ def gen_idsva_so_world_frame_inner(self):
     self.gen_add_sync()
 
     # ---- Step 3: S_vel = Xdown @ S_local — parallel over vel (internal slot when mimic).
-    self.gen_add_code_line("// S_vel[vel] = Xdown[body(vel)] @ S_local[vel] = sign * Xdown[body][:, s_index].")
+    if dense_axes:
+        self.gen_add_code_line("// S_vel[vel] = Xdown[body(vel)] @ S_local[vel], whole column (the robot has a skew joint axis); fixed-order sum over the six entries.")
+    else:
+        self.gen_add_code_line("// S_vel[vel] = Xdown[body(vel)] @ S_local[vel] = sign * Xdown[body][:, s_index].")
     self.gen_add_parallel_loop("vel", f"{n_int}" if is_mimic else "NUM_VEL")
     # vel_to_body deduce from wf_body_v_index. Easier: pre-compute a vel_to_body table.
     self.gen_add_code_line("// Find body containing this vel.")
@@ -3476,9 +3514,16 @@ def gen_idsva_so_world_frame_inner(self):
     self.gen_add_code_line("if (wf_body_v_index[pos] == vel) { jid = b; break; }")
     self.gen_add_end_control_flow()
     self.gen_add_end_control_flow()
-    self.gen_add_code_line("int s_col = wf_vel_s_index[vel];")
-    self.gen_add_code_line("T s_sign = static_cast<T>(wf_vel_s_sign[vel]);")
-    self.gen_add_code_line("for (int row = 0; row < 6; ++row) S_vel[vel*6 + row] = s_sign * Xdown[jid*36 + s_col*6 + row];")
+    if dense_axes:
+        self.gen_add_code_line("for (int row = 0; row < 6; ++row) {", True)
+        self.gen_add_code_line("T acc = static_cast<T>(0);")
+        self.gen_add_code_line("for (int kk = 0; kk < 6; ++kk) acc += Xdown[jid*36 + kk*6 + row] * wf_vel_s_dense[vel*6 + kk];")
+        self.gen_add_code_line("S_vel[vel*6 + row] = acc;")
+        self.gen_add_end_control_flow()
+    else:
+        self.gen_add_code_line("int s_col = wf_vel_s_index[vel];")
+        self.gen_add_code_line("T s_sign = static_cast<T>(wf_vel_s_sign[vel]);")
+        self.gen_add_code_line("for (int row = 0; row < 6; ++row) S_vel[vel*6 + row] = s_sign * Xdown[jid*36 + s_col*6 + row];")
     self.gen_add_end_control_flow()
     self.gen_add_sync()
 
