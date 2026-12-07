@@ -337,6 +337,8 @@ class RobotHandle(ConventionMixin):
     use their field-standard names).
     """
 
+    _POINT_SCOPED = True
+
     def _direct_call(self, key, convention, *inputs, gravity=None, frame=None, shape_output=False):
         """Call a native state-input operator through its active convention."""
         from grid_codegen.abi_specs import ABI_SPECS, torch_tensor_args
@@ -1445,7 +1447,65 @@ class RobotHandle(ConventionMixin):
                 "wrench_convention='mujoco_world_com' needs a robot built with 'inverse_dynamics' "
                 "in its algorithm_list by this version of grid_rbd; rebuild it with "
                 "register_robot(..., force_rebuild=True), or pass wrench_convention='grid_link_origin'.")
-        return self._runner.xfrc_to_link_wrench(np.ascontiguousarray(q_pin, dtype=self._dt), rows)
+        return self._convert_rows(np.ascontiguousarray(q_pin, dtype=self._dt), rows)
+
+    # ─── application point of a world-fixed load ──────────────────────────
+    def _active_point(self, batch):
+        """The caller's application points in force on this thread (``point=`` of the
+        public method that is running), as ``(batch, 3*num_bodies)`` in the handle
+        dtype, or None for the baked centres of mass."""
+        from ._surface_common import _POINT
+        entry = getattr(_POINT, "value", None)
+        if entry is None or entry[0] is not self:
+            return None
+        table = entry[1]
+        if table.shape[0] not in (1, batch):
+            raise ValueError(f"point has {table.shape[0]} tables for a batch of {batch}")
+        return np.ascontiguousarray(np.broadcast_to(table, (batch, table.shape[1])), dtype=self._dt)
+
+    @property
+    def xfrc_points(self):
+        """The baked application point of a MuJoCo ``xfrc_applied`` row on each project
+        body, ``(num_bodies, 3)`` in the link frame: the centre of mass of the body
+        with every link joined to it by fixed joints, as generated. ``point=`` on the
+        MuJoCo interfaces replaces it per call. Read back from the conversion kernel."""
+        cached = getattr(self, "_xfrc_points_cache", None)
+        if cached is None:
+            if not getattr(self._runner, "has_xfrc_to_link_wrench", False):
+                raise NotImplementedError(
+                    "xfrc_points needs a robot built with 'inverse_dynamics' in its algorithm_list "
+                    "by this version of grid_rbd; rebuild it with register_robot(..., force_rebuild=True).")
+            nb = self.num_bodies
+            q = np.zeros((1, self.num_joints), dtype=self._dt)
+            for _kind, qi, _vi, nq, nv in self.configuration_layout:
+                if nq != nv:
+                    q[0, qi + nq - 1] = 1          # identity quaternion, xyzw
+            # A unit force along world axis k converts to [c x r_k; r_k] with r_k = R^T e_k,
+            # and sum_k r_k x (c x r_k) = 2 c for the orthonormal r_k.
+            total = np.zeros((nb, 3))
+            for k in range(3):
+                rows = np.zeros((1, nb, 6), dtype=self._dt)
+                rows[0, :, k] = 1
+                link = np.asarray(self._runner.xfrc_to_link_wrench(q, rows.reshape(1, 6 * nb)),
+                                  dtype=np.float64).reshape(nb, 6)
+                total += np.cross(link[:, 3:], link[:, :3])
+            cached = self._xfrc_points_cache = 0.5 * total
+        return cached.copy()
+
+    def _convert_rows(self, q_pin, rows):
+        """World rows to link-frame wrenches at ``q_pin`` on the GPU, acting at the
+        point in force. The kernel moves the torque from the baked centre of mass
+        ``c`` to the link origin; another point ``p`` adds ``(p - c) x f`` in the link
+        frame, exactly."""
+        link = self._runner.xfrc_to_link_wrench(q_pin, rows)
+        point = self._active_point(q_pin.shape[0])
+        if point is None:
+            return link
+        nb = self.num_bodies
+        wrench = np.array(link, dtype=np.float64).reshape(-1, nb, 6)
+        arm = point.reshape(-1, nb, 3).astype(np.float64) - self.xfrc_points
+        wrench[:, :, :3] += np.cross(arm, wrench[:, :, 3:])
+        return np.ascontiguousarray(wrench.reshape(-1, 6 * nb), dtype=self._dt)
 
     def _world_wrench_step(self, key, q, qd, u, dt, it, gravity, xfrc):
         """One integrator step with ``xfrc`` held fixed in the world: the twin
@@ -1456,10 +1516,83 @@ class RobotHandle(ConventionMixin):
                 "'integrator' and 'inverse_dynamics' in its algorithm_list by this version of "
                 "grid_rbd; rebuild it with register_robot(..., force_rebuild=True), or pass "
                 "wrench_convention='grid_link_origin'.")
+        if self._active_point(q.shape[0]) is not None:
+            return self._world_wrench_step_at_point(key, q, qd, u, float(dt), it, float(gravity), xfrc)
         return self._runner.integrator_world_wrench(q, qd, u, float(dt), it, float(gravity),
                                                     self._prep_f_ext(q, xfrc))
 
-    def world_wrench_gradient(self, q, xfrc, *, _convention=None):
+    def _world_wrench_step_at_point(self, key, q, qd, u, dt, it, gravity, xfrc):
+        """The step under a world-fixed load acting at a caller's point. The stage-wise
+        kernel converts at the baked centres of mass, so with a point the stages are
+        taken here. A single-stage scheme evaluates the dynamics once, at ``q``:
+        converting there is exact and the ordinary kernel takes the step. A multistage
+        scheme repeats the kernel's stage recurrence with the load converted at every
+        stage configuration, on scalar joints (a stage configuration is then ``q`` plus
+        a multiple of a velocity)."""
+        from grid_codegen.algorithms._integrator_gradient import _INTEGRATOR_BUTCHER
+        name = {code: scheme for scheme, code in _INTEGRATOR_CODES.items()}[it]
+        rows = self._prep_f_ext(q, xfrc)
+        if name.upper() not in _INTEGRATOR_BUTCHER:
+            return self._runner.integrator(q, qd, u, dt, it, gravity=gravity, f_ext=self._convert_rows(q, rows))
+        if self.num_joints != self.num_vel:
+            raise NotImplementedError(
+                f"{key} with point= and integrator_type={name!r} is not implemented for a robot with "
+                "spherical joints: the stage-wise kernel converts at the baked centres of mass. Use "
+                "euler, semi_implicit_euler or constant_acceleration, or leave point unset.")
+        _, c_list, b_list = _INTEGRATOR_BUTCHER[name.upper()]
+        vel, acc = [], []
+        for stage in range(len(b_list)):
+            if stage == 0:
+                q_s, v_s = q, qd
+            else:
+                c = c_list[stage - 1] * dt
+                q_s = np.ascontiguousarray(q + c * vel[stage - 1], dtype=self._dt)
+                v_s = np.ascontiguousarray(qd + c * acc[stage - 1], dtype=self._dt)
+            vel.append(v_s)
+            acc.append(np.asarray(self._runner.forward_dynamics(q_s, v_s, u, gravity, self._convert_rows(q_s, rows))))
+        q_new = q + dt * sum(b * v for b, v in zip(b_list, vel))
+        v_new = qd + dt * sum(b * a for b, a in zip(b_list, acc))
+        return np.ascontiguousarray(np.concatenate((q_new, v_new), axis=1), dtype=self._dt)
+
+    def world_wrench_jacobian(self, q, *, point=None, _convention=None):
+        """The map from MuJoCo ``xfrc_applied`` rows to the generalized force they apply.
+
+        Returns ``G`` of shape ``(B, NV, 6*num_bodies)`` with ``tau_ext = G xfrc`` and
+        ``tau = ID - tau_ext``: column ``6*i + r`` is the generalized force of a unit
+        row component ``r`` (``[force; torque]``, world-aligned) on body ``i``. The
+        force columns are the world velocity of the application point per unit joint
+        velocity and the torque columns the angular velocity, so ``G^T`` pulls a
+        joint-space cotangent back onto the rows. ``-G`` is ``dtau_dxfrc`` and
+        ``Minv G`` is ``dqdd_dxfrc`` of :py:meth:`xfrc_gradient`. ``point`` replaces
+        the baked centres of mass (see :py:meth:`xfrc_to_link_wrench`). Computed on
+        the GPU. Pinocchio coordinates; a floating base under the MuJoCo convention is
+        not supported."""
+        if self._mjx_active(_convention):
+            raise NotImplementedError(
+                "world_wrench_jacobian is not available in MuJoCo coordinates on a floating base.")
+        q = np.ascontiguousarray(q, dtype=self._dt)
+        if not getattr(self._runner, "has_world_wrench_jacobian", False):
+            raise NotImplementedError(
+                "world_wrench_jacobian is not in this robot's library: it needs 'inverse_dynamics' in "
+                "the algorithm_list, a build by this version of grid_rbd, and no polynomial joint "
+                "coupling; rebuild it with register_robot(..., force_rebuild=True).")
+        nv = self.num_vel
+        raw = self._runner.world_wrench_jacobian(q, self._active_point(q.shape[0]))
+        return np.ascontiguousarray(raw.reshape(q.shape[0], 6 * self.num_bodies, nv).transpose(0, 2, 1))
+
+    def _world_form(self, name, q, rows):
+        """Launch the first- or second-order world-form kernel: the baked-point
+        kernel, or its twin with the application points in force."""
+        point = self._active_point(q.shape[0])
+        if point is None:
+            return getattr(self._runner, name)(q, rows)
+        if not getattr(self._runner, "has_world_wrench_jacobian", False):
+            raise NotImplementedError(
+                f"{name} with point= needs a robot built by this version of grid_rbd; rebuild it "
+                "with register_robot(..., force_rebuild=True).")
+        return getattr(self._runner, name + "_point")(q, rows, point)
+
+    def world_wrench_gradient(self, q, xfrc, *, point=None, _convention=None):
         """Configuration derivative of the generalized force of a world-fixed wrench.
 
         Returns ``C`` of shape ``(B, NV, NV)`` with ``C[b, k, m] = d tau_ext[k] / dq_m``
@@ -1470,9 +1603,9 @@ class RobotHandle(ConventionMixin):
         loaded acceleration; the velocity blocks do not change. ``C`` is the whole
         configuration derivative of the applied force (the motion of the joint axes
         and of the application points under it), not only the turning of the force in
-        the link frame. It is not symmetric when torques are present. Computed on the GPU.
-        Pinocchio coordinates; a floating base under the MuJoCo convention is not
-        supported."""
+        the link frame. It is not symmetric when torques are present. ``point`` replaces
+        the baked centres of mass. Computed on the GPU. Pinocchio coordinates; a
+        floating base under the MuJoCo convention is not supported."""
         if self._mjx_active(_convention):
             raise NotImplementedError(
                 "world_wrench_gradient is not available in MuJoCo coordinates on a floating base.")
@@ -1487,10 +1620,10 @@ class RobotHandle(ConventionMixin):
                 "version of grid_rbd, and no polynomial joint coupling. Pass "
                 "wrench_convention='grid_link_origin' for the link-constant gradient.")
         nv = self.num_vel
-        raw = self._runner.world_wrench_gradient(q, rows)
+        raw = self._world_form("world_wrench_gradient", q, rows)
         return np.ascontiguousarray(raw.reshape(q.shape[0], nv, nv).transpose(0, 2, 1))
 
-    def world_wrench_hessian(self, q, xfrc, *, _convention=None):
+    def world_wrench_hessian(self, q, xfrc, *, point=None, _convention=None):
         """Second configuration derivative of the generalized force of a world-fixed wrench.
 
         Returns ``H`` of shape ``(B, NV, NV, NV)`` with
@@ -1499,8 +1632,9 @@ class RobotHandle(ConventionMixin):
         ``d2tau/dq2 = d2ID/dq2 - H`` where ``d2ID/dq2`` is the unloaded block; the
         velocity, mixed and ``dM/dq`` blocks of :py:meth:`idsva_so` do not depend on
         the load. ``H`` is not symmetric in its last two indices when the robot has a
-        spherical or free joint. Computed on the GPU. Pinocchio coordinates; a
-        floating base under the MuJoCo convention is not supported."""
+        spherical or free joint. ``point`` replaces the baked centres of mass.
+        Computed on the GPU. Pinocchio coordinates; a floating base under the MuJoCo
+        convention is not supported."""
         if self._mjx_active(_convention):
             raise NotImplementedError(
                 "world_wrench_hessian is not available in MuJoCo coordinates on a floating base.")
@@ -1515,7 +1649,7 @@ class RobotHandle(ConventionMixin):
                 "version of grid_rbd, and no polynomial joint coupling. Pass "
                 "wrench_convention='grid_link_origin' for the link-constant second-order terms.")
         nv = self.num_vel
-        raw = self._runner.world_wrench_hessian(q, rows)
+        raw = self._world_form("world_wrench_hessian", q, rows)
         # the kernel writes entry [k + NV*(m + NV*l)]
         return np.ascontiguousarray(raw.reshape(q.shape[0], nv, nv, nv).transpose(0, 3, 2, 1))
 
@@ -1840,7 +1974,7 @@ class RobotHandle(ConventionMixin):
         out[...] = flat
         return out
 
-    def xfrc_to_link_wrench(self, q, xfrc, *, _convention=None):
+    def xfrc_to_link_wrench(self, q, xfrc, *, point=None, _convention=None):
         """Convert MuJoCo ``xfrc_applied`` rows to the standard link-frame wrenches at ``q``.
 
         ``xfrc`` is ``(B, num_bodies, 6)`` or ``(B, 6*num_bodies)``: per body
@@ -1855,7 +1989,14 @@ class RobotHandle(ConventionMixin):
 
         ``q`` follows the handle's convention (MuJoCo quaternion order under
         ``output_convention="mujoco"`` or through ``handle.mujoco``). Rows are project
-        bodies in joint order, not MuJoCo body ids."""
+        bodies in joint order, not MuJoCo body ids (:py:meth:`xfrc_from_mujoco` maps a
+        raw ``data.xfrc_applied`` by link name).
+
+        ``point`` (keyword-only, as on the reference): one link-frame point per project
+        body, ``(num_bodies, 3)``, or one table per sample, ``(B, num_bodies, 3)``,
+        where the force acts instead of the baked centre of mass
+        (:py:attr:`xfrc_points`). Use it for a MuJoCo model that keeps links joined by
+        fixed joints as separate bodies (``model.body_ipos`` of the matching bodies)."""
         if self._mjx_active(_convention):
             from . import _mujoco
             q = _mujoco.q_mjx_to_pin(np.asarray(q, dtype=np.float64), True)
@@ -1868,7 +2009,93 @@ class RobotHandle(ConventionMixin):
                 "xfrc_to_link_wrench needs a robot built with 'inverse_dynamics' in its "
                 "algorithm_list by this version of grid_rbd; rebuild it with "
                 "register_robot(..., force_rebuild=True).")
-        return self._runner.xfrc_to_link_wrench(q, rows).reshape(q.shape[0], self.num_bodies, 6)
+        return self._convert_rows(q, rows).reshape(q.shape[0], self.num_bodies, 6)
+
+    def link_wrench_to_xfrc(self, q, f_ext, *, point=None, _convention=None):
+        """Inverse of :py:meth:`xfrc_to_link_wrench` at configuration ``q``: standard
+        link-frame wrenches ``(B, num_bodies, 6)`` (``[angular; linear]`` at each link
+        origin) to MuJoCo ``xfrc_applied`` rows ``(B, num_bodies, 6)`` (``[force;
+        torque]``, world-aligned at each centre of mass, or at ``point``). The link
+        rotations are read from the conversion kernel on the GPU."""
+        if self._mjx_active(_convention):
+            from . import _mujoco
+            q = _mujoco.q_mjx_to_pin(np.asarray(q, dtype=np.float64), True)
+        q = np.ascontiguousarray(q, dtype=self._dt)
+        wrench = self._prep_f_ext(q, f_ext)
+        if wrench is None:
+            raise ValueError("link_wrench_to_xfrc needs an f_ext array")
+        if not getattr(self._runner, "has_xfrc_to_link_wrench", False):
+            raise NotImplementedError(
+                "link_wrench_to_xfrc needs a robot built with 'inverse_dynamics' in its "
+                "algorithm_list by this version of grid_rbd; rebuild it with "
+                "register_robot(..., force_rebuild=True).")
+        batch, nb = q.shape[0], self.num_bodies
+        # column k of R^T (world to link) of every body is the converted unit force e_k
+        world_to_link = np.empty((batch, nb, 3, 3))
+        for k in range(3):
+            unit = np.zeros((batch, nb, 6), dtype=self._dt)
+            unit[:, :, k] = 1
+            world_to_link[:, :, :, k] = np.asarray(
+                self._runner.xfrc_to_link_wrench(q, unit.reshape(batch, 6 * nb)), dtype=np.float64
+            ).reshape(batch, nb, 6)[:, :, 3:]
+        wrench = np.asarray(wrench, dtype=np.float64).reshape(batch, nb, 6)
+        point = self._active_point(batch)
+        arm = self.xfrc_points if point is None else point.reshape(batch, nb, 3).astype(np.float64)
+        force = wrench[:, :, 3:]
+        torque = wrench[:, :, :3] - np.cross(np.broadcast_to(arm, force.shape), force)
+        out = np.empty((batch, nb, 6))
+        out[:, :, :3] = np.einsum("bnlw,bnl->bnw", world_to_link, force)
+        out[:, :, 3:] = np.einsum("bnlw,bnl->bnw", world_to_link, torque)
+        return np.ascontiguousarray(out, dtype=self._dt)
+
+    # ─── rows of a raw MuJoCo array ───────────────────────────────────────
+    def project_body_names(self):
+        """Link name of each project body, in project body order: the child link of
+        each joint in joint order (links joined by fixed joints are merged into it).
+        These are the rows of every ``xfrc`` argument."""
+        names = [body["name"] for body in self.model_descriptor["bodies"]]
+        if len(names) != self.num_bodies:
+            raise RuntimeError("the model descriptor does not list one body per project body")
+        return names
+
+    def xfrc_from_mujoco(self, mujoco_body_names, xfrc_applied):
+        """Rows of a raw ``data.xfrc_applied`` reordered to project bodies.
+
+        ``mujoco_body_names`` lists the model's body names in MuJoCo body order (row 0
+        is the world). Bodies are matched by link name. A project body that MuJoCo does
+        not have, or a nonzero wrench on a MuJoCo body the project does not have (the
+        world, or a link MuJoCo kept that the project merged), cannot be represented
+        and raises. Returns ``(num_bodies, 6)``, or ``(B, num_bodies, 6)`` for a
+        leading batch axis."""
+        names = list(mujoco_body_names)
+        raw = np.asarray(xfrc_applied, dtype=np.float64)
+        if raw.shape[-2:] != (len(names), 6) or raw.ndim not in (2, 3):
+            raise ValueError(f"xfrc_applied must have shape ({len(names)}, 6), got {raw.shape}")
+        mine = self.project_body_names()
+        missing = [n for n in mine if n not in names]
+        if missing:
+            raise ValueError(f"MuJoCo model has no body for project link(s) {missing}")
+        extra = [n for i, n in enumerate(names) if n not in mine and np.any(raw[..., i, :] != 0.0)]
+        if extra:
+            raise ValueError(f"nonzero xfrc_applied on bodies the project does not model: {extra}")
+        return raw[..., [names.index(n) for n in mine], :].copy()
+
+    def xfrc_to_mujoco(self, mujoco_body_names, xfrc):
+        """Inverse of :py:meth:`xfrc_from_mujoco`: a full ``(nbody, 6)`` array with
+        zeros on the rows the project does not model."""
+        names = list(mujoco_body_names)
+        mine = self.project_body_names()
+        rows = np.asarray(xfrc, dtype=np.float64)
+        if rows.shape[-1] == 6 * len(mine) and rows.shape[-2:] != (len(mine), 6):
+            rows = rows.reshape(*rows.shape[:-1], len(mine), 6)
+        if rows.shape[-2:] != (len(mine), 6) or rows.ndim not in (2, 3):
+            raise ValueError(f"xfrc must have shape ({len(mine)}, 6) or ({6 * len(mine)},), got {np.shape(xfrc)}")
+        missing = [n for n in mine if n not in names]
+        if missing:
+            raise ValueError(f"MuJoCo model has no body for project link(s) {missing}")
+        raw = np.zeros((*rows.shape[:-2], len(names), 6))
+        raw[..., [names.index(n) for n in mine], :] = rows
+        return raw
 
     def _check_nv_width(self, arr, kind: str):
         """Velocity-like inputs (``qd``/``qdd``/``u``) are ``nv`` wide on every
@@ -1922,7 +2149,7 @@ class RobotHandle(ConventionMixin):
         u_pin = None if u is None else _mujoco.force_mjx_to_pin(np.asarray(u, np.float64), R, True)
         return q_pin, qd_pin, qdd_pin, u_pin, R
 
-    def inverse_dynamics(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, _convention=None) -> np.ndarray:
+    def inverse_dynamics(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None) -> np.ndarray:
         """Inverse dynamics (RNEA): τ = M(q)·qdd + h(q,qd) − g(q). ``q`` is ``(B, nq)``,
         ``qd`` and the optional ``qdd`` are ``(B, nv)``. Returns ``(B, nv)``.
 
@@ -1948,7 +2175,10 @@ class RobotHandle(ConventionMixin):
         MuJoCo's ``xfrc_applied``: one row per body, ``[force; torque]``, world-aligned,
         acting at the centre of mass of the body and held fixed in the world. Links
         joined by fixed joints are one body, and the point is baked when the robot is
-        generated, so a later inertia edit does not move it. ``"grid_link_origin"`` is
+        generated (:py:attr:`xfrc_points`), so a later inertia edit does not move it.
+        ``point`` (keyword-only) replaces it for the call: one link-frame point per
+        body, ``(num_bodies, 3)``, or one table per sample; every method that takes a
+        world-fixed load takes it, with the same meaning. ``"grid_link_origin"`` is
         the standard layout described above. Rows are project bodies in joint order,
         not MuJoCo body ids. The world rows are converted on the GPU at ``q``
         (:py:meth:`xfrc_to_link_wrench`). The standard interface accepts link-frame
@@ -2012,7 +2242,7 @@ class RobotHandle(ConventionMixin):
         # the shared out-layout module.
         return self._shape_out("minv", self._runner.minv(q))
 
-    def forward_dynamics(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, _convention=None) -> np.ndarray:
+    def forward_dynamics(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None) -> np.ndarray:
         """Forward dynamics qdd = M⁻¹·(τ − c). ``q`` is (B, nq), ``qd``/``u`` (B, nv). Returns (B, nv).
 
         ``f_ext`` (optional): per-body external forces ``(B, 6*num_bodies)``,
@@ -2056,7 +2286,7 @@ class RobotHandle(ConventionMixin):
             raise ValueError("qdd must have final dimension num_vel")
         return qdd[..., :, None] * np.eye(self.num_vel, dtype=self._dt)[:, self.armature_slots]
 
-    def forward_dynamics_armature_gradient(self, q, qd, u, *, gravity=-9.81, f_ext=None, wrench_convention=None):
+    def forward_dynamics_armature_gradient(self, q, qd, u, *, gravity=-9.81, f_ext=None, wrench_convention=None, point=None):
         """Explicit dqdd/dalpha at fixed q, qd, u; (B, nv, n_a).
 
         Pinocchio coordinates only. One native admission computes augmented
@@ -2072,7 +2302,7 @@ class RobotHandle(ConventionMixin):
         return self._runner.forward_dynamics_armature_gradient(
             q, qd, u, float(gravity), self._link_wrench(q, f_ext, wrench_convention))
 
-    def aba(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, _convention=None) -> np.ndarray:
+    def aba(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None) -> np.ndarray:
         """Recursive forward dynamics via Articulated Body Algorithm.
         Returns shape (B, nv). Alternative to forward_dynamics() with the
         same output but a different implementation.
@@ -2177,7 +2407,7 @@ class RobotHandle(ConventionMixin):
         raw = self._runner.end_effector_pose_gradient(q)
         return self._shape_out("end_effector_pose_gradient", raw)
 
-    def inverse_dynamics_gradient(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None, out=None, wrench_convention=None, _convention=None) -> np.ndarray:
+    def inverse_dynamics_gradient(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None, out=None, wrench_convention=None, point=None, _convention=None) -> np.ndarray:
         """∂τ/∂(q, qd). Returns shape (B, NV, 2*NV) — concatenated
         [dc_dq | dc_dqd], tangent-space (pinocchio) convention. Slice with
         `[..., :NV]` / `[..., NV:]`. FIXED base: NV == NJ (unchanged); FLOATING
@@ -2249,7 +2479,7 @@ class RobotHandle(ConventionMixin):
             grad[:, :, :NV] -= self.world_wrench_gradient(q, f_ext)
         return grad
 
-    def forward_dynamics_gradient(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, out=None, wrench_convention=None, _convention=None) -> np.ndarray:
+    def forward_dynamics_gradient(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, out=None, wrench_convention=None, point=None, _convention=None) -> np.ndarray:
         """∂qdd/∂(q, qd). Returns shape (B, NV, 2*NV), tangent-space (pinocchio)
         convention. FIXED base: NV == NJ (unchanged); FLOATING base: NV < NJ.
 
@@ -2346,7 +2576,7 @@ class RobotHandle(ConventionMixin):
         """True when ``arr``'s buffer is page-locked (as returned by :meth:`pinned_empty`)."""
         return bool(self._runner.is_pinned(np.asarray(arr)))
 
-    def idsva_so(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None, out=None, wrench_convention=None, _convention=None) -> SecondOrderID:
+    def idsva_so(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None, out=None, wrench_convention=None, point=None, _convention=None) -> SecondOrderID:
         """Second-order inverse dynamics. Returns a :class:`SecondOrderID`
         NamedTuple ``(d2tau_dqdq, d2tau_dvdq, d2tau_dvdv, dM_dq)``, each tensor
         shape ``(B, NV, NV, NV)``. (NamedTuple is a plain tuple — positional
@@ -2432,7 +2662,7 @@ class RobotHandle(ConventionMixin):
         B = flat.shape[0]
         return flat.reshape(B, NV, ncol)  # (B, NV, 10*NUM_BODIES)
 
-    def fdsva_so(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, out=None, wrench_convention=None, _convention=None) -> SecondOrderFD:
+    def fdsva_so(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, out=None, wrench_convention=None, point=None, _convention=None) -> SecondOrderFD:
         """Second-order forward dynamics. Returns a :class:`SecondOrderFD`
         NamedTuple of 4 tensors each shape ``(B, NV, NV, NV)`` (a plain tuple,
         so positional unpacking / indexing still work). ``out``: see
@@ -2489,7 +2719,7 @@ class RobotHandle(ConventionMixin):
             blocks[0][...] = -np.einsum("bil,bljk->bijk", self.minv(q, _convention="pinocchio"), rhs)
         return blocks
 
-    def integrator(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention=None, _convention=None):
+    def integrator(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None):
         """One integration step x_{k+1} = integrator(x_k, u, dt).
 
         Returns shape (B, NUM_POS + NUM_VEL) — concatenated [q_new, v_new].
@@ -2530,7 +2760,7 @@ class RobotHandle(ConventionMixin):
             return self._world_wrench_step("integrator", q, qd, u, dt, it, gravity, f_ext)
         return self._runner.integrator(q, qd, u, float(dt), it, gravity=float(gravity), f_ext=self._prep_f_ext(q, f_ext))
 
-    def integrator_gradient(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention=None, _convention=None):
+    def integrator_gradient(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None):
         """Gradient of the integrator step. Returns shape (B, 2*NV, 3*NV) —
         column blocks [d/dq | d/dqd | d/du] in tangent space.
 
@@ -2658,7 +2888,7 @@ class RobotHandle(ConventionMixin):
         upper = np.ascontiguousarray(upper, dtype=self._dt)
         return getattr(self._runner, method)(var, lower, upper, float(mu))
 
-    def plant_step(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention=None, _convention=None):
+    def plant_step(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None):
         """x_{k+1} = integrator(x_k, u_k, dt). Thin wrapper over grid::integrator.
 
         x is (B, NUM_POS + NUM_VEL); u is (B, NUM_VEL). Returns (B, NX).
@@ -2698,7 +2928,7 @@ class RobotHandle(ConventionMixin):
                 "plant_step(output_convention='mujoco') " + self._MJX_TWINS_ADVICE)
         return self._runner.plant_step(x, u, float(dt), it, float(gravity), self._prep_f_ext(x, f_ext))
 
-    def plant_step_gradient(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention=None, _convention=None):
+    def plant_step_gradient(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None):
         """[A | B] = d x_{k+1}/d(x,u) = the integrator-gradient s_dAB surface.
 
         x is (B, NUM_POS + NUM_VEL); u is (B, NUM_VEL). Returns (B, 2*NV, 3*NV)
@@ -2741,7 +2971,7 @@ class RobotHandle(ConventionMixin):
         # (2*NV x 3*NV) column-major dAB → shared out-layout (colmajor_whole).
         return self._shape_out("plant_step_gradient", raw)
 
-    def plant_step_hessian(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention=None, _convention=None):
+    def plant_step_hessian(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None):
         """Second-order sensitivity of the integrator step x_{k+1} = [q; v].
 
         x is (B, NUM_POS + NUM_VEL); u is (B, NUM_VEL). Returns the s_d2AB
@@ -2910,7 +3140,7 @@ class RobotHandle(ConventionMixin):
         q = np.ascontiguousarray(q, dtype=self._dt)
         return self._runner.generalized_gravity(q, float(gravity))
 
-    def nonlinear_effects(self, q, qd, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, _convention=None):
+    def nonlinear_effects(self, q, qd, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None):
         """Bias torque from inverse dynamics at zero acceleration under the supplied link wrenches.
         Returns ``(B, NV)``. Matches ``RBDReference.nonlinear_effects(q, qd,
         gravity=gravity, f_ext=f_ext)``.

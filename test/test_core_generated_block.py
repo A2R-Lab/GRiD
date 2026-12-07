@@ -57,4 +57,6 @@ def test_generated_methods_cover_all_specced_rows():
                             # world-fixed MuJoCo wrench family (surface_class "world_wrench")
                             "xfrc_to_link_wrench", "world_wrench_gradient",
                             "world_wrench_hessian",
-                            "integrator_world_wrench"}
+                            "integrator_world_wrench",
+                            "world_wrench_jacobian", "world_wrench_gradient_point",
+                            "world_wrench_hessian_point"}

@@ -50,6 +50,8 @@ ABI_PY_ALIAS = {
     "forward_dynamics_parameter_gradient": "forward_dynamics_parameter_gradient",  # jax/torch only
     "forward_dynamics_wrt_params": "forward_dynamics_wrt_params",                  # jax/torch only
     "integrator_world_wrench": "integrator",   # integrator(f_ext=xfrc) on the MuJoCo interfaces
+    "world_wrench_gradient_point": "world_wrench_gradient",   # world_wrench_gradient(point=...)
+    "world_wrench_hessian_point": "world_wrench_hessian",     # world_wrench_hessian(point=...)
     "inverse_dynamics_wrt_params": "inverse_dynamics_wrt_params",                  # jax/torch only
     "plant_com_cost": "com_cost",
     "plant_ee_pos_cost": "ee_pos_cost",

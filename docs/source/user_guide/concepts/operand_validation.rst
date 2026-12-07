@@ -37,8 +37,11 @@ The rule set
        materializes a supported broadcast before the FFI call, whose handler
        still refuses a mismatched physical batch). ``xfrc`` has the same
        shape with MuJoCo ``xfrc_applied`` rows, ``[force; torque]``
-       world-aligned at each body centre of mass
-     - ``f_ext``, ``xfrc``
+       world-aligned at each body centre of mass. ``point`` is the optional
+       application point of those rows, ``(B, 3 * num_bodies)`` at the
+       native boundary (the Python methods broadcast a ``(num_bodies, 3)``
+       table); absent, the baked centres of mass are used
+     - ``f_ext``, ``xfrc``, ``point``
      - frame consistency
    * - ``state``
      - ``(B, num_pos + num_vel)`` plant state; same ``B``

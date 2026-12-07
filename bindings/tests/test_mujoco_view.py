@@ -61,9 +61,10 @@ def test_view_forwards_mujoco_convention():
     h = _bare_handle()
     seen = {}
 
-    def fake_id(q, qd, qdd=None, *, gravity=-9.81, f_ext=None, wrench_convention=None, _convention=None):
+    def fake_id(q, qd, qdd=None, *, gravity=-9.81, f_ext=None, wrench_convention=None, point=None, _convention=None):
         seen["conv"] = _convention
         seen["wrench"] = wrench_convention
+        seen["point"] = point
         return "tau"
 
     h.inverse_dynamics = fake_id
@@ -73,6 +74,10 @@ def test_view_forwards_mujoco_convention():
     assert seen["wrench"] == "mujoco_world_com"
     h.mujoco.inverse_dynamics(1, 2, 3, wrench_convention="grid_link_origin")
     assert seen["wrench"] == "grid_link_origin"
+    # The application point of a world-fixed load is forwarded; the default is the baked one.
+    assert seen["point"] is None
+    h.mujoco.inverse_dynamics(1, 2, 3, point="p")
+    assert seen["point"] == "p"
     assert h._output_convention == "pinocchio"        # view never mutates the handle
 
 
@@ -111,14 +116,16 @@ def test_every_forwarded_keyword_is_accepted_by_every_handle():
                 continue
             keywords = {p.name for p in inspect.signature(method).parameters.values()
                         if p.kind is inspect.Parameter.KEYWORD_ONLY}
+            # a force may also be the positional operand of a view method (the adapters)
+            named = set(inspect.signature(method).parameters)
             for handle in (RobotHandle, JaxRobotHandle, TorchRobotHandle):
                 target = getattr(handle, name, None)
                 if target is None:
                     continue
                 accepted = set(inspect.signature(target).parameters)
                 assert keywords <= accepted, (handle.__name__, name, keywords - accepted)
-                for forced in ("f_ext", "wrench_convention"):
-                    assert (forced in accepted) == (forced in keywords), (handle.__name__, name, forced)
+                for forced in ("f_ext", "wrench_convention", "point"):
+                    assert (forced in accepted) == (forced in named), (handle.__name__, name, forced)
                 checked += 1
     assert checked > 30
 

@@ -40,6 +40,7 @@ def view_method(key, doc):
     if key in _FORCE_INPUTS:
         keywords.append(("f_ext", "f_ext=None"))
         keywords.append(("wrench_convention", 'wrench_convention: str = "mujoco_world_com"'))
+        keywords.append(("point", "point=None"))
     if keywords:
         params += ["*", *(decl for _, decl in keywords)]
     args += [f"{name}={name}" for name, _ in keywords] + ['_convention="mujoco"']

@@ -14,6 +14,7 @@ PARAM_TYPES = {
     "MINV": "const T *",
     "NEXT": "T *",
     "OUT": "T *",
+    "POINT": "const T *",
     "QDD": "const T *",
     "QQDU": "const T *",
     "ROBOT": "const robotModel<T> *",
@@ -65,6 +66,9 @@ RUNTIME_POSE = ("OUT", "QQDU", "STRIDE", "JID", "XTOOL", "ROBOT", "BATCH")
 WRENCH_IN_PLACE = ("FEXT", "QQDU", "STRIDE", "ROBOT", "BATCH")
 STEP_WORLD = ("OUT", "WS", "QQDU", "STRIDE", "ROBOT", "FEXT", "XFRC", "GRAV", "DT", "BATCH")
 WRENCH_GRADIENT = ("OUT", "QQDU", "STRIDE", "XFRC", "ROBOT", "BATCH")
+# POINT is a per-body application point table shared by the batch (null: baked).
+WRENCH_GRADIENT_POINT = ("OUT", "QQDU", "STRIDE", "XFRC", "POINT", "ROBOT", "BATCH")
+WRENCH_JACOBIAN = ("OUT", "QQDU", "STRIDE", "POINT", "ROBOT", "BATCH")
 
 _DEFAULT_NAMES = {
     "WS": "d_workspace",
@@ -83,6 +87,7 @@ _DEFAULT_NAMES = {
     "NEXT": "d_x_kp1",
     "FD_FORCE": "d_dqdd_dfext",
     "XFRC": "d_xfrc",
+    "POINT": "d_point",
 }
 
 def _sig(roles, out, state, *, stride=None, mutable_scalars=False):
@@ -155,6 +160,9 @@ WORLD_WRENCH_SIGNATURES = {
     "integrator_world_wrench": (_sig(STEP_WORLD, "d_x_kp1", "d_q_qd_u"),),
     "world_wrench_gradient": (_sig(WRENCH_GRADIENT, "d_C", "d_q"),),
     "world_wrench_hessian": (_sig(WRENCH_GRADIENT, "d_H", "d_q"),),
+    "world_wrench_jacobian": (_sig(WRENCH_JACOBIAN, "d_G", "d_q"),),
+    "world_wrench_gradient_point": (_sig(WRENCH_GRADIENT_POINT, "d_C", "d_q"),),
+    "world_wrench_hessian_point": (_sig(WRENCH_GRADIENT_POINT, "d_H", "d_q"),),
 }
 
 INTEGRATOR_TYPES = ("EULER", "SEMI_IMPLICIT_EULER", "MIDPOINT", "RK4", "TRAPEZOIDAL", "CONSTANT_ACCELERATION")
