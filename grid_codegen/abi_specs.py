@@ -367,6 +367,61 @@ ABI_SPECS: dict[str, AbiSpec] = {
         body_override=True,
     ),
 
+    # The map from the rows to the generalized force and the two derivative
+    # kernels with a runtime point of application (a per-sample table; null
+    # selects the baked centres of mass). The JAX and torch operators of the
+    # family (wrapper_body_gen.WW_SURFACE_MAPS) launch these three kernels.
+    "world_wrench_jacobian": AbiSpec(
+        "world_wrench_jacobian",
+        gate_macro="GRID_HAS_WORLD_WRENCH_JACOBIAN", gate_form="ifdef",
+        inputs=(("q", "const T*"), ("point", "const T*"), ("out", "T*"), ("batch", "int")),
+        pack_mode="custom",
+        launch_algo="GRID_ALGO_COUNT",
+        pre_launch_check=True,
+        out_copy="cudaMemcpy_d",
+        out_size_expr="grid::NUM_VEL*6*grid::NUM_BODIES",
+        surface_class="world_wrench",
+        py_out_dims=('num_vel_ * 6 * num_bodies_',),
+        out_layout=("colmajor", "num_vel_", "6 * num_bodies_"),
+        py_surfaces=("numpy",),
+        py_rc3_msg="world_wrench_jacobian not built into this robot .so — add 'inverse_dynamics' to algorithm_list in register_robot() and rebuild",
+        body_override=True,
+    ),
+
+    "world_wrench_gradient_point": AbiSpec(
+        "world_wrench_gradient_point",
+        gate_macro="GRID_HAS_WORLD_WRENCH_JACOBIAN", gate_form="ifdef",
+        inputs=(("q", "const T*"), ("xfrc", "const T*"), ("point", "const T*"), ("out", "T*"), ("batch", "int")),
+        pack_mode="custom",
+        launch_algo="GRID_ALGO_COUNT",
+        pre_launch_check=True,
+        out_copy="cudaMemcpy_d",
+        out_size_expr="grid::NUM_VEL*grid::NUM_VEL",
+        surface_class="world_wrench",
+        py_out_dims=('num_vel_ * num_vel_',),
+        out_layout=("colmajor", "num_vel_", "num_vel_"),
+        py_surfaces=("numpy",),
+        py_rc3_msg="world_wrench_gradient_point not built into this robot .so — add 'inverse_dynamics' to algorithm_list in register_robot() and rebuild",
+        body_override=True,
+    ),
+
+    "world_wrench_hessian_point": AbiSpec(
+        "world_wrench_hessian_point",
+        gate_macro="GRID_HAS_WORLD_WRENCH_JACOBIAN", gate_form="ifdef",
+        inputs=(("q", "const T*"), ("xfrc", "const T*"), ("point", "const T*"), ("out", "T*"), ("batch", "int")),
+        pack_mode="custom",
+        launch_algo="GRID_ALGO_COUNT",
+        pre_launch_check=True,
+        out_copy="cudaMemcpy_d",
+        out_size_expr="grid::NUM_VEL*grid::NUM_VEL*grid::NUM_VEL",
+        surface_class="world_wrench",
+        py_out_dims=('num_vel_ * num_vel_ * num_vel_',),
+        out_layout=("reshape", ("num_vel_", "num_vel_", "num_vel_")),
+        py_surfaces=("numpy",),
+        py_rc3_msg="world_wrench_hessian_point not built into this robot .so — add 'inverse_dynamics' to algorithm_list in register_robot() and rebuild",
+        body_override=True,
+    ),
+
     # ── dynamics/derivatives half (agent-transcribed 2026-08-28) ──────
 
     "minv": AbiSpec(
@@ -1590,7 +1645,8 @@ FAMILY_OF: dict[str, str] = {
                                  "xfrc_to_link_wrench")},
     **{k: "dyn_gradients" for k in ("inverse_dynamics_gradient", "forward_dynamics_gradient",
                                     "f_ext_gradient", "f_ext_gradient_dq", "f_ext_contact",
-                                    "world_wrench_gradient", "world_wrench_hessian")},
+                                    "world_wrench_gradient", "world_wrench_hessian", "world_wrench_jacobian",
+                                    "world_wrench_gradient_point", "world_wrench_hessian_point")},
     **{k: "regressors" for k in ("inverse_dynamics_regressor", "forward_dynamics_parameter_gradient", "forward_dynamics_armature_gradient",
                                  "kinetic_energy_regressor", "potential_energy_regressor")},
     **{k: "kinematics" for k in ("end_effector_pose", "end_effector_pose_gradient", "end_effector_pose_hessian",

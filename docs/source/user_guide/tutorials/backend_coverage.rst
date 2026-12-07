@@ -44,7 +44,7 @@ not a GPU validation matrix or a promise of arbitrary-order framework autodiff.
    integrator_gradient, Yes, Yes, Yes
    plant_step, Yes, Yes, Yes
    plant_step_gradient, Yes, Yes, Yes
-   plant_step_hessian, Yes, No, No
+   plant_step_hessian, Yes, Yes, Yes
    quadratic_state_cost, Yes, Yes, Yes
    com_cost, Yes, Yes, Yes
    momentum_cost, Yes, Yes, Yes
@@ -54,7 +54,7 @@ How to interpret availability
 -----------------------------
 
 * An absent interface is a ``No`` above. For example, framework handles do not
-  expose ``plant_step_hessian``. NumPy exposes a regressor, not the separate
+  expose ``fk_batched``. NumPy exposes a regressor, not the separate
   framework ``inverse_dynamics_wrt_params`` method.
 * A method may exist but not be built: its operation was not selected for this
   robot artifact. Check the artifact's available operations as described in
@@ -89,10 +89,12 @@ type, algorithm, backend and GPU resource budget.
   for a model with a spherical joint.
 * NumPy-only methods: ``fk_batched`` is a NumPy-only, restricted
   single-leaf pose helper; it is not emitted for spherical models or models
-  with more than 32 joints. ``plant_step_hessian`` is available on the NumPy
-  handle and the CUDA interface, not the JAX/PyTorch handles; it supports
-  Euler and semi-implicit Euler on fixed and floating bases, not multi-stage
-  RK, and the artifact must include its ``fdsva_so`` dependency.
+  with more than 32 joints.
+* ``plant_step_hessian`` supports Euler and semi-implicit Euler on fixed and
+  floating bases, not multi-stage RK, and the artifact must include its
+  ``fdsva_so`` dependency. The JAX and PyTorch handles run it through the
+  NumPy handle on concrete arrays and return a framework array; it has no
+  derivative rule there, and a traced or gradient-carrying call raises.
 * Integrators: multi-stage integrator gradients are not supported for
   spherical joints or MuJoCo-output twins; MuJoCo-output integration supports
   Euler/semi-implicit Euler only.

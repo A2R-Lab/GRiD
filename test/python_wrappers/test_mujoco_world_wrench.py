@@ -20,6 +20,14 @@ ALGORITHMS = ["inverse_dynamics", "forward_dynamics", "aba", "nonlinear_effects"
               "integrator", "integrator_gradient", "integrator_hessian"]
 
 
+# The floating arm with the MuJoCo kernel twins. The jax and torch handles run the
+# twins for every unloaded MuJoCo operator, so the list holds the value, gradient
+# and step operators their world-load paths compose.
+TWIN_ALGORITHMS = ["inverse_dynamics", "forward_dynamics", "aba", "nonlinear_effects", "minv", "crba",
+                   "inverse_dynamics_gradient", "forward_dynamics_gradient", "idsva_so_body_frame", "fdsva_so",
+                   "inverse_dynamics_regressor", "integrator", "integrator_gradient", "integrator_hessian"]
+
+
 def _urdf(model):
     root = Path(__file__).resolve().parents[2] / "external"
     path = root / "RBDReference/robot_assets" / f"{model}.urdf"
@@ -35,7 +43,7 @@ class Case:
         from RBDReference.equivalents import mujoco_convention as mc
         from grid_codegen.model_descriptor import descriptor_from_robot
 
-        self.mc, self.floating = mc, floating
+        self.mc, self.floating, self.model = mc, floating, model
         path = _urdf(model)
         robot = URDFParser().parse(str(path), floating_base=floating)
         self.ref = RBDReference(robot)
@@ -116,9 +124,7 @@ def case(request):
 def twin_case():
     """The floating arm built with the MuJoCo kernel twins: the unloaded MuJoCo
     methods then run the twins instead of the host transforms."""
-    return Case("signed_axis_arm", True, twins=True, algorithms=[
-        "inverse_dynamics", "nonlinear_effects", "crba", "inverse_dynamics_gradient",
-        "idsva_so_body_frame", "inverse_dynamics_regressor"])
+    return Case("signed_axis_arm", True, twins=True, algorithms=TWIN_ALGORITHMS)
 
 
 def _has_ball(case):
@@ -431,12 +437,21 @@ def test_world_rows_convert_to_link_wrenches_on_the_gpu(case):
     # The MuJoCo interface reads its own quaternion order.
     np.testing.assert_allclose(h.mujoco._h.xfrc_to_link_wrench(case.qpos(), case.xfrc, _convention="mujoco"),
                                want, rtol=1e-12, atol=1e-12)
-    # The jax and torch handles convert through the numpy handle, in the same two conventions.
-    for backend in ("jax", "torch"):
-        surface = grid_rbd.get_robot(case.name, backend=backend)
-        np.testing.assert_array_equal(surface.xfrc_to_link_wrench(case.q, case.xfrc), got)
-        np.testing.assert_allclose(surface.xfrc_to_link_wrench(case.qpos(), case.xfrc, _convention="mujoco"),
+    # The jax and torch handles convert on the device (the same kernel on their own
+    # buffers), in the same two conventions.
+    import jax
+    import torch
+    with jax.enable_x64():
+        jh = grid_rbd.get_robot(case.name, backend="jax")
+        np.testing.assert_array_equal(np.asarray(jh.xfrc_to_link_wrench(case.q, case.xfrc)), got)
+        np.testing.assert_allclose(np.asarray(jh.xfrc_to_link_wrench(case.qpos(), case.xfrc, _convention="mujoco")),
                                    want, rtol=1e-12, atol=1e-12)
+    th = grid_rbd.get_robot(case.name, backend="torch")
+    on_device = lambda x: torch.as_tensor(np.asarray(x), device="cuda")
+    np.testing.assert_array_equal(th.xfrc_to_link_wrench(on_device(case.q), on_device(case.xfrc)).cpu().numpy(), got)
+    np.testing.assert_allclose(
+        th.xfrc_to_link_wrench(on_device(case.qpos()), on_device(case.xfrc), _convention="mujoco").cpu().numpy(),
+        want, rtol=1e-12, atol=1e-12)
     # The layouts differ by more than a reordering of the six entries.
     swapped = np.concatenate((case.xfrc[..., 3:], case.xfrc[..., :3]), axis=-1)
     assert np.max(np.abs(got - swapped)) > 1e-2
@@ -1223,18 +1238,20 @@ def test_torch_and_jax_share_the_selector(case):
         np.testing.assert_allclose(
             jh.mujoco.inverse_dynamics(qpos, case.v, case.a, gravity=GRAVITY, f_ext=case.xfrc,
                                        wrench_convention="grid_link_origin"), link_tau, rtol=1e-10, atol=1e-11)
-        # The derivative rule holds the load fixed in the link, so a traced call is refused.
-        with pytest.raises(NotImplementedError, match="mujoco_world_com"):
-            jax.grad(lambda pos: jh.mujoco.inverse_dynamics(pos, case.v, case.a, gravity=GRAVITY, f_ext=case.xfrc).sum())(
-                jax.numpy.asarray(qpos))
+        # A traced call differentiates with the load held fixed in the world
+        # (test_mujoco_world_wrench_frameworks.py checks the cotangents).
+        cotangent = jax.grad(lambda pos: jh.mujoco.inverse_dynamics(
+            pos, case.v, case.a, gravity=GRAVITY, f_ext=case.xfrc).sum())(jax.numpy.asarray(qpos))
+        assert cotangent.shape == qpos.shape and bool(np.isfinite(np.asarray(cotangent)).all())
         np.testing.assert_allclose(
             jh.inverse_dynamics_gradient(qpos, case.v, case.a, gravity=GRAVITY, f_ext=case.xfrc, _convention="mujoco"),
             want_id_grad, rtol=1e-10, atol=1e-11)
         np.testing.assert_allclose(
             jh.forward_dynamics_gradient(qpos, case.v, case.u, gravity=GRAVITY, f_ext=case.xfrc, _convention="mujoco"),
             want_fd_grad, rtol=1e-10, atol=1e-11)
-        with pytest.raises(NotImplementedError, match="mujoco_world_com"):
-            jh.integrator_gradient(qpos, case.v, case.u, dt, f_ext=case.xfrc, _convention="mujoco")
+        np.testing.assert_array_equal(
+            np.asarray(jh.integrator_gradient(qpos, case.v, case.u, dt, f_ext=case.xfrc, _convention="mujoco")),
+            h.integrator_gradient(qpos, case.v, case.u, dt, f_ext=case.xfrc, _convention="mujoco"))
 
     th = grid_rbd.get_robot(case.name, backend="torch")
     q, v, a, u, load = [torch.as_tensor(x, device="cuda") for x in (qpos, case.v, case.a, case.u, case.xfrc)]
@@ -1250,16 +1267,18 @@ def test_torch_and_jax_share_the_selector(case):
     np.testing.assert_allclose(
         th.mujoco.inverse_dynamics(q, v, a, gravity=GRAVITY, f_ext=load,
                                    wrench_convention="grid_link_origin").cpu().numpy(), link_tau, rtol=1e-10, atol=1e-11)
-    with pytest.raises(NotImplementedError, match="mujoco_world_com"):
-        th.mujoco.inverse_dynamics(q.clone().requires_grad_(), v, a, gravity=GRAVITY, f_ext=load)
+    leaf = q.clone().requires_grad_()
+    th.mujoco.inverse_dynamics(leaf, v, a, gravity=GRAVITY, f_ext=load).sum().backward()
+    assert leaf.grad.shape == q.shape and bool(torch.isfinite(leaf.grad).all())
     np.testing.assert_allclose(
         th.inverse_dynamics_gradient(q, v, a, gravity=GRAVITY, f_ext=load, _convention="mujoco").cpu().numpy(),
         want_id_grad, rtol=1e-10, atol=1e-11)
     np.testing.assert_allclose(
         th.forward_dynamics_gradient(q, v, u, gravity=GRAVITY, f_ext=load, _convention="mujoco").cpu().numpy(),
         want_fd_grad, rtol=1e-10, atol=1e-11)
-    with pytest.raises(NotImplementedError, match="mujoco_world_com"):
-        th.integrator_gradient(q, v, u, dt, f_ext=load, _convention="mujoco")
+    np.testing.assert_array_equal(
+        th.integrator_gradient(q, v, u, dt, f_ext=load, _convention="mujoco").cpu().numpy(),
+        h.integrator_gradient(qpos, case.v, case.u, dt, f_ext=case.xfrc, _convention="mujoco"))
     # identical signatures on the two frameworks
     import inspect
     for name in ("inverse_dynamics", "forward_dynamics", "aba", "nonlinear_effects", "integrator", "plant_step",

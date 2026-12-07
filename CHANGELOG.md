@@ -35,9 +35,25 @@ for the ordered checklist.
   first- and second-order dynamics derivatives, the integrators, the step
   Jacobians and the step Hessian on fixed and floating bases. On a floating
   base the steps and their derivatives cover Euler and semi-implicit Euler.
-  The PyTorch and JAX handles take such a load on a fixed base for values,
-  integrators and first-order gradients on concrete arrays and refuse the
-  rest. The migration guide lists what raises.
+  The PyTorch and JAX handles take the same load with the same signatures and
+  results. Their value methods and steps run on the device, work under
+  `jax.jit` and `jax.vmap`, and are differentiable to first order in `q`, `qd`,
+  `u` and the load with the force held fixed in the world; on a floating base
+  they need the MuJoCo kernel twins. Their derivative methods run the NumPy
+  handle's composition on concrete arrays. The migration guide lists what
+  raises.
+- `point=` on the MuJoCo interfaces moves the point of application of a
+  world-fixed load from the baked centre of mass to a caller's link-frame point
+  per body, on the conversion and on every method that takes the load. New
+  adapters carry the reference's names: `link_wrench_to_xfrc`,
+  `project_body_names`, `xfrc_from_mujoco`, `xfrc_to_mujoco`; `xfrc_points`
+  returns the baked points.
+- `f_ext_gradient(q)` returns the derivatives of the dynamics in a link-frame
+  load, including the mixed block `dqdd_dfext_dq`; `xfrc_gradient(q)` returns
+  the same for a world-fixed load. `world_wrench_jacobian(q)` returns the
+  generalized force of world-fixed rows per unit row. All three handles.
+- `plant_step_hessian` is available on the PyTorch and JAX handles, computed
+  through the NumPy handle on concrete arrays.
 - Fixed: under the MuJoCo convention a ball joint's quaternion is read and
   returned in MuJoCo's order (`wxyz`) on fixed and floating bases, on the NumPy,
   PyTorch and JAX handles. Through 0.7.5 only the free root was reordered, so a

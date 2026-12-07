@@ -206,11 +206,17 @@ def world_wrench_gradient_supported(robot):
     return True
 
 
-def _emit_world_form_prologue(self, key):
+def _emit_world_form_prologue(self, key, *, runtime_point=False, wrench=True):
     """Open kernel ``key`` and fill, per sample, the world frame of every body
     (``s_frame``, ``s_x``) and the world motion vector and subtree wrench of
     every joint column (``s_col``, ``s_W``). Leaves the sample loop open and
-    returns the arena layout. Shared by the first- and second-order kernels."""
+    returns the arena layout. Shared by the first- and second-order kernels.
+
+    ``runtime_point`` reads the application points from the kernel's
+    ``d_point`` argument when it is not null (the baked centres of mass
+    otherwise). ``wrench=False`` leaves out the applied rows and ``s_W`` for a
+    kernel that needs the frames and the motion vectors only."""
+    pt = "ww_pt" if runtime_point else "ww_point"
     robot = self.robot
     nq, nv, NB = robot.get_num_pos(), robot.get_num_vel(), robot.get_num_bodies()
     columns = world_wrench_columns(robot)
@@ -233,7 +239,8 @@ def _emit_world_form_prologue(self, key):
     self.gen_add_code_line(kernel_definition(key), True)
     layout = self.gen_XImats_helpers_temp_shared_memory_code(
         self.gen_load_update_XImats_helpers_temp_mem_size(),
-        extra_t_buffers=[("s_q", nq), ("s_frame", 12 * NB), ("s_x", 3 * NB), ("s_col", 6 * nc), ("s_W", 6 * nc)])
+        extra_t_buffers=[("s_q", nq), ("s_frame", 12 * NB), ("s_x", 3 * NB), ("s_col", 6 * nc)]
+        + ([("s_W", 6 * nc)] if wrench else []))
     _emit_tables(self)
     self.gen_bake_const_array("wc_body", [c[0] for c in columns], "int")
     self.gen_bake_const_array("wc_alpha", [c[2] for c in columns], "T")
@@ -249,7 +256,11 @@ def _emit_world_form_prologue(self, key):
     self.gen_kernel_load_inputs("q", str(nq), stride="stride_q")
     self.gen_load_update_XImats_helpers_function_call()
     self.gen_add_sync()
-    self.gen_add_code_line("const T *d_xfrc_k = d_xfrc + static_cast<size_t>(k) * 6 * NUM_BODIES;")
+    if wrench:
+        self.gen_add_code_line("const T *d_xfrc_k = d_xfrc + static_cast<size_t>(k) * 6 * NUM_BODIES;")
+    if runtime_point:
+        self.gen_add_code_line("// a caller's table (3 per body, one table per sample) replaces the baked points")
+        self.gen_add_code_line("const T *ww_pt = d_point ? d_point + static_cast<size_t>(k) * 3 * NUM_BODIES : ww_point;")
     # world frame of every body: R (link to world, row-major) and origin p; application point x
     self.gen_add_code_line("// world rotation R (link to world), origin p and application point x of every body")
     self.gen_add_parallel_loop("b", str(NB))
@@ -291,13 +302,14 @@ def _emit_world_form_prologue(self, key):
         "for (int i = 0; i < 9; i++) { s_frame[12*b + i] = R[i]; }",
         "for (int i = 0; i < 3; i++) {", True,
         "s_frame[12*b + 9 + i] = p[i];",
-        "s_x[3*b + i] = p[i] + R[3*i + 0]*ww_point[3*b + 0] + R[3*i + 1]*ww_point[3*b + 1] + R[3*i + 2]*ww_point[3*b + 2];",
+        "s_x[3*b + i] = p[i] + R[3*i + 0]*" + pt + "[3*b + 0] + R[3*i + 1]*" + pt + "[3*b + 1] + R[3*i + 2]*" + pt + "[3*b + 2];",
     ])
     self.gen_add_end_control_flow()
     self.gen_add_end_control_flow()
     self.gen_add_sync()
     # world motion vector and subtree wrench of every column
-    self.gen_add_code_line("// world motion vector s and subtree wrench W of every joint column")
+    self.gen_add_code_line("// world motion vector s and subtree wrench W of every joint column" if wrench
+                           else "// world motion vector s of every joint column")
     self.gen_add_parallel_loop("a", str(nc))
     self.gen_add_code_lines([
         "const int b = wc_body[a];",
@@ -313,16 +325,19 @@ def _emit_world_form_prologue(self, key):
         "s_col[6*a + 3] = v[0] + (p[1]*w[2] - p[2]*w[1]);",
         "s_col[6*a + 4] = v[1] + (p[2]*w[0] - p[0]*w[2]);",
         "s_col[6*a + 5] = v[2] + (p[0]*w[1] - p[1]*w[0]);",
-        "T acc[6] = {static_cast<T>(0), static_cast<T>(0), static_cast<T>(0), static_cast<T>(0), static_cast<T>(0), static_cast<T>(0)};",
-        "for (int t = wb_sub_start[b]; t < wb_sub_start[b + 1]; t++) {", True,
-        "const int i = wb_sub[t]; const T *F = &d_xfrc_k[6*i]; const T *x = &s_x[3*i];",
-        "acc[0] += F[3] + (x[1]*F[2] - x[2]*F[1]);",
-        "acc[1] += F[4] + (x[2]*F[0] - x[0]*F[2]);",
-        "acc[2] += F[5] + (x[0]*F[1] - x[1]*F[0]);",
-        "acc[3] += F[0]; acc[4] += F[1]; acc[5] += F[2];",
     ])
-    self.gen_add_end_control_flow()
-    self.gen_add_code_line("for (int i = 0; i < 6; i++) { s_W[6*a + i] = acc[i]; }")
+    if wrench:
+        self.gen_add_code_lines([
+            "T acc[6] = {static_cast<T>(0), static_cast<T>(0), static_cast<T>(0), static_cast<T>(0), static_cast<T>(0), static_cast<T>(0)};",
+            "for (int t = wb_sub_start[b]; t < wb_sub_start[b + 1]; t++) {", True,
+            "const int i = wb_sub[t]; const T *F = &d_xfrc_k[6*i]; const T *x = &s_x[3*i];",
+            "acc[0] += F[3] + (x[1]*F[2] - x[2]*F[1]);",
+            "acc[1] += F[4] + (x[2]*F[0] - x[0]*F[2]);",
+            "acc[2] += F[5] + (x[0]*F[1] - x[1]*F[0]);",
+            "acc[3] += F[0]; acc[4] += F[1]; acc[5] += F[2];",
+        ])
+        self.gen_add_end_control_flow()
+        self.gen_add_code_line("for (int i = 0; i < 6; i++) { s_W[6*a + i] = acc[i]; }")
     self.gen_add_end_control_flow()
     self.gen_add_sync()
     return layout
@@ -335,20 +350,27 @@ def _emit_arena_constant(self, name, layout):
         "return grid_shared_arena_bytes<T>(" + str(t_count) + ", " + str(int(layout.topology_count)) + "); }")
 
 
-def gen_world_wrench_gradient_kernel(self):
+_POINT_DOC = "d_point is the application point of each body in its link frame, 3*NUM_BODIES per sample; null selects the baked centres of mass"
+
+
+def gen_world_wrench_gradient_kernel(self, runtime_point=False):
     nv, NB = self.robot.get_num_vel(), self.robot.get_num_bodies()
+    key = "world_wrench_gradient" + ("_point" if runtime_point else "")
     self.gen_add_func_doc(
-        "Configuration derivative of the generalized force of a world-fixed MuJoCo wrench",
+        "Configuration derivative of the generalized force of a world-fixed MuJoCo wrench"
+        + (", with a runtime point of application" if runtime_point else ""),
         ["C[k + NUM_VEL*m] = d tau_ext[k] / dq_m in the configuration tangent, with tau = ID - tau_ext",
          "dtau/dq = dID/dq - C and dqdd/dq = -Minv (dID/dq at the loaded qdd - C), dID/dq being the unloaded gradient; velocity blocks unchanged",
          "C is not symmetric when torques are present"],
         ["d_C is the output, NUM_VEL*NUM_VEL = " + str(nv * nv) + " per sample, column-major",
          "d_q is the vector of joint positions per sample",
          "stride_q is the stride between each q",
-         "d_xfrc is the world-fixed wrench, 6*NUM_BODIES per sample, [force; torque] world-aligned at each body centre of mass",
-         "d_robotModel is the pointer to the initialized model specific helpers on the GPU (XImats, topology_helpers, etc.)",
-         "NUM_TIMESTEPS is the number of samples"], None)
-    layout = _emit_world_form_prologue(self, "world_wrench_gradient")
+         "d_xfrc is the world-fixed wrench, 6*NUM_BODIES per sample, [force; torque] world-aligned at each body centre of mass"
+         + (" or at d_point" if runtime_point else "")]
+        + ([_POINT_DOC] if runtime_point else [])
+        + ["d_robotModel is the pointer to the initialized model specific helpers on the GPU (XImats, topology_helpers, etc.)",
+           "NUM_TIMESTEPS is the number of samples"], None)
+    layout = _emit_world_form_prologue(self, key, runtime_point=runtime_point)
     # C, folded onto tangent slots: one thread per output entry
     self.gen_add_code_line("// C folded onto the tangent slots: one writer per entry, fixed-order sums")
     self.gen_add_code_line("T *d_C_k = &d_C[static_cast<size_t>(k) * " + str(nv * nv) + "];")
@@ -393,7 +415,7 @@ def gen_world_wrench_gradient_kernel(self):
     self.gen_add_sync()
     self.gen_add_end_control_flow()
     self.gen_add_end_function()
-    _emit_arena_constant(self, "WORLD_WRENCH_GRADIENT", layout)
+    _emit_arena_constant(self, key.upper(), layout)
 
 
 # ---------------------------------------------------------------------------
@@ -411,33 +433,38 @@ def gen_world_wrench_gradient_kernel(self):
 # H is not symmetric in (m, l) when a free or spherical joint is present: the
 # tangent directions of a rotation do not commute.
 # ---------------------------------------------------------------------------
-def gen_world_wrench_hessian_kernel(self):
+def gen_world_wrench_hessian_kernel(self, runtime_point=False):
     nv, NB = self.robot.get_num_vel(), self.robot.get_num_bodies()
+    key = "world_wrench_hessian" + ("_point" if runtime_point else "")
+    if not runtime_point:
+        self.gen_add_func_doc(
+            "Spatial motion cross product crm(a) b for [angular; linear] vectors", [],
+            ["out is the 6-vector result", "a, b are the 6-vector operands"], None)
+        self.gen_add_code_lines([
+            "template <typename T>",
+            "__device__ __forceinline__",
+            "void world_wrench_crm(T *out, const T *a, const T *b) {", True,
+            "out[0] = a[1]*b[2] - a[2]*b[1]; out[1] = a[2]*b[0] - a[0]*b[2]; out[2] = a[0]*b[1] - a[1]*b[0];",
+            "out[3] = (a[4]*b[2] - a[5]*b[1]) + (a[1]*b[5] - a[2]*b[4]);",
+            "out[4] = (a[5]*b[0] - a[3]*b[2]) + (a[2]*b[3] - a[0]*b[5]);",
+            "out[5] = (a[3]*b[1] - a[4]*b[0]) + (a[0]*b[4] - a[1]*b[3]);",
+        ])
+        self.gen_add_end_function()
     self.gen_add_func_doc(
-        "Spatial motion cross product crm(a) b for [angular; linear] vectors", [],
-        ["out is the 6-vector result", "a, b are the 6-vector operands"], None)
-    self.gen_add_code_lines([
-        "template <typename T>",
-        "__device__ __forceinline__",
-        "void world_wrench_crm(T *out, const T *a, const T *b) {", True,
-        "out[0] = a[1]*b[2] - a[2]*b[1]; out[1] = a[2]*b[0] - a[0]*b[2]; out[2] = a[0]*b[1] - a[1]*b[0];",
-        "out[3] = (a[4]*b[2] - a[5]*b[1]) + (a[1]*b[5] - a[2]*b[4]);",
-        "out[4] = (a[5]*b[0] - a[3]*b[2]) + (a[2]*b[3] - a[0]*b[5]);",
-        "out[5] = (a[3]*b[1] - a[4]*b[0]) + (a[0]*b[4] - a[1]*b[3]);",
-    ])
-    self.gen_add_end_function()
-    self.gen_add_func_doc(
-        "Second configuration derivative of the generalized force of a world-fixed MuJoCo wrench",
+        "Second configuration derivative of the generalized force of a world-fixed MuJoCo wrench"
+        + (", with a runtime point of application" if runtime_point else ""),
         ["H[k + NUM_VEL*(m + NUM_VEL*l)] = d/dq_l (d tau_ext[k] / dq_m) in the configuration tangent, with tau = ID - tau_ext",
          "d2tau/dq2 = (unloaded d2ID/dq2) - H; the velocity, mixed and dM/dq blocks do not change",
          "H is not symmetric in (m, l) when a free or spherical joint is present"],
         ["d_H is the output, NUM_VEL^3 = " + str(nv ** 3) + " per sample",
          "d_q is the vector of joint positions per sample",
          "stride_q is the stride between each q",
-         "d_xfrc is the world-fixed wrench, 6*NUM_BODIES per sample, [force; torque] world-aligned at each body centre of mass",
-         "d_robotModel is the pointer to the initialized model specific helpers on the GPU (XImats, topology_helpers, etc.)",
-         "NUM_TIMESTEPS is the number of samples"], None)
-    layout = _emit_world_form_prologue(self, "world_wrench_hessian")
+         "d_xfrc is the world-fixed wrench, 6*NUM_BODIES per sample, [force; torque] world-aligned at each body centre of mass"
+         + (" or at d_point" if runtime_point else "")]
+        + ([_POINT_DOC] if runtime_point else [])
+        + ["d_robotModel is the pointer to the initialized model specific helpers on the GPU (XImats, topology_helpers, etc.)",
+           "NUM_TIMESTEPS is the number of samples"], None)
+    layout = _emit_world_form_prologue(self, key, runtime_point=runtime_point)
     below = lambda i, j: "wb_below[" + str(NB) + "*" + i + " + " + j + "]"
     zero3 = "{static_cast<T>(0), static_cast<T>(0), static_cast<T>(0)}"
     zero6 = "{static_cast<T>(0), static_cast<T>(0), static_cast<T>(0), static_cast<T>(0), static_cast<T>(0), static_cast<T>(0)}"
@@ -508,7 +535,61 @@ def gen_world_wrench_hessian_kernel(self):
     self.gen_add_sync()
     self.gen_add_end_control_flow()
     self.gen_add_end_function()
-    _emit_arena_constant(self, "WORLD_WRENCH_HESSIAN", layout)
+    _emit_arena_constant(self, key.upper(), layout)
+
+
+# ---------------------------------------------------------------------------
+# The map from the applied rows to the generalized force, G = d tau_ext / d xfrc
+# (tau_ext = G xfrc, linear in the rows): for a column a on body b(a) and a
+# body i at or below b(a),
+#
+#   G[a, F_i] = v_a + w_a x x_i        G[a, T_i] = w_a
+#
+# with s_a = [w_a; v_a] the world motion vector and x_i the application point.
+# This is the power pairing F . (velocity of the point) + T . (angular
+# velocity). Its transpose pulls a joint-space cotangent back onto the rows,
+# which is what differentiating through a world-fixed load needs. Reference:
+# mujoco_wrench.xfrc_gradient, dtau_dxfrc = -G.
+# ---------------------------------------------------------------------------
+def gen_world_wrench_jacobian_kernel(self):
+    nv, NB = self.robot.get_num_vel(), self.robot.get_num_bodies()
+    self.gen_add_func_doc(
+        "Generalized force of a world-fixed MuJoCo wrench per unit applied row",
+        ["G[k + NUM_VEL*(6*i + r)] = d tau_ext[k] / d xfrc[i][r], with tau_ext = G xfrc and tau = ID - tau_ext",
+         "force columns hold the world velocity of the application point per unit joint velocity, torque columns the angular velocity",
+         "one writer per entry, fixed-order sums"],
+        ["d_G is the output, NUM_VEL*6*NUM_BODIES = " + str(nv * 6 * NB) + " per sample, column-major",
+         "d_q is the vector of joint positions per sample",
+         "stride_q is the stride between each q",
+         _POINT_DOC,
+         "d_robotModel is the pointer to the initialized model specific helpers on the GPU (XImats, topology_helpers, etc.)",
+         "NUM_TIMESTEPS is the number of samples"], None)
+    layout = _emit_world_form_prologue(self, "world_wrench_jacobian", runtime_point=True, wrench=False)
+    self.gen_add_code_line("// G folded onto the tangent slots: one writer per entry, fixed-order sums")
+    self.gen_add_code_line("T *d_G_k = &d_G[static_cast<size_t>(k) * " + str(nv * 6 * NB) + "];")
+    self.gen_add_parallel_loop("ind", str(nv * 6 * NB))
+    self.gen_add_code_lines([
+        "const int row = ind % " + str(nv) + "; const int i = (ind / " + str(nv) + ") / 6; const int r = (ind / " + str(nv) + ") % 6;",
+        "const T *x = &s_x[3*i];",
+        "T total = static_cast<T>(0);",
+        "for (int ta = ws_col_start[row]; ta < ws_col_start[row + 1]; ta++) {", True,
+        "const int a = ws_col[ta];",
+        "if (!wb_below[" + str(NB) + "*i + wc_body[a]]) { continue; }",
+        "const T *sa = &s_col[6*a];",
+        "T val;",
+        "if (r == 0) { val = sa[3] + (sa[1]*x[2] - sa[2]*x[1]); }",
+        "else if (r == 1) { val = sa[4] + (sa[2]*x[0] - sa[0]*x[2]); }",
+        "else if (r == 2) { val = sa[5] + (sa[0]*x[1] - sa[1]*x[0]); }",
+        "else { val = sa[r - 3]; }",
+        "total += wc_alpha[a] * val;",
+    ])
+    self.gen_add_end_control_flow()
+    self.gen_add_code_line("d_G_k[ind] = total;")
+    self.gen_add_end_control_flow()
+    self.gen_add_sync()
+    self.gen_add_end_control_flow()
+    self.gen_add_end_function()
+    _emit_arena_constant(self, "WORLD_WRENCH_JACOBIAN", layout)
 
 
 def gen_world_wrench(self):
@@ -523,3 +604,9 @@ def gen_world_wrench(self):
         gen_world_wrench_gradient_kernel(self)
         self.gen_add_code_line("#define GRID_HAS_WORLD_WRENCH_HESSIAN 1")
         gen_world_wrench_hessian_kernel(self)
+        self.gen_add_code_line("// ---- world-fixed MuJoCo wrench: the map from the rows to the generalized force, and")
+        self.gen_add_code_line("// the two derivative kernels with a runtime point of application")
+        self.gen_add_code_line("#define GRID_HAS_WORLD_WRENCH_JACOBIAN 1")
+        gen_world_wrench_jacobian_kernel(self)
+        gen_world_wrench_gradient_kernel(self, runtime_point=True)
+        gen_world_wrench_hessian_kernel(self, runtime_point=True)

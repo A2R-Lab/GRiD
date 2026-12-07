@@ -141,6 +141,7 @@ struct CAbi {
     using fn_ee_runtime_t   = int (*)(long long, const CT*, CT*, int, int, const CT*);
     using fn_tool_fext_t    = int (*)(long long, const CT*, const CT*, int, const CT*, CT*, int);  // grid_rbd_tool_fext
     using fn_contact_fext_t = int (*)(long long, const CT*, const CT*, CT*, int);                   // grid_rbd_contact_fext
+    using fn_wrench_point_t = int (*)(long long, const CT*, const CT*, const CT*, CT*, int);        // grid_rbd_world_wrench_{gradient,hessian}_point
     using fn_q_qd_out_grav_t = int (*)(long long, const CT*, const CT*, CT*, int, CT);
     using fn_q_out_grav_t   = int (*)(long long, const CT*, CT*, int, CT);
     using fn_set_params_t   = int (*)(long long, const CT*);   // set_{inertia,transform,joint_dynamics}_params
@@ -194,6 +195,7 @@ class RunnerT {
     using fn_ee_runtime_t = typename CAbi<CT>::fn_ee_runtime_t;
     using fn_tool_fext_t = typename CAbi<CT>::fn_tool_fext_t;
     using fn_contact_fext_t = typename CAbi<CT>::fn_contact_fext_t;
+    using fn_wrench_point_t = typename CAbi<CT>::fn_wrench_point_t;
     using fn_q_qd_out_grav_t = typename CAbi<CT>::fn_q_qd_out_grav_t;
     using fn_q_out_grav_t = typename CAbi<CT>::fn_q_out_grav_t;
     using fn_set_params_t = typename CAbi<CT>::fn_set_params_t;
@@ -366,6 +368,9 @@ public:
         fn_integrator_world_wrench_ = reinterpret_cast<fn_integrator_t>(opt_sym("grid_rbd_integrator_world_wrench"));
         fn_world_wrench_gradient_ = reinterpret_cast<fn_contact_fext_t>(opt_sym("grid_rbd_world_wrench_gradient"));
         fn_world_wrench_hessian_ = reinterpret_cast<fn_contact_fext_t>(opt_sym("grid_rbd_world_wrench_hessian"));
+        fn_world_wrench_jacobian_ = reinterpret_cast<fn_contact_fext_t>(opt_sym("grid_rbd_world_wrench_jacobian"));
+        fn_world_wrench_gradient_point_ = reinterpret_cast<fn_wrench_point_t>(opt_sym("grid_rbd_world_wrench_gradient_point"));
+        fn_world_wrench_hessian_point_ = reinterpret_cast<fn_wrench_point_t>(opt_sym("grid_rbd_world_wrench_hessian_point"));
         if (fn_num_contact_frames_) num_contact_frames_ = fn_num_contact_frames_();
 
         // PS5 value ops.
@@ -2195,6 +2200,65 @@ public:
         return out;
     }
 
+    // The three world-form maps with a runtime point of application. `point` is None (the
+    // baked centres of mass) or (batch, 3*NUM_BODIES): one link-frame point per body and sample.
+    const CT *point_data(const py::object &point, int batch, py::array_t<CT> &keep) const
+    {
+        if (point.is_none()) return nullptr;
+        keep = py::array_t<CT>::ensure(point);
+        if (!keep) throw std::invalid_argument("point must be an array of the robot .so dtype");
+        check_array_2d(keep, batch, 3 * num_bodies_, "point");
+        if (!(keep.flags() & py::array::c_style)) throw std::invalid_argument("point must be C-contiguous");
+        return keep.data();
+    }
+
+    // world_wrench_jacobian(q, point) -> (batch, num_vel_ * 6 * num_bodies_): G = d tau_ext / d xfrc,
+    // column-major NUM_VEL x 6*NUM_BODIES per item.
+    bool has_world_wrench_jacobian() const { return fn_world_wrench_jacobian_ != nullptr; }
+    py::array_t<CT> world_wrench_jacobian(arr_t q, py::object point)
+    {
+        if (!fn_world_wrench_jacobian_) throw std::runtime_error(
+            "world_wrench_jacobian is not in this robot .so; rebuild it with register_robot(..., force_rebuild=True)");
+        int batch = check_q(q, "world_wrench_jacobian");
+        py::array_t<CT> keep;
+        const CT *pt = point_data(point, batch, keep);
+        py::array_t<CT> out({batch, num_vel_ * 6 * num_bodies_});
+        int rc = fn_world_wrench_jacobian_(ctx_id_, q.data(), pt, out.mutable_data(), batch);
+        if (rc != 0) throw std::runtime_error(rc_message(rc, "world_wrench_jacobian",
+            "world_wrench_jacobian not built into this robot .so — add 'inverse_dynamics' to algorithm_list in register_robot() and rebuild"));
+        return out;
+    }
+
+    py::array_t<CT> world_wrench_point_call(fn_wrench_point_t fn, const char *name, int width,
+                                            arr_t q, arr_t xfrc, py::object point)
+    {
+        if (!fn) throw std::runtime_error(std::string(name)
+            + " is not in this robot .so; rebuild it with register_robot(..., force_rebuild=True)");
+        int batch = check_q(q, name);
+        check_array_2d(xfrc, batch, 6 * num_bodies_, "xfrc");
+        py::array_t<CT> keep;
+        const CT *pt = point_data(point, batch, keep);
+        py::array_t<CT> out({batch, width});
+        int rc = fn(ctx_id_, q.data(), xfrc.data(), pt, out.mutable_data(), batch);
+        const std::string hint = std::string(name)
+            + " not built into this robot .so — add 'inverse_dynamics' to algorithm_list in register_robot() and rebuild";
+        if (rc != 0) throw std::runtime_error(rc_message(rc, name, hint.c_str()));
+        return out;
+    }
+    // world_wrench_gradient_point(q, xfrc, point) / world_wrench_hessian_point(q, xfrc, point):
+    // C and H as above, the rows acting at `point`.
+    py::array_t<CT> world_wrench_gradient_point(arr_t q, arr_t xfrc, py::object point)
+    {
+        return world_wrench_point_call(fn_world_wrench_gradient_point_, "world_wrench_gradient_point",
+                                       num_vel_ * num_vel_, q, xfrc, point);
+    }
+
+    py::array_t<CT> world_wrench_hessian_point(arr_t q, arr_t xfrc, py::object point)
+    {
+        return world_wrench_point_call(fn_world_wrench_hessian_point_, "world_wrench_hessian_point",
+                                       num_vel_ * num_vel_ * num_vel_, q, xfrc, point);
+    }
+
     // integrator_world_wrench(q, qd, u, dt, it, gravity, xfrc) -> (batch, num_joints_ + num_vel_):
     // one step under MuJoCo xfrc_applied rows held fixed in the world; the kernel
     // converts them to link wrenches at every stage configuration.
@@ -2594,6 +2658,9 @@ private:
     fn_integrator_t    fn_integrator_world_wrench_ = nullptr;  // (ctx, q, qd, u, out, batch, xfrc, gravity, dt, it)
     fn_contact_fext_t  fn_world_wrench_gradient_ = nullptr;  // (ctx, q, xfrc, out, batch)
     fn_contact_fext_t  fn_world_wrench_hessian_ = nullptr;   // (ctx, q, xfrc, out, batch)
+    fn_contact_fext_t  fn_world_wrench_jacobian_ = nullptr;  // (ctx, q, point-or-null, out, batch)
+    fn_wrench_point_t  fn_world_wrench_gradient_point_ = nullptr;  // (ctx, q, xfrc, point-or-null, out, batch)
+    fn_wrench_point_t  fn_world_wrench_hessian_point_ = nullptr;
     fn_int_v_t         fn_num_contact_frames_   = nullptr;
     int                num_contact_frames_      = 0;
     fn_ee_runtime_t    fn_ee_pose_runtime_mujoco_      = nullptr;  // floating mjx (optional)
@@ -2967,6 +3034,13 @@ static void register_runner(py::module_& m, const char* cls_name) {
         .def_property_readonly("has_world_wrench_hessian", &R::has_world_wrench_hessian)
         .def("world_wrench_hessian", &R::world_wrench_hessian,
              py::arg("q"), py::arg("xfrc"))
+        .def_property_readonly("has_world_wrench_jacobian", &R::has_world_wrench_jacobian)
+        .def("world_wrench_jacobian", &R::world_wrench_jacobian,
+             py::arg("q"), py::arg("point") = py::none())
+        .def("world_wrench_gradient_point", &R::world_wrench_gradient_point,
+             py::arg("q"), py::arg("xfrc"), py::arg("point") = py::none())
+        .def("world_wrench_hessian_point", &R::world_wrench_hessian_point,
+             py::arg("q"), py::arg("xfrc"), py::arg("point") = py::none())
         .def_property_readonly("has_integrator_world_wrench", &R::has_integrator_world_wrench)
         .def("integrator_world_wrench", &R::integrator_world_wrench,
              py::arg("q"), py::arg("qd"), py::arg("u"), py::arg("dt"), py::arg("it"),

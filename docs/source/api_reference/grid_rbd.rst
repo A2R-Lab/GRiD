@@ -102,7 +102,7 @@ The numpy handle
 Step Hessian
 ~~~~~~~~~~~~
 
-.. py:method:: grid_rbd.RobotHandle.plant_step_hessian(x, u, dt, *, integrator_type="euler", gravity=-9.81)
+.. py:method:: grid_rbd.RobotHandle.plant_step_hessian(x, u, dt, *, integrator_type="euler", gravity=-9.81, f_ext=None, wrench_convention=None, point=None)
 
    Return the second derivative of the step with shape
    ``(B, 2*NV, 3*NV, 3*NV)`` for ``x`` of shape ``(B, NQ+NV)`` and ``u`` of
@@ -117,8 +117,11 @@ Step Hessian
    joint it is not the symmetric Hessian in one fixed chart and not the
    curvature of a nonzero shooting defect, and it need not be symmetric.
    Euler and semi-implicit Euler are supported on admitted fixed, floating
-   and fixed-spherical models; multi-stage schemes are unsupported. This
-   method is available on the NumPy handle, not the JAX/PyTorch handles. The
+   and fixed-spherical models; multi-stage schemes are unsupported. The JAX
+   and PyTorch handles run this method through the NumPy handle on concrete
+   arrays. ``f_ext`` is a link-frame wrench, or on the MuJoCo interfaces a
+   world-fixed ``xfrc_applied`` load acting at the body centres of mass or at
+   ``point`` (:ref:`world-fixed-loads`). The
    generated artifact must include its ``fdsva_so`` dependency. See
    :doc:`../user_guide/concepts/algorithms/integrators_and_plant`.
 
@@ -128,8 +131,10 @@ JAX and torch handles
 ``JaxRobotHandle`` (``grid_rbd.jax``) and ``TorchRobotHandle``
 (``grid_rbd.torch``) expose framework-native value, explicit derivative,
 integrator and selected plant methods. They are not exact mirrors:
-``fk_batched`` and ``plant_step_hessian`` are NumPy-only; ``capture`` is
-PyTorch-only. Supported differentiable operations use ``custom_vjp`` /
+``fk_batched`` is NumPy-only; ``capture`` is
+PyTorch-only. ``plant_step_hessian`` and the other derivative methods that
+the NumPy handle composes on the host run through that handle on concrete
+arrays. Supported differentiable operations use ``custom_vjp`` /
 ``autograd.Function``; explicit Hessian outputs do not imply support for
 nested higher-order autodiff. Their modules import ``jax`` / ``torch`` at load time, so they are
 documented in the guided tour (:doc:`../user_guide/tutorials/python_wrappers`)

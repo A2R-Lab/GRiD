@@ -577,10 +577,12 @@ def gen_xfrc_to_link_wrench_body() -> str:
         "    if (int rc = apply_f_ext(g_ctx, xfrc, batch)) return rc;",
         f"    auto kernel = {_ww_kernel('xfrc_to_link_wrench')};",
         "    const size_t smem = grid::XFRC_TO_LINK_WRENCH_DYNAMIC_SHARED_MEM_BYTES<T>();",
-        "    cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);",
-        "    kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem>>>(",
-        "        g_data->d_f_ext, g_data->d_q_qd_u, stride_q, g_robot, batch);",
-        "    cudaError_t e = cudaGetLastError();",
+        "    cudaError_t e = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);",
+        "    if (e == cudaSuccess) {",
+        "        kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem>>>(",
+        "            g_data->d_f_ext, g_data->d_q_qd_u, stride_q, g_robot, batch);",
+        "        e = cudaGetLastError();",
+        "    }",
         "    if (e == cudaSuccess) e = cudaDeviceSynchronize();",
         "    if (e == cudaSuccess) e = grid_consume_last_error();",
         "    if (e == cudaSuccess) e = cudaMemcpy(out, g_data->d_f_ext, (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T),",
@@ -600,12 +602,15 @@ def gen_integrator_world_wrench_body() -> str:
     tier = "grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR>::TIER"
     L = [f"#{spec.gate_form} {spec.gate_macro}",
          "template <grid::IntegratorType IT>",
-         "static void launch_integrator_world_wrench(GridCtx *ctx, int batch, const T *d_xfrc, T gravity, T dt) {",
+         "// One launcher for the three surfaces: the C-ABI body passes the default stream, the",
+         "// JAX handler and the torch op their own. *status carries the attribute call's result.",
+         "static void launch_integrator_world_wrench(GridCtx *ctx, cudaStream_t stream, int batch, const T *d_xfrc, T gravity, T dt, cudaError_t *status) {",
          "    GRID_RBD_CTX_LOCALS(ctx);",
          f"    auto kernel = {_ww_kernel('integrator_world_wrench', 'T, IT, ' + tier)};",
          f"    const size_t smem = grid::INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T, {tier}>();",
-         "    cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);",
-         "    kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_INTEGRATOR>(g_ctx, batch)), smem>>>(",
+         "    *status = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);",
+         "    if (*status != cudaSuccess) return;",
+         "    kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_INTEGRATOR>(g_ctx, batch)), smem, stream>>>(",
          "        g_data->d_x_kp1, g_data->d_workspace, g_data->d_q_qd_u, 3 * grid::NUM_JOINTS, g_robot,",
          "        g_data->d_f_ext, d_xfrc, gravity, dt, batch);",
          "}",
@@ -623,8 +628,9 @@ def gen_integrator_world_wrench_body() -> str:
         "    GridForceOutput restore(g_data->d_f_ext, batch);",
         "    cudaError_t e = cudaMemcpy(d_xfrc, xfrc, force_bytes, cudaMemcpyHostToDevice);",
         "    if (e == cudaSuccess) {",
-        "        GRID_RBD_IT_DISPATCH(it, launch_integrator_world_wrench, batch, d_xfrc, gravity, dt);",
-        "        e = cudaGetLastError();",
+        "        cudaError_t attribute = cudaSuccess;",
+        "        GRID_RBD_IT_DISPATCH(it, launch_integrator_world_wrench, (cudaStream_t)0, batch, d_xfrc, gravity, dt, &attribute);",
+        "        e = attribute != cudaSuccess ? attribute : cudaGetLastError();",
         "    }",
         "    if (e == cudaSuccess) e = cudaDeviceSynchronize();",
         "    if (e == cudaSuccess) e = grid_consume_last_error();",
@@ -636,12 +642,21 @@ def gen_integrator_world_wrench_body() -> str:
     return "\n".join(L) + "\n"
 
 
+_WW_THREADS = "grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch))"
+
+
 def _gen_world_wrench_derivative_body(key: str, out_name: str, out_count: str) -> str:
-    """First- and second-order world-wrench kernels share one launch shape: the
-    world rows ride the force buffer, the output is a device buffer of the call."""
+    """The world-form kernels share one launch shape: the world rows (when the
+    kernel reads them) ride the force buffer, the output is a device buffer of
+    the call, and a per-sample point table (when the row takes one, null for
+    the baked centres of mass) is a second device buffer of the call."""
     spec = ABI_SPECS[key]
-    L = _ww_head(spec) + [
-        "    if (!xfrc) return 4;",
+    names = [n for n, _ in spec.inputs]
+    rows, point = "xfrc" in names, "point" in names
+    L = _ww_head(spec)
+    if rows:
+        L.append("    if (!xfrc) return 4;")
+    L += [
         "    pack_q_qd_u(g_ctx, q, /*qd=*/q, /*u=*/nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);",
         "    const int stride_q = 3 * grid::NUM_JOINTS;",
         f"    const size_t out_bytes = (size_t)batch * {out_count} * sizeof(T);",
@@ -649,21 +664,38 @@ def _gen_world_wrench_derivative_body(key: str, out_name: str, out_count: str) -
         "                   cudaMemcpyHostToDevice) != cudaSuccess) return 5;",
         f"    T *{out_name} = nullptr;",
         f"    if (cudaMalloc(&{out_name}, out_bytes) != cudaSuccess) return 6;",
-        "    // the world rows ride the force buffer as a read-only input",
-        f"    if (int rc = apply_f_ext(g_ctx, xfrc, batch)) {{ cudaFree({out_name}); return rc; }}",
-        f"    auto kernel = {_ww_kernel(key)};",
-        f"    const size_t smem = grid::{key.upper()}_DYNAMIC_SHARED_MEM_BYTES<T>();",
-        "    cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);",
-        "    kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem>>>(",
-        f"        {out_name}, g_data->d_q_qd_u, stride_q, g_data->d_f_ext, g_robot, batch);",
-        "    cudaError_t e = cudaGetLastError();",
-        "    if (e == cudaSuccess) e = cudaDeviceSynchronize();",
-        "    if (e == cudaSuccess) e = grid_consume_last_error();",
-        f"    if (e == cudaSuccess) e = cudaMemcpy(out, {out_name}, out_bytes, cudaMemcpyDeviceToHost);",
-        "    reset_f_ext(g_ctx, xfrc, batch);",
-        f"    cudaFree({out_name});",
-        "    return e == cudaSuccess ? 0 : 100 + (int)e;",
-    ] + _ww_tail(spec)
+    ]
+    free = f"cudaFree({out_name});"
+    if point:
+        L += [
+            "    // a caller's application points, one table per sample; null keeps the baked ones",
+            "    T *d_point = nullptr;",
+            "    const size_t point_bytes = (size_t)batch * 3 * grid::NUM_BODIES * sizeof(T);",
+            f"    if (point && cudaMalloc(&d_point, point_bytes) != cudaSuccess) {{ {free} return 6; }}",
+        ]
+        free += " cudaFree(d_point);"
+    if rows:
+        L += ["    // the world rows ride the force buffer as a read-only input",
+              f"    if (int rc = apply_f_ext(g_ctx, xfrc, batch)) {{ {free} return rc; }}"]
+    L += [f"    auto kernel = {_ww_kernel(key)};",
+          f"    const size_t smem = grid::{key.upper()}_DYNAMIC_SHARED_MEM_BYTES<T>();",
+          "    cudaError_t e = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);"]
+    if point:
+        L.append("    if (e == cudaSuccess && point) e = cudaMemcpy(d_point, point, point_bytes, cudaMemcpyHostToDevice);")
+    args = [out_name, "g_data->d_q_qd_u", "stride_q"] + (["g_data->d_f_ext"] if rows else []) \
+        + (["d_point"] if point else []) + ["g_robot", "batch"]
+    L += ["    if (e == cudaSuccess) {",
+          f"        kernel<<<grid_rbd_grid_for(g_ctx, batch), {_WW_THREADS}, smem>>>(",
+          f"            {', '.join(args)});",
+          "        e = cudaGetLastError();",
+          "    }",
+          "    if (e == cudaSuccess) e = cudaDeviceSynchronize();",
+          "    if (e == cudaSuccess) e = grid_consume_last_error();",
+          f"    if (e == cudaSuccess) e = cudaMemcpy(out, {out_name}, out_bytes, cudaMemcpyDeviceToHost);"]
+    if rows:
+        L.append("    reset_f_ext(g_ctx, xfrc, batch);")
+    L += [f"    {free}",
+          "    return e == cudaSuccess ? 0 : 100 + (int)e;"] + _ww_tail(spec)
     return "\n".join(L) + "\n"
 
 
@@ -676,10 +708,20 @@ def gen_world_wrench_hessian_body() -> str:
                                              "grid::NUM_VEL * grid::NUM_VEL * grid::NUM_VEL")
 
 
+_NV2 = "grid::NUM_VEL * grid::NUM_VEL"
+_NV3 = "grid::NUM_VEL * grid::NUM_VEL * grid::NUM_VEL"
+_NVF = "grid::NUM_VEL * 6 * grid::NUM_BODIES"
+
 WW_BODIES = (("xfrc_to_link_wrench", gen_xfrc_to_link_wrench_body),
              ("world_wrench_gradient", gen_world_wrench_gradient_body),
              ("world_wrench_hessian", gen_world_wrench_hessian_body),
-             ("integrator_world_wrench", gen_integrator_world_wrench_body))
+             ("integrator_world_wrench", gen_integrator_world_wrench_body),
+             ("world_wrench_jacobian",
+              lambda: _gen_world_wrench_derivative_body("world_wrench_jacobian", "d_G", _NVF)),
+             ("world_wrench_gradient_point",
+              lambda: _gen_world_wrench_derivative_body("world_wrench_gradient_point", "d_C", _NV2)),
+             ("world_wrench_hessian_point",
+              lambda: _gen_world_wrench_derivative_body("world_wrench_hessian_point", "d_H", _NV3)))
 
 
 def gen_world_wrench_block() -> str:
@@ -691,6 +733,242 @@ def gen_world_wrench_block() -> str:
     for key, gen in WW_BODIES:
         parts.append(_fenced(key, gen()))
     parts.append(WW_END)
+    return "\n".join(parts) + "\n"
+
+
+# ── world-wrench family on the JAX and torch surfaces ────────────────────────
+# Device-resident: the kernels read the framework's own device buffers (q at its
+# natural pitch, the world rows, an optional per-sample point table) and write
+# the framework's result buffer, on the framework's stream. Five operators:
+# the conversion, the integrator step with the load converted at every stage,
+# and the three world-form maps G, C and H. The last three launch the
+# point-capable kernels with a null table when the caller gives no point.
+WW_JAX_BEGIN = ("// ── BEGIN GENERATED WORLD-WRENCH JAX HANDLERS "
+                "(grid_codegen/wrapper_body_gen.py — do not hand-edit) ──")
+WW_JAX_END = "// ── END GENERATED WORLD-WRENCH JAX HANDLERS ──"
+WW_TORCH_BEGIN = ("// ── BEGIN GENERATED WORLD-WRENCH TORCH OPS "
+                  "(grid_codegen/wrapper_body_gen.py — do not hand-edit) ──")
+WW_TORCH_END = "// ── END GENERATED WORLD-WRENCH TORCH OPS ──"
+
+# surface operator -> (kernel key, reads the world rows, output count, gate macro)
+WW_SURFACE_MAPS = {
+    "world_wrench_jacobian": ("world_wrench_jacobian", False, "nv * 6 * nb", "GRID_HAS_WORLD_WRENCH_JACOBIAN"),
+    "world_wrench_gradient": ("world_wrench_gradient_point", True, "nv * nv", "GRID_HAS_WORLD_WRENCH_JACOBIAN"),
+    "world_wrench_hessian": ("world_wrench_hessian_point", True, "nv * nv * nv", "GRID_HAS_WORLD_WRENCH_JACOBIAN"),
+}
+_WW_SWITCH = ("EULER", "SEMI_IMPLICIT_EULER", "MIDPOINT", "RK4", "TRAPEZOIDAL", "CONSTANT_ACCELERATION")
+_BUF = "ffi::Buffer<GRID_FFI_T>"
+
+
+def _ww_jax_head(name, buffers, out, attrs):
+    sig = ["    cudaStream_t stream"] + [f"    {_BUF} {b}" for b in buffers] \
+        + [f"    ffi::ResultBuffer<GRID_FFI_T> {out}"] + [f"    {t} {n}" for t, n in attrs] + ["    int64_t ctx_id"]
+    return [f"static ffi::Error grid_rbd_jax_{name}_impl(", ",\n".join(sig) + ")", "{",
+            "    GRID_RBD_CTX_OR_FFI(ctx_id);",
+            f'    GRID_RBD_FFI_VALIDATE_2D(q, "{name}: q", grid::NUM_JOINTS);',
+            "    int batch = (int)q.dimensions()[0];",
+            f'    if (batch < 1) return ffi::Error::InvalidArgument("{name}: batch must be >= 1");',
+            f'    if (batch > kMaxBatch) return ffi::Error::InvalidArgument("{name}: batch > max_batch");']
+
+
+def _ww_jax_bind(name, n_buffers, attrs):
+    tail = "".join(f'.Attr<{t}>("{n}")' for t, n in attrs)
+    return (f"XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_{name}, grid_rbd_jax_{name}_impl, ffi::Ffi::Bind()\n"
+            "    GRID_RBD_JAX_CTX_ " + "GRID_RBD_JAX_ARG_ " * n_buffers + "GRID_RBD_JAX_RET_\n"
+            f'    {tail}.Attr<int64_t>("ctx_id"));')
+
+
+def gen_ww_jax_conversion() -> str:
+    name = "xfrc_to_link_wrench"
+    L = ["#ifdef GRID_HAS_WORLD_WRENCH",
+         "// xfrc_to_link_wrench(q, xfrc) -> link-frame wrenches (B, 6*NUM_BODIES): the rows are copied",
+         "// into the result buffer and converted there, in place."]
+    L += _ww_jax_head(name, ["q", "xfrc"], "out", [])
+    L += [f'    GRID_RBD_FFI_VALIDATE_ROWS(xfrc, "{name}: xfrc", 6 * grid::NUM_BODIES, batch);',
+          f"    auto kernel = {_ww_kernel(name)};",
+          "    const size_t smem = grid::XFRC_TO_LINK_WRENCH_DYNAMIC_SHARED_MEM_BYTES<T>();",
+          "    if (cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem) != cudaSuccess)",
+          f'        return ffi::Error::Internal("{name}: could not set the shared memory size");',
+          "    cudaMemcpyAsync(out->typed_data(), xfrc.typed_data(), (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T),",
+          "                    cudaMemcpyDeviceToDevice, stream);",
+          f"    kernel<<<grid_rbd_grid_for(g_ctx, batch), {_WW_THREADS}, smem, stream>>>(",
+          "        out->typed_data(), q.typed_data(), grid::NUM_JOINTS, g_robot, batch);",
+          f'    GRID_RBD_FFI_CHECK_LAUNCH("{name}_kernel");',
+          "    return ffi::Error::Success();", "}",
+          _ww_jax_bind(name, 2, []),
+          "#endif  // GRID_HAS_WORLD_WRENCH"]
+    return "\n".join(L) + "\n"
+
+
+def gen_ww_jax_map(name: str) -> str:
+    kernel, rows, _count, gate = WW_SURFACE_MAPS[name]
+    buffers = ["q"] + (["xfrc"] if rows else []) + ["point"]
+    L = [f"#ifdef {gate}",
+         f"// {name}({', '.join(buffers)}; use_point) -> (B, {_count}). use_point = 0 ignores the point",
+         "// buffer and takes the baked centres of mass."]
+    L += _ww_jax_head(name, buffers, "out", [("int64_t", "use_point")])
+    if rows:
+        L.append(f'    GRID_RBD_FFI_VALIDATE_ROWS(xfrc, "{name}: xfrc", 6 * grid::NUM_BODIES, batch);')
+    args = ["out->typed_data()", "q.typed_data()", "grid::NUM_JOINTS"] + (["xfrc.typed_data()"] if rows else []) \
+        + ["use_point ? point.typed_data() : nullptr", "g_robot", "batch"]
+    L += [f'    GRID_RBD_FFI_VALIDATE_ROWS(point, "{name}: point", 3 * grid::NUM_BODIES, batch);',
+          f"    auto kernel = {_ww_kernel(kernel)};",
+          f"    const size_t smem = grid::{kernel.upper()}_DYNAMIC_SHARED_MEM_BYTES<T>();",
+          "    if (cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem) != cudaSuccess)",
+          f'        return ffi::Error::Internal("{name}: could not set the shared memory size");',
+          f"    kernel<<<grid_rbd_grid_for(g_ctx, batch), {_WW_THREADS}, smem, stream>>>(",
+          f"        {', '.join(args)});",
+          f'    GRID_RBD_FFI_CHECK_LAUNCH("{kernel}_kernel");',
+          "    return ffi::Error::Success();", "}",
+          _ww_jax_bind(name, len(buffers), [("int64_t", "use_point")]),
+          f"#endif  // {gate}"]
+    return "\n".join(L) + "\n"
+
+
+def _ww_step_switch(indent, bad):
+    L = [f"{indent}switch ((int)it) {{"]
+    for code, scheme in enumerate(_WW_SWITCH):
+        L.append(f"{indent}    case {code}: launch_integrator_world_wrench<grid::IntegratorType::{scheme}>("
+                 "g_ctx, stream, batch, d_xfrc, (T)gravity, (T)dt, &attribute); break;")
+    L += [f"{indent}    default: {bad}", f"{indent}}}"]
+    return L
+
+
+def gen_ww_jax_step() -> str:
+    name = "integrator_world_wrench"
+    L = ["#ifdef GRID_HAS_INTEGRATOR_WORLD_WRENCH",
+         "// integrator_world_wrench(q, qd, u, xfrc; dt, it, gravity) -> x_kp1 (B, NUM_POS + NUM_VEL), the world",
+         "// rows converted at every stage. The context's force buffer is the per-stage link-frame scratch."]
+    L += _ww_jax_head(name, ["q", "qd", "u", "xfrc"], "x_kp1_out", [("T", "dt"), ("int64_t", "it"), ("T", "gravity")])
+    L += [f'    GRID_RBD_FFI_VALIDATE_ROWS(xfrc, "{name}: xfrc", 6 * grid::NUM_BODIES, batch);',
+          "    { ffi::Error _pe = grid_rbd_jax_pack_qqdu(g_ctx, stream, batch, grid::NUM_JOINTS, q, qd, u); if (_pe.failure()) return _pe; }",
+          "    const T *d_xfrc = xfrc.typed_data();",
+          "    cudaError_t attribute = cudaSuccess;"]
+    L += _ww_step_switch("    ", f'return ffi::Error::InvalidArgument("{name}: bad it code");')
+    L += [f'    if (attribute != cudaSuccess) return ffi::Error::Internal("{name}: could not set the shared memory size");',
+          f'    GRID_RBD_FFI_CHECK_LAUNCH("{name}_kernel");',
+          "    cudaMemcpyAsync(x_kp1_out->typed_data(), g_data->d_x_kp1,",
+          "                    (size_t)batch * (grid::NUM_POS + grid::NUM_VEL) * sizeof(T), cudaMemcpyDeviceToDevice, stream);",
+          "    // leave the force buffer zero for later calls",
+          "    cudaMemsetAsync(g_data->d_f_ext, 0, (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T), stream);",
+          "    return ffi::Error::Success();", "}",
+          _ww_jax_bind(name, 4, [("T", "dt"), ("int64_t", "it"), ("T", "gravity")]),
+          "#endif  // GRID_HAS_INTEGRATOR_WORLD_WRENCH"]
+    return "\n".join(L) + "\n"
+
+
+def gen_world_wrench_jax_block() -> str:
+    parts = [WW_JAX_BEGIN,
+             "// Regenerate: .venv/bin/python -m grid_codegen.wrapper_body_gen",
+             ""]
+    parts.append(_fenced("xfrc_to_link_wrench", gen_ww_jax_conversion(), "jax"))
+    for name in WW_SURFACE_MAPS:
+        parts.append(_fenced(name, gen_ww_jax_map(name), "jax"))
+    parts.append(_fenced("integrator_world_wrench", gen_ww_jax_step(), "jax"))
+    parts.append(WW_JAX_END)
+    return "\n".join(parts) + "\n"
+
+
+def _ww_torch_rows(name, tensor, width):
+    return [f'    grid_torch_check({tensor}, "{name}: {tensor}", {width});',
+            f'    grid_torch_check_rows({tensor}, batch, "{tensor}");']
+
+
+def _ww_torch_attribute(name):
+    return ["    cudaError_t attribute = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);",
+            f'    TORCH_CHECK(attribute == cudaSuccess, "{name}: could not set the shared memory size: ", cudaGetErrorName(attribute));']
+
+
+def gen_ww_torch_conversion() -> str:
+    name = "xfrc_to_link_wrench"
+    L = ["#ifdef GRID_HAS_WORLD_WRENCH",
+         f"static torch::Tensor torch_{name}(torch::Tensor q, torch::Tensor xfrc, int64_t ctx_id) {{",
+         "    GRID_RBD_CTX_OR_THROW(ctx_id);",
+         "    const int nj = grid::NUM_JOINTS, nb = grid::NUM_BODIES;",
+         f'    grid_torch_check(q, "{name}: q", nj);',
+         "    int batch = grid_torch_batch(q);"]
+    L += _ww_torch_rows(name, "xfrc", "6 * nb")
+    L += ["    cudaStream_t stream = at::cuda::getCurrentCUDAStream();",
+          "    auto out = grid_torch_empty(batch, 6 * nb, q);",
+          f"    auto kernel = {_ww_kernel(name)};",
+          "    const size_t smem = grid::XFRC_TO_LINK_WRENCH_DYNAMIC_SHARED_MEM_BYTES<T>();"]
+    L += _ww_torch_attribute(name)
+    L += ["    cudaMemcpyAsync(out.data_ptr<T>(), xfrc.data_ptr<T>(), (size_t)batch * 6 * nb * sizeof(T), cudaMemcpyDeviceToDevice, stream);",
+          f"    kernel<<<grid_rbd_grid_for(g_ctx, batch), {_WW_THREADS}, smem, stream>>>(",
+          "        out.data_ptr<T>(), q.data_ptr<T>(), nj, g_robot, batch);",
+          f'    grid_torch_check_launch("{name}_kernel");',
+          "    return out;", "}",
+          "#endif  // GRID_HAS_WORLD_WRENCH"]
+    return "\n".join(L) + "\n"
+
+
+def gen_ww_torch_map(name: str) -> str:
+    kernel, rows, count, gate = WW_SURFACE_MAPS[name]
+    args = "torch::Tensor q, " + ("torch::Tensor xfrc, " if rows else "") + "c10::optional<torch::Tensor> point, int64_t ctx_id"
+    L = [f"#ifdef {gate}",
+         f"static torch::Tensor torch_{name}({args}) {{",
+         "    GRID_RBD_CTX_OR_THROW(ctx_id);",
+         "    const int nj = grid::NUM_JOINTS, nv = grid::NUM_VEL, nb = grid::NUM_BODIES;",
+         f'    grid_torch_check(q, "{name}: q", nj);',
+         "    int batch = grid_torch_batch(q);"]
+    if rows:
+        L += _ww_torch_rows(name, "xfrc", "6 * nb")
+    L += ["    const T *d_point = nullptr;",
+          "    if (point.has_value()) {",
+          f'        grid_torch_check(*point, "{name}: point", 3 * nb);',
+          '        grid_torch_check_rows(*point, batch, "point");',
+          "        d_point = point->data_ptr<T>();",
+          "    }",
+          "    cudaStream_t stream = at::cuda::getCurrentCUDAStream();",
+          f"    auto out = grid_torch_empty(batch, {count}, q);",
+          f"    auto kernel = {_ww_kernel(kernel)};",
+          f"    const size_t smem = grid::{kernel.upper()}_DYNAMIC_SHARED_MEM_BYTES<T>();"]
+    L += _ww_torch_attribute(name)
+    launch = ["out.data_ptr<T>()", "q.data_ptr<T>()", "nj"] + (["xfrc.data_ptr<T>()"] if rows else []) \
+        + ["d_point", "g_robot", "batch"]
+    L += [f"    kernel<<<grid_rbd_grid_for(g_ctx, batch), {_WW_THREADS}, smem, stream>>>(",
+          f"        {', '.join(launch)});",
+          f'    grid_torch_check_launch("{kernel}_kernel");',
+          "    return out;", "}",
+          f"#endif  // {gate}"]
+    return "\n".join(L) + "\n"
+
+
+def gen_ww_torch_step() -> str:
+    name = "integrator_world_wrench"
+    L = ["#ifdef GRID_HAS_INTEGRATOR_WORLD_WRENCH",
+         f"static torch::Tensor torch_{name}(torch::Tensor q, torch::Tensor qd, torch::Tensor u, torch::Tensor xfrc,",
+         "                                             double dt, int64_t it, double gravity, int64_t ctx_id) {",
+         "    GRID_RBD_CTX_OR_THROW(ctx_id);",
+         "    const int nj = grid::NUM_JOINTS, nv = grid::NUM_VEL, nb = grid::NUM_BODIES;",
+         f'    grid_torch_check(q, "{name}: q", nj); grid_torch_check(qd, "{name}: qd", nv); grid_torch_check(u, "{name}: u", nv);',
+         "    int batch = grid_torch_batch(q);"]
+    L += _ww_torch_rows(name, "xfrc", "6 * nb")
+    L += ["    cudaStream_t stream = at::cuda::getCurrentCUDAStream();",
+          "    grid_torch_pack(g_ctx, stream, batch, nj, nv, &q, &qd, &u);",
+          "    auto out = grid_torch_empty(batch, grid::NUM_POS + grid::NUM_VEL, q);",
+          "    const T *d_xfrc = xfrc.data_ptr<T>();",
+          "    cudaError_t attribute = cudaSuccess;"]
+    L += _ww_step_switch("    ", f'TORCH_CHECK(false, "{name}: bad integrator-type code");')
+    L += [f'    TORCH_CHECK(attribute == cudaSuccess, "{name}: could not set the shared memory size: ", cudaGetErrorName(attribute));',
+          f'    grid_torch_check_launch("{name}_kernel");',
+          "    cudaMemcpyAsync(out.data_ptr<T>(), g_data->d_x_kp1, (size_t)batch * (grid::NUM_POS + grid::NUM_VEL) * sizeof(T), cudaMemcpyDeviceToDevice, stream);",
+          "    // leave the force buffer zero for later calls",
+          "    cudaMemsetAsync(g_data->d_f_ext, 0, (size_t)batch * 6 * nb * sizeof(T), stream);",
+          "    return out;", "}",
+          "#endif  // GRID_HAS_INTEGRATOR_WORLD_WRENCH"]
+    return "\n".join(L) + "\n"
+
+
+def gen_world_wrench_torch_block() -> str:
+    parts = [WW_TORCH_BEGIN,
+             "// Regenerate: .venv/bin/python -m grid_codegen.wrapper_body_gen",
+             ""]
+    parts.append(_fenced("xfrc_to_link_wrench", gen_ww_torch_conversion(), "torch"))
+    for name in WW_SURFACE_MAPS:
+        parts.append(_fenced(name, gen_ww_torch_map(name), "torch"))
+    parts.append(_fenced("integrator_world_wrench", gen_ww_torch_step(), "torch"))
+    parts.append(WW_TORCH_END)
     return "\n".join(parts) + "\n"
 
 
@@ -1392,6 +1670,16 @@ _TORCH_STRAGGLERS: dict[str, list[tuple[str, str, str | None]]] = {
                     "torch_forward_dynamics_armature_gradient", "GRID_HAS_FORWARD_DYNAMICS_ARMATURE_GRADIENT"),
                    ('"forward_dynamics_parameter_gradient(Tensor q, Tensor qd, Tensor u, float gravity, Tensor? f_ext=None, int ctx_id=0, Tensor? stamp_expect=None) -> Tensor"',
                     "torch_forward_dynamics_parameter_gradient", "GRID_HAS_FORWARD_DYNAMICS_PARAMETER_GRADIENT")],
+    "dyn_values": [('"xfrc_to_link_wrench(Tensor q, Tensor xfrc, int ctx_id=0) -> Tensor"',
+                    "torch_xfrc_to_link_wrench", "defined(GRID_HAS_WORLD_WRENCH)")],
+    "dyn_gradients": [('"world_wrench_jacobian(Tensor q, Tensor? point=None, int ctx_id=0) -> Tensor"',
+                       "torch_world_wrench_jacobian", "defined(GRID_HAS_WORLD_WRENCH_JACOBIAN)"),
+                      ('"world_wrench_gradient(Tensor q, Tensor xfrc, Tensor? point=None, int ctx_id=0) -> Tensor"',
+                       "torch_world_wrench_gradient", "defined(GRID_HAS_WORLD_WRENCH_JACOBIAN)"),
+                      ('"world_wrench_hessian(Tensor q, Tensor xfrc, Tensor? point=None, int ctx_id=0) -> Tensor"',
+                       "torch_world_wrench_hessian", "defined(GRID_HAS_WORLD_WRENCH_JACOBIAN)")],
+    "integrator": [('"integrator_world_wrench(Tensor q, Tensor qd, Tensor u, Tensor xfrc, float dt, int it, float gravity, int ctx_id=0) -> Tensor"',
+                    "torch_integrator_world_wrench", "defined(GRID_HAS_INTEGRATOR_WORLD_WRENCH)")],
     "plant_costs": [('"quadratic_input_cost(Tensor u, Tensor u_des, Tensor R, int ctx_id=0) -> Tensor[]"', "torch_quadratic_input_cost", None),
                     ('"joint_position_barrier(Tensor var, Tensor lower, Tensor upper, float mu, int ctx_id=0) -> Tensor[]"', "torch_joint_position_barrier", None),
                     ('"joint_velocity_barrier(Tensor var, Tensor lower, Tensor upper, float mu, int ctx_id=0) -> Tensor[]"', "torch_joint_velocity_barrier", None),
@@ -1574,6 +1862,8 @@ REGIONS = (
     (JAX_HANDLERS_BEGIN, JAX_HANDLERS_END, gen_jax_handlers_block),
     (FAMILY_BEGIN, FAMILY_END, gen_family_attr_block),
     (WW_BEGIN, WW_END, gen_world_wrench_block),
+    (WW_JAX_BEGIN, WW_JAX_END, gen_world_wrench_jax_block),
+    (WW_TORCH_BEGIN, WW_TORCH_END, gen_world_wrench_torch_block),
 )
 
 

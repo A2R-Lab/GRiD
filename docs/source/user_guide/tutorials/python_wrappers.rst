@@ -185,14 +185,39 @@ pass the same value to both for cross-validation.
      - Multi-contact: maps per-contact-frame world-aligned wrenches to
        joint-local ``f_ext``; needs a ``register_robot(contact_frames=[...])``
        build.
-   * - ``xfrc_to_link_wrench(q, xfrc)``
+   * - ``xfrc_to_link_wrench(q, xfrc, point=None)`` /
+       ``link_wrench_to_xfrc(q, f_ext, point=None)``
      - ``(B, NB, 6)``
      - MuJoCo ``xfrc_applied`` rows (per body ``[force; torque]``, world-aligned,
-       at the body centre of mass) converted on the GPU to link-frame ``f_ext``
-       at ``q``. The MuJoCo interfaces take such rows directly as ``f_ext``
+       at the body centre of mass or at ``point``) converted on the GPU to
+       link-frame ``f_ext`` at ``q``, and the inverse. The MuJoCo interfaces
+       take such rows directly as ``f_ext``
        (``wrench_convention="mujoco_world_com"``, their default) and keep the
-       force fixed in the world across integrator stages.
-   * - ``world_wrench_gradient(q, xfrc)``
+       force fixed in the world across integrator stages, on the NumPy, JAX
+       and PyTorch handles; ``jax.grad`` and PyTorch ``backward`` through the
+       value methods differentiate with the force held fixed in the world.
+       ``point=`` on those methods moves the point of application
+       (``xfrc_points`` holds the baked one).
+   * - ``project_body_names()`` / ``xfrc_from_mujoco(mujoco_body_names, xfrc_applied)`` /
+       ``xfrc_to_mujoco(mujoco_body_names, xfrc)``
+     - ``(NB, 6)`` / ``(nbody, 6)``
+     - The link name of each row of an ``xfrc`` argument, and the rows of a raw
+       ``data.xfrc_applied`` reordered to them by name and back. A nonzero row
+       on a body GRiD does not model raises.
+   * - ``f_ext_gradient(q)`` / ``xfrc_gradient(q, point=None)``
+     - dict of ``(B, NV, 6*NB)`` and ``(B, NV, 6*NB, NV)`` blocks
+     - Derivatives of the dynamics in the load: ``dtau_dfext``,
+       ``dqdd_dfext``, ``did_du_dfext_dq``, ``did_du_dfext_dqd`` and the mixed
+       block ``dqdd_dfext_dq`` for a link-frame load; ``dtau_dxfrc``,
+       ``dqdd_dxfrc`` and ``dqdd_dxfrc_dq`` for a world-fixed load on the
+       MuJoCo interfaces. Composed on the host from the dynamics kernels at
+       unit loads.
+   * - ``world_wrench_jacobian(q, point=None)``
+     - ``(B, NV, 6*NB)``
+     - ``G`` with ``τ_ext = G xfrc``: the generalized force of world-fixed rows
+       per unit row. ``−G`` is ``dtau_dxfrc`` and ``M⁻¹G`` is ``dqdd_dxfrc``.
+       Standard coordinates.
+   * - ``world_wrench_gradient(q, xfrc, point=None)``
      - ``(B, NV, NV)``
      - ``C = ∂τ_ext/∂q`` of world-fixed ``xfrc`` rows: the MuJoCo interfaces
        return ``∂τ/∂q = ∂ID/∂q − C`` and ``∂q̈/∂q = −M⁻¹(∂ID/∂q − C)``, with
@@ -203,7 +228,7 @@ pass the same value to both for cross-validation.
        (``integrator_gradient``, ``plant_step_gradient``) take the same load on
        a fixed base for every scheme and on a floating base for Euler and
        semi-implicit Euler.
-   * - ``world_wrench_hessian(q, xfrc)``
+   * - ``world_wrench_hessian(q, xfrc, point=None)``
      - ``(B, NV, NV, NV)``
      - ``H = ∂C/∂q`` of world-fixed ``xfrc`` rows, entry ``[k, m, l]`` the
        derivative of ``C[k, m]`` along tangent direction ``l``. Under
@@ -1033,8 +1058,9 @@ All take/return 2D arrays with axis 0 = batch; cost methods return
      - ``(B, 2*NV, 3*NV, 3*NV)`` second-order sensitivity ``d²x_{k+1}/d(x,u)²``
        (fixed- and floating-base, euler/semi-implicit-euler; RK deferred)
 
-``plant_step_hessian`` is available on the NumPy handle, not the JAX or
-PyTorch handles. See :doc:`../concepts/algorithms/integrators_and_plant` for
+``plant_step_hessian`` is computed by the NumPy handle; the JAX and PyTorch
+handles run it through that handle on concrete arrays and return a framework
+array (a traced or gradient-carrying call raises). See :doc:`../concepts/algorithms/integrators_and_plant` for
 input layouts, diagonal weights and derivative scope.
 
 ``plant_step_gradient`` uses a full shared-memory arena. It rejects a model
