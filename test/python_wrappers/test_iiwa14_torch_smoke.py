@@ -212,6 +212,78 @@ def test_autograd_integrator(th, samples):
     assert err < _GTOL, f"integrator VJP err {err:.3e}"
 
 
+def test_autograd_inverse_dynamics_in_the_acceleration(th, nh, samples):
+    """``d tau / d qdd = M(q)``: ``backward`` and ``autograd.grad`` give the
+    acceleration ``M(q) ct``, against the numpy handle's ``crba``, with and without
+    a link-frame load, alone and together with the other inputs. An omitted
+    acceleration is a constant zero."""
+    b = 4
+    qn, qdn, qddn = samples["qn"][:b], samples["qdn"][:b], samples["qddn"][:b]
+    rng = np.random.default_rng(23)
+    weight = rng.standard_normal(qn.shape).astype(np.float32)
+    f_ext = (0.2 * rng.standard_normal((b, 6 * th.num_bodies))).astype(np.float32)
+    want = np.einsum("bk,bkm->bm", weight, nh.crba(qn))
+    assert np.max(np.abs(want)) > 1e-1
+    for load in ({}, dict(f_ext=_t(f_ext))):
+        qdd = _t(qddn).requires_grad_(True)
+        (th.inverse_dynamics(_t(qn), _t(qdn), qdd, **load) * _t(weight)).sum().backward()
+        assert np.max(np.abs(qdd.grad.cpu().numpy() - want)) < _TOL
+        leaves = [_t(x).requires_grad_(True) for x in (qn, qdn, qddn)]
+        out = th.inverse_dynamics(*leaves, **load)
+        got = torch.autograd.grad(out, leaves, grad_outputs=_t(weight))
+        assert np.max(np.abs(got[2].cpu().numpy() - want)) < _TOL
+        assert all(torch.isfinite(g).all() and float(g.abs().max()) > 0 for g in got)
+    err = _fd_vjp_err(lambda a, c, d: th.inverse_dynamics(a, c, d), [qn[:2], qdn[:2], qddn[:2]])
+    assert err < _GTOL, f"inverse_dynamics VJP with an acceleration err {err:.3e}"
+    # an omitted acceleration is a constant zero: the bias, with the bias gradient
+    grads = []
+    for acceleration in ((), (torch.zeros_like(_t(qdn)),)):
+        qd = _t(qdn).requires_grad_(True)
+        (th.inverse_dynamics(_t(qn), qd, *acceleration) * _t(weight)).sum().backward()
+        grads.append(qd.grad.cpu().numpy())
+    assert np.max(np.abs(grads[0] - grads[1])) < 1e-6
+
+
+def test_autograd_link_frame_load(th, nh, samples):
+    """A link-frame ``f_ext`` enters through its generalized force ``J^T f_ext``:
+    its cotangent is ``-J ct`` for inverse dynamics and ``J Minv ct`` for forward
+    dynamics, on the parameter-sensitivity variants too. Against the numpy handle's
+    ``f_ext_gradient`` blocks; a one-evaluation step against central differences,
+    and a multistage step refuses by name."""
+    b = 4
+    qn, qdn, un = samples["qn"][:b], samples["qdn"][:b], samples["un"][:b]
+    nb = th.num_bodies
+    rng = np.random.default_rng(29)
+    weight = rng.standard_normal(qn.shape).astype(np.float32)
+    f_ext = (0.2 * rng.standard_normal((b, 6 * nb))).astype(np.float32)
+    params = _t(rng.standard_normal((b, 10 * nb)).astype(np.float32))
+    blocks = nh.f_ext_gradient(qn)
+    pull = lambda block: np.einsum("bk,bkm->bm", weight, block)
+    q, qd, u = _t(qn), _t(qdn), _t(un)
+    calls = {
+        "inverse_dynamics": (lambda f: th.inverse_dynamics(q, qd, f_ext=f), "dtau_dfext"),
+        "forward_dynamics": (lambda f: th.forward_dynamics(q, qd, u, f_ext=f), "dqdd_dfext"),
+        "aba": (lambda f: th.aba(q, qd, u, f_ext=f), "dqdd_dfext"),
+        "inverse_dynamics_wrt_params": (lambda f: th.inverse_dynamics_wrt_params(q, qd, params, f_ext=f), "dtau_dfext"),
+        "forward_dynamics_wrt_params": (lambda f: th.forward_dynamics_wrt_params(q, qd, u, params, f_ext=f), "dqdd_dfext"),
+    }
+    for name, (call, block) in calls.items():
+        want = pull(blocks[block])
+        assert np.max(np.abs(want)) > 1e-2, name
+        leaf = _t(f_ext).requires_grad_(True)
+        (call(leaf) * _t(weight)).sum().backward()
+        scale = max(1.0, float(np.max(np.abs(want))))
+        assert np.max(np.abs(leaf.grad.cpu().numpy() - want)) < _TOL * scale, f"{name}: f_ext cotangent"
+    for scheme in ("euler", "semi_implicit_euler", "constant_acceleration"):
+        err = _fd_vjp_err(lambda a, c, d, f: th.integrator(a, c, d, 0.01, integrator_type=scheme, f_ext=f),
+                          [qn[:2], qdn[:2], un[:2], f_ext[:2]])
+        assert err < _GTOL, f"integrator {scheme} VJP with a load err {err:.3e}"
+    leaf = _t(f_ext).requires_grad_(True)
+    out = th.integrator(q, qd, u, 0.01, integrator_type="rk4", f_ext=leaf)
+    with pytest.raises(NotImplementedError, match="multistage"):
+        out.sum().backward()
+
+
 # ─── (2b) inertial-parameter (sysID) VJP: torch autograd vs JAX custom_vjp ──
 # Analytic-vs-analytic: torch's π-gradient (and q/qd[/u] gradients) from the
 # wrt_params ops must match the JAX custom_vjp surface for the SAME scalar loss

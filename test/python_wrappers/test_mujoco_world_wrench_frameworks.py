@@ -97,6 +97,16 @@ def _state_tangent(case, weight, state):
     return integrator_state_cotangent(weight[..., order], state[..., order], nq=nq, nv=nv, mjx=False, layout=layout)
 
 
+def _standard_state_tangent(case, weight, state):
+    """The same pull on the standard interface (the reference's coordinates)."""
+    from grid_rbd._vjp_common import integrator_state_cotangent
+    h = case.handle
+    nq, nv = h.num_joints, h.num_vel
+    if nq == nv:
+        return weight
+    return integrator_state_cotangent(weight, state, nq=nq, nv=nv, mjx=False, layout=h.configuration_layout)
+
+
 # ─── world-form kernels with a runtime point ─────────────────────────────────
 
 def test_world_form_kernels_take_a_runtime_point(case):
@@ -570,7 +580,8 @@ def test_frameworks_differentiate_through_a_world_fixed_wrench(surface_case):
         fd_grad = m.forward_dynamics_gradient(qpos, qvel, qfrc, **kw)
         Minv = h.minv(qpos, _convention="mujoco")
         pull = lambda block: np.einsum("bk,bkm->bm", weight, block)
-        want = {"inverse_dynamics": (_ambient(case, pull(id_grad[:, :, :nv]), qpos), pull(id_grad[:, :, nv:])),
+        want = {"inverse_dynamics": (_ambient(case, pull(id_grad[:, :, :nv]), qpos), pull(id_grad[:, :, nv:]),
+                                     pull(h.crba(qpos, _convention="mujoco"))),
                 "forward_dynamics": (_ambient(case, pull(fd_grad[:, :, :nv]), qpos), pull(fd_grad[:, :, nv:]), pull(Minv))}
         want["aba"] = want["forward_dynamics"]
         # Negative control: holding the load in the link at the converted wrench gives another
@@ -649,6 +660,178 @@ def test_frameworks_differentiate_through_a_world_fixed_wrench(surface_case):
             (th.mujoco.plant_step(state, tensor(qfrc), DT, integrator_type=scheme, f_ext=tensor(xfrc), **pin)
              * tensor(state_weight)).sum().backward()
             close(state.grad, np.concatenate(expected[:2], axis=1), f"torch plant_step {scheme}")
+
+
+# ─── the acceleration and the link-frame load are differentiable inputs ──────
+
+def test_frameworks_differentiate_in_the_acceleration_and_the_link_load(surface_case):
+    """Inverse dynamics is differentiated in the acceleration, ``d tau / d qdd = M(q)``,
+    and every differentiable operator in a link-frame load, which enters through its
+    generalized force ``J^T f_ext``. On the standard and the MuJoCo interface, with no
+    load, a link-frame load and a world-fixed load: against the numpy handle's mass
+    matrix and its ``f_ext_gradient`` blocks, and against central differences of the
+    numpy values."""
+    import jax
+    import torch
+    case = surface_case
+    h = case.handle
+    nq, nv, nb = h.num_joints, h.num_vel, h.num_bodies
+    rng = np.random.default_rng(91)
+    weight = rng.normal(size=(2, nv))
+    state_weight = rng.normal(size=(2, nq + nv))
+    link = rng.normal(0, 1.5, (2, 6 * nb))
+    direction, load_direction = rng.normal(size=(2, nv)), rng.normal(size=(2, 6 * nb))
+    eps = 1e-6
+    jh = grid_rbd.get_robot(case.name, backend="jax")
+    th = grid_rbd.get_robot(case.name, backend="torch")
+    tensor = lambda x: torch.as_tensor(np.asarray(x), device="cuda")
+    close = lambda got, want, what: np.testing.assert_allclose(_host(got), want, rtol=1e-9, atol=1e-9, err_msg=what)
+    pull = lambda block: np.einsum("bk,bkm->bm", weight, block)
+    blocks = h.f_ext_gradient(case.q)               # link-frame columns, standard coordinates
+
+    def central(value, x, d):
+        return (value(x + eps * d) - value(x - eps * d)) / (2 * eps)
+
+    for mujoco in (False, True):
+        conv = "mujoco" if mujoco else "pinocchio"
+        view = (lambda handle: handle.mujoco) if mujoco else (lambda handle: handle)
+        q, v, a, u = (case.qpos(), case.qvel(), case.qacc(), case.qfrc()) if mujoco else (case.q, case.v, case.a, case.u)
+        mass = pull(h.crba(q, _convention=conv))
+        loads = [("no load", {})]
+        if not (mujoco and case.floating):
+            # a floating base takes no link-frame load in MuJoCo coordinates
+            loads.append(("link", dict(f_ext=link, **(dict(wrench_convention="grid_link_origin") if mujoco else {}))))
+        if mujoco:
+            loads.append(("world", dict(f_ext=case.xfrc)))
+
+        # ── the acceleration ─────────────────────────────────────────────────
+        for label, load in loads:
+            what = f"{conv} {label}"
+            numpy_value = lambda acc: (view(h).inverse_dynamics(q, v, acc, gravity=GRAVITY, **load) * weight).sum()
+            np.testing.assert_allclose((mass * direction).sum(), central(numpy_value, a, direction), rtol=2e-6, atol=2e-6)
+            with jax.enable_x64():
+                J = lambda x: jax.numpy.asarray(x)
+                jload = {k: J(x) if k == "f_ext" else x for k, x in load.items()}
+                tau = lambda acc, w=J(weight): view(jh).inverse_dynamics(J(q), J(v), acc, gravity=GRAVITY, **jload)
+                scalar = lambda acc: (tau(acc) * J(weight)).sum()
+                close(jax.grad(scalar)(J(a)), mass, f"jax grad qdd {what}")
+                close(jax.jit(jax.grad(scalar))(J(a)), mass, f"jax jit grad qdd {what}")
+                close(jax.vjp(tau, J(a))[1](J(weight))[0], mass, f"jax vjp qdd {what}")
+                per_sample = jax.vmap(jax.grad(lambda q_, v_, a_, w_, *f_: (view(jh).inverse_dynamics(
+                    q_, v_, a_, gravity=GRAVITY, **(dict(jload, f_ext=f_[0]) if f_ else {})) * w_).sum(), argnums=2))
+                close(per_sample(J(q), J(v), J(a), J(weight), *([jload["f_ext"]] if load else [])), mass,
+                      f"jax vmap grad qdd {what}")
+                # every input at once: the acceleration cotangent rides with the others
+                both = jax.grad(lambda q_, a_: (view(jh).inverse_dynamics(q_, J(v), a_, gravity=GRAVITY, **jload)
+                                                * J(weight)).sum(), argnums=(0, 1))(J(q), J(a))
+                close(both[1], mass, f"jax grad (q, qdd) {what}")
+                # the Jacobian itself is the mass matrix
+                if not load:
+                    jacobian = jax.jacrev(lambda a_: view(jh).inverse_dynamics(J(q[:1]), J(v[:1]), a_, gravity=GRAVITY))(J(a[:1]))
+                    close(jacobian[0, :, 0, :], h.crba(q[:1], _convention=conv)[0], f"jax jacrev qdd {what}")
+            tload = {k: tensor(x) if k == "f_ext" else x for k, x in load.items()}
+            leaf = tensor(a).requires_grad_()
+            (view(th).inverse_dynamics(tensor(q), tensor(v), leaf, gravity=GRAVITY, **tload) * tensor(weight)).sum().backward()
+            close(leaf.grad, mass, f"torch backward qdd {what}")
+            leaves = [tensor(x).requires_grad_() for x in (q, v, a)]
+            out = view(th).inverse_dynamics(*leaves, gravity=GRAVITY, **tload)
+            got = torch.autograd.grad(out, leaves, grad_outputs=tensor(weight))
+            close(got[2], mass, f"torch autograd.grad qdd {what}")
+            close(got[1], pull(view(h).inverse_dynamics_gradient(q, v, a, gravity=GRAVITY, **load)[:, :, nv:]),
+                  f"torch autograd.grad qd {what}")
+
+        # ── an omitted acceleration is a constant zero ───────────────────────
+        bias_gradient = view(h).inverse_dynamics_gradient(q, v, gravity=GRAVITY)
+        with jax.enable_x64():
+            g = jax.grad(lambda v_: (view(jh).inverse_dynamics(jax.numpy.asarray(q), v_, gravity=GRAVITY)
+                                     * jax.numpy.asarray(weight)).sum())(jax.numpy.asarray(v))
+        close(g, pull(bias_gradient[:, :, nv:]), f"jax bias qd {conv}")
+        leaf = tensor(v).requires_grad_()
+        (view(th).inverse_dynamics(tensor(q), leaf, gravity=GRAVITY) * tensor(weight)).sum().backward()
+        close(leaf.grad, pull(bias_gradient[:, :, nv:]), f"torch bias qd {conv}")
+
+        # ── the link-frame load ──────────────────────────────────────────────
+        if mujoco and case.floating:
+            continue
+        selector = dict(wrench_convention="grid_link_origin") if mujoco else {}
+        kw = dict(gravity=GRAVITY, **selector)
+        want = {"inverse_dynamics": pull(blocks["dtau_dfext"]), "forward_dynamics": pull(blocks["dqdd_dfext"])}
+        want["aba"] = want["forward_dynamics"]
+        for key, third in (("inverse_dynamics", a), ("forward_dynamics", u), ("aba", u)):
+            numpy_value = lambda rows: (getattr(view(h), key)(q, v, third, f_ext=rows, **kw) * weight).sum()
+            np.testing.assert_allclose((want[key] * load_direction).sum(), central(numpy_value, link, load_direction),
+                                       rtol=2e-6, atol=2e-6)
+            with jax.enable_x64():
+                args = [jax.numpy.asarray(x) for x in (q, v, third, link)]
+                scalar = lambda q_, v_, t_, f_: (getattr(view(jh), key)(q_, v_, t_, f_ext=f_, **kw) * jax.numpy.asarray(weight)).sum()
+                for transform in (lambda f: f, jax.jit):
+                    close(transform(jax.grad(scalar, argnums=3))(*args), want[key], f"jax {key} f_ext {conv}")
+                close(jax.vmap(jax.grad(lambda q_, v_, t_, f_, w_: (
+                    getattr(view(jh), key)(q_, v_, t_, f_ext=f_, **kw) * w_).sum(), argnums=3))(
+                        *args, jax.numpy.asarray(weight)), want[key], f"jax vmap {key} f_ext {conv}")
+                # the per-body layout (B, NB, 6) gets its cotangent in the same layout
+                shaped = jax.grad(scalar, argnums=3)(*args[:3], args[3].reshape(2, nb, 6))
+                close(shaped, want[key].reshape(2, nb, 6), f"jax {key} f_ext per body {conv}")
+            leaves = [tensor(x).requires_grad_() for x in (q, v, third, link)]
+            (getattr(view(th), key)(*leaves[:3], f_ext=leaves[3], **kw) * tensor(weight)).sum().backward()
+            close(leaves[3].grad, want[key], f"torch {key} f_ext {conv}")
+            # the load cotangent does not disturb the others
+            gradient = getattr(view(h), ("forward_dynamics" if key == "aba" else key) + "_gradient")(
+                q, v, third, f_ext=link, **kw)
+            close(leaves[1].grad, pull(gradient[:, :, nv:]), f"torch {key} qd under a link load {conv}")
+
+        for scheme in _schemes(case):
+            step_kw = dict(integrator_type=scheme, **kw)
+            numpy_value = lambda rows: (view(h).integrator(q, v, u, DT, f_ext=rows, **step_kw) * state_weight).sum()
+            with jax.enable_x64():
+                args = [jax.numpy.asarray(x) for x in (q, v, u, link)]
+                scalar = lambda q_, v_, u_, f_: (view(jh).integrator(q_, v_, u_, DT, f_ext=f_, **step_kw)
+                                                 * jax.numpy.asarray(state_weight)).sum()
+                if scheme in MULTISTAGE:
+                    # the load acts at every stage: no cotangent, and an error instead of a zero
+                    with pytest.raises(NotImplementedError, match="multistage"):
+                        jax.grad(scalar, argnums=3)(*args)
+                    leaves = [tensor(x).requires_grad_() for x in (q, v, u, link)]
+                    out = view(th).integrator(*leaves[:3], DT, f_ext=leaves[3], **step_kw)
+                    with pytest.raises(NotImplementedError, match="multistage"):
+                        (out * tensor(state_weight)).sum().backward()
+                    if nq != nv:
+                        continue          # multistage step derivatives exist for scalar joints only
+                    # with the load held constant the step still differentiates in the state
+                    jacobian = view(h).integrator_gradient(q, v, u, DT, f_ext=link, **step_kw)
+                    out_np = view(h).integrator(q, v, u, DT, f_ext=link, **step_kw)
+                    pulled = np.einsum("bo,boc->bc", _state_tangent(case, state_weight, out_np) if mujoco else
+                                       _standard_state_tangent(case, state_weight, out_np), jacobian)
+                    close(jax.grad(scalar, argnums=2)(*args), pulled[:, 2 * nv:], f"jax integrator {scheme} u {conv}")
+                    leaf = tensor(u).requires_grad_()
+                    (view(th).integrator(tensor(q), tensor(v), leaf, DT, f_ext=tensor(link), **step_kw)
+                     * tensor(state_weight)).sum().backward()
+                    close(leaf.grad, pulled[:, 2 * nv:], f"torch integrator {scheme} u {conv}")
+                    continue
+                g = jax.jit(jax.grad(scalar, argnums=3))(*args)
+            # one evaluation of the dynamics: the load adds J^T f_ext to u
+            jacobian = view(h).integrator_gradient(q, v, u, DT, f_ext=link, **step_kw)
+            out_np = view(h).integrator(q, v, u, DT, f_ext=link, **step_kw)
+            tangent = _state_tangent(case, state_weight, out_np) if mujoco else _standard_state_tangent(case, state_weight, out_np)
+            through_u = np.einsum("bo,boc->bc", tangent, jacobian)[:, 2 * nv:]
+            expected = -np.einsum("bk,bkm->bm", through_u, blocks["dtau_dfext"])
+            np.testing.assert_allclose((expected * load_direction).sum(), central(numpy_value, link, load_direction),
+                                       rtol=2e-6, atol=2e-6)
+            close(g, expected, f"jax integrator {scheme} f_ext {conv}")
+            leaves = [tensor(x).requires_grad_() for x in (q, v, u, link)]
+            (view(th).integrator(*leaves[:3], DT, f_ext=leaves[3], **step_kw) * tensor(state_weight)).sum().backward()
+            close(leaves[3].grad, expected, f"torch integrator {scheme} f_ext {conv}")
+            close(leaves[2].grad, through_u, f"torch integrator {scheme} u under a link load {conv}")
+
+    # nonlinear_effects has no backward pass; under a world-fixed load its difference with the
+    # applied force would carry the force term alone, so both surfaces refuse instead
+    qpos, qvel = case.qpos(), case.qvel()
+    leaf = tensor(qpos).requires_grad_()
+    with pytest.raises(NotImplementedError, match="nonlinear_effects has no backward pass"):
+        th.mujoco.nonlinear_effects(leaf, tensor(qvel), gravity=GRAVITY, f_ext=tensor(case.xfrc))
+    with jax.enable_x64(), pytest.raises(ValueError, match="cannot be differentiated"):
+        jax.grad(lambda q_: jh.mujoco.nonlinear_effects(q_, jax.numpy.asarray(qvel), gravity=GRAVITY,
+                                                         f_ext=jax.numpy.asarray(case.xfrc)).sum())(jax.numpy.asarray(qpos))
 
 
 # ─── MuJoCo itself ───────────────────────────────────────────────────────────

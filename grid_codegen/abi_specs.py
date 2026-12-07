@@ -52,7 +52,21 @@ class VjpSpec:
                  cotangents exactly as contracting each block separately.
     - wrt:       inputs receiving those block cotangents, in block order.
     - u_via_minv:     extra ∂out/∂u = M⁻¹ contraction for the "u" input.
+    - qdd_via_mass:   extra ∂out/∂qdd = M(q) contraction for the "qdd" input
+                 of inverse dynamics, with M from the crba kernel in the
+                 convention of the call (the MuJoCo-coordinate mass matrix on a
+                 floating base under the MuJoCo convention).
     - param_grad_op:  extra ∂out/∂π op (regressor / -M⁻¹Y) for "params".
+    - f_ext_via:      how a link-frame load enters, which fixes its cotangent.
+                 The load acts through its generalized force J(q)ᵀ f_ext, with
+                 J the stacked link-frame body Jacobians. "output": the output
+                 is a joint torque that the force is subtracted from (inverse
+                 dynamics), cotangent -J·ct. "u": the force adds to the input
+                 u of one evaluation of the dynamics (forward dynamics, a
+                 one-evaluation step), cotangent J·(cotangent of u). The
+                 surfaces supply J from the world-form kernels. A multistage
+                 step applies the load at every stage and has no such closed
+                 form: the surfaces refuse its cotangent.
     - nondiff:   inputs whose cotangent is None.
     - fixed_base_only: the recipe is undefined on a floating base (no recipe
                  sets it since 2026-11-03; the integrator's state cotangent is
@@ -61,7 +75,9 @@ class VjpSpec:
     grad_op: str
     wrt: tuple[str, ...]
     u_via_minv: bool = False
+    qdd_via_mass: bool = False
     param_grad_op: str | None = None
+    f_ext_via: str | None = None
     nondiff: tuple[str, ...] = ()
     fixed_base_only: bool = False
 
@@ -1296,7 +1312,7 @@ _FD_VJP = VjpSpec(
     grad_op="forward_dynamics_gradient",   # halves → (gq, gqd)
     wrt=("q", "qd"),
     u_via_minv=True,                       # ∂qdd/∂u = M⁻¹ (pin symmetrize / mjx dense)
-    nondiff=("f_ext",),
+    f_ext_via="u",                         # ∂qdd/∂f_ext = M⁻¹ Jᵀ
 )
 _VJPS = {
     "forward_dynamics": _FD_VJP,
@@ -1305,7 +1321,8 @@ _VJPS = {
         residuals=("q", "qd", "qdd", "f_ext"),  # differentiate at the saved acceleration/force
         grad_op="inverse_dynamics_gradient",
         wrt=("q", "qd"),
-        nondiff=("qdd", "f_ext"),
+        qdd_via_mass=True,                 # ∂tau/∂qdd = M(q): M·ct by the forward operator
+        f_ext_via="output",                # ∂tau/∂f_ext = -Jᵀ
     ),
     "end_effector_pose": VjpSpec(
         residuals=("q",),
@@ -1314,7 +1331,7 @@ _VJPS = {
     ),
     "integrator": VjpSpec(
         residuals=("q", "qd", "u", "f_ext"),
-        nondiff=("f_ext",),
+        f_ext_via="u",                     # one-evaluation schemes only (see VjpSpec)
         grad_op="integrator_gradient",     # (2NV, 3NV) dAB → thirds (gq, gqd, gu)
         wrt=("q", "qd", "u"),              # the state cotangent is pulled onto the
                                            # tangent rows first (integrator_state_cotangent)
@@ -1332,7 +1349,7 @@ ABI_SPECS["inverse_dynamics_wrt_params"] = AbiSpec(
         grad_op="inverse_dynamics_gradient",
         wrt=("q", "qd"),
         param_grad_op="inverse_dynamics_regressor",   # ∂c/∂π = Y(q, qd, 0)
-        nondiff=("f_ext",),
+        f_ext_via="output",
     ),
 )
 ABI_SPECS["forward_dynamics_wrt_params"] = AbiSpec(
@@ -1345,7 +1362,7 @@ ABI_SPECS["forward_dynamics_wrt_params"] = AbiSpec(
         wrt=("q", "qd"),
         u_via_minv=True,                   # wrt_params is pin-only: always symmetrize
         param_grad_op="forward_dynamics_parameter_gradient",  # ∂qdd/∂π = -M⁻¹Y
-        nondiff=("f_ext",),
+        f_ext_via="u",
     ),
 )
 

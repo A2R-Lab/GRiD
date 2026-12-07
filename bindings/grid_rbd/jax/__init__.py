@@ -139,9 +139,13 @@ def _register_method_target(
             except AttributeError:
                 surface_present = False
             if surface_present:
+                # the algorithm, not the handler variant that was looked up
+                algorithm = method
+                for suffix in ("_checked", "_stamped", "_mujoco"):
+                    algorithm = algorithm.removesuffix(suffix)
                 raise RuntimeError(
-                    f"{method!r} not built into this robot .so: the robot was registered "
-                    f"with an algorithm_list that leaves it out. Add {method!r} to "
+                    f"{algorithm!r} not built into this robot .so: the robot was registered "
+                    f"with an algorithm_list that leaves it out. Add {algorithm!r} to "
                     f"algorithm_list in register_robot() and rebuild with "
                     f"force_rebuild=True."
                 ) from e
@@ -445,7 +449,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         # callables and maps the driver's {name: cotangent} onto its own
         # argument order.
         from grid_codegen.abi_specs import ABI_SPECS, jax_buffer_inputs_for
-        from .._vjp_common import integrator_state_cotangent, vjp_backward
+        from .._vjp_common import integrator_state_cotangent, mass_kernel_missing, vjp_backward
 
 
         nb = self._base.num_bodies
@@ -456,6 +460,7 @@ class JaxRobotHandle(BaseDelegateMixin):
             native = key.removesuffix("_wrt_params")
             recipe = ABI_SPECS[key].vjp
             symbol = "grid_rbd_jax_" + native
+            operands = (*recipe.residuals, *(("f_ext", "params") if recipe.param_grad_op else ()))
 
             def evaluate(stamped, args):
                 scalar_args = dict(zip(scalars, args[:len(scalars)], strict=True))
@@ -487,27 +492,58 @@ class JaxRobotHandle(BaseDelegateMixin):
             def value(*args):
                 return evaluate(False, args)
 
-            value.defvjp(lambda *args: evaluate(True, args), backward)
+            # symbolic_zeros: the forward rule sees which operands carry a tangent.
+            # That set rides to the backward rule in the STRUCTURE of the residual
+            # (an empty tuple against None, no array), so it stays static under
+            # jit and vmap: the backward launches only the kernels of the inputs
+            # that are differentiated, and a build is asked only for those.
+            def forward(*args):
+                head, primals = args[:len(scalars)], args[len(scalars):]
+                out, residual = evaluate(True, (*head, *(p.value for p in primals)))
+                return out, (residual, tuple(() if p.perturbed else None for p in primals))
+
+            def pullback(*args):
+                *head, (residual, marks), ct = args
+                if isinstance(ct, jax.custom_derivatives.SymbolicZero):
+                    ct = jnp.zeros(ct.shape, ct.dtype)
+                wanted = frozenset(n for n, mark in zip(operands, marks, strict=True) if mark is not None)
+                return backward(*head, residual, ct, wanted)
+
+            value.defvjp(forward, pullback, symbolic_zeros=True)
             return value
+
+        def checked(key, width, stamp, q, *buffers, **attrs):
+            """Launch one gradient-role kernel with the forward stamp. The target is
+            resolved here, when the role is called, so a build is asked only for
+            the kernels of the inputs that are differentiated."""
+            target = _tv(key, "grid_rbd_jax_" + key, "_checked")
+            return self._ffi(target, self._out(q, width), vmap_method=VM)(stamp, q, *buffers, **attrs)
 
         def dynamics_vjp(key):
             recipe = ABI_SPECS[key].vjp
 
-            def backward(gravity, residual, ct):
+            def backward(gravity, residual, ct, wanted):
                 *buffers, stamp = residual
                 q = buffers[0]
                 grad_key = recipe.grad_op
-                grad_target = _tv(grad_key, "grid_rbd_jax_" + grad_key, "_checked")
-                terms = {"grad": lambda: self._shape_out(grad_key,
-                    self._ffi(grad_target, self._out(q, 2 * nv * nv), vmap_method=VM)(
-                        stamp, *buffers, gravity=self._np_dt(gravity)))}
+                terms = {"grad": lambda: self._shape_out(grad_key, checked(
+                    grad_key, 2 * nv * nv, stamp, *buffers, gravity=self._np_dt(gravity)))}
                 if recipe.u_via_minv:
-                    target = _tv("minv", "grid_rbd_jax_minv", "_checked")
-                    terms["minv"] = lambda: self._shape_out("minv",
-                        self._ffi(target, self._out(q, nv * nv), vmap_method=VM)(stamp, q),
-                        mjx=mjx)
+                    terms["minv"] = lambda: self._shape_out("minv", checked("minv", nv * nv, stamp, q), mjx=mjx)
+                if recipe.qdd_via_mass:
+                    # d tau / d qdd = M(q) in the convention of the call: the crba
+                    # kernel (its MuJoCo twin on a floating base under that convention).
+                    def mass():
+                        try:
+                            target = _t("crba", "grid_rbd_jax_crba")
+                        except RuntimeError as exc:
+                            raise mass_kernel_missing(key, exc) from exc
+                        return self._shape_out("crba", self._ffi(
+                            target, self._out(q, nv * nv), vmap_method=VM)(q))
+                    terms["mass"] = mass
+                terms["load"] = lambda: self._link_force_jacobian(key, q)
                 grads = vjp_backward(recipe, ct, terms, nv=nv, nq=nj, q=q, mjx=mjx,
-                                     configuration_layout=configuration_layout)
+                                     configuration_layout=configuration_layout, wanted=wanted)
                 return tuple(grads[name] for name in recipe.residuals)
 
             return make_vjp(key, nv, backward, scalars=("gravity",))
@@ -517,14 +553,13 @@ class JaxRobotHandle(BaseDelegateMixin):
 
         # ── end_effector_pose: pose(q) (6*NEE);  ∂pose/∂q via the EE-pose
         #    gradient FFI (TANGENT-space Jacobian, pinocchio convention). ─────
-        def ee_bwd(res, ct):
+        def ee_bwd(res, ct, wanted):
             q, stamp = res
-            tg = _tv("end_effector_pose_gradient", "grid_rbd_jax_end_effector_pose_gradient", "_checked")
             g = vjp_backward(ABI_SPECS["end_effector_pose"].vjp, ct, {
                 "grad": lambda: self._shape_out(
                     "end_effector_pose_gradient",
-                    self._ffi(tg, self._out(q, 6 * nee * nv), vmap_method=VM)(stamp, q)),
-            }, nv=nv, nq=nj, q=q, mjx=mjx, configuration_layout=configuration_layout)
+                    checked("end_effector_pose_gradient", 6 * nee * nv, stamp, q)),
+            }, nv=nv, nq=nj, q=q, mjx=mjx, configuration_layout=configuration_layout, wanted=wanted)
             return (g["q"],)
 
         eepose = make_vjp("end_effector_pose", 6 * nee, ee_bwd)
@@ -537,25 +572,23 @@ class JaxRobotHandle(BaseDelegateMixin):
         #    carries the baked-in inertia); its cotangent is Yᵀ·ct. This is the
         #    linearization around the compiled model — exactly the outer-loop
         #    sysID gradient. q/qd cotangents still flow via id_gradient. ───────
-        def id_pi_bwd(gravity, res, ct):
+        def id_pi_bwd(gravity, res, ct, wanted):
             q, qd, fe, stamp = res
             # sysID is the bias linearization (qdd=0): zeros thread into both
             # the grad FFI's explicit qdd buffer and the regressor.
-            tg = _tv("inverse_dynamics_gradient", "grid_rbd_jax_inverse_dynamics_gradient", "_checked")
-            tr = _tv("inverse_dynamics_regressor", "grid_rbd_jax_inverse_dynamics_regressor", "_checked")
             zq = jnp.zeros_like(qd)
             g = vjp_backward(ABI_SPECS["inverse_dynamics_wrt_params"].vjp, ct, {
                 "grad": lambda: self._shape_out(
                     "inverse_dynamics_gradient",
-                    self._ffi(tg, self._out(q, 2 * nv * nv), vmap_method=VM)(
-                        stamp, q, qd, zq, fe,
-                        gravity=self._np_dt(gravity))),
+                    checked("inverse_dynamics_gradient", 2 * nv * nv, stamp, q, qd, zq, fe,
+                            gravity=self._np_dt(gravity))),
                 "param_grad": lambda: self._shape_out(
                     "inverse_dynamics_regressor",
-                    self._ffi(tr, self._out(q, nv * npar), vmap_method=VM)(
-                        stamp, q, qd, zq, gravity=self._np_dt(gravity))),
-            }, nv=nv, nq=nj, q=q, mjx=mjx, configuration_layout=configuration_layout)
-            return (g["q"], g["qd"], None, g["params"])
+                    checked("inverse_dynamics_regressor", nv * npar, stamp, q, qd, zq,
+                            gravity=self._np_dt(gravity))),
+                "load": lambda: self._link_force_jacobian("inverse_dynamics_wrt_params", q),
+            }, nv=nv, nq=nj, q=q, mjx=mjx, configuration_layout=configuration_layout, wanted=wanted)
+            return (g["q"], g["qd"], g["f_ext"], g["params"])
 
         idyn_pi = make_vjp("inverse_dynamics_wrt_params", nv, id_pi_bwd, scalars=("gravity",))
 
@@ -563,29 +596,23 @@ class JaxRobotHandle(BaseDelegateMixin):
         #    ∂qdd/∂pi = -Minv · Y(q,qd,qdd_actual) (the analytic
         #    forward_dynamics_parameter_gradient kernel). q/qd/u cotangents flow
         #    exactly as the plain fd VJP. ───────────────────────────────────────
-        def fd_pi_bwd(gravity, res, ct):
+        def fd_pi_bwd(gravity, res, ct, wanted):
             q, qd, u, fe, stamp = res
-            tg = _tv("forward_dynamics_gradient", "grid_rbd_jax_forward_dynamics_gradient", "_checked")
-            tm = _tv("minv", "grid_rbd_jax_minv", "_checked")
-            tp = _tv("forward_dynamics_parameter_gradient",
-                     "grid_rbd_jax_forward_dynamics_parameter_gradient", "_checked")
             g = vjp_backward(ABI_SPECS["forward_dynamics_wrt_params"].vjp, ct, {
                 "grad": lambda: self._shape_out(
                     "forward_dynamics_gradient",
-                    self._ffi(tg, self._out(q, 2 * nv * nv), vmap_method=VM)(
-                        stamp, q, qd, u, fe,
-                        gravity=self._np_dt(gravity))),
+                    checked("forward_dynamics_gradient", 2 * nv * nv, stamp, q, qd, u, fe,
+                            gravity=self._np_dt(gravity))),
                 # wrt_params is pin-only → always the pin symmetrize (no mjx=).
                 # minv declares NO gravity attr (BIND_1IN) — do not pass one.
-                "minv": lambda: self._shape_out(
-                    "minv",
-                    self._ffi(tm, self._out(q, nv * nv), vmap_method=VM)(stamp, q)),
+                "minv": lambda: self._shape_out("minv", checked("minv", nv * nv, stamp, q)),
                 "param_grad": lambda: self._shape_out(
                     "forward_dynamics_parameter_gradient",
-                    self._ffi(tp, self._out(q, nv * npar), vmap_method=VM)(
-                        stamp, q, qd, u, fe, gravity=self._np_dt(gravity))),
-            }, nv=nv, nq=nj, q=q, mjx=mjx, configuration_layout=configuration_layout)
-            return (g["q"], g["qd"], g["u"], None, g["params"])
+                    checked("forward_dynamics_parameter_gradient", nv * npar, stamp, q, qd, u, fe,
+                            gravity=self._np_dt(gravity))),
+                "load": lambda: self._link_force_jacobian("forward_dynamics_wrt_params", q),
+            }, nv=nv, nq=nj, q=q, mjx=mjx, configuration_layout=configuration_layout, wanted=wanted)
+            return (g["q"], g["qd"], g["u"], g["f_ext"], g["params"])
 
         fd_pi = make_vjp("forward_dynamics_wrt_params", nv, fd_pi_bwd, scalars=("gravity",))
 
@@ -594,19 +621,18 @@ class JaxRobotHandle(BaseDelegateMixin):
         #    asymmetry visible. Since 2026-11-03 the quaternion models go
         #    through it too: the state cotangent is pulled onto the gradient
         #    kernel's tangent rows at q_{k+1} (integrator_state_cotangent). ──
-        def integ_bwd(gravity, dt, it, res, ct):
+        def integ_bwd(gravity, dt, it, res, ct, wanted):
             q, qd, u, fe, stamp, out = res
-            tg = _tv("integrator_gradient", "grid_rbd_jax_integrator_gradient", "_checked")
             ct = integrator_state_cotangent(ct, out, nq=nj, nv=nv, mjx=mjx,
                                             layout=configuration_layout)
             g = vjp_backward(ABI_SPECS["integrator"].vjp, ct, {
                 "grad": lambda: self._shape_out(
                     "integrator_gradient",
-                    self._ffi(tg, self._out(q, 2 * nv * 3 * nv), vmap_method=VM)(
-                        stamp, q, qd, u, fe, dt=self._np_dt(dt), it=np.int64(it),
-                        gravity=self._np_dt(gravity))),
-            }, nv=nv, nq=nj, q=q, mjx=mjx, configuration_layout=configuration_layout)
-            return (g["q"], g["qd"], g["u"], None)
+                    checked("integrator_gradient", 2 * nv * 3 * nv, stamp, q, qd, u, fe,
+                            dt=self._np_dt(dt), it=np.int64(it), gravity=self._np_dt(gravity))),
+                "load": lambda: self._link_force_jacobian("integrator", q, int(it)),
+            }, nv=nv, nq=nj, q=q, mjx=mjx, configuration_layout=configuration_layout, wanted=wanted)
+            return (g["q"], g["qd"], g["u"], g["f_ext"])
 
         integ = make_vjp("integrator", nj + nv, integ_bwd, scalars=("gravity", "dt", "it"))
 
@@ -787,11 +813,15 @@ class JaxRobotHandle(BaseDelegateMixin):
         the numpy handle); JAX has no optional buffers, so ``None`` is passed as
         explicit zeros internally.
 
-        Differentiable (``jax.grad`` / ``jax.jacobian`` / ``jax.vjp`` w.r.t.
-        ``q``, ``qd``) via GRiD's analytic ``inverse_dynamics_gradient`` (the
+        Differentiable (``jax.grad`` / ``jax.jacobian`` / ``jax.vjp``) in ``q``
+        and ``qd`` via GRiD's analytic ``inverse_dynamics_gradient`` (the
         backward threads the actual ``qdd`` through, so the Jacobian includes
-        ∂(M·qdd)/∂q for a nonzero-qdd call; qdd/f_ext are not differentiated), and
-        ``jax.vmap``-able over the leading batch axis.
+        ∂(M·qdd)/∂q for a nonzero-qdd call), in ``qdd`` (``∂τ/∂qdd = M(q)``, the
+        ``crba`` kernel in the convention of the call; an omitted ``qdd`` is a
+        constant zero) and in a link-frame ``f_ext`` (``∂τ/∂f_ext = -Jᵀ``, from
+        the world-form kernels). The backward launches only the kernels of the
+        inputs that are differentiated and raises, naming the kernel, when the
+        build lacks one. ``jax.vmap``-able over the leading batch axis.
 
         ``wrench_convention`` (keyword-only; MuJoCo interfaces, i.e. ``handle.mujoco`` or
         ``output_convention="mujoco"``): ``"mujoco_world_com"`` (the default there) reads
@@ -851,7 +881,8 @@ class JaxRobotHandle(BaseDelegateMixin):
         Differentiable (``jax.grad`` / ``jax.jacobian`` / ``jax.vjp`` w.r.t.
         ``q``, ``qd``, ``u``) via GRiD's analytic ``forward_dynamics_gradient``
         (for ∂qdd/∂q, ∂qdd/∂qd) and ``minv`` (∂qdd/∂u = M⁻¹), and
-        ``jax.vmap``-able over the leading batch axis. ``f_ext`` is not differentiated.
+        ``jax.vmap``-able over the leading batch axis. A link-frame ``f_ext`` is
+        differentiated too (``∂qdd/∂f_ext = M⁻¹ Jᵀ``).
 
         ``wrench_convention``: layout of ``f_ext`` on the MuJoCo interfaces, as in
         :py:meth:`inverse_dynamics` (world-fixed ``xfrc_applied`` rows by default there).
@@ -1022,6 +1053,8 @@ class JaxRobotHandle(BaseDelegateMixin):
 
     def nonlinear_effects(self, q, qd, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None):
         """Nonlinear (bias) effects c(q,qd) = RNEA(q, qd, 0). Returns (B, NV).
+        Forward only: ``inverse_dynamics(q, qd)`` returns the same bias and is
+        differentiable.
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention and the returned bias matches MuJoCo's ``qfrc_bias``."""
@@ -1455,6 +1488,11 @@ class JaxRobotHandle(BaseDelegateMixin):
 
         ``dt`` and the integrator type are passed as FFI attributes (runtime
         scalars); gravity is the signed gravitational acceleration (default -9.81).
+
+        Differentiable in ``q``, ``qd`` and ``u``, and in a link-frame ``f_ext``
+        for the schemes that evaluate the dynamics once (``euler``,
+        ``semi_implicit_euler``, ``constant_acceleration``); a multistage scheme
+        raises when that cotangent is requested.
 
         With ``output_convention="mujoco"`` (floating base) inputs/outputs are
         MuJoCo-convention (global-additive base retract + reframed base velocity).
