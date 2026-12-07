@@ -56,7 +56,7 @@ test/cuda_equivalents/test_cuda_codegen_layout.py::test_floating_second_order_op
 test/cuda_equivalents/test_cuda_codegen_layout.py::test_floating_second_order_opt_in_header_compiles[iiwa14-idsva-body-frame-only]
 test/cuda_equivalents/test_cuda_codegen_layout.py::test_floating_second_order_opt_in_header_compiles[iiwa14-idsva-body-frame-world-frame]
 test/cuda_equivalents/test_cuda_codegen_layout.py::test_generated_header_includes_grid_data_variants_and_no_rnea_alias
-test/cuda_equivalents/test_cuda_codegen_layout.py::test_grid_data_variant_invalid_wrappers_fail_to_compile[dynamics_api_rejects_kinematics_grid_data-\n#include "grid.cuh"\n\nint main() {\n    using T = float;\n    grid::gridData<T, grid::GRID_DATA_KINEMATICS> *data = nullptr;\n    grid::robotModel<T> *model = nullptr;\n    cudaStream_t *streams = nullptr;\n    dim3 blocks(1, 1, 1);\n    dim3 threads(32, 1, 1);\n    grid::inverse_dynamics<T, false, false, grid::GRID_DATA_KINEMATICS>(\n        data, model, static_cast<T>(-9.81), 1, blocks, threads, streams);\n    return 0;\n}\n-inverse_dynamics requires all-data or dynamics gridData]
+test/cuda_equivalents/test_cuda_codegen_layout.py::test_grid_data_variant_invalid_wrappers_fail_to_compile[dynamics_api_rejects_kinematics_grid_data-\n#include "grid.cuh"\n\nint main() {\n    using T = float;\n    grid::gridData<T, grid::GRID_DATA_KINEMATICS> *data = nullptr;\n    grid::robotModel<T> *model = nullptr;\n    cudaStream_t *streams = nullptr;\n    dim3 blocks(1, 1, 1);\n    dim3 threads(32, 1, 1);\n    grid::inverse_dynamics<T, false, false, grid::GRID_DATA_KINEMATICS>(\n        data, model, nullptr, static_cast<T>(-9.81), 1, blocks, threads, streams);\n    return 0;\n}\n-inverse_dynamics requires all-data or dynamics gridData]
 test/cuda_equivalents/test_cuda_codegen_layout.py::test_grid_data_variant_invalid_wrappers_fail_to_compile[kinematics_api_rejects_dynamics_grid_data-\n#include "grid.cuh"\n\nint main() {\n    using T = float;\n    grid::gridData<T, grid::GRID_DATA_DYNAMICS> *data = nullptr;\n    grid::robotModel<T> *model = nullptr;\n    cudaStream_t *streams = nullptr;\n    dim3 blocks(1, 1, 1);\n    dim3 threads(32, 1, 1);\n    grid::end_effector_pose<T, false, grid::GRID_DATA_DYNAMICS>(\n        data, model, 1, blocks, threads, streams);\n    return 0;\n}\n-end_effector_pose requires all-data or kinematics gridData]
 test/cuda_equivalents/test_cuda_codegen_layout.py::test_idsva_so_reference_order_repair_is_topology_gated[fetch-True]
 test/cuda_equivalents/test_cuda_codegen_layout.py::test_idsva_so_reference_order_repair_is_topology_gated[fr3-True]
@@ -1408,6 +1408,8 @@ test/cuda_equivalents/test_cuda_plant_equivalence.py::test_cuda_plant_matches_re
 test/cuda_equivalents/test_cuda_plant_equivalence.py::test_cuda_plant_step_hessian_matches_reference[go2-floating]
 test/cuda_equivalents/test_cuda_plant_equivalence.py::test_cuda_plant_step_hessian_matches_reference[iiwa14-fixed]
 test/cuda_equivalents/test_cuda_plant_equivalence.py::test_cuda_tangent_state_cost_matches_reference
+test/cuda_equivalents/test_cuda_plant_equivalence.py::test_tracking_preset_quaternion_chain[fixed-ball]
+test/cuda_equivalents/test_cuda_plant_equivalence.py::test_tracking_preset_quaternion_chain[floating-ball]
 test/cuda_equivalents/test_cuda_plant_gradient_arena.py::test_exact_gradient_with_topology[fr3-False]
 test/cuda_equivalents/test_cuda_plant_gradient_arena.py::test_exact_gradient_with_topology[go2-True]
 test/cuda_equivalents/test_cuda_plant_gradient_arena.py::test_full_shared_plant_gradient_bounds[g1-False-float-False]
@@ -1571,6 +1573,18 @@ test/cuda_equivalents/test_cuda_spherical_plant_hessian.py::test_spherical_plant
 test/cuda_equivalents/test_cuda_spherical_plant_hessian.py::test_spherical_plant_hessian[shared-semi_implicit_euler-float-single_spherical]
 test/cuda_equivalents/test_cuda_spherical_plant_hessian.py::test_spherical_plant_hessian[shared-semi_implicit_euler-float-spherical_arm]
 test/cuda_equivalents/test_cuda_spherical_plant_hessian.py::test_spherical_plant_hessian[shared-semi_implicit_euler-float-two_spherical]
+test/cuda_equivalents/test_cuda_spherical_regressor_equivalence.py::test_spherical_regressor_family_matches_reference[mixed_spherical_arm-fixed-float]
+test/cuda_equivalents/test_cuda_spherical_regressor_equivalence.py::test_spherical_regressor_family_matches_reference[mixed_spherical_arm-floating-float]
+test/cuda_equivalents/test_cuda_spherical_regressor_equivalence.py::test_spherical_regressor_family_matches_reference[mixed_spherical_tree-fixed-float]
+test/cuda_equivalents/test_cuda_spherical_regressor_equivalence.py::test_spherical_regressor_family_matches_reference[mixed_spherical_tree-floating-float]
+test/cuda_equivalents/test_cuda_spherical_regressor_equivalence.py::test_spherical_regressor_family_matches_reference[spherical_arm-fixed-float]
+test/cuda_equivalents/test_cuda_spherical_regressor_equivalence.py::test_spherical_regressor_family_matches_reference[spherical_arm-floating-float]
+test/cuda_equivalents/test_cuda_spherical_regressor_equivalence.py::test_spherical_regressor_family_thread_invariance[mixed_spherical_arm-fixed-float]
+test/cuda_equivalents/test_cuda_spherical_regressor_equivalence.py::test_spherical_regressor_family_thread_invariance[mixed_spherical_arm-floating-float]
+test/cuda_equivalents/test_cuda_spherical_regressor_equivalence.py::test_spherical_regressor_family_thread_invariance[mixed_spherical_tree-fixed-float]
+test/cuda_equivalents/test_cuda_spherical_regressor_equivalence.py::test_spherical_regressor_family_thread_invariance[mixed_spherical_tree-floating-float]
+test/cuda_equivalents/test_cuda_spherical_regressor_equivalence.py::test_spherical_regressor_family_thread_invariance[spherical_arm-fixed-float]
+test/cuda_equivalents/test_cuda_spherical_regressor_equivalence.py::test_spherical_regressor_family_thread_invariance[spherical_arm-floating-float]
 test/cuda_equivalents/test_cuda_spherical_so_equivalence.py::test_cuda_spherical_idsva_so_matches_world_reference[mixed_spherical_arm.urdf-float]
 test/cuda_equivalents/test_cuda_spherical_so_equivalence.py::test_cuda_spherical_idsva_so_matches_world_reference[spherical_arm.urdf-float]
 test/cuda_equivalents/test_cuda_spherical_so_equivalence.py::test_cuda_spherical_idsva_so_thread_invariant[mixed_spherical_arm.urdf]
@@ -1688,6 +1702,8 @@ test/python_wrappers/test_armature_identification.py::test_sensitivity_mutation_
 test/python_wrappers/test_armature_identification.py::test_workspace_backed_sensitivity
 test/python_wrappers/test_armature_mixed_spherical.py::test_aba_mixed_spherical_skew_matches_reference[baked]
 test/python_wrappers/test_armature_mixed_spherical.py::test_aba_mixed_spherical_skew_matches_reference[runtime]
+test/python_wrappers/test_armature_mixed_spherical.py::test_first_order_dynamics_mixed_spherical_skew_match_reference
+test/python_wrappers/test_armature_mixed_spherical.py::test_second_order_mixed_spherical_skew_matches_reference
 test/python_wrappers/test_armature_ownership.py::test_independent_contexts_and_shared_alias[fixed]
 test/python_wrappers/test_armature_ownership.py::test_independent_contexts_and_shared_alias[floating]
 test/python_wrappers/test_armature_ownership.py::test_invalid_native_and_python_updates_preserve_epoch[fixed]
@@ -1828,6 +1844,7 @@ test/python_wrappers/test_ee_named_target_floating_multileaf.py::test_ee_named_m
 test/python_wrappers/test_ee_named_target_floating_multileaf.py::test_ee_named_multileaf_thread_invariance[iiwa14-floating-named-iiwa_joint_ee]
 test/python_wrappers/test_ee_named_target_floating_multileaf.py::test_ee_named_root_attached_zero_gradient_hessian
 test/python_wrappers/test_f_ext_backward_and_shapes.py::test_jax_f_ext_broadcast_is_materialized_and_widths_rejected[float32]
+test/python_wrappers/test_f_ext_backward_and_shapes.py::test_jax_gradient_is_taken_at_the_external_force[float32-aba]
 test/python_wrappers/test_f_ext_backward_and_shapes.py::test_jax_gradient_is_taken_at_the_external_force[float32-forward_dynamics]
 test/python_wrappers/test_f_ext_backward_and_shapes.py::test_jax_gradient_is_taken_at_the_external_force[float32-inverse_dynamics]
 test/python_wrappers/test_f_ext_backward_and_shapes.py::test_jax_jit_does_not_capture_the_force_as_a_constant[float32]
@@ -1996,6 +2013,7 @@ test/python_wrappers/test_iiwa14_jax_smoke.py::test_integrator_gradient_eager_ma
 test/python_wrappers/test_iiwa14_jax_smoke.py::test_integrator_gradient_jit_matches_eager
 test/python_wrappers/test_iiwa14_jax_smoke.py::test_integrator_jit_matches_eager
 test/python_wrappers/test_iiwa14_jax_smoke.py::test_inverse_dynamics_accepts_numpy_input
+test/python_wrappers/test_iiwa14_jax_smoke.py::test_inverse_dynamics_differentiates_in_the_acceleration
 test/python_wrappers/test_iiwa14_jax_smoke.py::test_inverse_dynamics_eager_matches_plain
 test/python_wrappers/test_iiwa14_jax_smoke.py::test_inverse_dynamics_gradient_eager_matches_plain
 test/python_wrappers/test_iiwa14_jax_smoke.py::test_inverse_dynamics_gradient_jit_matches_eager
@@ -2005,6 +2023,7 @@ test/python_wrappers/test_iiwa14_jax_smoke.py::test_inverse_dynamics_jit_matches
 test/python_wrappers/test_iiwa14_jax_smoke.py::test_inverse_dynamics_under_vmap
 test/python_wrappers/test_iiwa14_jax_smoke.py::test_jax_f_ext_parity_vs_numpy
 test/python_wrappers/test_iiwa14_jax_smoke.py::test_joint_limits_metadata
+test/python_wrappers/test_iiwa14_jax_smoke.py::test_link_frame_load_is_differentiated
 test/python_wrappers/test_iiwa14_jax_smoke.py::test_metadata
 test/python_wrappers/test_iiwa14_jax_smoke.py::test_minv_and_crba_invert
 test/python_wrappers/test_iiwa14_jax_smoke.py::test_minv_eager_matches_plain
@@ -2081,7 +2100,9 @@ test/python_wrappers/test_iiwa14_torch_smoke.py::test_autograd_forward_dynamics
 test/python_wrappers/test_iiwa14_torch_smoke.py::test_autograd_forward_dynamics_wrt_params
 test/python_wrappers/test_iiwa14_torch_smoke.py::test_autograd_integrator
 test/python_wrappers/test_iiwa14_torch_smoke.py::test_autograd_inverse_dynamics
+test/python_wrappers/test_iiwa14_torch_smoke.py::test_autograd_inverse_dynamics_in_the_acceleration
 test/python_wrappers/test_iiwa14_torch_smoke.py::test_autograd_inverse_dynamics_wrt_params
+test/python_wrappers/test_iiwa14_torch_smoke.py::test_autograd_link_frame_load
 test/python_wrappers/test_iiwa14_torch_smoke.py::test_capture_over_max_batch_raises
 test/python_wrappers/test_iiwa14_torch_smoke.py::test_cuda_graph_replay
 test/python_wrappers/test_iiwa14_torch_smoke.py::test_forward_parity
@@ -2395,6 +2416,7 @@ test/python_wrappers/test_shared_runtime_lifetime.py::test_framework_pool_owner_
 test/python_wrappers/test_shared_runtime_lifetime.py::test_framework_pool_owner_survives_installer_gc[torch]
 test/python_wrappers/test_shared_runtime_lifetime.py::test_late_framework_view_preserves_live_inertia[jax]
 test/python_wrappers/test_shared_runtime_lifetime.py::test_late_framework_view_preserves_live_inertia[torch]
+test/python_wrappers/test_shared_runtime_lifetime.py::test_retained_jax_pool_at_interpreter_shutdown
 test/python_wrappers/test_shared_runtime_lifetime.py::test_reverse_close_order_and_gc
 test/python_wrappers/test_shared_runtime_lifetime.py::test_sibling_close_does_not_reset_the_shared_runtime
 test/python_wrappers/test_subset_build.py::test_default_derivative_methods_match_oracle
@@ -2411,6 +2433,7 @@ test/python_wrappers/test_subset_build.py::test_subset_unrequested_raises_clean_
 test/python_wrappers/test_subset_build.py::test_subset_unrequested_raises_clean_error[idsva_so-<lambda>]
 test/python_wrappers/test_subset_build.py::test_subset_unrequested_raises_clean_error[integrator-<lambda>]
 test/python_wrappers/test_subset_build_jax.py::test_default_built_algos_run
+test/python_wrappers/test_subset_build_jax.py::test_subset_acceleration_cotangent_names_the_missing_kernel
 test/python_wrappers/test_subset_build_jax.py::test_subset_does_not_rekey_default
 test/python_wrappers/test_subset_build_jax.py::test_subset_jit_matches_eager
 test/python_wrappers/test_subset_build_jax.py::test_subset_requested_algos_match_oracle
@@ -2423,6 +2446,7 @@ test/python_wrappers/test_subset_build_jax.py::test_subset_unrequested_raises_cl
 test/python_wrappers/test_subset_build_jax.py::test_subset_unrequested_raises_clean_error[integrator-<lambda>]
 test/python_wrappers/test_subset_build_jax.py::test_subset_vmap_compose
 test/python_wrappers/test_subset_build_torch.py::test_default_built_algos_run
+test/python_wrappers/test_subset_build_torch.py::test_subset_acceleration_cotangent_names_the_missing_kernel
 test/python_wrappers/test_subset_build_torch.py::test_subset_does_not_rekey_default
 test/python_wrappers/test_subset_build_torch.py::test_subset_forward_dynamics_backward_vjp
 test/python_wrappers/test_subset_build_torch.py::test_subset_requested_algos_match_oracle
