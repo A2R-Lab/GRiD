@@ -201,7 +201,10 @@ Differentiation. ``jax.grad``, ``jax.vjp`` and PyTorch ``backward`` through
 those value methods return first derivatives with the load held fixed in the
 world, with respect to ``q``, ``qd``, ``u`` and the load itself. The cotangent
 in ``q`` carries the whole configuration derivative of the applied force.
-Inverse dynamics is not differentiated in ``qdd``, with or without a load. A
+Inverse dynamics is also differentiated in ``qdd``, with or without a load
+(section 6). ``nonlinear_effects`` has no backward pass: differentiating it in
+``q`` or ``qd`` raises on both handles, and ``inverse_dynamics(q, qd)`` returns
+the same bias and is differentiable. A
 multistage step is differentiable on scalar joints; on a robot with a
 spherical joint its derivative raises, as the NumPy step gradient does. Second
 derivatives through autodiff are not offered, with or without a load. The
@@ -258,13 +261,47 @@ load in MuJoCo coordinates on a floating base.
 and ``plant_step_hessian``, and by the parameter gradients. The step Hessian
 supports Euler and semi-implicit Euler, as before.
 
-6. Arguments that were accepted and ignored are gone
+6. Gradients in the acceleration and in a link-frame load are no longer zero
+----------------------------------------------------------------------------
+
+On the JAX and PyTorch handles two inputs of the differentiable methods had no
+derivative in 0.7.5. ``jax.grad`` returned zeros for them and PyTorch left
+their ``.grad`` empty, without an error. Both are differentiated now, so a loss
+that depends on them gets a different gradient.
+
+The acceleration of ``inverse_dynamics``. ``d tau / d qdd = M(q)``, so the
+cotangent is ``M(q)`` applied to the output cotangent. The mass matrix is that
+of the call's convention: on a floating base under the MuJoCo convention it is
+the MuJoCo-coordinate mass matrix, the one ``handle.mujoco.crba`` returns. The
+derivative holds with a link-frame load, with a world-fixed load, and without
+one. An omitted ``qdd`` is still a constant zero. The backward pass reads the
+``crba`` kernel, so a robot registered with an ``algorithm_list`` needs
+``"crba"`` in it to differentiate in ``qdd``; without it the backward pass
+raises and names the kernel. The value and the other gradients do not need it.
+
+A link-frame ``f_ext``. The load enters through its generalized force
+``J(q)^T f_ext``, with ``J`` the stacked link-frame body Jacobians. Its
+cotangent is ``-J`` applied to the output cotangent for ``inverse_dynamics``
+and ``J M^-1`` applied to it for ``forward_dynamics`` and ``aba``; the
+``*_wrt_params`` variants follow their base method. ``integrator`` and
+``plant_step`` are differentiated in the load for ``euler``,
+``semi_implicit_euler`` and ``constant_acceleration``, which evaluate the
+dynamics once. A multistage scheme applies the load again at every stage and
+raises ``NotImplementedError`` when its load cotangent is requested; its
+gradients in ``q``, ``qd`` and ``u`` are unchanged. The numpy handle's
+``f_ext_gradient(q)`` returns the same blocks as explicit matrices.
+
+Code that relied on a zero must stop the gradient itself:
+``jax.lax.stop_gradient(qdd)`` or ``qdd.detach()``, and the same for the load.
+Gradients in ``q``, ``qd`` and ``u`` are unchanged.
+
+7. Arguments that were accepted and ignored are gone
 ----------------------------------------------------
 
 ``crba``, ``coriolis_matrix`` and ``kinetic_energy_regressor`` do not depend on
 gravity and no longer take it. Remove the argument; the result is unchanged.
 
-7. The CPU reference
+8. The CPU reference
 --------------------
 
 ``RBDReference`` spells the keyword ``gravity``, not ``GRAVITY``, and both
@@ -280,7 +317,7 @@ more entry, ``dqdd_dfext_dq``, the derivative of the forward-dynamics force
 columns in the configuration. The single-pass ``minv_fpass`` and ``minv_bpass``
 are no longer public; call ``minv``.
 
-8. Rebuild once
+9. Rebuild once
 ---------------
 
 The generated code changed, so each robot recompiles on its first registration
