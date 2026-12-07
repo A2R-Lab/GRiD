@@ -191,6 +191,10 @@ class MujocoDerivativeViewMixin:
         """Standard link-frame wrenches to ``xfrc_applied`` rows at ``qpos``."""
         return self._h.link_wrench_to_xfrc(qpos, f_ext, point=point, _convention="mujoco")
 
+    def xfrc_gradient(self, qpos, *, point=None):
+        """Derivatives of the dynamics with respect to ``xfrc_applied`` rows held fixed in the world."""
+        return self._h.xfrc_gradient(qpos, point=point, _convention="mujoco")
+
     def quadratic_state_cost(self, x, x_des, Q):
         """Quadratic state cost (value/grad/GN-hess) in the mjx convention."""
         return self._h.quadratic_state_cost(x, x_des, Q, _convention="mujoco")
@@ -633,6 +637,22 @@ class BaseDelegateMixin(ConventionMixin):
         convention = self._resolve_convention(_convention)
         return self._world_delegate("link_wrench_to_xfrc", (q,), f_ext, lambda q_, f_: self._base.link_wrench_to_xfrc(
             q_.reshape(-1, q_.shape[-1]), f_, point=point, _convention=convention))
+
+    def f_ext_gradient(self, q, *, _convention=None):
+        """Derivatives of the dynamics with respect to the link-frame external force,
+        including the mixed block ``dqdd_dfext_dq``. Runs on the host through the numpy
+        handle, on concrete arrays. See :py:meth:`grid_rbd.RobotHandle.f_ext_gradient`."""
+        convention = self._resolve_convention(_convention)
+        return self._world_delegate("f_ext_gradient", (q,), None, lambda q_, _f: self._base.f_ext_gradient(
+            q_.reshape(-1, q_.shape[-1]), _convention=convention))
+
+    def xfrc_gradient(self, q, *, point=None, _convention=None):
+        """Derivatives of the dynamics with respect to a world-fixed MuJoCo wrench,
+        including the mixed block ``dqdd_dxfrc_dq``. Runs on the host through the numpy
+        handle, on concrete arrays. See :py:meth:`grid_rbd.RobotHandle.xfrc_gradient`."""
+        convention = self._resolve_convention(_convention)
+        return self._world_delegate("xfrc_gradient", (q,), None, lambda q_, _f: self._base.xfrc_gradient(
+            q_.reshape(-1, q_.shape[-1]), point=point, _convention=convention))
 
     def _plant_step_hessian(self, x, u, dt, integrator_type, gravity, f_ext, wrench_convention, point, _convention):
         """``plant_step_hessian`` of the jax and torch handles: the numpy handle's

@@ -2097,6 +2097,101 @@ class RobotHandle(ConventionMixin):
         raw[..., [names.index(n) for n in mine], :] = rows
         return raw
 
+    # ─── derivatives with respect to the load ─────────────────────────────
+    def _unit_load_columns(self, q, call):
+        """``call(q_rows, unit_rows)`` evaluated for a unit load on each of the
+        ``6*num_bodies`` force components at every configuration of ``q``; returns the
+        results stacked as ``(B, 6*num_bodies, ...)``. Evaluated in chunks of at most
+        ``max_batch`` rows."""
+        batch, width = q.shape[0], 6 * self.num_bodies
+        q_rows = np.repeat(q, width, axis=0)
+        unit = np.tile(np.eye(width, dtype=self._dt), (batch, 1))
+        step = max(1, int(self.max_batch))
+        parts = [np.asarray(call(np.ascontiguousarray(q_rows[i:i + step]), np.ascontiguousarray(unit[i:i + step])))
+                 for i in range(0, batch * width, step)]
+        out = np.concatenate(parts, axis=0)
+        return out.reshape(batch, width, *out.shape[1:])
+
+    def f_ext_gradient(self, q, *, _convention=None):
+        """Derivatives of the dynamics with respect to the link-frame external force.
+
+        ``f_ext`` enters the dynamics affinely, with coefficients that depend on ``q``
+        only. Columns are the ``6*num_bodies`` components of the standard layout
+        (body-major ``[angular; linear]`` in each link frame). Returns a dict with the
+        reference's field names (``RBDReference.f_ext_gradient``), each with a leading
+        batch axis:
+
+        * ``dtau_dfext``, ``(B, NV, 6*NB)``: ``-J^T``;
+        * ``dqdd_dfext``, ``(B, NV, 6*NB)``: ``Minv J^T``;
+        * ``did_du_dfext_dq``, ``(B, NV, 6*NB, NV)``: ``-dJ^T/dq``;
+        * ``did_du_dfext_dqd``, ``(B, NV, 6*NB, NV)``: zero;
+        * ``dqdd_dfext_dq``, ``(B, NV, 6*NB, NV)``:
+          ``Minv (dJ^T/dq - dM/dq Minv J^T)``, the mixed second derivative of forward
+          dynamics in the force and the configuration.
+
+        The last axis of the mixed blocks is the configuration tangent. The force-force
+        blocks and the mixed blocks with ``qd`` and ``u`` are zero. This holds for one
+        evaluation of the dynamics; a multistage integrator step is not affine in the
+        force. Composed from the inverse and forward dynamics kernels and their
+        gradient kernels at unit loads, zero velocity and zero gravity (the load enters
+        affinely, so the unit responses are the columns). Standard coordinates; for a
+        load in MuJoCo's layout use :py:meth:`xfrc_gradient`."""
+        if self._mjx_active(_convention):
+            raise NotImplementedError(
+                "f_ext_gradient has link-frame force columns, which the MuJoCo interfaces do not take "
+                "on a floating base; use xfrc_gradient for columns in MuJoCo's layout.")
+        q = np.ascontiguousarray(q, dtype=self._dt)
+        nv = self.num_vel
+        zero = lambda rows: np.zeros((rows.shape[0], nv), dtype=self._dt)
+        tau = self._unit_load_columns(q, lambda qr, f: self._runner.inverse_dynamics(qr, zero(qr), None, 0.0, f))
+        acc = self._unit_load_columns(q, lambda qr, f: self._runner.forward_dynamics(qr, zero(qr), zero(qr), 0.0, f))
+        id_dq = self._unit_load_columns(q, lambda qr, f: self._shape_out(
+            "inverse_dynamics_gradient", self._runner.inverse_dynamics_gradient(qr, zero(qr), None, 0.0, f, None))[:, :, :nv])
+        fd_dq = self._unit_load_columns(q, lambda qr, f: self._shape_out(
+            "forward_dynamics_gradient", self._runner.forward_dynamics_gradient(qr, zero(qr), zero(qr), 0.0, f, None))[:, :, :nv])
+        mixed_id = np.ascontiguousarray(id_dq.transpose(0, 2, 1, 3))
+        return {"dtau_dfext": np.ascontiguousarray(tau.transpose(0, 2, 1)),
+                "dqdd_dfext": np.ascontiguousarray(acc.transpose(0, 2, 1)),
+                "did_du_dfext_dq": mixed_id,
+                "did_du_dfext_dqd": np.zeros_like(mixed_id),
+                "dqdd_dfext_dq": np.ascontiguousarray(fd_dq.transpose(0, 2, 1, 3))}
+
+    def xfrc_gradient(self, q, *, point=None, _convention=None):
+        """Derivatives of the dynamics with respect to a world-fixed MuJoCo wrench.
+
+        Columns are the ``6*num_bodies`` components of ``xfrc`` (body-major ``[force;
+        torque]``, world-aligned, acting at the centre of mass or at ``point``).
+        Returns a dict with the reference's field names (``mujoco_wrench.xfrc_gradient``),
+        each with a leading batch axis:
+
+        * ``dtau_dxfrc``, ``(B, NV, 6*NB)``;
+        * ``dqdd_dxfrc``, ``(B, NV, 6*NB)``;
+        * ``dqdd_dxfrc_dq``, ``(B, NV, 6*NB, NV)``: the configuration derivative of
+          ``dqdd_dxfrc`` with ``xfrc`` held fixed in the world.
+
+        A MuJoCo interface method: ``q`` and the rows, columns and tangent of the
+        results are in the coordinates of the call (MuJoCo's on a floating base under
+        the MuJoCo convention). Composed from the world-fixed inverse dynamics, forward
+        dynamics and forward dynamics gradient at unit rows, zero velocity and zero
+        gravity. The link-layout columns are on :py:meth:`f_ext_gradient`."""
+        convention = self._resolve_convention(_convention)
+        if convention != "mujoco":
+            raise ValueError(
+                "xfrc_gradient belongs to the MuJoCo interfaces (handle.mujoco, or "
+                "output_convention='mujoco'). The standard interface has link-frame columns: "
+                "f_ext_gradient.")
+        q = np.ascontiguousarray(q, dtype=self._dt)
+        nv = self.num_vel
+        zero = lambda rows: np.zeros((rows.shape[0], nv), dtype=self._dt)
+        load = dict(gravity=0.0, wrench_convention="mujoco_world_com", _convention="mujoco")
+        tau = self._unit_load_columns(q, lambda qr, f: self.inverse_dynamics(qr, zero(qr), zero(qr), f_ext=f, **load))
+        acc = self._unit_load_columns(q, lambda qr, f: self.forward_dynamics(qr, zero(qr), zero(qr), f_ext=f, **load))
+        fd_dq = self._unit_load_columns(
+            q, lambda qr, f: self.forward_dynamics_gradient(qr, zero(qr), zero(qr), f_ext=f, **load)[:, :, :nv])
+        return {"dtau_dxfrc": np.ascontiguousarray(tau.transpose(0, 2, 1)),
+                "dqdd_dxfrc": np.ascontiguousarray(acc.transpose(0, 2, 1)),
+                "dqdd_dxfrc_dq": np.ascontiguousarray(fd_dq.transpose(0, 2, 1, 3))}
+
     def _check_nv_width(self, arr, kind: str):
         """Velocity-like inputs (``qd``/``qdd``/``u``) are ``nv`` wide on every
         surface (2026-09-26 width contract: the tangent width, as in Pinocchio

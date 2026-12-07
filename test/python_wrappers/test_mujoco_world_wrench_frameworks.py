@@ -214,7 +214,7 @@ def test_adapters_match_the_reference(case):
     # same names, defaults and keyword order as the reference, on the three handles
     reference = {"xfrc_to_link_wrench": mw.xfrc_to_link_wrench, "link_wrench_to_xfrc": mw.link_wrench_to_xfrc,
                  "xfrc_from_mujoco": mw.xfrc_from_mujoco, "xfrc_to_mujoco": mw.xfrc_to_mujoco,
-                 "project_body_names": mw.project_body_names}
+                 "project_body_names": mw.project_body_names, "xfrc_gradient": mw.xfrc_gradient}
     handles = [h] + [surface for _, surface, _ in _surfaces(case)]
     for name, function in reference.items():
         want = [(p.name, p.kind, p.default) for p in list(inspect.signature(function).parameters.values())[1:]]
@@ -224,6 +224,89 @@ def test_adapters_match_the_reference(case):
             assert got == want, (type(handle).__name__, name)
             np.testing.assert_array_equal(handle.xfrc_points, h.xfrc_points)
             assert handle.project_body_names() == mine
+
+
+# ─── the mixed force-configuration block ─────────────────────────────────────
+
+def test_the_mixed_force_configuration_block(case):
+    """``dqdd_dfext_dq`` (and the other blocks of ``f_ext_gradient``) against
+    ``RBDReference.f_ext_gradient`` for link-frame loads, and ``xfrc_gradient``
+    against the reference's for world loads, on the three handles."""
+    import jax
+    from RBDReference.equivalents import mujoco_wrench as mw
+    h, ref, mc = case.handle, case.ref, case.mc
+    nv, width = h.num_vel, 6 * h.num_bodies
+    link = h.f_ext_gradient(case.q)
+    assert link["dqdd_dfext_dq"].shape == (2, nv, width, nv)
+    for i in range(2):
+        want = ref.f_ext_gradient(case.q[i])
+        assert set(link) == set(want)
+        for name in want:
+            np.testing.assert_allclose(link[name][i], want[name], rtol=1e-9, atol=1e-9, err_msg=name)
+    # The block is the configuration derivative of dqdd_dfext: the library's own values, differenced.
+    direction = case.rng.normal(size=(2, nv))
+    eps = 1e-6
+    step = lambda sign: np.stack([ref.integrate(case.q[i], sign * eps * direction[i]) for i in range(2)])
+    difference = (h.f_ext_gradient(step(1))["dqdd_dfext"] - h.f_ext_gradient(step(-1))["dqdd_dfext"]) / (2 * eps)
+    np.testing.assert_allclose(np.einsum("bifk,bk->bif", link["dqdd_dfext_dq"], direction), difference,
+                               rtol=2e-6, atol=2e-6)
+    assert np.max(np.abs(link["dqdd_dfext_dq"])) > 1e-2
+
+    point = _points(case)
+    qpos = case.qpos()
+    with pytest.raises(ValueError, match="belongs to the MuJoCo interfaces"):
+        h.xfrc_gradient(case.q)
+    for kw in ({}, dict(point=point)):
+        world = h.mujoco.xfrc_gradient(qpos, **kw)
+        assert world["dqdd_dxfrc_dq"].shape == (2, nv, width, nv)
+        for i in range(2):
+            want = mw.xfrc_gradient(ref, case.q[i], **kw)
+            assert set(world) == set(want)
+            if not case.floating:
+                for name in want:
+                    np.testing.assert_allclose(world[name][i], want[name], rtol=1e-9, atol=1e-9, err_msg=name)
+                continue
+            # MuJoCo coordinates: a generalized force and a difference of accelerations turn
+            # their base-linear rows into the world frame; the mixed block is the MuJoCo
+            # gradient of the reference's forward dynamics under each unit row.
+            R = case.rotation(i)
+            turn = lambda block: np.stack([mc.id_tau_pin_to_mjx(column, R) for column in block.T], axis=1)
+            np.testing.assert_allclose(world["dtau_dxfrc"][i], turn(want["dtau_dxfrc"]), rtol=1e-9, atol=1e-9)
+            np.testing.assert_allclose(world["dqdd_dxfrc"][i], turn(want["dqdd_dxfrc"]), rtol=1e-9, atol=1e-9)
+            Minv = np.asarray(ref.minv(case.q[i]))
+            zero = np.zeros(nv)
+            for column in (0, 4, width - 1):
+                unit = np.zeros(width)
+                unit[column] = 1.0
+                view = mw.WorldWrenchView(ref, unit, **kw)
+                acc = np.ravel(view.forward_dynamics(case.q[i], zero, zero, gravity=0.0))
+                pin = view.forward_dynamics_gradient(case.q[i], zero, zero, gravity=0.0)
+                expected = mc.fd_gradient_pin_to_mjx(np.asarray(pin[0]), np.asarray(pin[1]), Minv, acc, zero, zero, R)[0]
+                np.testing.assert_allclose(world["dqdd_dxfrc_dq"][i][:, column, :], expected, rtol=1e-9, atol=1e-9)
+        # the library's own dqdd_dxfrc, differenced along the retract of the call's coordinates
+        moved = lambda sign: case.to_mujoco([ref.integrate(case.q[i], sign * eps * direction[i]) for i in range(2)])
+        difference = (h.mujoco.xfrc_gradient(moved(1), **kw)["dqdd_dxfrc"]
+                      - h.mujoco.xfrc_gradient(moved(-1), **kw)["dqdd_dxfrc"]) / (2 * eps)
+        tangent = direction
+        if case.floating:
+            # the reference's retract moves the base along its own axes; MuJoCo's tangent is the world's
+            tangent = np.stack([mc.v_pin_to_mjx(direction[i], case.rotation(i)) for i in range(2)])
+        np.testing.assert_allclose(np.einsum("bifk,bk->bif", world["dqdd_dxfrc_dq"], tangent), difference,
+                                   rtol=2e-6, atol=2e-6)
+    # jax and torch: the same dicts, and a traced call names the method
+    for name, surface, cast in _surfaces(case):
+        with jax.enable_x64():
+            got = surface.f_ext_gradient(cast(case.q))
+            for key, value in link.items():
+                np.testing.assert_array_equal(_host(got[key]), value, err_msg=f"{name} {key}")
+            got = surface.mujoco.xfrc_gradient(cast(qpos), point=point)
+            for key, value in world.items():
+                np.testing.assert_array_equal(_host(got[key]), value, err_msg=f"{name} {key}")
+    jh = grid_rbd.get_robot(case.name, backend="jax")
+    with jax.enable_x64():
+        for method in ("f_ext_gradient", "xfrc_gradient"):
+            with pytest.raises(NotImplementedError, match=method):
+                jax.jit(lambda q: getattr(jh.mujoco._h, method)(q, _convention="mujoco"))(jax.numpy.asarray(qpos))
 
 
 # ─── the point of application on every method ────────────────────────────────
@@ -651,7 +734,7 @@ def test_against_mujoco(floating):
     """The signed-axis arm, fixed and floating, directly against MuJoCo in MuJoCo's own
     coordinates, at 1e-6 relative (MuJoCo reads the URDF in single precision):
     acceleration, the Euler step, the rows of a raw ``xfrc_applied`` mapped by name,
-    a point of application (``mj_applyFT``), and the first-order
+    a point of application (``mj_applyFT``), and the first-order and mixed
     derivatives against central differences of MuJoCo's acceleration."""
     import jax
     case = Case("signed_axis_arm", floating)
@@ -692,6 +775,7 @@ def test_against_mujoco(floating):
 
     # first order: MuJoCo's acceleration differenced along its own retract and in velocity
     grad = m.forward_dynamics_gradient(mj.qpos, mj.qvel, mj.qfrc, **kw)
+    mixed = m.xfrc_gradient(mj.qpos, point=mj.point)
     eps = 1e-6
     rng = np.random.default_rng(29)
     for i in range(2):
@@ -702,6 +786,16 @@ def test_against_mujoco(floating):
               - mj.acceleration(i, raw[i], qvel=mj.qvel[i] - eps * direction)) / (2 * eps)
         np.testing.assert_allclose(grad[i][:, :nv] @ direction, dq, rtol=0, atol=2e-6 * max(1.0, np.abs(dq).max()))
         np.testing.assert_allclose(grad[i][:, nv:] @ direction, dv, rtol=0, atol=2e-6 * max(1.0, np.abs(dv).max()))
+        # acceleration per unit row, and its configuration derivative (the mixed block)
+        row = rng.normal(size=mj.xfrc[i].shape)
+        push = lambda qpos=None: (mj.acceleration(i, h.xfrc_to_mujoco(mj.names, row), qpos=qpos)
+                                  - mj.acceleration(i, zero, qpos=qpos))
+        response = push()
+        np.testing.assert_allclose(mixed["dqdd_dxfrc"][i] @ row.ravel(), response, rtol=0,
+                                   atol=1e-6 * np.abs(response).max())
+        dmixed = (push(mj.moved(i, direction, eps)) - push(mj.moved(i, direction, -eps))) / (2 * eps)
+        np.testing.assert_allclose(np.einsum("ifk,f,k->i", mixed["dqdd_dxfrc_dq"][i], row.ravel(), direction), dmixed,
+                                   rtol=0, atol=2e-6 * max(1.0, np.abs(dmixed).max()))
     if floating:
         return      # the jax and torch handles need the kernel twins on a floating base
     for name, surface, cast in _surfaces(case):
