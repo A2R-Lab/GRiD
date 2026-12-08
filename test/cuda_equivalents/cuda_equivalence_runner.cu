@@ -793,7 +793,7 @@ void run() {
         maybe_poison_smem();
         grid::aba_kernel<T><<<1, grid_runner_launch_threads(grid::aba_kernel<T>, "aba"), grid::ABA_DYNAMIC_SHARED_MEM_BYTES<T>()>>>(
             d_vec, hd_data->d_workspace, d_q_qd_u, 3 * grid::NUM_JOINTS,
-            d_f_ext_active, d_robot_model, gravity, 1
+            d_robot_model, d_f_ext_active, gravity, 1
         );
         gpuErrchk(cudaPeekAtLastError());
         gpuErrchk(cudaDeviceSynchronize());
@@ -806,7 +806,7 @@ void run() {
         maybe_poison_smem();
         grid::inverse_dynamics_gradient_kernel<T><<<1, grid_runner_launch_threads(static_cast<grid_runner_grad_kernel_t<T>>(&grid::inverse_dynamics_gradient_kernel<T>), "inverse_dynamics_gradient"), grid::INVERSE_DYNAMICS_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>()>>>(
             d_grad, hd_data->d_workspace, d_q_qd, grid::NUM_JOINTS + grid::NUM_VEL,
-            d_f_ext_active, d_robot_model, gravity, 1
+            d_robot_model, d_f_ext_active, gravity, 1
         );
         gpuErrchk(cudaPeekAtLastError());
         gpuErrchk(cudaDeviceSynchronize());
@@ -820,7 +820,7 @@ void run() {
         maybe_poison_smem();
         grid::forward_dynamics_gradient_kernel<T><<<1, grid_runner_launch_threads(static_cast<grid_runner_grad_kernel_t<T>>(&grid::forward_dynamics_gradient_kernel<T>), "forward_dynamics_gradient"), grid::FORWARD_DYNAMICS_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>()>>>(
             d_grad, hd_data->d_workspace, d_q_qd_u, 3 * grid::NUM_JOINTS,
-            d_f_ext_active, d_robot_model, gravity, 1
+            d_robot_model, d_f_ext_active, gravity, 1
         );
         gpuErrchk(cudaPeekAtLastError());
         gpuErrchk(cudaDeviceSynchronize());
