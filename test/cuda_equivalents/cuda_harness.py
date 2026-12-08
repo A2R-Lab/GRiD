@@ -1573,6 +1573,34 @@ def _has_invertible_project_mass_matrix(reference_model, q, min_singular_value=1
     )
 
 
+def _parser_joint_origin_model(resolved, build_dir):
+    """The resolved model with each joint origin's rpy as URDFParser builds it.
+
+    The parser sets a joint-origin angle within 1e-5 of a quarter turn to the
+    exact quarter turn (``Joint._snap_to_pi_grid``); Pinocchio reads the URDF
+    literally, so "1.5708" gives it a robot 3.7e-6 rad away from the generated
+    one. Returns ``resolved`` unchanged when no joint origin moves."""
+    from bs4 import BeautifulSoup
+    from URDFParser.Joint import _snap_to_pi_grid
+
+    soup = BeautifulSoup(Path(resolved.urdf_path).read_bytes(), "xml")
+    changed = False
+    for joint in soup.find_all("joint"):
+        origin = joint.find("origin", recursive=False)
+        if origin is None or not origin.has_attr("rpy") or len(origin["rpy"].split()) != 3:
+            continue
+        literal = [float(value) for value in origin["rpy"].split()]
+        built = [float(_snap_to_pi_grid(value)) for value in literal]
+        if built != literal:
+            origin["rpy"] = " ".join(repr(value) for value in built)
+            changed = True
+    if not changed:
+        return resolved
+    path = build_dir / "oracle-parser-joint-origins.urdf"
+    path.write_text(str(soup))
+    return replace(resolved, urdf_path=str(path))
+
+
 def _built_ee_hessian_oracle(spec, resolved, base_mode, build_dir):
     """Differentiate the geometry GRiD exports using independent Pinocchio FK."""
     from bs4 import BeautifulSoup
@@ -2006,10 +2034,17 @@ def _run_cuda_equivalence_case(
     #    d2(pose)/dv2 to about 1e-10 fleet-wide.
     project_model = build_project_adapter(spec, resolved, base_mode=base_mode)
     oracle_backend = resolve_backend(os.environ.get("GRID_REFERENCE_BACKEND", "pinocchio"))
+    build_dir = tmp_path / f"cuda_{spec.robot_id}_{base_mode}"
+    build_dir.mkdir()
+    # The double lane compares at 1e-7, below the 7e-6 rad by which a truncated
+    # quarter turn in the URDF differs from the angle the parser builds, so its
+    # oracle is built on the parser's joint origins. The float lane keeps the
+    # literal URDF: its tolerances cover that difference.
+    oracle_resolved = _parser_joint_origin_model(resolved, build_dir) if dtype == "double" else resolved
     reference_model = (
         project_model
         if oracle_backend == "reference"
-        else build_adapter(spec, resolved, base_mode=base_mode, backend=oracle_backend)
+        else build_adapter(spec, oracle_resolved, base_mode=base_mode, backend=oracle_backend)
     )
     _progress(config, f"oracle backend={oracle_backend} for {spec.robot_id}-{base_mode}")
 
@@ -2029,8 +2064,6 @@ def _run_cuda_equivalence_case(
     if run_tokens and codegen_algorithm_list is not None and _robot_has_mimic_joints(project_model):
         codegen_algorithm_list = None
 
-    build_dir = tmp_path / f"cuda_{spec.robot_id}_{base_mode}"
-    build_dir.mkdir()
     hessian_reference = reference_model
     if "end_effector_pose_hessian" in algorithms and oracle_backend == "pinocchio":
         hessian_reference = _built_ee_hessian_oracle(spec, resolved, base_mode, build_dir)
