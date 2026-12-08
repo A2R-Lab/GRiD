@@ -103,12 +103,13 @@ def main():
         actual64 = chain(model, q, qd, u, np.float64)
         expected = t._flatten_second_order_tensors(model.fdsva_so(q, qd, u))
         expected_qdd = model.forward_dynamics(q, qd, u)
-        exact_tensors = ref.idsva_so(q, qd, actual64['qdd'])
+        # The reference publishes (qq, vq, vv, dM/dq); the candidate chain holds (qq, vv, vq) and dm.
+        exact_qq, exact_vq, exact_vv, exact_dm = ref.idsva_so(q, qd, actual64['qdd'])
         for name, actual, oracle in [
             ('M', actual64['matrix'], ref.crba(q)),
             ('qdd', actual64['qdd'], expected_qdd),
             ('dc', actual64['dc'], ref.inverse_dynamics_gradient(q, qd, actual64['qdd'])),
-            ('tensors', np.asarray((*actual64['tensors'], actual64['dm'])), np.asarray(exact_tensors)),
+            ('tensors', np.asarray((*actual64['tensors'], actual64['dm'])), np.asarray((exact_qq, exact_vv, exact_vq, exact_dm))),
             ('output', t._flatten_second_order_tensors(actual64['output']), expected),
         ]:
             np.testing.assert_allclose(actual, oracle, atol=2e-8, rtol=2e-9, err_msg=name)

@@ -157,9 +157,10 @@ static int eval_one(ReleasePin &c, const double *q_in, const double *v_in, const
         c.data->d2tau_dqdq.setZero(); c.data->d2tau_dvdv.setZero();
         c.data->d2tau_dqdv.setZero(); c.data->d2tau_dadq.setZero();
         pinocchio::ComputeRNEASecondOrderDerivatives(c.model,*c.data,q,v,t);
+        // Published block order: configuration, mixed [output, velocity, configuration], velocity, dM/dq.
         copy_tensor(c.data->d2tau_dqdq,n,output); output+=n*n*n;
-        copy_tensor(c.data->d2tau_dvdv,n,output); output+=n*n*n;
         copy_tensor(c.data->d2tau_dqdv,n,output,true); output+=n*n*n;
+        copy_tensor(c.data->d2tau_dvdv,n,output); output+=n*n*n;
         copy_tensor(c.data->d2tau_dadq,n,output);
     } else if(c.op==6) {
         fdsvaSoSynth_one<double>(c.model,*c.data,q,v,t,c.scratch);
