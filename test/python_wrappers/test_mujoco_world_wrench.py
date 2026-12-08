@@ -37,14 +37,15 @@ def _urdf(model):
 class Case:
     """One robot: the handle, the reference, and a two-row state in both conventions."""
 
-    def __init__(self, model, floating, *, twins=False, algorithms=ALGORITHMS, dtype="float64"):
+    def __init__(self, model, floating, *, twins=False, algorithms=ALGORITHMS, dtype="float64", path=None):
         from URDFParser import URDFParser
         from RBDReference import RBDReference
         from RBDReference.equivalents import mujoco_convention as mc
         from grid_codegen.model_descriptor import descriptor_from_robot
 
         self.mc, self.floating, self.model = mc, floating, model
-        path = _urdf(model)
+        # ``path`` names the URDF of a robot outside the peers' fixture folders
+        self.path = path = _urdf(model) if path is None else Path(path)
         robot = URDFParser().parse(str(path), floating_base=floating)
         self.ref = RBDReference(robot)
         self.name = (f"world_wrench_{model}_{int(floating)}" + ("_twins" if twins else "")

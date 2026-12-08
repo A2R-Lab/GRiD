@@ -45,7 +45,7 @@ import mujoco
 import numpy as np
 import pytest
 
-from test.python_wrappers.test_mujoco_world_wrench import Case, GRAVITY, TWIN_ALGORITHMS, _urdf
+from test.python_wrappers.test_mujoco_world_wrench import Case, GRAVITY, TWIN_ALGORITHMS
 
 pytestmark = [pytest.mark.python_wrappers, pytest.mark.fp64_alpha]
 
@@ -74,7 +74,7 @@ class Direct:
         self.h, self.floating, self.twins = case.handle, floating, twins
         self.label = f"{model}-{'floating' if floating else 'fixed'}" + ("-twins" if twins else "")
         robot = case.ref.robot
-        path = _urdf(model)
+        path = case.path
         if floating:
             # the same links behind a free joint: MuJoCo reads a URDF "floating" joint as one
             roots = [robot.get_joint_by_id(j).get_child() for j in range(robot.get_num_bodies())

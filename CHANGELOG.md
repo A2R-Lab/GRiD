@@ -108,6 +108,27 @@ for the ordered checklist.
   Second order with a skew axis is still refused by name on a floating base
   and where a fixed-base robot without a ball joint uses the world-frame
   inner.
+- Fixed: second order (`idsva_so`, `fdsva_so` and the step Hessian) was wrong
+  on a fixed base whose first joints are prismatic when such a joint is mounted
+  at an offset with a rotated origin or slides along a skew axis. The joint is
+  evaluated at zero since 0.7.3, and the transform table kept a zero in the
+  cells that vary with its coordinate. The table now holds the transform at
+  zero. Values, first order and robots whose root prismatic joint is unrotated
+  and axis-aligned (a planar root, Fetch's torso) were not affected.
+- Fixed: `nonlinear_effects`, `generalized_gravity` and the plant's
+  `gravity_torque` wrote past their shared-memory arena on a fixed-base robot
+  with mimic joints (an illegal memory access on a small coupled chain).
+- Fixed: on a robot with a polynomial joint coupling, the derivative of a
+  world-fixed load (`world_wrench_jacobian`, `world_wrench_gradient`,
+  `world_wrench_hessian`, `xfrc_gradient` and the gradients under
+  `wrench_convention="mujoco_world_com"`) raises the documented
+  `NotImplementedError`; it reported a kernel missing from the algorithm list.
+  The refusals for the missing MuJoCo kernel twins name a ball joint among
+  their causes.
+- Development: the receipt's single-precision force tests also cover a
+  floating base with a ball joint, a prismatic root far from the world origin
+  and coupled chains
+  (`test/python_wrappers/test_mujoco_world_wrench_classes.py`).
 - Fixed: the PyTorch parameter-gradient backward pass ignored `f_ext`.
 - Fixed: a PyTorch call that raised after loading an external force could leave
   that force applied to the next call.

@@ -52,7 +52,7 @@ import pytest
 
 from .test_mujoco_direct import (DT, Direct, _close, _second_difference, check_first_order,
                                  check_force_configuration_block, check_second_order)
-from .test_mujoco_world_wrench import (GRAVITY, Case, _floating_second_order_oracle, _floating_step_oracle)
+from .test_mujoco_world_wrench import (ALGORITHMS, GRAVITY, Case, _floating_second_order_oracle, _floating_step_oracle)
 from .test_mujoco_world_wrench_frameworks import _ambient, _host, _points, _state_tangent
 
 pytestmark = pytest.mark.python_wrappers
@@ -80,8 +80,9 @@ class SingleCase(Case):
     kernel twins). The MuJoCo-coordinate state and the load are rounded to
     ``float32`` and the reference's state is derived from the rounded numbers."""
 
-    def __init__(self, model, floating):
-        super().__init__(model, floating, twins=floating, dtype="float32")
+    def __init__(self, model, floating, *, twins=None, algorithms=ALGORITHMS, path=None):
+        super().__init__(model, floating, twins=floating if twins is None else twins, algorithms=algorithms,
+                         dtype="float32", path=path)
         mc = self.mc
         qpos, qvel, qacc, qfrc = (_single(x) for x in (self.qpos(), self.qvel(), self.qacc(), self.qfrc()))
         self.xfrc = _single(self.xfrc)
@@ -709,11 +710,12 @@ def check_thread_counts(direct):
         h.set_threads_per_block(0)
 
 
-def translated_outputs(direct, offset):
+def translated_outputs(direct, offset, place=None):
     """``{name: (result, double-precision oracle)}`` with the base of the first
     row ``offset`` metres from the world origin along a fixed direction.
     Orientation, joint angles, velocities and loads are unchanged, and none of
-    the quantities depends on where the base is."""
+    the quantities depends on where the base is. ``place(qpos, offset)`` moves a
+    base that is not a free joint (root translation joints) in place."""
     import torch
     from RBDReference.equivalents import mujoco_wrench as mw
     case, h = direct.case, direct.case.handle
@@ -721,7 +723,10 @@ def translated_outputs(direct, offset):
     xfrc = case.xfrc[:1]
     qvel, qacc, qfrc = direct.qvel[:1], direct.qacc[:1], direct.qfrc[:1]
     qpos = direct.qpos[:1].copy()
-    qpos[:, :3] = _single(offset * np.array([0.6, -0.48, 0.64]))
+    if place is None:
+        qpos[:, :3] = _single(offset * np.array([0.6, -0.48, 0.64]))
+    else:
+        place(qpos, offset)
     moved = copy.copy(case)             # the same row at the moved configuration
     moved.q = q = case.from_mujoco(qpos)
     oracle = moved.oracle(0, xfrc)
@@ -752,15 +757,15 @@ def translated_outputs(direct, offset):
     return {name: (_host(value).reshape(np.shape(want)), want) for name, (value, want) in out.items()}
 
 
-def check_translated_base(direct, report=_quiet):
+def check_translated_base(direct, report=_quiet, place=None):
     """The control for the world-form kernels, which once took moments about the
     world origin and lost single precision in proportion to the distance of the
     base from it. With the base at each offset the results are the same bits as
     with the base at the world origin, and within tolerance of the
     double-precision oracle evaluated at that offset."""
-    home = translated_outputs(direct, 0.0)
+    home = translated_outputs(direct, 0.0, place)
     for offset in OFFSETS:
-        for name, (value, want) in translated_outputs(direct, offset).items():
+        for name, (value, want) in translated_outputs(direct, offset, place).items():
             _close(report, f"{name} with the base at {offset:g} m, xfrc_applied", value, want, TOL)
             np.testing.assert_array_equal(value, home[name][0], err_msg=f"{name} with the base at {offset:g} m")
 
