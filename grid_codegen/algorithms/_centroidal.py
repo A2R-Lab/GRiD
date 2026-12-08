@@ -50,7 +50,13 @@ __all__ = [
 # ===========================================================================
 
 def _id_bias_inner_temp_mem_size(self):
-    return 6 * self.robot.get_num_pos()
+    # At least the scratch of inverse_dynamics_inner itself: one slot of six per
+    # BODY, which is more than six per coordinate on a fixed base with mimic joints.
+    # Sized per coordinate alone, the inner's writes for the last bodies ran past
+    # the arena of nonlinear_effects, generalized_gravity and gravity_torque (an
+    # illegal access on a small coupled chain). Unchanged where six per coordinate
+    # already covers it (no mimic joints, or a floating base).
+    return max(6 * self.robot.get_num_pos(), self.gen_inverse_dynamics_inner_temp_mem_size())
 
 
 def gen_id_bias_device(self, gravity_only):

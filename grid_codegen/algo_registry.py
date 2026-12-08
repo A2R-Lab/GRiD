@@ -689,9 +689,9 @@ _ARENA_FULL_FNS: dict[str, Callable[[ArenaCtx], int]] = {
         lambda c: _integrator_gradient_full(c),
     # ── Centroidal / energy (XmatsHom domain — no rt) ──
     "generalized_gravity":
-        lambda c: 2*c.n + c.nv + 18*c.nb_vaf + c.nv + 6*c.n + c.XI + c.rt,
+        lambda c: 2*c.n + c.nv + 18*c.nb_vaf + c.nv + max(6*c.n, c.id_inner) + c.XI + c.rt,
     "nonlinear_effects":
-        lambda c: 2*c.n + c.nv + 18*c.nb_vaf + c.nv + 6*c.n + c.XI + c.rt,
+        lambda c: 2*c.n + c.nv + 18*c.nb_vaf + c.nv + max(6*c.n, c.id_inner) + c.XI + c.rt,
     "coriolis_matrix":
         lambda c: c.nv*c.nv + (c.n + c.nv) + c.XI + c.rt + c.coriolis_inner,
     "dccrba":

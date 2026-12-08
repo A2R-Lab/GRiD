@@ -555,7 +555,7 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
     # priority families use the full smem arena).
     NB = self.robot.get_num_bodies()
     # generalized_gravity (the larger of the two ID-bias kernels: + s_qd0):
-    #   s_q_qd(2n) + s_out(nv) + s_vaf(18*nb_vaf) + s_qd0(nv) + inner_temp(6n) + XI
+    #   s_q_qd(2n) + s_out(nv) + s_vaf(18*nb_vaf) + s_qd0(nv) + inner_temp(max of 6n and the scratch of inverse_dynamics_inner, six per body) + XI
     # s_vaf is body-indexed by RAW body id inside inverse_dynamics_inner; for mimic
     # robots get_num_joints() (NB) > get_num_pos() (NV) so it MUST be 18*NB here to
     # match the device wrapper's arena (_centroidal.py:68/96) — else the host arena

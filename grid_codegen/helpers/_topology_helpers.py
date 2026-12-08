@@ -201,11 +201,20 @@ def gen_init_XImats(self, include_base_inertia = False, include_homogenous_trans
     self.gen_checked_host_alloc("h_XImats", str(XI_size), "T")
     # loop through Xmats and add all constant values from the sp matrix (initialize non-constant to 0)
     Xmats = self.robot.get_Xmats_ordered_by_id()
+    # The loader evaluates a root translation joint at zero (_root_at_origin), which
+    # leaves its whole transform constant and never written at run time, so the
+    # table must hold that transform: the cells that vary with the coordinate are
+    # baked at zero here too. A zero placeholder there leaves a lower-left block
+    # that is no longer -E rx when the joint origin is off its parent's, and the
+    # kernels that compose transforms down the tree (second order) read it.
+    root_translation_joints = _root_translation_joints(self.robot, len(Xmats))
     for ind in range(len(Xmats)):
         self.gen_add_code_line("// X[" + str(ind) + "]")
         for col in range(6):
             for row in range(6):
                 val = Xmats[ind][row,col]
+                if ind in root_translation_joints:
+                    val = _root_at_origin(val, prismatic=True)
                 if not self.custom_is_constant(val): # initialize to 0
                     val = 0
                 str_val = expr_T(val)
