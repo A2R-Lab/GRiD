@@ -4924,13 +4924,12 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
 #if GRID_HAS_CRBA
 // crba(q) → M  (kernel writes the full mass matrix; no symmetrize needed)
 template <bool MUJOCO>
-static ffi::Error grid_rbd_jax_crba_impl(
-    cudaStream_t stream,
+static ffi::Error grid_rbd_jax_crba_body(
+    GridCtx *ctx, cudaStream_t stream,
     ffi::Buffer<GRID_FFI_T> q,
-    ffi::ResultBuffer<GRID_FFI_T> out,
-    int64_t ctx_id)
+    ffi::ResultBuffer<GRID_FFI_T> out)
 {
-    GRID_RBD_CTX_OR_FFI(ctx_id);
+    GRID_RBD_CTX_LOCALS(ctx);
     GRID_RBD_FFI_VALIDATE_2D(q, "crba: q", grid::NUM_JOINTS);
     int batch = (int)q.dimensions()[0];
     int nj = grid::NUM_JOINTS, nv = grid::NUM_VEL;
@@ -4947,12 +4946,55 @@ static ffi::Error grid_rbd_jax_crba_impl(
     cudaMemcpyAsync(out->typed_data(), g_data->d_M, batch * nv * nv * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     return ffi::Error::Success();
 }
+template <bool MUJOCO>
+static ffi::Error grid_rbd_jax_crba_impl(
+    cudaStream_t stream,
+    ffi::Buffer<GRID_FFI_T> q,
+    ffi::ResultBuffer<GRID_FFI_T> out,
+    int64_t ctx_id)
+{
+    GRID_RBD_CTX_OR_FFI(ctx_id);
+    return grid_rbd_jax_crba_body<MUJOCO>(g_ctx, stream, q, out);
+}
+// B2 `_checked` twin (the custom_vjp / autograd backward): refuses a stale forward stamp.
+template <bool MUJOCO>
+static ffi::Error grid_rbd_jax_crba_checked_impl(
+    cudaStream_t stream,
+    ffi::Buffer<ffi::S32> stamp,
+    ffi::Buffer<GRID_FFI_T> q,
+    ffi::ResultBuffer<GRID_FFI_T> out,
+    int64_t ctx_id)
+{
+    GRID_RBD_CTX_OR_FFI(ctx_id);
+    GRID_RBD_FFI_STAMP_CHECK(stamp);
+    return grid_rbd_jax_crba_body<MUJOCO>(g_ctx, stream, q, out);
+}
 
 GRID_RBD_JAX_BIND_1IN(grid_rbd_jax_crba, grid_rbd_jax_crba_impl<false>);
+XLA_FFI_DEFINE_HANDLER_SYMBOL(
+    grid_rbd_jax_crba_checked,
+    grid_rbd_jax_crba_checked_impl<false>,
+    ffi::Ffi::Bind()
+        .Ctx<ffi::PlatformStream<cudaStream_t>>()
+        .Arg<ffi::Buffer<ffi::S32>>()
+        .Arg<ffi::Buffer<GRID_FFI_T>>()
+        .Ret<ffi::Buffer<GRID_FFI_T>>()
+        .Attr<int64_t>("ctx_id")
+);
 
 #ifdef GRID_RBD_WITH_MUJOCO
 // MuJoCo-convention crba (floating only): identical plumbing, kernel launched with MUJOCO_OUTPUT=true.
 GRID_RBD_JAX_BIND_1IN(grid_rbd_jax_crba_mujoco, grid_rbd_jax_crba_impl<true>);
+XLA_FFI_DEFINE_HANDLER_SYMBOL(
+    grid_rbd_jax_crba_mujoco_checked,
+    grid_rbd_jax_crba_checked_impl<true>,
+    ffi::Ffi::Bind()
+        .Ctx<ffi::PlatformStream<cudaStream_t>>()
+        .Arg<ffi::Buffer<ffi::S32>>()
+        .Arg<ffi::Buffer<GRID_FFI_T>>()
+        .Ret<ffi::Buffer<GRID_FFI_T>>()
+        .Attr<int64_t>("ctx_id")
+);
 #endif  // GRID_RBD_WITH_MUJOCO
 #endif  // GRID_HAS_CRBA
 // [[unit: end]]
@@ -7439,14 +7481,13 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
 #ifdef GRID_HAS_WORLD_WRENCH
 // xfrc_to_link_wrench(q, xfrc) -> link-frame wrenches (B, 6*NUM_BODIES): the rows are copied
 // into the result buffer and converted there, in place.
-static ffi::Error grid_rbd_jax_xfrc_to_link_wrench_impl(
-    cudaStream_t stream,
+static ffi::Error grid_rbd_jax_xfrc_to_link_wrench_body(
+    GridCtx *ctx, cudaStream_t stream,
     ffi::Buffer<GRID_FFI_T> q,
     ffi::Buffer<GRID_FFI_T> xfrc,
-    ffi::ResultBuffer<GRID_FFI_T> out,
-    int64_t ctx_id)
+    ffi::ResultBuffer<GRID_FFI_T> out)
 {
-    GRID_RBD_CTX_OR_FFI(ctx_id);
+    GRID_RBD_CTX_LOCALS(ctx);
     GRID_RBD_FFI_VALIDATE_2D(q, "xfrc_to_link_wrench: q", grid::NUM_JOINTS);
     int batch = (int)q.dimensions()[0];
     if (batch < 1) return ffi::Error::InvalidArgument("xfrc_to_link_wrench: batch must be >= 1");
@@ -7463,8 +7504,34 @@ static ffi::Error grid_rbd_jax_xfrc_to_link_wrench_impl(
     GRID_RBD_FFI_CHECK_LAUNCH("xfrc_to_link_wrench_kernel");
     return ffi::Error::Success();
 }
+static ffi::Error grid_rbd_jax_xfrc_to_link_wrench_impl(
+    cudaStream_t stream,
+    ffi::Buffer<GRID_FFI_T> q,
+    ffi::Buffer<GRID_FFI_T> xfrc,
+    ffi::ResultBuffer<GRID_FFI_T> out,
+    int64_t ctx_id)
+{
+    GRID_RBD_CTX_OR_FFI(ctx_id);
+    return grid_rbd_jax_xfrc_to_link_wrench_body(g_ctx, stream, q, xfrc, out);
+}
 XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_xfrc_to_link_wrench, grid_rbd_jax_xfrc_to_link_wrench_impl, ffi::Ffi::Bind()
     GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_
+    .Attr<int64_t>("ctx_id"));
+// B2 `_checked` twin (a backward): refuses a stale forward stamp.
+static ffi::Error grid_rbd_jax_xfrc_to_link_wrench_checked_impl(
+    cudaStream_t stream,
+    ffi::Buffer<ffi::S32> stamp,
+    ffi::Buffer<GRID_FFI_T> q,
+    ffi::Buffer<GRID_FFI_T> xfrc,
+    ffi::ResultBuffer<GRID_FFI_T> out,
+    int64_t ctx_id)
+{
+    GRID_RBD_CTX_OR_FFI(ctx_id);
+    GRID_RBD_FFI_STAMP_CHECK(stamp);
+    return grid_rbd_jax_xfrc_to_link_wrench_body(g_ctx, stream, q, xfrc, out);
+}
+XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_xfrc_to_link_wrench_checked, grid_rbd_jax_xfrc_to_link_wrench_checked_impl, ffi::Ffi::Bind()
+    GRID_RBD_JAX_CTX_ GRID_RBD_JAX_STAMP_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_
     .Attr<int64_t>("ctx_id"));
 #endif  // GRID_HAS_WORLD_WRENCH
 // [[unit: end]]
@@ -7473,15 +7540,14 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_xfrc_to_link_wrench, grid_rbd_jax_xfr
 #ifdef GRID_HAS_WORLD_WRENCH_JACOBIAN
 // world_wrench_jacobian(q, point; use_point) -> (B, nv * 6 * nb). use_point = 0 ignores the point
 // buffer and takes the baked centres of mass.
-static ffi::Error grid_rbd_jax_world_wrench_jacobian_impl(
-    cudaStream_t stream,
+static ffi::Error grid_rbd_jax_world_wrench_jacobian_body(
+    GridCtx *ctx, cudaStream_t stream,
     ffi::Buffer<GRID_FFI_T> q,
     ffi::Buffer<GRID_FFI_T> point,
     ffi::ResultBuffer<GRID_FFI_T> out,
-    int64_t use_point,
-    int64_t ctx_id)
+    int64_t use_point)
 {
-    GRID_RBD_CTX_OR_FFI(ctx_id);
+    GRID_RBD_CTX_LOCALS(ctx);
     GRID_RBD_FFI_VALIDATE_2D(q, "world_wrench_jacobian: q", grid::NUM_JOINTS);
     int batch = (int)q.dimensions()[0];
     if (batch < 1) return ffi::Error::InvalidArgument("world_wrench_jacobian: batch must be >= 1");
@@ -7496,8 +7562,55 @@ static ffi::Error grid_rbd_jax_world_wrench_jacobian_impl(
     GRID_RBD_FFI_CHECK_LAUNCH("world_wrench_jacobian_kernel");
     return ffi::Error::Success();
 }
+static ffi::Error grid_rbd_jax_world_wrench_jacobian_impl(
+    cudaStream_t stream,
+    ffi::Buffer<GRID_FFI_T> q,
+    ffi::Buffer<GRID_FFI_T> point,
+    ffi::ResultBuffer<GRID_FFI_T> out,
+    int64_t use_point,
+    int64_t ctx_id)
+{
+    GRID_RBD_CTX_OR_FFI(ctx_id);
+    return grid_rbd_jax_world_wrench_jacobian_body(g_ctx, stream, q, point, out, use_point);
+}
 XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_world_wrench_jacobian, grid_rbd_jax_world_wrench_jacobian_impl, ffi::Ffi::Bind()
     GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_
+    .Attr<int64_t>("use_point").Attr<int64_t>("ctx_id"));
+// B2 `_stamped` twin (a differentiable forward): value + int32 version stamp.
+static ffi::Error grid_rbd_jax_world_wrench_jacobian_stamped_impl(
+    cudaStream_t stream,
+    ffi::Buffer<GRID_FFI_T> q,
+    ffi::Buffer<GRID_FFI_T> point,
+    ffi::ResultBuffer<GRID_FFI_T> out,
+    ffi::ResultBuffer<ffi::S32> stamp,
+    int64_t use_point,
+    int64_t ctx_id)
+{
+    GRID_RBD_CTX_OR_FFI(ctx_id);
+    ffi::Error e = grid_rbd_jax_world_wrench_jacobian_body(g_ctx, stream, q, point, out, use_point);
+    if (e.failure()) return e;
+    if (grid_rbd_stamp_write(g_ctx, stream, stamp->typed_data()) != cudaSuccess) return ffi::Error::Internal("world_wrench_jacobian: stamp launch failed");
+    return ffi::Error::Success();
+}
+XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_world_wrench_jacobian_stamped, grid_rbd_jax_world_wrench_jacobian_stamped_impl, ffi::Ffi::Bind()
+    GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_ GRID_RBD_JAX_STAMP_RET_
+    .Attr<int64_t>("use_point").Attr<int64_t>("ctx_id"));
+// B2 `_checked` twin (a backward): refuses a stale forward stamp.
+static ffi::Error grid_rbd_jax_world_wrench_jacobian_checked_impl(
+    cudaStream_t stream,
+    ffi::Buffer<ffi::S32> stamp,
+    ffi::Buffer<GRID_FFI_T> q,
+    ffi::Buffer<GRID_FFI_T> point,
+    ffi::ResultBuffer<GRID_FFI_T> out,
+    int64_t use_point,
+    int64_t ctx_id)
+{
+    GRID_RBD_CTX_OR_FFI(ctx_id);
+    GRID_RBD_FFI_STAMP_CHECK(stamp);
+    return grid_rbd_jax_world_wrench_jacobian_body(g_ctx, stream, q, point, out, use_point);
+}
+XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_world_wrench_jacobian_checked, grid_rbd_jax_world_wrench_jacobian_checked_impl, ffi::Ffi::Bind()
+    GRID_RBD_JAX_CTX_ GRID_RBD_JAX_STAMP_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_
     .Attr<int64_t>("use_point").Attr<int64_t>("ctx_id"));
 #endif  // GRID_HAS_WORLD_WRENCH_JACOBIAN
 // [[unit: end]]
@@ -7506,16 +7619,15 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_world_wrench_jacobian, grid_rbd_jax_w
 #ifdef GRID_HAS_WORLD_WRENCH_JACOBIAN
 // world_wrench_gradient(q, xfrc, point; use_point) -> (B, nv * nv). use_point = 0 ignores the point
 // buffer and takes the baked centres of mass.
-static ffi::Error grid_rbd_jax_world_wrench_gradient_impl(
-    cudaStream_t stream,
+static ffi::Error grid_rbd_jax_world_wrench_gradient_body(
+    GridCtx *ctx, cudaStream_t stream,
     ffi::Buffer<GRID_FFI_T> q,
     ffi::Buffer<GRID_FFI_T> xfrc,
     ffi::Buffer<GRID_FFI_T> point,
     ffi::ResultBuffer<GRID_FFI_T> out,
-    int64_t use_point,
-    int64_t ctx_id)
+    int64_t use_point)
 {
-    GRID_RBD_CTX_OR_FFI(ctx_id);
+    GRID_RBD_CTX_LOCALS(ctx);
     GRID_RBD_FFI_VALIDATE_2D(q, "world_wrench_gradient: q", grid::NUM_JOINTS);
     int batch = (int)q.dimensions()[0];
     if (batch < 1) return ffi::Error::InvalidArgument("world_wrench_gradient: batch must be >= 1");
@@ -7531,8 +7643,38 @@ static ffi::Error grid_rbd_jax_world_wrench_gradient_impl(
     GRID_RBD_FFI_CHECK_LAUNCH("world_wrench_gradient_point_kernel");
     return ffi::Error::Success();
 }
+static ffi::Error grid_rbd_jax_world_wrench_gradient_impl(
+    cudaStream_t stream,
+    ffi::Buffer<GRID_FFI_T> q,
+    ffi::Buffer<GRID_FFI_T> xfrc,
+    ffi::Buffer<GRID_FFI_T> point,
+    ffi::ResultBuffer<GRID_FFI_T> out,
+    int64_t use_point,
+    int64_t ctx_id)
+{
+    GRID_RBD_CTX_OR_FFI(ctx_id);
+    return grid_rbd_jax_world_wrench_gradient_body(g_ctx, stream, q, xfrc, point, out, use_point);
+}
 XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_world_wrench_gradient, grid_rbd_jax_world_wrench_gradient_impl, ffi::Ffi::Bind()
     GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_
+    .Attr<int64_t>("use_point").Attr<int64_t>("ctx_id"));
+// B2 `_checked` twin (a backward): refuses a stale forward stamp.
+static ffi::Error grid_rbd_jax_world_wrench_gradient_checked_impl(
+    cudaStream_t stream,
+    ffi::Buffer<ffi::S32> stamp,
+    ffi::Buffer<GRID_FFI_T> q,
+    ffi::Buffer<GRID_FFI_T> xfrc,
+    ffi::Buffer<GRID_FFI_T> point,
+    ffi::ResultBuffer<GRID_FFI_T> out,
+    int64_t use_point,
+    int64_t ctx_id)
+{
+    GRID_RBD_CTX_OR_FFI(ctx_id);
+    GRID_RBD_FFI_STAMP_CHECK(stamp);
+    return grid_rbd_jax_world_wrench_gradient_body(g_ctx, stream, q, xfrc, point, out, use_point);
+}
+XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_world_wrench_gradient_checked, grid_rbd_jax_world_wrench_gradient_checked_impl, ffi::Ffi::Bind()
+    GRID_RBD_JAX_CTX_ GRID_RBD_JAX_STAMP_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_
     .Attr<int64_t>("use_point").Attr<int64_t>("ctx_id"));
 #endif  // GRID_HAS_WORLD_WRENCH_JACOBIAN
 // [[unit: end]]
@@ -7576,8 +7718,8 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_world_wrench_hessian, grid_rbd_jax_wo
 #ifdef GRID_HAS_INTEGRATOR_WORLD_WRENCH
 // integrator_world_wrench(q, qd, u, xfrc; dt, it, gravity) -> x_kp1 (B, NUM_POS + NUM_VEL), the world
 // rows converted at every stage. The context's force buffer is the per-stage link-frame scratch.
-static ffi::Error grid_rbd_jax_integrator_world_wrench_impl(
-    cudaStream_t stream,
+static ffi::Error grid_rbd_jax_integrator_world_wrench_body(
+    GridCtx *ctx, cudaStream_t stream,
     ffi::Buffer<GRID_FFI_T> q,
     ffi::Buffer<GRID_FFI_T> qd,
     ffi::Buffer<GRID_FFI_T> u,
@@ -7585,10 +7727,9 @@ static ffi::Error grid_rbd_jax_integrator_world_wrench_impl(
     ffi::ResultBuffer<GRID_FFI_T> x_kp1_out,
     T dt,
     int64_t it,
-    T gravity,
-    int64_t ctx_id)
+    T gravity)
 {
-    GRID_RBD_CTX_OR_FFI(ctx_id);
+    GRID_RBD_CTX_LOCALS(ctx);
     GRID_RBD_FFI_VALIDATE_2D(q, "integrator_world_wrench: q", grid::NUM_JOINTS);
     int batch = (int)q.dimensions()[0];
     if (batch < 1) return ffi::Error::InvalidArgument("integrator_world_wrench: batch must be >= 1");
@@ -7614,8 +7755,46 @@ static ffi::Error grid_rbd_jax_integrator_world_wrench_impl(
     cudaMemsetAsync(g_data->d_f_ext, 0, (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T), stream);
     return ffi::Error::Success();
 }
+static ffi::Error grid_rbd_jax_integrator_world_wrench_impl(
+    cudaStream_t stream,
+    ffi::Buffer<GRID_FFI_T> q,
+    ffi::Buffer<GRID_FFI_T> qd,
+    ffi::Buffer<GRID_FFI_T> u,
+    ffi::Buffer<GRID_FFI_T> xfrc,
+    ffi::ResultBuffer<GRID_FFI_T> x_kp1_out,
+    T dt,
+    int64_t it,
+    T gravity,
+    int64_t ctx_id)
+{
+    GRID_RBD_CTX_OR_FFI(ctx_id);
+    return grid_rbd_jax_integrator_world_wrench_body(g_ctx, stream, q, qd, u, xfrc, x_kp1_out, dt, it, gravity);
+}
 XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_integrator_world_wrench, grid_rbd_jax_integrator_world_wrench_impl, ffi::Ffi::Bind()
     GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_
+    .Attr<T>("dt").Attr<int64_t>("it").Attr<T>("gravity").Attr<int64_t>("ctx_id"));
+// B2 `_stamped` twin (a differentiable forward): value + int32 version stamp.
+static ffi::Error grid_rbd_jax_integrator_world_wrench_stamped_impl(
+    cudaStream_t stream,
+    ffi::Buffer<GRID_FFI_T> q,
+    ffi::Buffer<GRID_FFI_T> qd,
+    ffi::Buffer<GRID_FFI_T> u,
+    ffi::Buffer<GRID_FFI_T> xfrc,
+    ffi::ResultBuffer<GRID_FFI_T> x_kp1_out,
+    ffi::ResultBuffer<ffi::S32> stamp,
+    T dt,
+    int64_t it,
+    T gravity,
+    int64_t ctx_id)
+{
+    GRID_RBD_CTX_OR_FFI(ctx_id);
+    ffi::Error e = grid_rbd_jax_integrator_world_wrench_body(g_ctx, stream, q, qd, u, xfrc, x_kp1_out, dt, it, gravity);
+    if (e.failure()) return e;
+    if (grid_rbd_stamp_write(g_ctx, stream, stamp->typed_data()) != cudaSuccess) return ffi::Error::Internal("integrator_world_wrench: stamp launch failed");
+    return ffi::Error::Success();
+}
+XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_integrator_world_wrench_stamped, grid_rbd_jax_integrator_world_wrench_stamped_impl, ffi::Ffi::Bind()
+    GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_ GRID_RBD_JAX_STAMP_RET_
     .Attr<T>("dt").Attr<int64_t>("it").Attr<T>("gravity").Attr<int64_t>("ctx_id"));
 #endif  // GRID_HAS_INTEGRATOR_WORLD_WRENCH
 // [[unit: end]]
@@ -7904,12 +8083,14 @@ static torch::Tensor torch_aba(torch::Tensor q, torch::Tensor qd, torch::Tensor 
 // [[unit: dyn_values; surface: torch]]
 #if GRID_HAS_CRBA
 template <bool MUJOCO>
-static torch::Tensor torch_crba(torch::Tensor q, int64_t ctx_id) {
+static torch::Tensor torch_crba(torch::Tensor q, int64_t ctx_id,
+                                c10::optional<torch::Tensor> stamp_expect) {
     GRID_RBD_CTX_OR_THROW(ctx_id);
     const int nj = grid::NUM_JOINTS, nv = grid::NUM_VEL;
     grid_torch_check(q, "crba: q", nj);
     int batch = grid_torch_batch(q);
     cudaStream_t stream = at::cuda::getCurrentCUDAStream();
+    grid_torch_stamp_check(g_ctx, stream, stamp_expect);
     grid_torch_pack(g_ctx, stream, batch, nj, nv, &q, nullptr, nullptr);
     // M is nv x nv (tangent-space); the kernel writes d_M nv*nv-strided. Size the
     // output + copy at nv*nv (unified with numpy/JAX). FIXED base: nv == nj.
@@ -9065,7 +9246,7 @@ static std::vector<torch::Tensor> torch_momentum_cost(torch::Tensor q, torch::Te
 
 // [[unit: dyn_values; surface: torch]]
 #ifdef GRID_HAS_WORLD_WRENCH
-static torch::Tensor torch_xfrc_to_link_wrench(torch::Tensor q, torch::Tensor xfrc, int64_t ctx_id) {
+static torch::Tensor torch_xfrc_to_link_wrench(torch::Tensor q, torch::Tensor xfrc, int64_t ctx_id, c10::optional<torch::Tensor> stamp_expect) {
     GRID_RBD_CTX_OR_THROW(ctx_id);
     const int nj = grid::NUM_JOINTS, nb = grid::NUM_BODIES;
     grid_torch_check(q, "xfrc_to_link_wrench: q", nj);
@@ -9073,6 +9254,7 @@ static torch::Tensor torch_xfrc_to_link_wrench(torch::Tensor q, torch::Tensor xf
     grid_torch_check(xfrc, "xfrc_to_link_wrench: xfrc", 6 * nb);
     grid_torch_check_rows(xfrc, batch, "xfrc");
     cudaStream_t stream = at::cuda::getCurrentCUDAStream();
+    grid_torch_stamp_check(g_ctx, stream, stamp_expect);
     auto out = grid_torch_empty(batch, 6 * nb, q);
     auto kernel = static_cast<void (*)(T *, const T *, const int, const grid::robotModel<T> *, const int)>(&grid::xfrc_to_link_wrench_kernel<T>);
     const size_t smem = grid::XFRC_TO_LINK_WRENCH_DYNAMIC_SHARED_MEM_BYTES<T>();
@@ -9089,7 +9271,7 @@ static torch::Tensor torch_xfrc_to_link_wrench(torch::Tensor q, torch::Tensor xf
 
 // [[unit: dyn_gradients; surface: torch]]
 #ifdef GRID_HAS_WORLD_WRENCH_JACOBIAN
-static torch::Tensor torch_world_wrench_jacobian(torch::Tensor q, c10::optional<torch::Tensor> point, int64_t ctx_id) {
+static torch::Tensor torch_world_wrench_jacobian(torch::Tensor q, c10::optional<torch::Tensor> point, int64_t ctx_id, c10::optional<torch::Tensor> stamp_out, c10::optional<torch::Tensor> stamp_expect) {
     GRID_RBD_CTX_OR_THROW(ctx_id);
     const int nj = grid::NUM_JOINTS, nv = grid::NUM_VEL, nb = grid::NUM_BODIES;
     grid_torch_check(q, "world_wrench_jacobian: q", nj);
@@ -9101,6 +9283,7 @@ static torch::Tensor torch_world_wrench_jacobian(torch::Tensor q, c10::optional<
         d_point = point->data_ptr<T>();
     }
     cudaStream_t stream = at::cuda::getCurrentCUDAStream();
+    grid_torch_stamp_check(g_ctx, stream, stamp_expect);
     auto out = grid_torch_empty(batch, nv * 6 * nb, q);
     auto kernel = static_cast<void (*)(T *, const T *, const int, const T *, const grid::robotModel<T> *, const int)>(&grid::world_wrench_jacobian_kernel<T>);
     const size_t smem = grid::WORLD_WRENCH_JACOBIAN_DYNAMIC_SHARED_MEM_BYTES<T>();
@@ -9109,6 +9292,7 @@ static torch::Tensor torch_world_wrench_jacobian(torch::Tensor q, c10::optional<
     kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem, stream>>>(
         out.data_ptr<T>(), q.data_ptr<T>(), nj, d_point, g_robot, batch);
     grid_torch_check_launch("world_wrench_jacobian_kernel");
+    grid_torch_stamp_write(g_ctx, stream, stamp_out);
     return out;
 }
 #endif  // GRID_HAS_WORLD_WRENCH_JACOBIAN
@@ -9116,7 +9300,7 @@ static torch::Tensor torch_world_wrench_jacobian(torch::Tensor q, c10::optional<
 
 // [[unit: dyn_gradients; surface: torch]]
 #ifdef GRID_HAS_WORLD_WRENCH_JACOBIAN
-static torch::Tensor torch_world_wrench_gradient(torch::Tensor q, torch::Tensor xfrc, c10::optional<torch::Tensor> point, int64_t ctx_id) {
+static torch::Tensor torch_world_wrench_gradient(torch::Tensor q, torch::Tensor xfrc, c10::optional<torch::Tensor> point, int64_t ctx_id, c10::optional<torch::Tensor> stamp_expect) {
     GRID_RBD_CTX_OR_THROW(ctx_id);
     const int nj = grid::NUM_JOINTS, nv = grid::NUM_VEL, nb = grid::NUM_BODIES;
     grid_torch_check(q, "world_wrench_gradient: q", nj);
@@ -9130,6 +9314,7 @@ static torch::Tensor torch_world_wrench_gradient(torch::Tensor q, torch::Tensor 
         d_point = point->data_ptr<T>();
     }
     cudaStream_t stream = at::cuda::getCurrentCUDAStream();
+    grid_torch_stamp_check(g_ctx, stream, stamp_expect);
     auto out = grid_torch_empty(batch, nv * nv, q);
     auto kernel = static_cast<void (*)(T *, const T *, const int, const T *, const T *, const grid::robotModel<T> *, const int)>(&grid::world_wrench_gradient_point_kernel<T>);
     const size_t smem = grid::WORLD_WRENCH_GRADIENT_POINT_DYNAMIC_SHARED_MEM_BYTES<T>();
@@ -9249,7 +9434,7 @@ static torch::Tensor torch_integrator_world_wrench(torch::Tensor q, torch::Tenso
 #define GRID_TORCH_ROW_ABA(X)
 #endif
 #if GRID_HAS_CRBA
-#define GRID_TORCH_ROW_CRBA(X) X(crba, "(Tensor q, int ctx_id=0) -> Tensor")
+#define GRID_TORCH_ROW_CRBA(X) X(crba, "(Tensor q, int ctx_id=0, Tensor? stamp_expect=None) -> Tensor")
 #else
 #define GRID_TORCH_ROW_CRBA(X)
 #endif
@@ -9636,7 +9821,7 @@ void grid_rbd_torch_def_dyn_values(torch::Library &m) {
     GRID_RBD_TORCH_OPS_DYN_VALUES(GRID_TORCH_X_DEF)
 #undef GRID_TORCH_X_DEF
 #if defined(GRID_HAS_WORLD_WRENCH)
-    m.def("xfrc_to_link_wrench(Tensor q, Tensor xfrc, int ctx_id=0) -> Tensor");
+    m.def("xfrc_to_link_wrench(Tensor q, Tensor xfrc, int ctx_id=0, Tensor? stamp_expect=None) -> Tensor");
 #endif  // defined(GRID_HAS_WORLD_WRENCH)
 #ifdef GRID_RBD_WITH_MUJOCO
 #define GRID_TORCH_X_DEF_MJX(name, sig) m.def(#name "_mujoco" sig);
@@ -9667,10 +9852,10 @@ void grid_rbd_torch_def_dyn_gradients(torch::Library &m) {
     GRID_RBD_TORCH_OPS_DYN_GRADIENTS(GRID_TORCH_X_DEF)
 #undef GRID_TORCH_X_DEF
 #if defined(GRID_HAS_WORLD_WRENCH_JACOBIAN)
-    m.def("world_wrench_jacobian(Tensor q, Tensor? point=None, int ctx_id=0) -> Tensor");
+    m.def("world_wrench_jacobian(Tensor q, Tensor? point=None, int ctx_id=0, Tensor? stamp_out=None, Tensor? stamp_expect=None) -> Tensor");
 #endif  // defined(GRID_HAS_WORLD_WRENCH_JACOBIAN)
 #if defined(GRID_HAS_WORLD_WRENCH_JACOBIAN)
-    m.def("world_wrench_gradient(Tensor q, Tensor xfrc, Tensor? point=None, int ctx_id=0) -> Tensor");
+    m.def("world_wrench_gradient(Tensor q, Tensor xfrc, Tensor? point=None, int ctx_id=0, Tensor? stamp_expect=None) -> Tensor");
 #endif  // defined(GRID_HAS_WORLD_WRENCH_JACOBIAN)
 #if defined(GRID_HAS_WORLD_WRENCH_JACOBIAN)
     m.def("world_wrench_hessian(Tensor q, Tensor xfrc, Tensor? point=None, int ctx_id=0) -> Tensor");

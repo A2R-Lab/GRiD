@@ -1488,8 +1488,8 @@ def _vjp_roles() -> tuple[frozenset[str], frozenset[str]]:
     """W04-B B2 (K4): the ops whose native handlers get a model-version STAMP.
     Forward-role = every op with a vjp row (the custom_vjp / autograd forward);
     gradient-role = every op a vjp row's backward calls (grad_op, param_grad_op,
-    minv when u_via_minv). Derived from the one vjp table so a new differentiable
-    op picks up its stamps by construction."""
+    minv when u_via_minv, crba when qdd_via_mass). Derived from the one vjp table
+    so a new differentiable op picks up its stamps by construction."""
     fwd = {k for k, s in ABI_SPECS.items() if s.vjp is not None}
     grad: set[str] = set()
     for k in fwd:
@@ -1499,6 +1499,8 @@ def _vjp_roles() -> tuple[frozenset[str], frozenset[str]]:
             grad.add(v.param_grad_op)
         if v.u_via_minv:
             grad.add("minv")
+        if v.qdd_via_mass:
+            grad.add("crba")
     return frozenset(fwd), frozenset(grad)
 
 

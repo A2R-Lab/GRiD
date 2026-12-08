@@ -59,6 +59,25 @@ for the ordered checklist.
   dynamics once; a multistage scheme raises when that cotangent is requested.
   The `qdd` gradient needs `crba` in the build and raises by name without it.
   A backward pass launches only the kernels of the inputs it differentiates.
+- Breaking: on the PyTorch handle a forward-only method raises
+  `NotImplementedError`, naming the method, when grad mode is enabled and an
+  input requires a gradient. Through 0.7.5 it returned a result without a
+  gradient, so a larger computation lost that gradient without an error. Detach
+  the inputs or call the method under `torch.no_grad()` to take the value.
+  `grid_rbd.torch.FORWARD_ONLY_METHODS` lists the methods; the JAX handle
+  already refused to differentiate the same ones. `plant_step` without a load
+  is one of them on both handles (`integrator` returns the same step and is
+  differentiable).
+- Fixed: the cotangents added in this release check the model-version stamp of
+  the forward, like every other backward pass: the `qdd` cotangent of
+  `inverse_dynamics`, the cotangent of a link-frame `f_ext`, the backward of a
+  world-fixed load and, on JAX, the backward of a multistage step under that
+  load. A runtime model edit between the forward and the backward raises
+  `model mutated between forward and backward`. The PyTorch ops `crba`,
+  `xfrc_to_link_wrench`, `world_wrench_jacobian` and `world_wrench_gradient`
+  take the optional stamp arguments, and the JAX library exports the matching
+  `_stamped` and `_checked` handlers, so a robot library is rebuilt on first
+  use.
 - Fixed: the JAX error for a gradient kernel missing from a subset build names
   the algorithm to add, not the internal handler.
 - `point=` on the MuJoCo interfaces moves the point of application of a

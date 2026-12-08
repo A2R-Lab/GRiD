@@ -535,13 +535,12 @@ class JaxRobotHandle(BaseDelegateMixin):
                     # kernel (its MuJoCo twin on a floating base under that convention).
                     def mass():
                         try:
-                            target = _t("crba", "grid_rbd_jax_crba")
+                            _tv("crba", "grid_rbd_jax_crba", "_checked")
                         except RuntimeError as exc:
                             raise mass_kernel_missing(key, exc) from exc
-                        return self._shape_out("crba", self._ffi(
-                            target, self._out(q, nv * nv), vmap_method=VM)(q))
+                        return self._shape_out("crba", checked("crba", nv * nv, stamp, q))
                     terms["mass"] = mass
-                terms["load"] = lambda: self._link_force_jacobian(key, q)
+                terms["load"] = lambda: self._link_force_jacobian(key, q, stamp=stamp)
                 grads = vjp_backward(recipe, ct, terms, nv=nv, nq=nj, q=q, mjx=mjx,
                                      configuration_layout=configuration_layout, wanted=wanted)
                 return tuple(grads[name] for name in recipe.residuals)
@@ -586,7 +585,7 @@ class JaxRobotHandle(BaseDelegateMixin):
                     "inverse_dynamics_regressor",
                     checked("inverse_dynamics_regressor", nv * npar, stamp, q, qd, zq,
                             gravity=self._np_dt(gravity))),
-                "load": lambda: self._link_force_jacobian("inverse_dynamics_wrt_params", q),
+                "load": lambda: self._link_force_jacobian("inverse_dynamics_wrt_params", q, stamp=stamp),
             }, nv=nv, nq=nj, q=q, mjx=mjx, configuration_layout=configuration_layout, wanted=wanted)
             return (g["q"], g["qd"], g["f_ext"], g["params"])
 
@@ -610,7 +609,7 @@ class JaxRobotHandle(BaseDelegateMixin):
                     "forward_dynamics_parameter_gradient",
                     checked("forward_dynamics_parameter_gradient", nv * npar, stamp, q, qd, u, fe,
                             gravity=self._np_dt(gravity))),
-                "load": lambda: self._link_force_jacobian("forward_dynamics_wrt_params", q),
+                "load": lambda: self._link_force_jacobian("forward_dynamics_wrt_params", q, stamp=stamp),
             }, nv=nv, nq=nj, q=q, mjx=mjx, configuration_layout=configuration_layout, wanted=wanted)
             return (g["q"], g["qd"], g["u"], g["f_ext"], g["params"])
 
@@ -630,7 +629,7 @@ class JaxRobotHandle(BaseDelegateMixin):
                     "integrator_gradient",
                     checked("integrator_gradient", 2 * nv * 3 * nv, stamp, q, qd, u, fe,
                             dt=self._np_dt(dt), it=np.int64(it), gravity=self._np_dt(gravity))),
-                "load": lambda: self._link_force_jacobian("integrator", q, int(it)),
+                "load": lambda: self._link_force_jacobian("integrator", q, int(it), stamp=stamp),
             }, nv=nv, nq=nj, q=q, mjx=mjx, configuration_layout=configuration_layout, wanted=wanted)
             return (g["q"], g["qd"], g["u"], g["f_ext"])
 
@@ -692,10 +691,16 @@ class JaxRobotHandle(BaseDelegateMixin):
         nq, nv, nb = self.num_joints, self.num_vel, int(self.num_bodies)
         layout = self._base.configuration_layout
         VM = "broadcast_all"
+        STAMP = jax.ShapeDtypeStruct((1,), jnp.int32)
 
-        def call(name, q, width, *buffers, **attrs):
+        def call(name, q, width, *buffers, stamped=False, stamp=None, **attrs):
+            """One world-form kernel. ``stamped`` returns the model-version stamp next
+            to the value (a forward); ``stamp`` is the stamp of a forward whose backward
+            launches this kernel, which then refuses a model that changed since."""
+            suffix = "_stamped" if stamped else "_checked" if stamp is not None else ""
             try:
-                target = _register_method_target(self._so_path, self._cache_key, name, "grid_rbd_jax_" + name)
+                target = _register_method_target(self._so_path, self._cache_key, name + suffix,
+                                                 "grid_rbd_jax_" + name + suffix)
             except RuntimeError as exc:
                 raise NotImplementedError(
                     f"{name} is not in this robot's library: a world-fixed load "
@@ -703,21 +708,25 @@ class JaxRobotHandle(BaseDelegateMixin):
                     "algorithm_list ('integrator' too for a multistage step), no polynomial joint "
                     "coupling, and a build by this version of grid_rbd; rebuild it with "
                     "register_robot(..., force_rebuild=True).") from exc
-            return self._ffi(target, self._out(q, width), vmap_method=VM)(q, *buffers, **attrs)
+            out = self._out(q, width)
+            ffi = self._ffi(target, (out, STAMP) if stamped else out, vmap_method=VM)
+            return ffi(*(() if stamp is None else (stamp,)), q, *buffers, **attrs)
 
         def with_point(q, points):
             if points is None:
                 return jnp.zeros((*q.shape[:-1], 3 * nb), dtype=q.dtype), np.int64(0)
             return points, np.int64(1)
 
-        def jacobian(q, points):
+        def jacobian(q, points, stamp=None, stamped=False):
             buffer, flag = with_point(q, points)
-            raw = call("world_wrench_jacobian", q, nv * 6 * nb, buffer, use_point=flag)
-            return raw.reshape(*raw.shape[:-1], 6 * nb, nv)          # [column, row]: G transposed
+            raw = call("world_wrench_jacobian", q, nv * 6 * nb, buffer, use_point=flag, stamp=stamp, stamped=stamped)
+            raw, version = raw if stamped else (raw, None)
+            transposed = raw.reshape(*raw.shape[:-1], 6 * nb, nv)   # [column, row]: G transposed
+            return (transposed, version) if stamped else transposed
 
-        def gradient(q, rows, points):
+        def gradient(q, rows, points, stamp=None):
             buffer, flag = with_point(q, points)
-            raw = call("world_wrench_gradient", q, nv * nv, rows, buffer, use_point=flag)
+            raw = call("world_wrench_gradient", q, nv * nv, rows, buffer, use_point=flag, stamp=stamp)
             return jnp.swapaxes(raw.reshape(*raw.shape[:-1], nv, nv), -1, -2)
 
         def hessian(q, rows, points):
@@ -726,26 +735,48 @@ class JaxRobotHandle(BaseDelegateMixin):
             # the kernel writes entry [k + NV*(m + NV*l)]
             return jnp.swapaxes(raw.reshape(*raw.shape[:-1], nv, nv, nv), -1, -3)
 
-        def convert(q, rows):
-            return call("xfrc_to_link_wrench", q, 6 * nb, rows)
+        def convert(q, rows, stamp=None):
+            return call("xfrc_to_link_wrench", q, 6 * nb, rows, stamp=stamp)
 
         # tau_ext = G xfrc. use_point is static; a missing point rides as zeros.
         @functools.partial(jax.custom_vjp, nondiff_argnums=(0,))
         def force(use_point, q, rows, points):
             return _contract(rows, jacobian(q, points if use_point else None))
 
-        def force_forward(use_point, q, rows, points):
-            transposed = jacobian(q, points if use_point else None)
-            return _contract(rows, transposed), (q, rows, points, transposed)
-
-        def force_backward(use_point, residual, ct):
-            q, rows, points, transposed = residual
-            g = _contract(ct, gradient(q, rows, points if use_point else None))
+        # The forward stamps the model version and the backward checks it, as every
+        # other differentiable operator does. Each cotangent is read from a checked
+        # kernel (the rows from the Jacobian launched again under the stamp, not from
+        # a saved copy), so the refusal reaches whichever cotangent is asked for.
+        def force_cotangents(q, rows, points, stamp, ct):
+            g = _contract(ct, gradient(q, rows, points, stamp=stamp))
             if nq != nv:
                 g = _configuration_cotangent(g, q, mjx=False, layout=layout)
-            return g, (transposed * ct[..., None, :]).sum(-1), jnp.zeros_like(points)
+            return g, (jacobian(q, points, stamp=stamp) * ct[..., None, :]).sum(-1)
+
+        def force_forward(use_point, q, rows, points):
+            transposed, stamp = jacobian(q, points if use_point else None, stamped=True)
+            return _contract(rows, transposed), (q, rows, points, stamp)
+
+        def force_backward(use_point, residual, ct):
+            q, rows, points, stamp = residual
+            return (*force_cotangents(q, rows, points if use_point else None, stamp, ct), jnp.zeros_like(points))
 
         force.defvjp(force_forward, force_backward)
+
+        # The same force inside the backward of a forward that already holds a stamp
+        # (the multistage step): value and cotangents from kernels checked against it.
+        @jax.custom_vjp
+        def force_under(q, rows, stamp):
+            return _contract(rows, jacobian(q, None, stamp=stamp))
+
+        def force_under_forward(q, rows, stamp):
+            return force_under(q, rows, stamp), (q, rows, stamp)
+
+        def force_under_backward(residual, ct):
+            q, rows, stamp = residual
+            return (*force_cotangents(q, rows, None, stamp, ct), np.zeros(stamp.shape, jax.dtypes.float0))
+
+        force_under.defvjp(force_under_forward, force_under_backward)
 
         def force_pin(q, rows, points):
             buffer, flag = with_point(q, points)
@@ -759,12 +790,19 @@ class JaxRobotHandle(BaseDelegateMixin):
                         it=np.int64(_integrator_code(name)), gravity=self._np_dt(gravity))
 
         def step_forward(gravity, dt, name, q, qd, u, rows):
-            return step(gravity, dt, name, q, qd, u, rows), (q, qd, u, rows)
+            out, stamp = call("integrator_world_wrench", q, nq + nv, qd, u, rows, stamped=True, dt=self._np_dt(dt),
+                              it=np.int64(_integrator_code(name)), gravity=self._np_dt(gravity))
+            return out, (q, qd, u, rows, stamp)
 
         def step_backward(gravity, dt, name, residual, ct):
+            *state, stamp = residual
+            # The recurrence is evaluated again here, at the model of the backward
+            # pass: its applied force at every stage comes from kernels checked
+            # against the stamp of the forward, so a model that changed since is refused.
             composed = lambda q, qd, u, rows: self._world_step_composed(
-                "integrator", q, qd, u, dt, name, gravity, rows, None)
-            return jax.vjp(composed, *residual)[1](ct)
+                "integrator", q, qd, u, dt, name, gravity, rows, None,
+                force=lambda q_s, rows_s, _points: force_under(q_s, rows_s, stamp))
+            return jax.vjp(composed, *state)[1](ct)
 
         step.defvjp(step_forward, step_backward)
         ops = self._world_ops_cache = dict(jacobian=jacobian, gradient=gradient, hessian=hessian,
@@ -774,15 +812,19 @@ class JaxRobotHandle(BaseDelegateMixin):
     def _world_force_pin(self, q, rows, points):
         return self._world_ops()["force"](q, rows, points)
 
-    def _world_convert(self, q, rows):
-        return self._world_ops()["convert"](q, rows)
+    def _world_convert(self, q, rows, *, stamp=None):
+        return self._world_ops()["convert"](q, rows, stamp)
 
-    def _world_form(self, name, q, rows, points):
+    def _world_form(self, name, q, rows, points, *, stamp=None):
+        """One world-form kernel; ``stamp`` is the model-version stamp of a forward
+        whose backward launches it (checked)."""
         import jax.numpy as jnp
         ops = self._world_ops()
         if name == "world_wrench_jacobian":
-            return jnp.swapaxes(ops["jacobian"](q, points), -1, -2)
-        return ops[name.removeprefix("world_wrench_")](q, rows, points)
+            return jnp.swapaxes(ops["jacobian"](q, points, stamp), -1, -2)
+        if name == "world_wrench_gradient":
+            return ops["gradient"](q, rows, points, stamp)
+        return ops["hessian"](q, rows, points)
 
     def _world_step_multistage(self, key, q, qd, u, dt, name, gravity, rows, points):
         if points is not None:

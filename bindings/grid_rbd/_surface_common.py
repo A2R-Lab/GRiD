@@ -538,11 +538,13 @@ class BaseDelegateMixin(ConventionMixin):
         return self._world_step_multistage(key, q, qd, u, dt, name, gravity, self._world_rows(q, xfrc),
                                            self._world_points(q, point))
 
-    def _world_step_composed(self, key, q, qd, u, dt, name, gravity, rows, points):
+    def _world_step_composed(self, key, q, qd, u, dt, name, gravity, rows, points, *, force=None):
         """The stage recurrence of a multistage scheme on scalar joints, with the
         load converted at every stage configuration: the generated kernel's Butcher
         table applied to this surface's forward dynamics and ``tau_ext``. Ordinary
-        operators throughout, so it is traceable and differentiable."""
+        operators throughout, so it is traceable and differentiable. ``force``
+        replaces the applied-force operator ``(q, rows, points) -> tau_ext``
+        (the backward of a stamped step passes one whose kernels check its stamp)."""
         from grid_codegen.algorithms._integrator_gradient import _INTEGRATOR_BUTCHER
         from ._out_transform import _concat_last
         if self.num_joints != self.num_vel:
@@ -552,6 +554,7 @@ class BaseDelegateMixin(ConventionMixin):
                 "generated for scalar joints only, as on the numpy handle). Use euler, "
                 "semi_implicit_euler or constant_acceleration.")
         _, c_list, b_list = _INTEGRATOR_BUTCHER[name.upper()]
+        force = force or self._world_force_pin
         dt = float(dt)
         vel, acc = [], []
         for stage in range(len(b_list)):
@@ -560,7 +563,7 @@ class BaseDelegateMixin(ConventionMixin):
                 c = c_list[stage - 1] * dt
                 q_s, v_s = q + c * vel[stage - 1], qd + c * acc[stage - 1]
             vel.append(v_s)
-            acc.append(self.forward_dynamics(q_s, v_s, u + self._world_force_pin(q_s, rows, points),
+            acc.append(self.forward_dynamics(q_s, v_s, u + force(q_s, rows, points),
                                              gravity=gravity, _convention="pinocchio"))
         q_new, v_new = q, qd
         for b, v_s, a_s in zip(b_list, vel, acc):
@@ -568,7 +571,7 @@ class BaseDelegateMixin(ConventionMixin):
                 q_new, v_new = q_new + (dt * b) * v_s, v_new + (dt * b) * a_s
         return _concat_last([q_new, v_new])
 
-    def _link_force_jacobian(self, key, q, integrator_code=None):
+    def _link_force_jacobian(self, key, q, integrator_code=None, *, stamp=None):
         """``J(q)^T`` as ``(..., nv, 6*num_bodies)``: column ``6*i + r`` is the
         generalized force of a unit link-frame load on component ``r`` of body
         ``i`` (``[angular; linear]`` in the link frame, at the link origin). A
@@ -579,7 +582,9 @@ class BaseDelegateMixin(ConventionMixin):
         the link origins pairs with the world velocity of each origin and the world
         angular velocity, and three conversions of unit world forces give every
         body rotation (the force part of a converted row is ``R^T`` times the
-        row's force part)."""
+        row's force part). ``stamp`` is the model-version stamp of the forward
+        whose backward asks for this: every kernel launched here checks it and
+        refuses a model that changed since."""
         import numpy as np
         from ._out_transform import _concat_last
         if integrator_code is not None and integrator_code not in (0, 1, 5):
@@ -592,9 +597,10 @@ class BaseDelegateMixin(ConventionMixin):
         nb = int(self.num_bodies)
         try:
             # (..., nv, 6*nb): per body [force at the link origin; torque], world-aligned
-            world = self._world_form("world_wrench_jacobian", q, None, self._world_points(q, np.zeros((nb, 3))))
+            world = self._world_form("world_wrench_jacobian", q, None, self._world_points(q, np.zeros((nb, 3))),
+                                     stamp=stamp)
             # column k of R_i^T for every body i, as (..., 3*nb)
-            axes = [self._world_convert(q, self._world_rows(q, np.tile(np.eye(6)[k], nb)))
+            axes = [self._world_convert(q, self._world_rows(q, np.tile(np.eye(6)[k], nb)), stamp=stamp)
                     [..., np.arange(6 * nb).reshape(nb, 6)[:, 3:].ravel()] for k in range(3)]
         except NotImplementedError as exc:
             raise NotImplementedError(

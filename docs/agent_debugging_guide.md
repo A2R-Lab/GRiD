@@ -4665,3 +4665,25 @@ Not covered: the MuJoCo-convention twins on a floating robot with a ball joint
 (the tests build pin-only), and any robot with both a skew axis and a ball
 joint through `gen_all_code`, which stops in the second-order sizing
 (`_idsva_so_floating_velocity_metadata`) whatever algorithm is requested.
+
+### A stamp check only refuses what reads its kernel's output (2026-12-07)
+
+The `_checked` FFI twins refuse a stale model by returning an error from the
+handler. On JAX that error reaches the caller only through an array computed
+from the handler's output. Eagerly the call is dispatched and its error is
+raised when a dependent array is awaited; if nothing depends on it, the error
+appears at interpreter exit ("Exception ignored in atexit callback ...
+model mutated between forward and backward") and the backward returns as if
+nothing happened. Under `jax.jit` the call is removed as dead code. Two
+backward rules of the world-fixed load hit this. The rows cotangent `G^T ct`
+was read from the Jacobian saved by the forward, so a checked gradient kernel
+launched next to it protected only the `q` cotangent. A checked launch placed
+in front of the re-evaluated multistage recurrence as a gate protected nothing.
+The rule: every cotangent a backward returns is computed from the output of a
+checked kernel. The rows cotangent now launches the Jacobian again under the
+stamp, and the recurrence takes its applied force from checked kernels
+(`force_under`). torch does not have the problem: its ops run when called and
+`TORCH_CHECK` raises on the spot. Test a stamp check by differentiating in one
+input alone, eagerly and through `jax.jit` of the pullback, so no other
+checked kernel can raise in its place
+(`test_runtime_contexts.py::test_jax_new_cotangents_reject_a_mutated_model`).

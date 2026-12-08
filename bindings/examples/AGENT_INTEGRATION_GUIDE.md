@@ -381,7 +381,10 @@ differentiable method carries GRiD's own analytic Jacobian (a matvec FFI call). 
 `inverse_dynamics`/`forward_dynamics`/`aba`/`end_effector_pose`/`integrator` + the π-regressor VJP
 + `f_ext` parity. On torch: `inverse_dynamics`/`forward_dynamics`/`aba`/`end_effector_pose`/
 `integrator` (the rest are forward-only). The `inverse_dynamics` gradient is qdd-aware (includes
-the `∂(M·q̈)/∂q` term).
+the `∂(M·q̈)/∂q` term). A forward-only method never drops a gradient: differentiating one raises
+(jax: `ValueError`, "cannot be differentiated"; torch: `NotImplementedError` naming the method, when
+grad mode is on and an input requires a gradient). Detach the inputs or use `torch.no_grad()` to take
+the value. `grid_rbd.torch.FORWARD_ONLY_METHODS` lists them.
 
 - On a floating base, the kernels' d/dq Jacobians live in the Pinocchio free-flyer tangent chart
   (`[v_lin local, ω local, joints]`, nv-wide). What `jax.grad`/`q.grad` return is the exact
