@@ -17,9 +17,9 @@ Signature
 ---------
 .. code-block:: python
 
-   (c, v, a, f) = rbd.inverse_dynamics(q, qd, qdd=None, GRAVITY=-9.81)
+   (c, v, a, f) = rbd.inverse_dynamics(q, qd, qdd=None, gravity=-9.81)
 
-``GRAVITY`` is the signed gravitational acceleration; the default
+``gravity`` is the signed gravitational acceleration; the default
 ``-9.81`` is standard downward gravity (matching pinocchio /
 RBDReference). If ``qdd`` is omitted, ``inverse_dynamics`` returns the
 bias term (Coriolis + gravity) used by the forward dynamics composition
@@ -28,7 +28,7 @@ bias term (Coriolis + gravity) used by the forward dynamics composition
 The gradient
 ~~~~~~~~~~~~
 First-order gradients are available as
-``rbd.inverse_dynamics_gradient(q, qd, qdd, GRAVITY=-9.81)``, returning
+``rbd.inverse_dynamics_gradient(q, qd, qdd, gravity=-9.81)``, returning
 ``np.hstack((dc_dq, dc_dqd))``. The second-order tensors are exposed
 through :doc:`idsva` (``idsva_so_body_frame`` / ``idsva_so_world_frame``
 / the ``idsva_so`` dispatcher).

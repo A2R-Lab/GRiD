@@ -76,7 +76,7 @@ shapes below: vectors are ``NJ``-wide; matrices, Jacobians and gradients are
 ``NV``-wide (``num_vel``; on a fixed base ``NV == NJ``). ``gravity`` is the
 signed gravitational acceleration, default ``-9.81`` (standard downward
 gravity). This is the same convention as
-``RBDReference.inverse_dynamics(..., GRAVITY=-9.81)`` and pinocchio, so
+``RBDReference.inverse_dynamics(..., gravity=-9.81)`` and pinocchio, so
 pass the same value to both for cross-validation.
 
 .. list-table::

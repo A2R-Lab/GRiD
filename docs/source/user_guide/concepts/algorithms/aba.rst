@@ -19,7 +19,7 @@ Signature
 ---------
 .. code-block:: python
 
-   qdd = rbd.aba(q, qd, tau, f_ext=[], GRAVITY=-9.81)
+   qdd = rbd.aba(q, qd, tau, gravity=-9.81, f_ext=None)
 
 Implementation
 --------------

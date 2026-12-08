@@ -55,7 +55,7 @@ Example Usage
    rbd = RBDReference(robot)
 
    # Auto-dispatched (recommended):
-   d2tau_dq, d2tau_dqd, d2tau_cross, dM_dq = rbd.idsva_so(q, qd, qdd)
+   d2tau_dq, d2tau_dvdq, d2tau_dqd, dM_dq = rbd.idsva_so(q, qd, qdd)
 
    # Or pick a variant explicitly (both are correct on either base):
    out_body  = rbd.idsva_so_body_frame(q, qd, qdd)
