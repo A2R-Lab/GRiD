@@ -6,7 +6,10 @@ running on the current torch CUDA stream. The differentiable algorithms
 (inverse_dynamics / forward_dynamics / aba / integrator, plus the inertial-param
 sysID ops inverse_dynamics_wrt_params / forward_dynamics_wrt_params) carry
 analytic backward passes that reuse the existing ``*_gradient`` / regressor
-kernels; the rest are forward-only ops.
+kernels; the rest are forward-only ops. A forward-only method raises when grad
+mode is enabled and an input requires a gradient, instead of returning a
+result that drops it (``FORWARD_ONLY_METHODS``); under ``torch.no_grad()`` or
+on detached inputs it returns the value.
 
 The forward-only centroidal / energy / kinematics surface mirrors the numpy
 handle: ``generalized_gravity``, ``nonlinear_effects``, ``energy``, ``com``,
@@ -54,6 +57,8 @@ and are unaffected; only torch's own kernels carry this requirement.
 from __future__ import annotations
 
 import ctypes
+import functools
+import inspect
 import threading
 from pathlib import Path
 from typing import Any
@@ -69,6 +74,100 @@ from .._surface_common import BaseDelegateMixin, MujocoDerivativeViewMixin, Mujo
 # qd block by 1e-2) while its configuration rows are exact; the pin kernel passes
 # the same check. Until the twin is fixed its backward is refused rather than
 # returning a wrong gradient (docs/open-tasks plan, item D; guide 7.z84).
+
+# ─── forward-only methods ───────────────────────────────────────────────────
+#
+# The methods of the torch handle with no backward pass. Each launches a raw
+# kernel op, whose result carries no gradient, so a call inside a larger
+# differentiated computation would drop the gradient without a word. With grad
+# mode enabled and an input that requires a gradient the call raises instead
+# (``_refuse_gradient``), as jax does when one of the same methods is
+# differentiated ("The FFI call to ... cannot be differentiated"). The value is
+# the differentiable method that returns the same quantity, where there is one.
+FORWARD_ONLY_METHODS = {
+    "minv": None,
+    "crba": None,
+    "generalized_gravity": "inverse_dynamics(q, qd) at qd = 0 returns the same torque and is differentiable",
+    "nonlinear_effects": "inverse_dynamics(q, qd) returns the same bias and is differentiable",
+    "energy": None,
+    "com": None,
+    "ccrba": None,
+    "dccrba": None,
+    "cmm_time_variation": None,
+    "coriolis_matrix": None,
+    "kinetic_energy_regressor": None,
+    "potential_energy_regressor": None,
+    "frame_jacobian": None,
+    "frame_jacobian_dot": None,
+    "frame_velocity": None,
+    "frame_acceleration": None,
+    "frame_velocity_gradient": None,
+    "frame_acceleration_gradient": None,
+    "osc_inertia": None,
+    "end_effector_pose_gradient": None,
+    "end_effector_pose_hessian": None,
+    "end_effector_pose_runtime": "end_effector_pose(q) is differentiable for the end effectors of the build",
+    "end_effector_pose_gradient_runtime": None,
+    "inverse_dynamics_gradient": None,
+    "forward_dynamics_gradient": None,
+    "inverse_dynamics_regressor": None,
+    "forward_dynamics_parameter_gradient": None,
+    "forward_dynamics_armature_gradient": None,
+    "idsva_so": None,
+    "fdsva_so": None,
+    "integrator_gradient": None,
+    "quadratic_state_cost": None,
+    "quadratic_input_cost": None,
+    "joint_position_barrier": None,
+    "joint_velocity_barrier": None,
+    "joint_torque_barrier": None,
+    "plant_step": "integrator(q, qd, u, dt) returns the same step and is differentiable",
+    "plant_step_gradient": None,
+    "ee_pos_cost": None,
+    "com_cost": None,
+    "momentum_cost": None,
+    "xfrc_to_link_wrench": None,
+    "world_wrench_jacobian": None,
+    "world_wrench_gradient": None,
+    "world_wrench_hessian": None,
+}
+# Differentiable under a world-fixed load (in the load for the bias, in every
+# input for the step), so these two check on their unloaded path themselves.
+_GUARDED_IN_BODY = frozenset({"nonlinear_effects", "plant_step"})
+
+
+def _refuse_gradient(name, fn, args, kwargs):
+    """Raise when a forward-only method is called inside a differentiated
+    computation: grad mode enabled and a tensor input that requires a gradient.
+    ``args`` are the arguments after ``self``. Nothing is refused under
+    ``torch.no_grad()`` or on detached inputs."""
+    import torch
+    if not torch.is_grad_enabled():
+        return
+    for position, value in (*enumerate(args), *kwargs.items()):
+        if torch.is_tensor(value) and value.requires_grad:
+            break
+    else:
+        return
+    if isinstance(position, int):
+        parameters = list(inspect.signature(fn).parameters)[1:]
+        position = parameters[position] if position < len(parameters) else f"argument {position}"
+    advice = FORWARD_ONLY_METHODS[name]
+    raise NotImplementedError(
+        f"{name} has no backward pass on the torch handle and cannot be differentiated: its input "
+        f"{position!r} requires a gradient and the result would not carry it. "
+        + (f"{advice}. " if advice else "")
+        + "To take the value alone, detach the inputs or call it under torch.no_grad().")
+
+
+def _forward_only(name, fn):
+    """Wrap one forward-only method with the gradient refusal."""
+    @functools.wraps(fn)
+    def method(self, *args, **kwargs):
+        _refuse_gradient(name, fn, args, kwargs)
+        return fn(self, *args, **kwargs)
+    return method
+
 
 # ─── op-library registry (process-global, idempotent) ───────────────────────
 
@@ -977,6 +1076,7 @@ class TorchRobotHandle(BaseDelegateMixin):
                     "the same bias and is differentiable; to differentiate in the load alone, detach q "
                     "and qd.")
             return self._world_value("nonlinear_effects", (q, qd), gravity, f_ext, point, _convention)
+        _refuse_gradient("nonlinear_effects", TorchRobotHandle.nonlinear_effects, (q, qd), {"f_ext": f_ext})
         self._refuse_mjx_f_ext("nonlinear_effects", f_ext, _convention)
         return self._op(_convention, "nonlinear_effects")(q, qd, float(gravity), self._prep_f_ext(q, f_ext))
 
@@ -1435,6 +1535,7 @@ class TorchRobotHandle(BaseDelegateMixin):
             nq = self.num_joints
             return self._world_step("plant_step", x[..., :nq], x[..., nq:], u, dt, integrator_type, gravity,
                                     f_ext, point, _convention)
+        _refuse_gradient("plant_step", TorchRobotHandle.plant_step, (x, u), {"f_ext": f_ext})
         self._refuse_mjx_f_ext("plant_step", f_ext, _convention)
         it = _integrator_code(integrator_type)
         return self._op(_convention, "plant_step")(x, u, float(dt), it, float(gravity), self._prep_f_ext(x, f_ext))
@@ -1528,6 +1629,11 @@ class TorchRobotHandle(BaseDelegateMixin):
         return (f"TorchRobotHandle(name={self.name!r}, num_joints={self.num_joints}, "
                 f"num_vel={self.num_vel}, num_ees={self.num_ees}, "
                 f"floating_base={self.floating_base})")
+
+
+for _name in FORWARD_ONLY_METHODS.keys() - _GUARDED_IN_BODY:
+    setattr(TorchRobotHandle, _name, _forward_only(_name, getattr(TorchRobotHandle, _name)))
+del _name
 
 
 # ─── public API ─────────────────────────────────────────────────────────────
@@ -1673,4 +1779,4 @@ def get_robot(name: str, cache_dir: str | Path | None = None, *,
 
 
 __all__ = ["TorchRobotHandle", "GraphCallable", "register_robot", "get_robot",
-           "pinned_host_like", "copy_to_host"]
+           "pinned_host_like", "copy_to_host", "FORWARD_ONLY_METHODS"]

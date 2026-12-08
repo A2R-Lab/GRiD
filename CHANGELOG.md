@@ -59,6 +59,15 @@ for the ordered checklist.
   dynamics once; a multistage scheme raises when that cotangent is requested.
   The `qdd` gradient needs `crba` in the build and raises by name without it.
   A backward pass launches only the kernels of the inputs it differentiates.
+- Breaking: on the PyTorch handle a forward-only method raises
+  `NotImplementedError`, naming the method, when grad mode is enabled and an
+  input requires a gradient. Through 0.7.5 it returned a result without a
+  gradient, so a larger computation lost that gradient without an error. Detach
+  the inputs or call the method under `torch.no_grad()` to take the value.
+  `grid_rbd.torch.FORWARD_ONLY_METHODS` lists the methods; the JAX handle
+  already refused to differentiate the same ones. `plant_step` without a load
+  is one of them on both handles (`integrator` returns the same step and is
+  differentiable).
 - Fixed: the cotangents added in this release check the model-version stamp of
   the forward, like every other backward pass: the `qdd` cotangent of
   `inverse_dynamics`, the cotangent of a link-frame `f_ext`, the backward of a

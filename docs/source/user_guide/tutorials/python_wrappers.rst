@@ -500,7 +500,16 @@ the compiled wrapper.
 
 ``jax`` and ``torch`` handles attach an analytic backward (a batched VJP
 through the ``*_gradient`` kernels) to exactly the methods below; everything
-else is forward-only on every backend.
+else is forward-only on every backend. Differentiating a forward-only method
+raises on both handles and never returns a zero gradient. On jax it is jax's
+own ``ValueError`` for an FFI call without a rule ("The FFI call to ...
+cannot be differentiated"). On torch it is a ``NotImplementedError`` that
+names the method, raised when grad mode is enabled and an input requires a
+gradient: detach the inputs or call the method under ``torch.no_grad()`` to
+take the value alone. ``grid_rbd.torch.FORWARD_ONLY_METHODS`` lists the
+methods. ``plant_step`` is forward-only without a load (``integrator``
+returns the same step and is differentiable) and differentiable under a
+world-fixed load, on both handles.
 
 .. list-table::
    :header-rows: 1
@@ -923,7 +932,8 @@ whose methods return ``torch.Tensor``. The differentiable
 algorithms (``inverse_dynamics`` / ``forward_dynamics`` / ``aba`` /
 ``end_effector_pose`` / ``integrator``) are autograd-aware: their backward
 passes are analytic, reusing the existing ``*_gradient`` kernels. The
-remaining methods are forward-only ops. The ``.so`` is shared with the
+remaining methods are forward-only ops and raise when an input requires a
+gradient under grad mode (see the table above). The ``.so`` is shared with the
 numpy/JAX surfaces; the torch op block is compiled in under
 ``-DGRID_RBD_WITH_TORCH`` when torch is present at register time.
 

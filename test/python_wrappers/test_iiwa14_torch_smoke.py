@@ -451,3 +451,186 @@ def test_ptier1_runtime_ee_matches_numpy(th, nh, samples):
     gb = np.asarray(nh.end_effector_pose_gradient_runtime(qn, ee_joint_names=targets, ee_offsets=offs))
     assert ga.shape == gb.shape, f"grad: {ga.shape} vs {gb.shape}"
     assert _rel(ga, gb) < _TOL
+
+
+# ─── forward-only methods refuse to drop a gradient ─────────────────────────
+#
+# A method with no backward pass used to return a result without a gradient
+# when an input required one. It raises now, under grad mode only, as jax
+# does when the same method is differentiated.
+
+_DT = 0.01
+
+
+def _forward_only_calls(h, s):
+    """One call of every forward-only method: name -> positional arguments
+    (arrays become tensors, everything else is passed as is)."""
+    q, qd, u, qdd = s["qn"], s["qdn"], s["un"], s["qddn"]
+    nq, nv, nb, B = h.num_joints, h.num_vel, int(h.num_bodies), s["B"]
+    x = np.concatenate([q, qd], axis=1)
+    ones = lambda n: np.ones((B, n), np.float32)
+    inside = 0.1 * np.tanh(q)
+    xfrc = 0.1 * np.arange(B * 6 * nb, dtype=np.float32).reshape(B, 6 * nb) / (B * 6 * nb)
+    state = {m: (q, qd) for m in (
+        "nonlinear_effects", "energy", "ccrba", "cmm_time_variation", "coriolis_matrix",
+        "kinetic_energy_regressor", "frame_jacobian_dot", "frame_velocity", "frame_velocity_gradient",
+        "inverse_dynamics_gradient")}
+    configuration = {m: (q,) for m in (
+        "minv", "crba", "generalized_gravity", "com", "dccrba", "potential_energy_regressor",
+        "frame_jacobian", "osc_inertia", "end_effector_pose_gradient", "end_effector_pose_hessian",
+        "end_effector_pose_runtime", "end_effector_pose_gradient_runtime", "world_wrench_jacobian")}
+    return {
+        **state, **configuration,
+        "frame_acceleration": (q, qd, qdd),
+        "frame_acceleration_gradient": (q, qd, qdd),
+        "inverse_dynamics_regressor": (q, qd, qdd),
+        "idsva_so": (q, qd, qdd),
+        "forward_dynamics_gradient": (q, qd, u),
+        "forward_dynamics_parameter_gradient": (q, qd, u),
+        "forward_dynamics_armature_gradient": (q, qd, u),
+        "fdsva_so": (q, qd, u),
+        "integrator_gradient": (q, qd, u, _DT),
+        "plant_step": (x, u, _DT),
+        "plant_step_gradient": (x, u, _DT),
+        "quadratic_state_cost": (x, 0.5 * x, ones(nq + nv)),
+        "quadratic_input_cost": (u, 0.5 * u, ones(nv)),
+        "joint_position_barrier": (inside, -ones(nq), ones(nq), 0.1),
+        "joint_velocity_barrier": (inside, -ones(nv), ones(nv), 0.1),
+        "joint_torque_barrier": (inside, -ones(nv), ones(nv), 0.1),
+        "ee_pos_cost": (q, ones(3), ones(3)),
+        "com_cost": (q, ones(3), ones(3)),
+        "momentum_cost": (q, qd, ones(6), ones(6)),
+        "xfrc_to_link_wrench": (q, xfrc),
+        "world_wrench_gradient": (q, xfrc),
+        "world_wrench_hessian": (q, xfrc),
+    }
+
+
+def _leaves(out):
+    if isinstance(out, dict):
+        out = tuple(out.values())
+    return tuple(out) if isinstance(out, (tuple, list)) else (out,)
+
+
+def _outcome(call):
+    """The arrays a call returns, or the error it raises."""
+    try:
+        return tuple(np.asarray(leaf.detach().cpu()) for leaf in _leaves(call()))
+    except Exception as exc:  # noqa: BLE001 - compared below, never swallowed
+        return type(exc), str(exc)
+
+
+def _forward_only_names():
+    import grid_rbd.torch as gt
+    return sorted(gt.FORWARD_ONLY_METHODS)
+
+
+def test_forward_only_table_covers_every_method(th):
+    """Every public method of the torch handle is classified: differentiable,
+    forward-only (guarded), composed on the host from concrete arrays (raises
+    on its own), or not a computation on tensors."""
+    import inspect
+    import grid_rbd.torch as gt
+    differentiable = {"inverse_dynamics", "forward_dynamics", "aba", "rnea", "fd", "integrator",
+                      "end_effector_pose", "inverse_dynamics_wrt_params", "forward_dynamics_wrt_params",
+                      "armature_regressor"}
+    host_composed = {"plant_step_hessian", "link_wrench_to_xfrc", "f_ext_gradient", "xfrc_gradient",
+                     "tool_fext", "contact_fext"}
+    not_tensor = {"context", "capture", "close", "attach_tool", "detach_tool", "kernel_max_threads",
+                  "set_armature", "set_inertia_params", "set_joint_dynamics", "set_threads_per_block",
+                  "set_transform_params", "apply_profile_overlay", "apply_batch_overlay",
+                  "xfrc_from_mujoco", "xfrc_to_mujoco", "project_body_names"}
+    public = {name for name, member in inspect.getmembers(type(th), inspect.isfunction) if not name.startswith("_")}
+    forward_only = set(gt.FORWARD_ONLY_METHODS)
+    assert public == differentiable | host_composed | not_tensor | forward_only
+    assert not forward_only & (differentiable | host_composed | not_tensor)
+    assert forward_only == set(_forward_only_calls(th, {k: np.zeros((1, 1), np.float32) for k in
+                                                        ("qn", "qdn", "un", "qddn")} | {"B": 1}))
+
+
+@pytest.mark.parametrize("method", _forward_only_names())
+def test_forward_only_method_refuses_a_gradient(th, samples, method):
+    args = _forward_only_calls(th, samples)[method]
+    tensors = lambda: [_t(a) if isinstance(a, np.ndarray) else a for a in args]
+    call = getattr(th, method)
+    reference = _outcome(lambda: call(*tensors()))
+    for index, value in enumerate(args):
+        if not isinstance(value, np.ndarray):
+            continue
+        leaves = tensors()
+        leaves[index].requires_grad_()
+        with pytest.raises(NotImplementedError, match=rf"^{method} has no backward pass on the torch handle "
+                                                      r"and cannot be differentiated"):
+            call(*leaves)
+        # under no_grad the same call is what it was on detached inputs
+        with torch.no_grad():
+            quiet = _outcome(lambda: call(*leaves))
+        assert type(quiet) is type(reference) and len(quiet) == len(reference)
+        for got, want in zip(quiet, reference):
+            if isinstance(want, np.ndarray):
+                np.testing.assert_array_equal(got, want)
+            else:
+                assert got == want
+    assert isinstance(reference[0], np.ndarray) or method == "forward_dynamics_armature_gradient", reference
+
+
+def test_forward_only_refusal_names_the_differentiable_method(th, samples):
+    q, qd = _t(samples["qn"]).requires_grad_(), _t(samples["qdn"])
+    with pytest.raises(NotImplementedError, match=r"inverse_dynamics\(q, qd\) returns the same bias"):
+        th.nonlinear_effects(q, qd)
+    with pytest.raises(NotImplementedError, match=r"its input 'f_ext' requires a gradient"):
+        th.nonlinear_effects(q.detach(), qd, f_ext=torch.zeros(q.shape[0], 6 * th.num_bodies, device="cuda").requires_grad_())
+    with pytest.raises(NotImplementedError, match=r"integrator\(q, qd, u, dt\) returns the same step"):
+        th.plant_step(torch.cat([q, qd], dim=1), _t(samples["un"]), _DT)
+    # the differentiable methods are untouched
+    th.inverse_dynamics(q, qd).sum().backward()
+    assert torch.isfinite(q.grad).all() and q.grad.abs().sum() > 0
+
+
+def test_forward_only_methods_are_the_ones_jax_does_not_differentiate(th, jh, samples):
+    """The two handles agree on what has a derivative: jax refuses to
+    differentiate every method the torch handle guards (jax's own error for an
+    FFI call without a rule) and differentiates every method torch does."""
+    import jax
+    import jax.numpy as jnp
+
+    def total(out):
+        return sum(jnp.sum(leaf) for leaf in _leaves(out))
+
+    for method, args in _forward_only_calls(th, samples).items():
+        call = getattr(jh, method)
+        arrays = [index for index, value in enumerate(args) if isinstance(value, np.ndarray)]
+        for index in arrays:
+            def scalar(value, index=index):
+                return total(call(*args[:index], value, *args[index + 1:]))
+            if method == "forward_dynamics_armature_gradient":
+                # not in a build without runtime armature: both handles say so by name
+                # (RuntimeError on jax, the op namespace's AttributeError on torch)
+                with pytest.raises(RuntimeError, match=method):
+                    jax.grad(scalar)(jnp.asarray(args[index]))
+                with pytest.raises(AttributeError, match=method), torch.no_grad():
+                    getattr(th, method)(*[_t(a) if isinstance(a, np.ndarray) else a for a in args])
+                continue
+            with pytest.raises(ValueError, match="cannot be differentiated"):
+                jax.grad(scalar)(jnp.asarray(args[index]))
+
+    q, qd, u, qdd = (samples[k] for k in ("qn", "qdn", "un", "qddn"))
+    params = np.zeros((q.shape[0], 10 * int(jh.num_bodies)), np.float32)   # the value is not read
+    differentiable = {
+        "inverse_dynamics": (q, qd, qdd), "forward_dynamics": (q, qd, u), "aba": (q, qd, u),
+        "integrator": (q, qd, u, _DT), "end_effector_pose": (q,),
+        "inverse_dynamics_wrt_params": (q, qd, params), "forward_dynamics_wrt_params": (q, qd, u, params),
+        "armature_regressor": (qdd,),
+    }
+    for method, args in differentiable.items():
+        for index, value in enumerate(args):
+            if not isinstance(value, np.ndarray):
+                continue
+            g = jax.grad(lambda v: total(getattr(jh, method)(*args[:index], v, *args[index + 1:])))(jnp.asarray(value))
+            assert np.isfinite(np.asarray(g)).all(), (method, index)
+            leaves = [_t(a) if isinstance(a, np.ndarray) else a for a in args]
+            leaves[index].requires_grad_()
+            getattr(th, method)(*leaves).sum().backward()
+            assert torch.isfinite(leaves[index].grad).all(), (method, index)
+            np.testing.assert_allclose(leaves[index].grad.cpu().numpy(), np.asarray(g), rtol=2e-3, atol=2e-3,
+                                       err_msg=f"{method} argument {index}")
