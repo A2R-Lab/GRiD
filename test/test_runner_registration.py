@@ -56,6 +56,8 @@ CONVERTED = {
     "cuda_spherical_so_runner.cu": {"idsva_so_world_frame", "idsva_so_body_frame"},
     "cuda_spherical_regressor_runner.cu": {"inverse_dynamics_regressor", "inverse_dynamics_regressor_gradient",
                                            "forward_dynamics_parameter_gradient"},
+    "cuda_mimic_scratch_bounds_runner.cu": {"inverse_dynamics", "crba", "aba", "minv", "forward_dynamics",
+                                            "nonlinear_effects", "generalized_gravity"},
 }
 # a launched host wrapper that dispatches to frame-specific kernels
 _DISPATCH = {"idsva_so": {"idsva_so_world_frame", "idsva_so_body_frame"}}

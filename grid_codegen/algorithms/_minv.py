@@ -26,7 +26,17 @@ def gen_minv_inner_no_F_size(self):
     NJ = self.robot.get_num_joints()
     max_bfs_width = self.robot.get_max_bfs_width()
     d_inv_count = NJ + 36 if self.robot.floating_base else n
-    return 36*n + 6*n + d_inv_count + 36*2*max_bfs_width
+    size = 36*n + 6*n + d_inv_count + 36*2*max_bfs_width
+    if self.robot_has_mimic_joints() or self.robot.robot_has_spherical():
+        # These robots take Minv = inv(CRBA(q)): minv_inner hands this region to
+        # crba_inner as its scratch and places s_F directly after it, so the region
+        # must hold crba_inner's own size, which counts BODIES. Sized per coordinate
+        # alone, a fixed base with several followers per coordinate (one coordinate,
+        # four bodies: 115 here, 144 written) let crba_inner write through s_F and
+        # past the arena of minv, forward_dynamics and aba. Unchanged wherever the
+        # per-coordinate size already covers it.
+        size = max(size, self.gen_crba_inner_temp_mem_size())
+    return size
 
 def gen_minv_inner_temp_mem_size(self):
     """Legacy: full inner-temp size = F-region + everything else. Callers

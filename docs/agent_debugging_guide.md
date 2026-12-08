@@ -76,6 +76,22 @@ writes **body-indexed** (stride over NB) MUST be sized by `get_num_joints()`/NB,
   sizes its fd_du kernel. Also remember `alpha*s_sign` (the mimic multiplier + motion-subspace
   sign) folds — dropping it is the OTHER recurring mimic gradient bug.
 - **Grep:** `s_vaf|s_XImats`-adjacent temps, `18*n`, `6*n` per-body buffers across `algorithms/*.py`.
+- **Caller-carved scratch (2026-12-08).** The same mistake hides one level up: a caller hands an
+  inner a region it sized itself. `nonlinear_effects`, `generalized_gravity` and `gravity_torque`
+  gave `inverse_dynamics_inner` `6*num_pos` (it writes `6*NB`); `minv_inner` on the inv(CRBA) path
+  gave `crba_inner` its own no-F region, `43*NV + 72*bfs_width` on a fixed base (it writes `36*NB`),
+  which overruns once a robot has several followers per coordinate (one coordinate, four bodies:
+  115 against 144, through `s_F` and out of the arena of `minv`, `forward_dynamics` and `aba`).
+  fr3 and h1_2 fit, so no shipped robot showed it. Rule: a caller's region is at least the
+  callee's own `*_inner_temp_mem_size()`.
+- **memcheck is blind to most of these.** `s_temp` is followed by `s_topology_helpers` in every
+  arena, so a short overrun lands inside the launch's shared memory (fr3's bias kernels overran by
+  24 bytes into 220 bytes of topology ints: zero memcheck errors, no fault).
+  `test/cuda_equivalents/mimic_scratch_model.py::scratch_last` rewrites a generated header so
+  `s_temp` is carved last; the same overrun then leaves the arena and memcheck reports it.
+  `test_cuda_mimic_scratch_bounds.py` runs both layouts; `test/test_inner_scratch_covers_callee.py`
+  is the static twin. `test_shared_arena_covers_carve.py` cannot see this class: launch size and
+  carve agree on the wrong number.
 
 ### 1b. Shared linalg-helper bugs (one bug, fleet-wide blast radius)
 `gen_matmul` in `helpers/_lin_alg_helpers.py` used `36*((index/num)%NUM_JOINTS)` — for mimic
