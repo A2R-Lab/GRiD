@@ -480,7 +480,8 @@ class BaseDelegateMixin(ConventionMixin):
             raise NotImplementedError(
                 "a world-fixed wrench on a floating base under the MuJoCo convention composes this "
                 "surface's MuJoCo operators, which need a robot built with the MuJoCo kernel twins: "
-                "re-register with enable_mujoco_kernels=True. The numpy handle composes on the host "
+                "re-register with enable_mujoco_kernels=True (a robot with a mimic joint, a skew "
+                "joint axis or a ball joint never gets them). The numpy handle composes on the host "
                 "without them.")
         q = self._world_q(q)
         rows = self._world_rows(q, xfrc)

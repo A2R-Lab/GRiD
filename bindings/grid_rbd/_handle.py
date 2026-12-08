@@ -528,8 +528,9 @@ class RobotHandle(ConventionMixin):
 
     _MJX_TWINS_ADVICE = (
         "needs a floating-base robot built with the MuJoCo (mjx) kernel twins. "
-        "This robot was built with enable_mujoco_kernels=False, or it is a "
-        "mimic/skew model, which never gets the twins. Rebuild it with "
+        "This robot was built with enable_mujoco_kernels=False, or it has a "
+        "mimic joint, a skew joint axis or a ball joint, and such a robot never "
+        "gets the twins. Otherwise rebuild it with "
         "register_robot(..., enable_mujoco_kernels=True, force_rebuild=True).")
 
     def _shape_out(self, key: str, raw, *, mjx: bool = False):
@@ -1577,20 +1578,39 @@ class RobotHandle(ConventionMixin):
                 "the algorithm_list, a build by this version of grid_rbd, and no polynomial joint "
                 "coupling; rebuild it with register_robot(..., force_rebuild=True).")
         nv = self.num_vel
-        raw = self._runner.world_wrench_jacobian(q, self._active_point(q.shape[0]))
+        raw = self._world_kernel("world_wrench_jacobian", q, self._active_point(q.shape[0]))
         return np.ascontiguousarray(raw.reshape(q.shape[0], 6 * self.num_bodies, nv).transpose(0, 2, 1))
+
+    def _world_kernel(self, name, *args):
+        """Launch one world-form kernel. The wrapper exports the entry point for
+        every robot and compiles its body out when the generator emits no such
+        kernel (a polynomial joint coupling), so the ``has_`` flags are true there
+        and the launch reports a kernel that is not built. That report becomes the
+        refusal the public methods document."""
+        try:
+            return getattr(self._runner, name)(*args)
+        except RuntimeError as exc:
+            if "not built into this robot .so" not in str(exc):
+                raise
+            raise NotImplementedError(
+                f"{name} is not in this robot's library: the derivative of a world-fixed wrench "
+                "(wrench_convention='mujoco_world_com') is not generated for a robot with a "
+                "polynomial joint coupling, and needs 'inverse_dynamics' in the algorithm_list. "
+                "Values under a world-fixed load (inverse_dynamics, forward_dynamics, the steps) are "
+                "available; pass wrench_convention='grid_link_origin' for the link-constant "
+                "derivatives.") from exc
 
     def _world_form(self, name, q, rows):
         """Launch the first- or second-order world-form kernel: the baked-point
         kernel, or its twin with the application points in force."""
         point = self._active_point(q.shape[0])
         if point is None:
-            return getattr(self._runner, name)(q, rows)
+            return self._world_kernel(name, q, rows)
         if not getattr(self._runner, "has_world_wrench_jacobian", False):
             raise NotImplementedError(
                 f"{name} with point= needs a robot built by this version of grid_rbd; rebuild it "
                 "with register_robot(..., force_rebuild=True).")
-        return getattr(self._runner, name + "_point")(q, rows, point)
+        return self._world_kernel(name + "_point", q, rows, point)
 
     def world_wrench_gradient(self, q, xfrc, *, point=None, _convention=None):
         """Configuration derivative of the generalized force of a world-fixed wrench.
