@@ -282,9 +282,9 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
                         op = _op("crba")
                     except RuntimeError as exc:
                         raise mass_kernel_missing(key, exc) from exc
-                    return op(q).reshape(q.shape[0], nv, nv)
+                    return op(q, stamp_expect=stamp).reshape(q.shape[0], nv, nv)
                 terms["mass"] = mass
-            terms["load"] = lambda: load_jacobian(key, q)
+            terms["load"] = lambda: load_jacobian(key, q, stamp=stamp)
             grads = vjp_backward(recipe, ct, terms, nv=nv, nq=q.shape[1], q=q,
                                  mjx=mujoco, configuration_layout=configuration_layout, wanted=wanted)
             if recipe.u_via_minv:
@@ -314,7 +314,7 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
                 ("grad_concat",), None, nv=nv),
             "param_grad": lambda: ops.inverse_dynamics_regressor(
                 q, qd, torch.zeros_like(qd), ctx.gravity, stamp_expect=stamp).reshape(q.shape[0], nv, -1),
-            "load": lambda: load_jacobian("inverse_dynamics_wrt_params", q),
+            "load": lambda: load_jacobian("inverse_dynamics_wrt_params", q, stamp=stamp),
         }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout, wanted=wanted)
         return g["q"], g["qd"], g["params"], None, g["f_ext"]
 
@@ -332,7 +332,7 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
                 eye=torch.eye(nv, dtype=q.dtype, device=q.device)),
             "param_grad": lambda: ops.forward_dynamics_parameter_gradient(
                 q, qd, u, ctx.gravity, ctx.f_ext, stamp_expect=stamp).reshape(q.shape[0], nv, -1),
-            "load": lambda: load_jacobian("forward_dynamics_wrt_params", q),
+            "load": lambda: load_jacobian("forward_dynamics_wrt_params", q, stamp=stamp),
         }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout, wanted=wanted)
         return g["q"], g["qd"], g["u"], g["params"], None, g["f_ext"]
 
@@ -351,7 +351,7 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
             "grad": lambda: apply_out_layout(
                 _op("integrator_gradient")(q, qd, u, ctx.dt, ctx.it, ctx.gravity, ctx.f_ext, stamp_expect=stamp),
                 ("colmajor_whole", None), (2 * nv, 3 * nv), nv=nv),
-            "load": lambda: load_jacobian("integrator", q, int(ctx.it)),
+            "load": lambda: load_jacobian("integrator", q, int(ctx.it), stamp=stamp),
         }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout, wanted=wanted)
         return g["q"], g["qd"], g["u"], None, None, None, g["f_ext"]
 
@@ -715,25 +715,33 @@ class TorchRobotHandle(BaseDelegateMixin):
                 "coupling, and a build by this version of grid_rbd; rebuild it with "
                 "register_robot(..., force_rebuild=True).") from exc
 
-    def _world_form(self, name, q, rows, points):
+    def _world_form(self, name, q, rows, points, *, stamp=None, stamp_out=None):
+        """One world-form kernel. ``stamp`` is the model-version stamp of a forward
+        whose backward launches this kernel (checked, ``stamp_expect``);
+        ``stamp_out`` receives the version of a Jacobian that is itself a forward."""
         nv, nb = self.num_vel, int(self.num_bodies)
         batch = q.shape[0]
         q = q.detach().contiguous()
         if name == "world_wrench_jacobian":
-            return self._world_op(name)(q, points).reshape(batch, 6 * nb, nv).transpose(1, 2)
-        raw = self._world_op(name)(q, rows.detach().contiguous(), points)
+            return self._world_op(name)(q, points, stamp_out=stamp_out, stamp_expect=stamp).reshape(
+                batch, 6 * nb, nv).transpose(1, 2)
         if name == "world_wrench_gradient":
+            raw = self._world_op(name)(q, rows.detach().contiguous(), points, stamp_expect=stamp)
             return raw.reshape(batch, nv, nv).transpose(1, 2)
         # the kernel writes entry [k + NV*(m + NV*l)]
+        raw = self._world_op(name)(q, rows.detach().contiguous(), points)
         return raw.reshape(batch, nv, nv, nv).transpose(1, 3)
 
-    def _world_convert(self, q, rows):
-        return self._world_op("xfrc_to_link_wrench")(q.detach().contiguous(), rows.detach().contiguous())
+    def _world_convert(self, q, rows, *, stamp=None):
+        return self._world_op("xfrc_to_link_wrench")(q.detach().contiguous(), rows.detach().contiguous(),
+                                                     stamp_expect=stamp)
 
     def _world_force_fn(self):
         """``tau_ext = G xfrc`` as one autograd Function: value on the device from the
         world-form kernel ``G``; backward ``C^T ct`` in the configuration (``C`` is the
-        whole configuration derivative of the applied force) and ``G^T ct`` in the rows."""
+        whole configuration derivative of the applied force) and ``G^T ct`` in the rows.
+        The forward stamps the model version and the backward checks it, as every
+        other differentiable operator does."""
         fn = getattr(self, "_world_force_cache", None)
         if fn is not None:
             return fn
@@ -745,15 +753,16 @@ class TorchRobotHandle(BaseDelegateMixin):
         class WorldForce(torch.autograd.Function):
             @staticmethod
             def forward(ctx, q, rows, points):
-                jacobian = handle._world_form("world_wrench_jacobian", q, None, points)
+                stamp = torch.zeros(1, dtype=torch.int32, device=q.device)
+                jacobian = handle._world_form("world_wrench_jacobian", q, None, points, stamp_out=stamp)
                 ctx.points = points
-                ctx.save_for_backward(q, rows, jacobian)
+                ctx.save_for_backward(q, rows, jacobian, stamp)
                 return _contract(rows, jacobian.transpose(1, 2))
 
             @staticmethod
             def backward(ctx, ct):
-                q, rows, jacobian = ctx.saved_tensors
-                g = _contract(ct, handle._world_form("world_wrench_gradient", q, rows, ctx.points))
+                q, rows, jacobian, stamp = ctx.saved_tensors
+                g = _contract(ct, handle._world_form("world_wrench_gradient", q, rows, ctx.points, stamp=stamp))
                 if nq != nv:
                     g = _configuration_cotangent(g, q, mjx=False, layout=layout)
                 return g, _contract(ct, jacobian), None

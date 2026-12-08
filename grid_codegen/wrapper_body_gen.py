@@ -760,22 +760,77 @@ _WW_SWITCH = ("EULER", "SEMI_IMPLICIT_EULER", "MIDPOINT", "RK4", "TRAPEZOIDAL", 
 _BUF = "ffi::Buffer<GRID_FFI_T>"
 
 
+# B2 stamps of the world-form operators a backward pass launches. The force
+# ``tau_ext = G xfrc`` is an operator of its own: its forward is the Jacobian
+# (``stamped``) and its backward the gradient (``checked``). The link-load
+# cotangent of the dynamics launches the Jacobian and the conversion under the
+# stamp of the dynamics forward (``checked``). The multistage step is a forward.
+WW_STAMP_ROLES = {
+    "xfrc_to_link_wrench": ("checked",),
+    "world_wrench_jacobian": ("stamped", "checked"),
+    "world_wrench_gradient": ("checked",),
+    "integrator_world_wrench": ("stamped",),
+}
+
+
 def _ww_jax_head(name, buffers, out, attrs):
     sig = ["    cudaStream_t stream"] + [f"    {_BUF} {b}" for b in buffers] \
         + [f"    ffi::ResultBuffer<GRID_FFI_T> {out}"] + [f"    {t} {n}" for t, n in attrs] + ["    int64_t ctx_id"]
-    return [f"static ffi::Error grid_rbd_jax_{name}_impl(", ",\n".join(sig) + ")", "{",
-            "    GRID_RBD_CTX_OR_FFI(ctx_id);",
+    if name in WW_STAMP_ROLES:
+        # one body under the caller's admission, as for the generated role keys
+        sig = ["    GridCtx *ctx, cudaStream_t stream"] + sig[1:-1]
+        open_ = [f"static ffi::Error grid_rbd_jax_{name}_body(", ",\n".join(sig) + ")", "{",
+                 "    GRID_RBD_CTX_LOCALS(ctx);"]
+    else:
+        open_ = [f"static ffi::Error grid_rbd_jax_{name}_impl(", ",\n".join(sig) + ")", "{",
+                 "    GRID_RBD_CTX_OR_FFI(ctx_id);"]
+    return open_ + [
             f'    GRID_RBD_FFI_VALIDATE_2D(q, "{name}: q", grid::NUM_JOINTS);',
             "    int batch = (int)q.dimensions()[0];",
             f'    if (batch < 1) return ffi::Error::InvalidArgument("{name}: batch must be >= 1");',
             f'    if (batch > kMaxBatch) return ffi::Error::InvalidArgument("{name}: batch > max_batch");']
 
 
-def _ww_jax_bind(name, n_buffers, attrs):
+def _ww_jax_bind(name, n_buffers, attrs, role=""):
     tail = "".join(f'.Attr<{t}>("{n}")' for t, n in attrs)
-    return (f"XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_{name}, grid_rbd_jax_{name}_impl, ffi::Ffi::Bind()\n"
-            "    GRID_RBD_JAX_CTX_ " + "GRID_RBD_JAX_ARG_ " * n_buffers + "GRID_RBD_JAX_RET_\n"
+    suffix = "_" + role if role else ""
+    return (f"XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_{name}{suffix}, grid_rbd_jax_{name}{suffix}_impl, ffi::Ffi::Bind()\n"
+            "    GRID_RBD_JAX_CTX_ " + ("GRID_RBD_JAX_STAMP_ARG_ " if role == "checked" else "")
+            + "GRID_RBD_JAX_ARG_ " * n_buffers + "GRID_RBD_JAX_RET_"
+            + (" GRID_RBD_JAX_STAMP_RET_" if role == "stamped" else "") + "\n"
             f'    {tail}.Attr<int64_t>("ctx_id"));')
+
+
+def _ww_jax_entries(name, buffers, out, attrs):
+    """The plain entry of a stamped operator and its ``_stamped`` / ``_checked``
+    twins, with their registrations: the stamp write or check sits in the same
+    admission scope as the launch."""
+    operands = [f"    {_BUF} {b}" for b in buffers]
+    result = [f"    ffi::ResultBuffer<GRID_FFI_T> {out}"]
+    tail = [f"    {t} {n}" for t, n in attrs] + ["    int64_t ctx_id"]
+    call = f"grid_rbd_jax_{name}_body(g_ctx, stream, {', '.join([*buffers, out, *(n for _, n in attrs)])})"
+    stamp_in, stamp_out = ["    ffi::Buffer<ffi::S32> stamp"], ["    ffi::ResultBuffer<ffi::S32> stamp"]
+    L = []
+    for role in ("", *WW_STAMP_ROLES[name]):
+        sig = ["    cudaStream_t stream"] + (stamp_in if role == "checked" else []) + operands + result \
+            + (stamp_out if role == "stamped" else []) + tail
+        if role == "stamped":
+            L.append("// B2 `_stamped` twin (a differentiable forward): value + int32 version stamp.")
+        elif role == "checked":
+            L.append("// B2 `_checked` twin (a backward): refuses a stale forward stamp.")
+        L += [f"static ffi::Error grid_rbd_jax_{name}{'_' + role if role else ''}_impl(", ",\n".join(sig) + ")", "{",
+              "    GRID_RBD_CTX_OR_FFI(ctx_id);"]
+        if role == "checked":
+            L.append("    GRID_RBD_FFI_STAMP_CHECK(stamp);")
+        if role == "stamped":
+            L += [f"    ffi::Error e = {call};",
+                  "    if (e.failure()) return e;",
+                  f'    if (grid_rbd_stamp_write(g_ctx, stream, stamp->typed_data()) != cudaSuccess) return ffi::Error::Internal("{name}: stamp launch failed");',
+                  "    return ffi::Error::Success();"]
+        else:
+            L.append(f"    return {call};")
+        L += ["}", _ww_jax_bind(name, len(buffers), attrs, role)]
+    return L
 
 
 def gen_ww_jax_conversion() -> str:
@@ -795,7 +850,7 @@ def gen_ww_jax_conversion() -> str:
           "        out->typed_data(), q.typed_data(), grid::NUM_JOINTS, g_robot, batch);",
           f'    GRID_RBD_FFI_CHECK_LAUNCH("{name}_kernel");',
           "    return ffi::Error::Success();", "}",
-          _ww_jax_bind(name, 2, []),
+          *_ww_jax_entries(name, ["q", "xfrc"], "out", []),
           "#endif  // GRID_HAS_WORLD_WRENCH"]
     return "\n".join(L) + "\n"
 
@@ -820,7 +875,8 @@ def gen_ww_jax_map(name: str) -> str:
           f"        {', '.join(args)});",
           f'    GRID_RBD_FFI_CHECK_LAUNCH("{kernel}_kernel");',
           "    return ffi::Error::Success();", "}",
-          _ww_jax_bind(name, len(buffers), [("int64_t", "use_point")]),
+          *(_ww_jax_entries(name, buffers, "out", [("int64_t", "use_point")]) if name in WW_STAMP_ROLES
+            else [_ww_jax_bind(name, len(buffers), [("int64_t", "use_point")])]),
           f"#endif  // {gate}"]
     return "\n".join(L) + "\n"
 
@@ -852,7 +908,7 @@ def gen_ww_jax_step() -> str:
           "    // leave the force buffer zero for later calls",
           "    cudaMemsetAsync(g_data->d_f_ext, 0, (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T), stream);",
           "    return ffi::Error::Success();", "}",
-          _ww_jax_bind(name, 4, [("T", "dt"), ("int64_t", "it"), ("T", "gravity")]),
+          *_ww_jax_entries(name, ["q", "qd", "u", "xfrc"], "x_kp1_out", [("T", "dt"), ("int64_t", "it"), ("T", "gravity")]),
           "#endif  // GRID_HAS_INTEGRATOR_WORLD_WRENCH"]
     return "\n".join(L) + "\n"
 
@@ -879,16 +935,36 @@ def _ww_torch_attribute(name):
             f'    TORCH_CHECK(attribute == cudaSuccess, "{name}: could not set the shared memory size: ", cudaGetErrorName(attribute));']
 
 
+def _ww_torch_stamps(name, *, schema=False):
+    """The optional stamp arguments of a world-form torch op, after ``ctx_id``."""
+    names = {"stamped": "stamp_out", "checked": "stamp_expect"}
+    return "".join(", " + _torch_parameter(names[role], schema=schema) for role in WW_STAMP_ROLES.get(name, ()))
+
+
+def _ww_torch_stream(name):
+    L = ["    cudaStream_t stream = at::cuda::getCurrentCUDAStream();"]
+    if "checked" in WW_STAMP_ROLES.get(name, ()):
+        L.append("    grid_torch_stamp_check(g_ctx, stream, stamp_expect);")
+    return L
+
+
+def _ww_torch_return(name):
+    L = []
+    if "stamped" in WW_STAMP_ROLES.get(name, ()):
+        L.append("    grid_torch_stamp_write(g_ctx, stream, stamp_out);")
+    return L + ["    return out;", "}"]
+
+
 def gen_ww_torch_conversion() -> str:
     name = "xfrc_to_link_wrench"
     L = ["#ifdef GRID_HAS_WORLD_WRENCH",
-         f"static torch::Tensor torch_{name}(torch::Tensor q, torch::Tensor xfrc, int64_t ctx_id) {{",
+         f"static torch::Tensor torch_{name}(torch::Tensor q, torch::Tensor xfrc, int64_t ctx_id{_ww_torch_stamps(name)}) {{",
          "    GRID_RBD_CTX_OR_THROW(ctx_id);",
          "    const int nj = grid::NUM_JOINTS, nb = grid::NUM_BODIES;",
          f'    grid_torch_check(q, "{name}: q", nj);',
          "    int batch = grid_torch_batch(q);"]
     L += _ww_torch_rows(name, "xfrc", "6 * nb")
-    L += ["    cudaStream_t stream = at::cuda::getCurrentCUDAStream();",
+    L += [*_ww_torch_stream(name),
           "    auto out = grid_torch_empty(batch, 6 * nb, q);",
           f"    auto kernel = {_ww_kernel(name)};",
           "    const size_t smem = grid::XFRC_TO_LINK_WRENCH_DYNAMIC_SHARED_MEM_BYTES<T>();"]
@@ -897,14 +973,15 @@ def gen_ww_torch_conversion() -> str:
           f"    kernel<<<grid_rbd_grid_for(g_ctx, batch), {_WW_THREADS}, smem, stream>>>(",
           "        out.data_ptr<T>(), q.data_ptr<T>(), nj, g_robot, batch);",
           f'    grid_torch_check_launch("{name}_kernel");',
-          "    return out;", "}",
+          *_ww_torch_return(name),
           "#endif  // GRID_HAS_WORLD_WRENCH"]
     return "\n".join(L) + "\n"
 
 
 def gen_ww_torch_map(name: str) -> str:
     kernel, rows, count, gate = WW_SURFACE_MAPS[name]
-    args = "torch::Tensor q, " + ("torch::Tensor xfrc, " if rows else "") + "c10::optional<torch::Tensor> point, int64_t ctx_id"
+    args = "torch::Tensor q, " + ("torch::Tensor xfrc, " if rows else "") \
+        + "c10::optional<torch::Tensor> point, int64_t ctx_id" + _ww_torch_stamps(name)
     L = [f"#ifdef {gate}",
          f"static torch::Tensor torch_{name}({args}) {{",
          "    GRID_RBD_CTX_OR_THROW(ctx_id);",
@@ -919,7 +996,7 @@ def gen_ww_torch_map(name: str) -> str:
           '        grid_torch_check_rows(*point, batch, "point");',
           "        d_point = point->data_ptr<T>();",
           "    }",
-          "    cudaStream_t stream = at::cuda::getCurrentCUDAStream();",
+          *_ww_torch_stream(name),
           f"    auto out = grid_torch_empty(batch, {count}, q);",
           f"    auto kernel = {_ww_kernel(kernel)};",
           f"    const size_t smem = grid::{kernel.upper()}_DYNAMIC_SHARED_MEM_BYTES<T>();"]
@@ -929,7 +1006,7 @@ def gen_ww_torch_map(name: str) -> str:
     L += [f"    kernel<<<grid_rbd_grid_for(g_ctx, batch), {_WW_THREADS}, smem, stream>>>(",
           f"        {', '.join(launch)});",
           f'    grid_torch_check_launch("{kernel}_kernel");',
-          "    return out;", "}",
+          *_ww_torch_return(name),
           f"#endif  // {gate}"]
     return "\n".join(L) + "\n"
 
@@ -1670,11 +1747,11 @@ _TORCH_STRAGGLERS: dict[str, list[tuple[str, str, str | None]]] = {
                     "torch_forward_dynamics_armature_gradient", "GRID_HAS_FORWARD_DYNAMICS_ARMATURE_GRADIENT"),
                    ('"forward_dynamics_parameter_gradient(Tensor q, Tensor qd, Tensor u, float gravity, Tensor? f_ext=None, int ctx_id=0, Tensor? stamp_expect=None) -> Tensor"',
                     "torch_forward_dynamics_parameter_gradient", "GRID_HAS_FORWARD_DYNAMICS_PARAMETER_GRADIENT")],
-    "dyn_values": [('"xfrc_to_link_wrench(Tensor q, Tensor xfrc, int ctx_id=0) -> Tensor"',
+    "dyn_values": [('"xfrc_to_link_wrench(Tensor q, Tensor xfrc, int ctx_id=0, Tensor? stamp_expect=None) -> Tensor"',
                     "torch_xfrc_to_link_wrench", "defined(GRID_HAS_WORLD_WRENCH)")],
-    "dyn_gradients": [('"world_wrench_jacobian(Tensor q, Tensor? point=None, int ctx_id=0) -> Tensor"',
+    "dyn_gradients": [('"world_wrench_jacobian(Tensor q, Tensor? point=None, int ctx_id=0, Tensor? stamp_out=None, Tensor? stamp_expect=None) -> Tensor"',
                        "torch_world_wrench_jacobian", "defined(GRID_HAS_WORLD_WRENCH_JACOBIAN)"),
-                      ('"world_wrench_gradient(Tensor q, Tensor xfrc, Tensor? point=None, int ctx_id=0) -> Tensor"',
+                      ('"world_wrench_gradient(Tensor q, Tensor xfrc, Tensor? point=None, int ctx_id=0, Tensor? stamp_expect=None) -> Tensor"',
                        "torch_world_wrench_gradient", "defined(GRID_HAS_WORLD_WRENCH_JACOBIAN)"),
                       ('"world_wrench_hessian(Tensor q, Tensor xfrc, Tensor? point=None, int ctx_id=0) -> Tensor"',
                        "torch_world_wrench_hessian", "defined(GRID_HAS_WORLD_WRENCH_JACOBIAN)")],

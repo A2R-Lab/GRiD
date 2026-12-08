@@ -208,9 +208,9 @@ the same bias and is differentiable. A
 multistage step is differentiable on scalar joints; on a robot with a
 spherical joint its derivative raises, as the NumPy step gradient does. Second
 derivatives through autodiff are not offered, with or without a load. The
-backward pass of the applied force does not carry the model-version stamp that
-the unloaded operators check, so it does not detect a runtime model edit made
-between the forward and the backward pass.
+applied force stamps the model version in its forward and checks it in its
+backward, as the unloaded operators do, so a runtime model edit made between
+the two raises.
 
 Derivative methods. The three handles take the load on:
 

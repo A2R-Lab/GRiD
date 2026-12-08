@@ -556,9 +556,10 @@ cotangent of a link-frame ``f_ext`` needs the world-form kernels, which are
 generated with ``inverse_dynamics`` for a robot without polynomial joint
 coupling. A build that lacks the kernel raises at differentiation time and
 names it. No differentiable input returns a zero in place of its derivative.
-The ``qdd`` and ``f_ext`` cotangents are read from kernels that do not check
-the model-version stamp, so a backward pass that differentiates in those
-inputs alone does not detect a runtime model edit made after the forward.
+The kernels behind the ``qdd`` and ``f_ext`` cotangents check the
+model-version stamp of the forward like every other gradient kernel, so a
+backward pass that differentiates in those inputs alone also refuses a
+runtime model edit made after the forward.
 
 Each of these is a reverse-mode VJP only. There is no forward-mode
 (``jax.jvp`` / ``jax.jacfwd`` through them fails) and no higher-order
