@@ -443,7 +443,7 @@ PER_ALGO_SPECS: dict[str, dict] = {
         # No in-kernel repeated-single timing twin is emitted for this API.
         "single_call": "throw std::runtime_error(\"armature sensitivity: use the batch benchmark with N=1\")",
         "batch_with_mem": "grid::forward_dynamics_armature_gradient<float>(d,m,nullptr,GRAVITY,N,dim3(N,1,1),dimms,streams)",
-        "batch_compute_only": "grid::forward_dynamics_armature_gradient_kernel<float><<<dim3(std::min(N,d->workspace_timestep_slots)),dimms,grid::FORWARD_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<float>()>>>(d->d_dqdd_da,d->d_workspace,d->d_q_qd_u,3*grid::NUM_JOINTS,d->d_f_ext,m,GRAVITY,N); gpuErrchkKernel()",
+        "batch_compute_only": "grid::forward_dynamics_armature_gradient_kernel<float><<<dim3(std::min(N,d->workspace_timestep_slots)),dimms,grid::FORWARD_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<float>()>>>(d->d_dqdd_da,d->d_workspace,d->d_q_qd_u,3*grid::NUM_JOINTS,m,d->d_f_ext,GRAVITY,N); gpuErrchkKernel()",
         "batch_label": "FORWARD_DYNAMICS_ARMATURE_GRADIENT",
         "gate": "GRID_HAS_FORWARD_DYNAMICS_ARMATURE_GRADIENT",
         "shared_mem_skip": "FORWARD_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES",
@@ -666,7 +666,7 @@ PER_ALGO_SPECS: dict[str, dict] = {
         "shared_mem_skip": "INVERSE_DYNAMICS_BIAS_DYNAMIC_SHARED_MEM_BYTES",
     },
     "nonlinear_effects": {
-        "single_call":        "grid::nonlinear_effects_single_timing<float>(hd_data,d_robotModel,GRAVITY,SINGLE_CALL_ITERS_GLOBAL,dim3(1,1,1),dimms,streams)",
+        "single_call":        "grid::nonlinear_effects_single_timing<float>(hd_data,d_robotModel,nullptr,GRAVITY,SINGLE_CALL_ITERS_GLOBAL,dim3(1,1,1),dimms,streams)",
         "batch_with_mem":     "grid::nonlinear_effects<float>(d,m,nullptr,GRAVITY,N,dim3(N,1,1),dimms,streams)",
         "batch_compute_only": "grid::nonlinear_effects_compute_only<float>(d,m,nullptr,GRAVITY,N,dim3(N,1,1),dimms)",
         "batch_label": "NONLINEAR_EFFECTS",
