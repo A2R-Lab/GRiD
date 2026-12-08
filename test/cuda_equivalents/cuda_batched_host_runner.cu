@@ -80,7 +80,7 @@ void run() {
         print_matrix_col_major("MINV", k, &hd_data->h_Minv[k * NV * NV], NV, NV);
 
 #ifdef GRID_HAS_CRBA
-    grid::crba<T>(hd_data, d_robotModel, static_cast<T>(0), B, block_dimms, thread_dimms, streams);
+    grid::crba<T>(hd_data, d_robotModel, B, block_dimms, thread_dimms, streams);
     gpuErrchk(cudaPeekAtLastError());
     for (int k = 0; k < B; ++k)
         print_matrix_col_major("M", k, &hd_data->h_M[k * NV * NV], NV, NV);
