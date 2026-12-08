@@ -24,7 +24,7 @@ repository root:
    q = np.zeros(robot.get_num_pos())
    qd = np.zeros(robot.get_num_vel())
    qdd = np.zeros_like(qd)
-   tau, v, a, f = rbd.inverse_dynamics(q, qd, qdd, GRAVITY=-9.81)
+   tau, v, a, f = rbd.inverse_dynamics(q, qd, qdd, gravity=-9.81)
    M = rbd.crba(q)
    Minv = rbd.minv(q, output_dense=True)
    print(tau.shape, M.shape, Minv.shape)

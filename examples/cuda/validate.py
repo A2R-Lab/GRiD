@@ -45,7 +45,7 @@ def parse_blocks(text: str) -> dict[str, np.ndarray]:
 
 
 def ref_id(ref: RBDReference, q, qd, qdd) -> np.ndarray:
-    c = ref.inverse_dynamics(q, qd, qdd, GRAVITY=GRAVITY)
+    c = ref.inverse_dynamics(q, qd, qdd, gravity=GRAVITY)
     if isinstance(c, tuple):
         c = c[0]
     return np.asarray(c).ravel()

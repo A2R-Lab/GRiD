@@ -571,6 +571,7 @@ def test_d2ee_spill_tiers_are_size_and_base_selected(robot_id, base_mode, expect
     codegen.generate_fd_du = False
     codegen.generate_end_effector_pose_hessian = True
     codegen.generate_idsva_so_body_frame = False
+    codegen.generate_idsva_so_world_frame = False
     codegen.generate_fdsva_so = False
     codegen.include_fixed_kinematic_targets = False
 

@@ -127,9 +127,8 @@ def run(work, urdf_dir, robot_cases=(('iiwa14',False),('go2',True)),
             compare(f'{name}/{op}/torch', tv.detach().cpu().numpy(), expected)
             tv.sum().backward()
             jg = jax.jit(jax.grad(lambda x,y,z: getattr(jh,op)(x,y,z).sum(), argnums=(0,1,2)))(jnp.asarray(q),jnp.asarray(v),jnp.asarray(third))
-            differentiated = range(2 if op=='inverse_dynamics' else 3)
-            if op=='inverse_dynamics':
-                assert tt[2].grad is None  # documented: qdd is held constant
+            # Inverse dynamics differentiates in qdd too: d tau / d qdd = M(q).
+            differentiated = range(3)
             for k in differentiated:
                 compare(f'{name}/{op}/autograd-input{k}', np.asarray(jg[k]), tt[k].grad.cpu().numpy())
             # Independent central differences of the FP64 bundled oracle, including
@@ -148,7 +147,7 @@ def run(work, urdf_dir, robot_cases=(('iiwa14',False),('go2',True)),
         # Backward paths must retain the matching force row too. Compare BOTH
         # samples independently, not merely the summed gradient or backend parity.
         for op, third in [('inverse_dynamics', a), ('forward_dynamics', u)]:
-            differentiated = tuple(range(2 if op == 'inverse_dynamics' else 3))
+            differentiated = (0, 1, 2)
             jf = jax.jit(jax.grad(
                 lambda x, y, z: getattr(jh, op)(x, y, z, f_ext=jnp.asarray(fe)).sum(),
                 argnums=differentiated))
@@ -175,9 +174,10 @@ def run(work, urdf_dir, robot_cases=(('iiwa14',False),('go2',True)),
             for op in ('idsva_so','fdsva_so'):
                 arg = a if op=='idsva_so' else u
                 actual = getattr(h,op)(q,v,arg)
-                # Velocity axes commute in both operators. Keep this installed-wheel
+                # Velocity axes commute in both operators, and both return the
+                # velocity-velocity block third. Keep this installed-wheel
                 # check independent of the checkout's test helpers.
-                vv = np.asarray(actual[1 if op == 'idsva_so' else 2])
+                vv = np.asarray(actual[2])
                 np.testing.assert_allclose(vv, vv.swapaxes(-2, -1), rtol=2e-4, atol=2e-4,
                                            err_msg=f'{name}/{op}/velocity Hessian symmetry')
                 expected = [getattr(ref,op)(q[i].astype(float),v[i].astype(float),arg[i].astype(float)) for i in range(len(q))]
