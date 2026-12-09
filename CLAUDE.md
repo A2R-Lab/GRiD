@@ -136,14 +136,14 @@ allowances (`GRID_SPLIT_MEMORY_CAP_GIB`; it lowers the budget, never raises it);
 resume must repeat them. `--print-resources` reports cores, memory, budget and
 profile settings without compiling. Adaptive admission
 charges measured per-class peaks, scales the reserve and the build
-width to the machine and waits under memory pressure (`RELEASING.md`); its
+width to the machine and waits under memory pressure (`docs/RELEASING.md`); its
 `--shard-jobs N` runs N GPU shards at once, and it recorded the 0.7.5 release
 receipt with three. A test must not write inside the checkout: a shard that
 finishes meanwhile records a dirty tree and the release verify refuses it
 (resume re-runs those shards). Require a cold pilot before choosing
 bounded overlap for a release. Pressure drains
 owned work, never peers. Resume preserves the profile; serial fallback starts
-a fresh full run without carried outcomes. See `RELEASING.md` for admission,
+a fresh full run without carried outcomes. See `docs/RELEASING.md` for admission,
 pause/resume and fallback provenance.
 **Receipt policies (two-tier, user decision 2026-08-20).** The committed
 `gpu-proof.json` goes stale — and CI's verify-receipt job goes RED — the
@@ -224,6 +224,7 @@ seconds of regeneration, never an nvcc rebuild.
 
 ## Deeper reading
 
-`docs/source/user_guide/concepts/{design_principles,codegen_architecture,resource_tier_system}.rst`
+`docs/source/contributing/{design_principles,codegen_architecture}.rst` and
+`docs/source/user_guide/cuda/resource_tier_system.rst`
 for the codegen architecture (the `*_inner`/`*_device`/`*_kernel`/host layer stack, the shared-memory
 tier/spill system) and `docs/agent_debugging_guide.md` for the accumulated bug classes.

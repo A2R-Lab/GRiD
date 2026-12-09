@@ -21,4 +21,4 @@ def test_release_pair_calls_identification_gate():
         assert contract in body
     root = Path(__file__).parents[1]
     assert 'tools/check_installed_package.py' in (root/'test/gpu-proof-policy-release.yaml').read_text()
-    assert '--gpu --reload' in (root/'RELEASING.md').read_text()
+    assert '--gpu --reload' in (root/'docs/RELEASING.md').read_text()

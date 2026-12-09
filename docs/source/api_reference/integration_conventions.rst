@@ -82,8 +82,8 @@ This applies to the generated ``grid_plant::plant_step_kernel`` and
 ``[position_world, quaternion_xyzw, velocity_body_linear, velocity_body_angular]``
 for the pure free body; the tangent and output charts are those defined above.
 The bounded free-body acceptance covers Euler and semi-implicit Euler in both
-precisions. It does not establish MuJoCo-coordinate equivalence or additional
-integrator support.
+precisions. It does not establish MuJoCo-coordinate equivalence or support for
+other integrators.
 
 A force f applied at body-fixed position r relative to the body origin contributes
 ``[f, cross(r,f) + reaction_moment]``. If the COM is c, the equivalent moment
@@ -97,17 +97,15 @@ dynamics, gravity and manifold maps remain state-dependent. State-dependent
 actuation requires its own chain rule. This contract does not supply rotor
 states, bounds, controller logic or an actuation-provider interface.
 
-The permanent ``free_body_contract.urdf`` fixture and independent Newton--Euler
-oracle under ``test/cuda_equivalents`` include an offset COM, tilted attitude,
-nonzero rates, each wrench axis and a four-column rotor map. They check complete
-discrete A/B in the same chart, not merely acceleration derivatives. Consumer
-adapters must preserve nonzero base rows; upstream tests do not attest adapters
-that zero those rows.
+A consumer adapter must preserve nonzero base rows. The contract is tested
+with ``free_body_contract.urdf`` and an independent Newton-Euler oracle under
+``test/cuda_equivalents``, on the complete discrete ``A`` and ``B`` in the
+same chart.
 
 What plant_step_hessian means
 ------------------------------------
 
-The existing name denotes **moving-gradient sensitivity**:
+The name denotes the sensitivity of the moving gradient:
 
 .. math::
 
@@ -120,7 +118,7 @@ perturbation, gradient column. The native flat index is
 ``o*nz*nz + a*nz + b``, ``nz=3*nv``; native G is column-major.
 
 On scalar Euclidean states this is an ordinary component Hessian. On a manifold
-it can be asymmetric. It is **not** the symmetric Hessian in one fixed
+it can be asymmetric. It is not the symmetric Hessian in one fixed
 input/output chart, nor the Hessian of a nonzero shooting defect. Symmetrization
 does not derive the missing transport terms. Fixed-chart weighted curvature,
 successor/mixed defect blocks and general second-order transport are not provided
@@ -132,7 +130,26 @@ with a fixed base. Multistage step Hessians remain unsupported. The NumPy/CUDA
 second-order surface does not imply a JAX/Torch Hessian handle method. Existing
 floating-plus-spherical and resource-tier restrictions remain separate; metadata
 coverage alone does not establish plant support. The workspace binder in
-:doc:`workspace_composition` has a narrower scope than the lower-level plant.
+:doc:`../user_guide/cuda/workspace_composition` has a narrower scope than the lower-level plant.
+
+.. _the-floating-step-hessian:
+
+The floating step Hessian
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For Euler and semi-implicit Euler, let ``G`` be the step gradient at the
+current state and control. ``plant_step_hessian`` returns ``H[o, a, b]``, the
+derivative of ``G[o, b]`` along tangent direction ``a``. Each gradient uses
+the input tangent basis at its own state and the output tangent basis at its
+own predicted next state, so a finite-difference check perturbs the
+configuration by retraction and recomputes the whole step gradient. The last
+two axes have different roles and may be asymmetric on a free base.
+
+A float32 check on a tilted floating iiwa14 with zero base wrench at
+``dt = 0.0125`` found an absolute discrepancy of 1.24e-4 in the velocity rows
+against a double-precision difference of gradients. Two terms of the
+acceleration Hessian partly cancel on that input. This is one measured
+example, not a bound for other states or robots.
 
 Thread-local generated primitives
 ---------------------------------
@@ -147,7 +164,7 @@ For namespace ``grid`` the configuration entry points are::
 Inputs are full independent configurations. Dense outputs contain ``nv`` and
 two ``nv*nv`` values, with matrices column-major and off-block zeros written.
 The compact form writes two width-by-width matrices. ``capacity`` counts T
-elements in **each** output, not bytes. An invalid block or insufficient capacity
+elements in each output, not bytes. An invalid block or insufficient capacity
 returns false with both outputs untouched. Empty coordinate outputs are not read
 or written. ``model::coordinate_block_count`` and
 ``model::coordinate_block(id, record)`` expose kind, ``q_start``, ``v_start``,
@@ -171,8 +188,8 @@ Local transforms use the descriptor's effective joint IDs::
    bool model::joint_transform_scalar<T>(joint_id, coordinate, out16);
 
 Both write all 16 column-major parent-from-child homogeneous entries from the
-same resolved symbolic placement. The scalar input is an **absolute native
-coordinate**, not an increment or a full configuration. It admits independent
+same resolved symbolic placement. The scalar input is an absolute native
+coordinate, not an increment or a full configuration. It admits independent
 revolute, continuous and prismatic joints only. Dependent/mimic, constant,
 helical and multicoordinate joints use the general route. General transforms
 read only the selected joint's necessary coordinates; a constant transform
@@ -180,16 +197,12 @@ requires no q read. Runtime IDs may differ across lanes. No constant-cell input,
 FK traversal, arena, cached pose, mutable table or collective is involved.
 
 Invalid IDs and unsupported scalar routes return false without output writes.
-Both new routes refuse ``runtime_transform`` builds, whose live spatial dynamics
-tables do not define the baked homogeneous placement. Existing transform APIs
-are unchanged. Keep output disjoint from input, and retain caller publication
-and scratch-reuse fences when replacing a legacy helper.
+Both routes refuse ``runtime_transform`` builds, whose live spatial dynamics
+tables do not define the baked homogeneous placement. Keep the output disjoint
+from the input.
 
-The scalar writer currently retains a device call boundary: the composed
-divergent suffix regression exposed incorrect FP32 results with an inlined
-writer on the tested toolchain. Standalone evaluation and memory sanitizers
-did not reveal the failure. Account for compiled call-frame/local storage in
-the enclosing caller; additive source APIs do not imply runtime cost parity.
+The scalar writer is a device call and is not inlined. Account for its call
+frame and local storage in the enclosing caller.
 
 Parameters, identity and mutation
 ----------------------------------------

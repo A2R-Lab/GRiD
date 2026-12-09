@@ -1,6 +1,6 @@
 # GRiD examples
 
-The [go2 quickstart](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/fast_robot_setup.html#go2-first-run)
+The [go2 quickstart](https://a2r-lab.org/GRiD/docs/user_guide/cuda/collisions.html#go2-first-run)
 includes a downloadable URDF, Python script and CUDA source for model inspection and a checked GPU clearance result.
 
 The examples in this checkout are grouped under the two entry points the

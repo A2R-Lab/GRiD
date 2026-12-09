@@ -81,7 +81,7 @@ spheres and returns a spherized URDF:
   resolve directly; `package://` is tried relative to the URDF dir.
 
 The current generation/report CLI and geometry contract are documented in
-`docs/source/user_guide/tutorials/collisions.rst`.
+`docs/source/user_guide/cuda/collisions.rst`.
 
 Coarse `resolution` ⇒ broad tier, fine ⇒ fine tier. Pass several to `--collision-res` (or
 `multi_tier_collision_spec_from_urdf`) and each density is spherized independently, then wired into

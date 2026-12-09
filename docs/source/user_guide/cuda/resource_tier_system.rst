@@ -1,0 +1,272 @@
+Resource-tier system
+====================
+
+The resource-tier system lets a caller of the generated header choose the
+shared-memory and register profile of every generated kernel and device
+routine. It is for code that includes ``grid.cuh`` in its own kernel. The
+Python handles need none of it: they launch each kernel at the tier baked
+for that algorithm, ``grid::launch_cfg<GRID_ALGO_*>::TIER``, which comes from
+the launch profile in ``grid_assets/launch_configs/<robot>/<gpu>.json`` (see
+:doc:`../performance/tuning`). An untuned robot or algorithm uses
+``TIER_SHARED``.
+
+Tiers
+-----
+
+Every generated ``__global__`` kernel and every inline-callable ``_device`` or
+``_inner`` function takes a template parameter ``int RESOURCE_TIER``, default
+``TIER_SHARED``. The tier selects a launch bound, a shared-memory footprint
+and a register limit, so that a GRiD routine fits the resource budget of the
+kernel that calls it.
+
+.. list-table:: Tier semantics
+   :header-rows: 1
+   :widths: 18 22 22 38
+
+   * - Tier
+     - ``launch_bounds``
+     - Register cap (sm_120)
+     - Shared memory
+   * - ``TIER_SHARED`` (default)
+     - ``MAX_PERF_LEVEL_THREADS`` (288 to 512 per robot)
+     - about 128 to 186 per thread
+     - All inner scratch in shared memory. Fastest.
+   * - ``TIER_LITE``
+     - ``min(2*SUGGESTED, 768)``
+     - about 85 per thread
+     - The lowest spill level that fits the 48 KB target
+       (``cuda_target_lite_shared_mem_bytes``), never less spill than
+       ``TIER_SHARED``. On a robot with several spill levels this is an
+       intermediate level.
+   * - ``TIER_MINIMAL``
+     - ``1024`` (hardware cap)
+     - about 64 per thread
+     - All inner scratch in ``d_workspace``. Smallest shared-memory
+       footprint and the widest choice of block size.
+
+The register cap follows from ``regs_per_thread * max_threads <= 65536`` on
+sm_120. A tighter launch bound lets the compiler use more registers per
+thread. ``__launch_bounds__`` limits the maximum block size only; it does not
+fix the launch.
+
+.. _memory-hierarchy-shared-versus-global-spills-and-l2-pinning:
+
+Shared memory, global memory and spills
+---------------------------------------
+
+An inner's working set holds inputs and outputs, which the caller places, and
+scratch. Scratch lives in shared memory (fast and scarce: about 48 KB by
+default and about 100 KB opt-in per block on sm_120) or in the global
+workspace ``d_workspace`` (device memory, abundant and slower). A spill moves
+a scratch buffer from shared memory to ``d_workspace``.
+
+The inner decides the placement of each spillable buffer from a compile-time
+placement parameter. The caller sizes both arenas from the exposed constants,
+passes both pointers and passes the placement. All parameters default to
+shared memory.
+
+.. list-table:: Inner placement parameters
+   :header-rows: 1
+   :widths: 26 24 50
+
+   * - Inner
+     - Placement parameter
+     - Buffer it places
+   * - ``minv_inner``
+     - ``bool F_IN_SMEM``
+     - the 6·NV² articulated-body F region
+   * - ``forward_dynamics_inner``
+     - ``bool MINV_F_IN_SMEM``
+     - the internal Minv F region
+   * - ``aba_inner``
+     - ``bool TEMP_IN_SMEM``
+     - the recursion scratch band
+   * - ``end_effector_pose_gradient_inner``
+     - ``bool TEMP_IN_SMEM``
+     - the double-buffered kinematic-chain workspace
+   * - ``fdsva_so_contract``
+     - ``bool SCRATCH_IN_SMEM``
+     - the 4·NV³ contraction scratch
+   * - ``integrator_inner``
+     - ``bool MINV_F_IN_SMEM``
+     - the forward-dynamics inner's Minv F region (value path)
+   * - ``integrator_gradient_kernel``
+     - per-tier level
+     - the ``Dqdd`` block, the ``dAB`` output and the embedded
+       inverse-dynamics-gradient scratch
+   * - ``multi_target_position`` and ``_gradient`` kernels
+     - per-tier output placement
+     - at ``TIER_SHARED`` outputs are staged in static shared memory and
+       copied out; at spilled tiers they are written directly to global
+       memory, with per-timestep scratch in ``d_workspace``. The generated
+       hosts pass ``hd_data->d_workspace``.
+   * - ``*_device`` (``inverse_dynamics_gradient``,
+       ``forward_dynamics_gradient``, ``idsva_so``,
+       ``end_effector_pose_hessian``)
+     - ``int RESOURCE_TIER``
+     - the whole inner ``s_temp`` arena
+
+Each algorithm has a fixed list of spill levels. Level 0 keeps everything in
+shared memory, and each higher level moves more buffers to ``d_workspace``.
+The generator maps each tier to a level per robot, from what fits that
+robot's shared-memory budget. Every level computes the same numbers.
+
+A small robot such as iiwa14 or go2 keeps every tier at level 0. Its tiers
+then share one kernel body and differ only in ``__launch_bounds__``, so the
+register allocation, and therefore the timing, can still differ between
+tiers. For an algorithm with no spill at all, such as ``inverse_dynamics``, a
+looser launch bound can make a tier slower through register pressure. A large
+robot such as h1_2 maps the lower tiers to deeper levels. The generated
+``*_IN_SMEM<TIER>()`` constants report the placement each tier has for the
+robot you generated.
+
+Pinning the workspace in persisting L2 cache is off by default
+(``GRID_CUDA_ENABLE_L2_PERSISTING`` is ``0``). In a controlled comparison on
+an RTX 5090 it never helped and slowed 17 of 51 cells, by up to 23 %. Build
+with ``-DGRID_CUDA_ENABLE_L2_PERSISTING=1`` to enable it if your GPU or
+workload measures otherwise. The experiment is recorded in
+:ref:`the design principles <design-l2-pinning>`.
+
+Block-wide parallelism in the inners
+------------------------------------
+
+Every parallel region of an inner is a block-stride loop::
+
+    for (int i = threadIdx.x + threadIdx.y * blockDim.x;
+         i < WORK_ITEMS;
+         i += blockDim.x * blockDim.y) { ... }
+
+The same generated routine is therefore correct at any block size, from 32
+threads to 1024, including when the block size does not divide the work
+evenly. The caller chooses the block size for its own kernel's occupancy
+without regenerating. Each algorithm uses its natural parallel width
+(tensor elements, columns per degree of freedom, 6×6 blocks per body) as the
+loop bound. Where the recursion is serial, as in the breadth-first sweeps,
+the parallel regions between syncs still use the whole block.
+
+.. _suggested-thread-counts:
+
+Suggested thread counts
+~~~~~~~~~~~~~~~~~~~~~~~
+
+The tuned ``launch_cfg`` entries are per GPU and exist only for robots the
+autotuner has visited. For every other case, and for a kernel that fuses
+several algorithms, the header defines ``grid::<ALGO>_SUGGESTED_THREADS`` for
+each algorithm (and ``grid::TRACKING_COST_SUGGESTED_THREADS`` when the plant
+preset is generated). The value is the smallest multiple of 32 that covers
+the widest block-parallel compute loop reachable from the algorithm's kernel,
+clamped to [32, 1024]. Copy and zero-fill loops are not counted. It does not
+depend on the GPU. A fused kernel takes the maximum over the algorithms it
+calls, in place of ``MAX_PERF_LEVEL_THREADS``.
+``launch_cfg<GRID_ALGO_*>::THREADS`` remains the tuned value where one
+exists. On iiwa14 the suggestion is 96 for inverse dynamics and 352 for its
+gradient, which equals that robot's ``MAX_PERF_LEVEL_THREADS``.
+
+Exposed sizing and placement constants
+--------------------------------------
+
+For every spillable inner the header defines three constants, shown here for
+``fdsva_so``::
+
+    // bytes to reserve in shared memory for this placement
+    template <typename T, bool SCRATCH_IN_SMEM = true>
+    constexpr size_t FDSVA_SO_INNER_SMEM_BYTES();
+
+    // bytes to reserve in global memory for this placement
+    template <typename T, bool SCRATCH_IN_SMEM = true>
+    constexpr size_t FDSVA_SO_INNER_WORKSPACE_BYTES();
+
+    // the placement codegen assigned to each tier, for THIS robot
+    template <int TIER>
+    constexpr bool FDSVA_SO_SCRATCH_IN_SMEM();
+
+The sizes depend on the placement, not on the tier. With the scratch in
+shared memory, ``FDSVA_SO_INNER_SMEM_BYTES`` is 4 nv\ :sup:`3` elements and
+``FDSVA_SO_INNER_WORKSPACE_BYTES`` is zero; with the scratch in global memory
+the two swap.
+
+.. list-table:: Sizing and placement constants of the other inners
+   :header-rows: 1
+   :widths: 60 40
+
+   * - Sizes
+     - Placement per tier
+   * - ``MINV_INNER_{SMEM,WORKSPACE}_BYTES<T, F_IN_SMEM>``
+     - ``MINV_F_IN_SMEM<TIER>``
+   * - ``FD_INNER_{SMEM,WORKSPACE}_BYTES<T, MINV_F_IN_SMEM>``
+     - ``FD_MINV_F_IN_SMEM<TIER>``
+   * - ``ABA_INNER_{SMEM,WORKSPACE}_BYTES<T, TEMP_IN_SMEM>``
+     - ``ABA_TEMP_IN_SMEM<TIER>``
+   * - ``EE_GRAD_INNER_{SMEM,WORKSPACE}_BYTES<T, TEMP_IN_SMEM>``
+     - ``EE_GRAD_TEMP_IN_SMEM<TIER>``
+   * - ``FORWARD_DYNAMICS_GRADIENT_DEVICE_INLINE_``,
+       ``INVERSE_DYNAMICS_GRADIENT_DEVICE_INLINE_``,
+       ``END_EFFECTOR_POSE_HESSIAN_DEVICE_INLINE_``,
+       ``IDSVA_SO_DEVICE_INLINE_{SMEM,WORKSPACE}_BYTES<T, TIER>``
+     - keyed on the tier directly; these ``*_device`` entries place their
+       scratch internally
+
+To call an inner inline:
+
+#. Choose a tier, and read ``<ALGO>_..._IN_SMEM<TIER>()`` for the placement
+   it has on your robot.
+#. Reserve ``..._INNER_SMEM_BYTES<T, placement>()`` of your block's dynamic
+   shared memory for the routine's ``s_temp``.
+#. Allocate once, with ``cudaMalloc``,
+   ``..._INNER_WORKSPACE_BYTES<T, placement>()`` per concurrently resident
+   block for ``d_workspace``. The size is zero when the placement keeps
+   everything in shared memory.
+#. Call ``<algo>_inner<T, placement>(..., s_temp, d_workspace, ...)``.
+
+Inline-CUDA entry points
+------------------------
+
+Every ``*_kernel<T, RESOURCE_TIER>`` takes the tier. The following device
+functions take the tier or a placement and a caller-provided
+``T *d_workspace``:
+
+* ``fdsva_so_contract<T, SCRATCH_IN_SMEM>(s_df2, s_idsva_so, s_Minv,
+  s_df_du, s_XImats, s_temp, d_workspace, gravity)``. The 4·nv³ scratch is in
+  ``s_temp`` or in ``d_workspace``.
+* ``forward_dynamics_gradient_device<T, RESOURCE_TIER>(s_df_du,
+  s_q, s_qd, [s_qdd, s_Minv | s_u], d_robotModel, gravity,
+  d_workspace)``. The whole ``s_temp`` arena follows the tier.
+* ``inverse_dynamics_gradient_device<T, RESOURCE_TIER>(s_dc_du,
+  s_q, s_qd, [s_qdd], d_robotModel, gravity, d_workspace)``. The whole
+  ``s_temp`` arena follows the tier.
+* ``end_effector_pose_hessian_device<T, RESOURCE_TIER>
+  (s_d2eePos, s_deePos, s_q, d_robotModel, d_workspace)``. The
+  ``s_d2eeTemp`` slot (the 2*16*num_ees*n² part) follows the tier; the rest
+  stays in shared memory at every tier.
+* ``idsva_so_device<T, RESOURCE_TIER>(s_idsva_so, s_q, s_qd, s_qdd,
+  d_robotModel, gravity, d_workspace)``. It calls the world-frame inner for a
+  floating base, for any robot with a spherical joint and for a fixed base
+  with ``nv >= NV_FIXED_WORLD_THRESHOLD`` (20), and the body-frame inner
+  otherwise, selected at generation time (:ref:`dynamics-idsva`). The inner scratch follows the tier.
+
+Example::
+
+   __global__ void my_outer_kernel(...) {
+       extern __shared__ unsigned char s_arena[];
+       // ... slice s_arena for your own buffers ...
+       T *s_grid_temp = /* slice for GRiD primitive */;
+
+       constexpr bool in_smem = grid::FDSVA_SO_SCRATCH_IN_SMEM<grid::TIER_MINIMAL>();
+       // The launch passed grid::FDSVA_SO_INNER_SMEM_BYTES<T, in_smem>() bytes of
+       // dynamic shared memory for s_grid_temp (zero when the scratch is in global
+       // memory) and allocated grid::FDSVA_SO_INNER_WORKSPACE_BYTES<T, in_smem>()
+       // bytes of workspace (4 * NV^3 * sizeof(T) in that case).
+
+       grid::fdsva_so_contract<T, in_smem>(
+           s_df2, s_idsva_so, s_Minv, s_df_du, s_XImats,
+           /* s_temp */ s_grid_temp,   // unused when in_smem is false
+           /* d_workspace */ workspace, // global mem
+           gravity);
+   }
+
+Design rationale
+----------------
+
+The reasons for this design, the rules a new inner must follow, the entry
+points from the Python handle down to the device routine, and the diagnostic
+tools that measure the tiers are on :doc:`../../contributing/design_principles`.

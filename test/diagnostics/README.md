@@ -14,7 +14,7 @@ self-describing.
 
 ### `tier_baseline.py` (current)
 Empirical resource matrix for the resource-tier design
-(`docs/source/user_guide/concepts/resource_tier_system.rst`). For each
+(`docs/source/user_guide/cuda/resource_tier_system.rst`). For each
 algorithm × robot config, it captures:
 
 - Per-thread register count + spill stores at `__launch_bounds__(MAX_PERF_LEVEL_THREADS)`

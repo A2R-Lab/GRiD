@@ -1,0 +1,96 @@
+Tuning for your GPU
+===================
+
+There are two tuning steps: the GLASS linear algebra table for the host, and
+the launch configuration of each GRiD kernel for a robot and GPU.
+
+Per-host autotuning (recommended for production)
+------------------------------------------------
+
+Run the GLASS autotuner once per host. It takes 10 to 15 minutes and writes
+``external/GLASS/bench/tuning/<hostname>.cuh``; the shipped table is not
+changed:
+
+.. code-block:: shell
+
+   cd external/GLASS
+   python3 bench/autotune.py --sm AUTO
+
+Use the file in later builds with
+``-DGLASS_TUNING_TABLE_LOCAL='"external/GLASS/bench/tuning/<hostname>.cuh"'``
+(:doc:`../getting_started/installation`).
+
+.. _autotune-launch-config:
+
+Autotune launch config for your robot / GPU
+-------------------------------------------
+
+A GRiD kernel gives the same result at any block size, so the resource tier
+and the threads per block of each algorithm are performance choices that
+depend on the robot and the GPU. Measured choices are stored in
+``grid_assets/launch_configs/<robot>/<gpu>.json``. The generator bakes the
+matching file into the header, and the host launchers and the Python handles
+take their defaults from it. Without a file for the robot and GPU, GRiD uses
+a conservative default that is correct and slower. A handle can also load a
+profile at run time with ``apply_profile_overlay``.
+
+To autotune a robot on a GPU and write the override:
+
+.. code-block:: shell
+
+   bash grid_assets/autotune_robot.sh <robot> [fixed floating]
+
+   # examples
+   bash grid_assets/autotune_robot.sh iiwa14             # fixed + floating
+   bash grid_assets/autotune_robot.sh go2 floating        # floating only
+   GPU_KEY=a40_sm86 bash grid_assets/autotune_robot.sh g1  # force the GPU key
+
+The script:
+
+#. Detects the GPU with ``nvidia-smi`` and derives the key
+   ``<model>_sm<arch>``, for example ``rtx5090_sm120``. If detection fails,
+   set ``GPU_KEY``.
+#. Runs the sweep (``per_algo_bench.py --mode autotune --stage sweep``) for
+   the robot and bases. It compiles one translation unit at a time
+   (``--compile-jobs 1``) to bound memory.
+#. Writes ``grid_assets/launch_configs/<robot>/<gpu>.json`` with the fields
+   ``gpu``, ``cuda_arch``, ``gpu_name``, ``autotune_N``, ``source`` and
+   ``bases``.
+
+Then regenerate the robot's header, which finds the new file, and rebuild.
+The sweep times batches of ``N=256`` (override with ``AUTOTUNE_N``). Run it
+on a quiet GPU.
+
+To share a configuration, open a pull request that adds the one file. The
+checklist is in `grid_assets/launch_configs/README.md
+<https://github.com/A2R-Lab/GRiD/blob/main/grid_assets/launch_configs/README.md>`_.
+
+.. _baked-launch-profile:
+
+The profile baked into a build
+------------------------------
+
+The launch profile baked into a build is the one among
+``grid_assets/launch_configs/<robot>/*.json`` whose name ends in
+``_sm<arch>`` for the ``cuda_arch`` being built. Several profiles for one
+architecture resolve to the default, else the first by name; GPU models that
+share an architecture are not told apart. With no match the default profile is
+baked with a one-time warning: it is correct but not that GPU's measured
+optimum. The choice is part of the cache key and is recorded in ``meta.json``
+as ``launch_config_gpu``.
+
+Re-baking launch configs: ``refresh_launch_configs.sh``
+-------------------------------------------------------
+
+``grid_assets/refresh_launch_configs.sh`` rewrites the launch configurations
+from an existing tier sweep without recompiling. It reads the latest
+``tier_sweep_phased_*`` sweep in the local benchmark archive, or
+``--sweep-dir``, merges the picks, writes the per-robot ``bases`` (and
+``ffi_bases`` with ``--with-ffi``) and prints a ``git diff`` of
+``grid_assets/launch_configs/``. It never commits.
+
+``autotune_robot.sh`` builds one binary per tier, which takes about an hour
+for the second-order kernels of a large robot (g1, h2_plus). Use it for a
+robot and GPU with no earlier sweep. ``refresh_launch_configs.sh`` reuses the
+binaries of a phased tier sweep
+(``bash test/benchmarks/run_tier_sweep_phased.sh``).

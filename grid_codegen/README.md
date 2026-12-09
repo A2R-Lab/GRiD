@@ -32,14 +32,14 @@ before rebuilding the pybind extension.
 
 ## Canonical guides
 
-- [Architecture](../docs/source/user_guide/concepts/codegen_architecture.rst):
+- [Architecture](../docs/source/contributing/codegen_architecture.rst):
   three external layers (device, kernel, host), plus internal compositional
   helpers. Scratch arguments vary by algorithm; consult generated signatures.
-- [Adding an algorithm](../docs/source/user_guide/tutorials/adding_an_algorithm.rst):
+- [Adding an algorithm](../docs/source/contributing/adding_an_algorithm.rst):
   reference implementation, emitter, descriptors, ABI rows, tests and docs.
-- [CUDA support](../docs/source/user_guide/tutorials/cuda_support_status.rst):
+- [CUDA support](../docs/source/api_reference/cuda_support_status.rst):
   operation-specific joint/model restrictions.
-- [Collision workflow](../docs/source/user_guide/tutorials/collisions.rst):
+- [Collision workflow](../docs/source/user_guide/cuda/collisions.rst):
   geometry preparation, fidelity reporting, and warp/block interfaces.
 
 Byte-identical refactors should pass the byte gate. Numerical changes need

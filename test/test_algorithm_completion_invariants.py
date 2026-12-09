@@ -29,7 +29,20 @@ from grid_codegen.abi_specs import ABI_SPECS
 
 REPO = Path(__file__).resolve().parents[1]
 DOCS = REPO / "docs" / "source"
-TUTORIAL = DOCS / "user_guide" / "tutorials" / "python_wrappers.rst"
+
+
+class _Pages:
+    """The Python guide pages the python_wrappers tutorial was split into, read as one text."""
+
+    def __init__(self, *names):
+        self.paths = [DOCS / "user_guide" / "python" / f"{name}.rst" for name in names]
+
+    def read_text(self):
+        return "\n".join(path.read_text() for path in self.paths)
+
+
+TUTORIAL = _Pages("robot_handle", "differentiation", "jax_and_pytorch", "external_forces",
+                  "runtime_model_parameters")
 
 # Registry algorithms with NO per-algo bench row, each with the reason.
 BENCH_EXEMPT = {

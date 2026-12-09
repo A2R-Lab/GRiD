@@ -70,9 +70,8 @@ pytest --nbval-lax examples/notebooks/
 ```
 
 The first `register_robot` of a robot pays a one-time `nvcc` build. The
-measured cold/warm numbers per robot are in the *Cold and warm build times*
-table of the
-[Fast Robot Setup](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/fast_robot_setup.html)
+measured cold/warm numbers per robot are in the *Build times* section of the
+[Building and caching](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/building_and_caching.html#cold-and-warm-build-times)
 page (iiwa14, the robot these notebooks use, is the cheapest). A kernel
 restart + Run All is a cache hit (no recompile). Humanoids (g1/h1_2) take
 minutes; pre-warm their cache out-of-band (`grid_rbd.precompile`). The cache

@@ -98,7 +98,7 @@ Defining `CPATH`, `C_INCLUDE_PATH` or `CPLUS_INCLUDE_PATH`, even as an empty
 string, makes wrapper registration rebuild every unit. A new header in one of
 those directories can change the binary while the variable keeps the same value.
 Use `grid_rbd.build_plan` to see the reason and `get_robot(name)` to use an
-already registered library. [Wrapper cache and compiler environment](https://a2r-lab.org/GRiD/docs/user_guide/tutorials/python_wrappers.html#wrapper-compiler-environment)
+already registered library. [Wrapper cache and compiler environment](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/building_and_caching.html#wrapper-compiler-environment)
 
 ### Consumer artifacts: your kernels against our header, under the store's rules
 
@@ -139,7 +139,7 @@ drops pairs with negative clearance at every sampled pose, for all future
 evaluations. Sampling can miss a pose where a pair separates. The optional
 `overlap_margin_m` reports how often pairs fall below the margin and does
 not select exclusions. Inspect `excluded_pairs` and `spheres_without_active_partner`
-in the report. [Sphere overlap and no-partner results](https://a2r-lab.org/GRiD/docs/user_guide/tutorials/collisions.html#inspect-a-sphere-cover-before-choosing-a-self-clearance-margin)
+in the report. [Sphere overlap and no-partner results](https://a2r-lab.org/GRiD/docs/user_guide/cuda/collisions.html#inspect-a-sphere-cover-before-choosing-a-self-clearance-margin)
 
 The identity covers the URDF, the codegen options and the codegen tree, the sources and
 headers by content, resolved source paths (including `__FILE__` expansions),
@@ -331,7 +331,7 @@ Derivatives:
 |--------|---------|-------|
 | `inverse_dynamics_gradient(q,qd,qdd=None)` | `(B,NV,2·NV)` | `[∂/∂q \| ∂/∂qd]`; qdd-aware |
 | `forward_dynamics_gradient(q,qd,u)` | `(B,NV,2·NV)` | |
-| `idsva_so(q,qd,qdd)` / `fdsva_so(q,qd,u)` | a `SecondOrderID`/`SecondOrderFD` NamedTuple of 4 × `(B,NV,NV,NV)` tensors | named fields, unpack positionally |
+| `idsva_so(q,qd,qdd)` / `fdsva_so(q,qd,u)` | a `SecondOrderID`/`SecondOrderFD` NamedTuple of 4 × `(B,NV,NV,NV)` tensors | read the blocks by field name, not by position |
 
 Trajectory optimization (`grid_plant`):
 
@@ -363,8 +363,8 @@ time, one compiled robot serves all).
 | `tool_fext(q, wrench)` | `(B,6·NB)` | maps a world-aligned tool-tip wrench to joint-local `f_ext`; needs `enable_tool=True` |
 | `contact_fext(q, f_c)` | `(B,6·NB)` | maps per-contact-frame wrenches to joint-local `f_ext`; needs `register_robot(contact_frames=[...])` |
 
-The canonical per-backend surface list is
-`docs/source/user_guide/tutorials/python_wrappers.rst`.
+The canonical per-backend surface list is the section "Methods by Python
+handle" of `docs/source/api_reference/cuda_support_status.rst`.
 
 Properties: `num_joints`, `num_vel`, `num_ees`, `num_bodies`, `floating_base`, `max_batch`,
 `output_convention`, plus the aliases `nq` / `nv` / `nb` (configuration width /
@@ -396,8 +396,8 @@ the value. `grid_rbd.torch.FORWARD_ONLY_METHODS` lists them.
   cotangent is requested.
 - `inverse_dynamics` is differentiated in `qdd`: `d tau / d qdd = M(q)`. It reads the `crba`
   kernel, so a subset build needs `"crba"` in its `algorithm_list` for that gradient.
-- `f_ext` has shape `(B, 6*num_bodies)`, body-local; jax materializes `(6nb,)`/`(1, 6nb)`
-  broadcasts, and anything else is rejected (natively too).
+- `f_ext` has shape `(B, num_bodies, 6)` or `(B, 6*num_bodies)`, body-local; an unbatched
+  `(num_bodies, 6)` or `(6nb,)` force is applied to every row, and a shape that does not match is rejected.
 
 ## Runtime-mutable model parameters (no recompile)
 
@@ -441,8 +441,10 @@ sensor), select it by joint name. There are two routes; see [`ee_named_targets.p
 
 Default is Pinocchio convention. For MuJoCo/MJX-native I/O (wxyz quat, global-linear free-joint
 velocity) use the `.mujoco` view (`h.mujoco.forward_dynamics(...)`), `output_convention="mujoco"`,
-or set `handle.output_convention`. It is floating-base only (fixed-base, the two coincide) and
-a runtime setting (not in the cache key; same `.so`). The `.mujoco` view applies the convention
+or set `handle.output_convention`. The coordinates coincide on a fixed base without ball joints,
+but on either base `f_ext` is then MuJoCo's `xfrc_applied` and registration with it builds joint
+damping and friction in unless `use_joint_dynamics` is set. Otherwise it is a runtime setting
+(not in the cache key). The `.mujoco` view applies the convention
 per-call and is thread-safe, so it can be mixed with pinocchio-convention calls on the same handle.
 The value methods (id/fd/aba/crba/minv) and the derivative/second-order surfaces
 (`inverse_dynamics_gradient` / `forward_dynamics_gradient` / `idsva_so` / `fdsva_so`) honor

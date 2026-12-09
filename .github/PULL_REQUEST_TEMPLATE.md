@@ -1,4 +1,4 @@
-<!-- Thanks for contributing to GRiD! Please skim CONTRIBUTING.md + CLAUDE.md first. -->
+<!-- Thanks for contributing to GRiD! Please skim .github/CONTRIBUTING.md + CLAUDE.md first. -->
 
 ## What this changes
 

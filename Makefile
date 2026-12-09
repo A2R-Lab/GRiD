@@ -78,7 +78,7 @@ verify:
 verify-all:
 	$(PY) test/receipt_integrity.py --verify-all
 
-# Required release gate (RELEASING.md, "Installed-artifact gates"): the fresh
+# Required release gate (docs/RELEASING.md, "Installed-artifact gates"): the fresh
 # install of the repaired wheel, exercised from outside the checkout.
 release-check:
 	bash tools/release_fresh_install.sh
