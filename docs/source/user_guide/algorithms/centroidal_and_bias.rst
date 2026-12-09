@@ -5,10 +5,8 @@ Bias terms, centroidal quantities and energy
 
 Overview
 --------
-Several quantities that controllers and identification pipelines need are
-special cases or by-products of the recursive algorithms. GRiD exposes them as
-first-class operations rather than asking users to assemble them from RNEA
-calls:
+These operations are special cases or by-products of the recursive
+algorithms. Each has its own generated kernel:
 
 * the bias (nonlinear effects) ``c(q, qd) = C(q, qd)·qd + g(q)`` and the
   generalized gravity ``g(q)``, both evaluated by RNEA with zero
@@ -48,52 +46,48 @@ from Pinocchio's ``toDynamicParameters`` (which places ``Iyy`` before
 See :doc:`../python/verified_inputs` for a CPU-tested parameter-vector
 construction and regressor identity check.
 
-These examples use the NumPy handle and batched inputs. ``q`` is
-``(B, h.nq)`` and ``qd``/``qdd`` are ``(B, h.nv)``, the tangent width.
-``dccrba`` is indexed ``dA[b, row, column, tangent_direction]``.
-Select the named operations in ``algorithm_list`` when loading the model;
-the :doc:`Python wrapper guide <../python/robot_handle>` describes
-registration and operation discovery.
+``q`` is ``(B, h.nq)`` and ``qd``, ``qdd`` are ``(B, h.nv)``. ``dccrba`` is
+indexed ``dA[b, row, column, tangent_direction]``. Name the operations in
+``algorithm_list`` when loading the model
+(:doc:`../python/robot_handle`).
 
-Implementation
---------------
-The Python references are the ``_energy.py`` and ``_centroidal.py`` mixins of
-RBDReference (``generalized_gravity``, ``nonlinear_effects``,
-``coriolis_matrix``, ``com``, ``ccrba``, ``dccrba``, ``cmm_time_variation``,
-the energies and regressors), each validated against Pinocchio. The CUDA
-generators are the matching modules under ``grid_codegen/algorithms/``.
+.. raw:: html
 
-In GRiD
--------
-The bias and gravity vectors have dedicated kernels that reuse the
-inverse-dynamics inner recursion with acceleration (and velocity for gravity)
-held at zero. They are not timings of the full inverse-dynamics API. The
-Coriolis matrix and the centroidal quantities are their own kernels, and the
-centroidal derivatives (``dccrba``, ``cmm_time_variation``) run on the big
-floating-base humanoids through the sweep-pool spill path of the
-:doc:`resource tier system <../cuda/resource_tier_system>`. All of them fold to the
-reduced coordinates on mimic robots. Spill tiers extend coverage, but
-generation and launch remain subject to the target GPU's resource limits.
+   <span id="implementation"></span>
+   <span id="in-grid"></span>
 
-The CUDA host entries carry the same names (``grid::nonlinear_effects``,
-``grid::coriolis_matrix``, ``grid::ccrba`` and so on), each with a
-``_compute_only`` variant. With ``output_convention="mujoco"`` the bias
-matches MuJoCo's ``qfrc_bias`` (the floating-root acceleration couple is
-injected and the base rows rotated in the kernel), the Coriolis matrix is the
-congruence-transformed MuJoCo-frame matrix, and the centroidal momentum is
-invariant while the matrix columns are reframed.
+Notes
+-----
 
-In the release benchmarks the bias and gravity vectors are where GRiD's
-advantage over Pinocchio's code-generated C++ is smallest: they are the
-cheapest operations, so the host-device copies are a large share of the GPU
-time. The centroidal momentum matrix is one operation where Pinocchio's
-standard API beats GRiD's host call on the floating-base robots at every
-measured batch size. That timing alone does not isolate the cause to output
-size or transfer cost.
+* The bias and gravity kernels reuse the inverse-dynamics recursion with
+  the acceleration (and, for gravity, the velocity) held at zero. Their
+  timings are not timings of ``inverse_dynamics``.
+* ``dccrba`` and ``cmm_time_variation`` run on large floating-base
+  humanoids by moving scratch to the global workspace
+  (:doc:`resource tiers <../cuda/resource_tier_system>`). Generation and
+  launch remain subject to the GPU's resource limits.
+* On mimic robots every operation returns reduced coordinates.
+* With ``output_convention="mujoco"`` the bias matches MuJoCo's
+  ``qfrc_bias``, the Coriolis matrix is the congruence-transformed matrix in
+  the MuJoCo frame, the centroidal momentum is unchanged and the columns of
+  the centroidal matrix are expressed in the MuJoCo frame. See
+  :doc:`../python/mjx_convention`.
+* The CUDA host entries have the same names (``grid::nonlinear_effects``,
+  ``grid::coriolis_matrix``, ``grid::ccrba`` and so on), each with a
+  ``_compute_only`` variant. The references are the ``_energy.py`` and
+  ``_centroidal.py`` mixins of RBDReference, each validated against
+  Pinocchio.
 
-See Also
---------
-* :ref:`dynamics-inverse-dynamics`: the recursion these quantities come from.
-* :doc:`integrators_and_plant`: the centre-of-mass and momentum tracking
-  costs that consume ``com`` and ``ccrba``.
-* :doc:`../python/mjx_convention`: the MuJoCo-convention views.
+In the :doc:`release measurements <../../release_measurements>`, the bias and
+gravity vectors are where GRiD's advantage over Pinocchio's code-generated
+C++ is smallest, because host-device copies are a large share of a cheap
+operation. For the centroidal momentum matrix, Pinocchio's standard API is
+faster than GRiD's host call on the floating-base robots at every measured
+batch size. That timing does not identify the cause.
+
+.. raw:: html
+
+   <span id="see-also"></span>
+
+Related: :ref:`dynamics-inverse-dynamics`, and :doc:`integrators_and_plant`
+for the centre-of-mass and momentum costs.
