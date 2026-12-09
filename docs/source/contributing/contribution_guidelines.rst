@@ -5,6 +5,79 @@ Open an issue to discuss substantial changes, then submit a focused pull
 request with the motivation, implementation and validation results.
 Be considerate and respectful in discussions and reviews.
 
+.. _source-install-for-contributors:
+
+Source install for contributors
+-------------------------------
+
+The repository holds its peer products (``GLASS``, ``RBDReference``,
+``URDFParser``) as git submodules under ``external/``. Clone with
+``--recursive`` and run the install script, which performs one
+``pip install -e .`` into a local ``.venv`` and registers the command-line
+tools:
+
+.. code-block:: shell
+
+    git clone --recursive https://github.com/A2R-Lab/GRiD.git
+    cd GRiD
+    bash install/base_install.sh
+    source .venv/bin/activate
+
+An editable install uses the checkout's generator, submodules, wrapper
+template and launch profiles, so keep the checkout in place. The submodules
+must be populated before the first generation. ``install/base_install.sh``
+runs ``git submodule update --init --recursive`` itself; a bare
+``pip install -e .`` on a non-recursive clone succeeds and then fails at the
+first generation with a "GLASS submodule is missing" error that names the fix.
+To choose the extras yourself:
+
+.. code-block:: shell
+
+   pip install -e ".[all]"
+
+``main`` is the branch documented here. Reviewed changes land on ``dev``
+before a maintainer verifies them on a GPU and merges them into ``main``.
+``dev`` has passed the CPU tests and review but not the full GPU suite;
+``main`` and the PyPI releases have.
+
+.. code-block:: shell
+
+    git clone --recursive --branch dev https://github.com/A2R-Lab/GRiD.git
+
+The developer install adds what the equivalence tests and the documentation
+need:
+
+.. code-block:: shell
+
+   bash install/developer_install.sh
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - It adds
+     - Opt out or configure
+   * - The GPU frameworks: the ``[all]`` extras, ``jax[cuda12]`` and a torch
+       CUDA wheel from ``TORCH_INDEX_URL`` (default cu128)
+     - ``SKIP_GPU_FRAMEWORKS=1``
+   * - The Pinocchio oracle stack pinned at ``pin<4``, the Pinocchio
+       second-order extension used as the oracle of the equivalence tests,
+       the robot-description fixtures and the documentation tooling
+     - ``PINOCCHIO_EQUIVALENCE_TIER`` selects the robot tier (only ``smoke``
+       exists)
+   * - ``frax`` for the benchmark column
+     - ``SKIP_FRAX_INSTALL=1``
+   * - CppADCodeGen, built into ``/usr/local`` with ``sudo make install``
+     - ``SKIP_CPPADCG_INSTALL=1``
+   * - On Debian and Ubuntu, through ``apt-get``: ``pkg-config``, ``g++``,
+       ``cmake``, ``libeigen3-dev``, ``liburdfdom-headers-dev``,
+       ``libcppad-dev``
+     - None
+
+The script computes ``PKG_CONFIG_PATH`` for the extension build from the
+``pin`` wheel, so no manual configuration is required. The release checks that
+maintainers run are in ``RELEASING.md``.
+
 Branches and receipts
 ---------------------
 

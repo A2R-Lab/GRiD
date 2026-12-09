@@ -52,7 +52,7 @@ The rules are the same on the NumPy, JAX and PyTorch handles.
 :doc:`../../api_reference/operand_validation` lists what each handle coerces
 and refuses. The padded buffer that the generated kernels read is internal to
 the compiled library; only a direct CUDA caller packs it
-(:doc:`input_output_abi`).
+(:doc:`../cuda/input_output_abi`).
 
 .. _fixed-and-floating-input-packing:
 
@@ -286,98 +286,3 @@ Why the conventions differ
 Neither quaternion order has a numerical advantage. The mistake is silent,
 since a misordered unit quaternion is still a unit quaternion. GRiD keeps its
 conventions and converts at the boundary.
-
-The floating step Hessian
--------------------------
-
-For Euler and semi-implicit Euler, let ``G`` be the step gradient at the
-current state and control. ``plant_step_hessian`` returns ``H[o, a, b]``, the
-derivative of ``G[o, b]`` along tangent direction ``a``. Each gradient uses
-the input tangent basis at its own state and the output tangent basis at its
-own predicted next state, so a finite-difference check perturbs the
-configuration by retraction and recomputes the whole step gradient. The last
-two axes have different roles and may be asymmetric on a free base.
-:doc:`../../api_reference/integration_conventions` gives the full definition.
-
-A float32 check on a tilted floating iiwa14 with zero base wrench at
-``dt = 0.0125`` found an absolute discrepancy of 1.24e-4 in the velocity rows
-against a double-precision difference of gradients. Two terms of the
-acceleration Hessian partly cancel on that input. This is one measured
-example, not a bound for other states or robots.
-
-Inspecting the fitted geometry
-------------------------------
-
-:func:`grid_rbd.conventions.built_geometry` reads the geometry GRiD built for
-a fixed-base tree of revolute, continuous or prismatic joints, from a source
-URDF in well-formed XML. Linear mimic joints are supported. The result holds
-the model descriptor, a placement for every retained joint and welded frame,
-and one list of fitted sphere centres and radii in the retained link frames.
-
-.. list-table::
-   :header-rows: 1
-   :widths: 36 64
-
-   * - Argument
-     - Source of the spheres (reported as ``sphere_source``)
-   * - ``artifact=prepared``
-     - The finest sphere tier of a
-       :class:`grid_rbd._artifacts.ConsumerArtifact`, read from its validated
-       generated header. The source URDF must match the recorded SHA256. A
-       pre-spherized cover has no fitted spacing.
-   * - ``preview_sphere_resolution_m=0.05``
-     - A preview fitted from the source.
-
-.. code-block:: python
-
-   from grid_rbd import load_artifact
-   from grid_rbd.conventions import built_geometry
-
-   prepared = load_artifact("my_consumer", "gen3")
-   view = built_geometry("gen3.urdf", artifact=prepared)
-
-For each placement, the origin report gives the translation difference in
-metres and the relative rotation angle in radians, both along the path from
-the same retained parent at zero displacement. A welded chain therefore
-contributes its full transform on both sides.
-
-:func:`grid_rbd.conventions.kinematic_urdf` writes this geometry as a URDF
-string for pose and clearance checks in other tools. The export holds joint
-axes, joint limits and fitted collision spheres. It omits inertials, visuals and
-actuation. It also omits base-link spheres, because the generator drops them. Importing a
-composed fixed chain back into GRiD can snap a rotation again if it lands
-within the parser's 1e-5 tolerance. Provide the original URDF and its
-collision meshes when fitting spheres.
-
-``docs/examples/gen3_clearance.py`` compares one cover at source and baked
-placements with Pinocchio. With an installed wheel, download the
-:download:`clearance script <../../../examples/gen3_clearance.py>` and the
-:download:`Gen3 URDF <../../../../grid_assets/robots/gen3.urdf>` into one
-directory. The pinned Kinova checkout supplies the meshes. With Pinocchio and
-pycollada installed, run from that directory::
-
-    git clone https://github.com/Kinovarobotics/ros2_kortex.git /tmp/ros2_kortex
-    git -C /tmp/ros2_kortex checkout ca433b079d672100cb1d42ee27049da548c08e2c
-    python gen3_clearance.py gen3.urdf \
-        --kortex-description /tmp/ros2_kortex/kortex_description
-
-The example rewrites the mesh locations in a temporary copy and fits a source
-preview. To compare the cover inside an existing artifact, pass the exact XML
-file from preparation and the registered consumer and artifact names. For a
-Gen3 artifact registered as ``geometry/gen3`` in a private cache::
-
-    GRID_RBD_CACHE_DIR=/path/to/cache python gen3_clearance.py \
-        /path/to/prepared-input.urdf --artifact geometry gen3
-
-Both modes apply the same joint configuration to the exported and source
-models, then compare sphere centres and clearance against the same obstacle.
-The placement comparison can also run during generation::
-
-    grid-generate grid_assets/robots/gen3.urdf --algorithm-list end_effector_pose \
-        --report-origins --warn-origin-rad 0.000005 -o /tmp/gen3.cuh
-
-The report lists each joint's translation and rotation differences relative to
-its retained parent. The warning limits are optional and independent;
-``--warn-origin-m`` is the translation limit in metres. A zero limit warns on
-every strictly positive difference. Generation uses the same transforms at
-every limit.

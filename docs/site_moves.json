@@ -178,9 +178,11 @@
    "old": "user_guide/concepts/coordinate_conventions",
    "new": "user_guide/python/coordinate_conventions",
    "kind": "moved",
-   "note": "To Python guide as the Conventions page; it absorbed the dimensions table of python_wrappers, verified_inputs and the handle-facing part of input_output_abi.",
+   "note": "To Python guide as the Conventions page; it absorbed the dimensions table of python_wrappers, verified_inputs and the handle-facing part of input_output_abi. Its fitted-geometry section went to Collisions and its step-Hessian section to the integration conventions.",
    "anchors": {
-    "coordinate-conventions-across-libraries": "user_guide/python/coordinate_conventions#conventions"
+    "coordinate-conventions-across-libraries": "user_guide/python/coordinate_conventions#conventions",
+    "inspecting-the-fitted-geometry": "user_guide/cuda/collisions#inspecting-the-fitted-geometry",
+    "the-floating-step-hessian": "api_reference/integration_conventions#the-floating-step-hessian"
    }
   },
   {
@@ -200,9 +202,9 @@
   },
   {
    "old": "user_guide/concepts/input_output_abi",
-   "new": "user_guide/python/input_output_abi",
+   "new": "user_guide/cuda/input_output_abi",
    "kind": "moved",
-   "note": "To Python guide, trimmed to the raw kernel buffer; the handle-facing rules are on Conventions."
+   "note": "To Header-only CUDA, trimmed to the raw kernel buffer; the handle-facing rules are on Conventions."
   },
   {
    "old": "user_guide/concepts/library_safe_initialization",

@@ -64,7 +64,7 @@ driver's coordinate.
 
 Parser coordinates are not the packed CUDA layout. On every handle ``q`` is
 ``nq`` wide and velocities, accelerations and torques are ``nv`` wide; see
-:doc:`../user_guide/python/input_output_abi`.
+:doc:`../user_guide/cuda/input_output_abi`.
 
 .. _checking-a-model-before-generating-code:
 

@@ -7,7 +7,7 @@ GRiD generates six core dynamics operations per robot. Each exists as a NumPy
 reference in ``RBDReference`` and as a generated CUDA kernel, and the two are
 tested for numerical agreement. This page states what each operation computes
 and what is specific to it. Argument conventions are on
-:doc:`../python/robot_handle` and :doc:`../python/input_output_abi`; supported
+:doc:`../python/robot_handle` and :doc:`../cuda/input_output_abi`; supported
 robots and joint types are on the
 :doc:`support matrix <../../api_reference/cuda_support_status>`.
 

@@ -277,7 +277,6 @@ research, cite the original paper and record the software commit or release:
    user_guide/python/differentiation
    user_guide/python/jax_and_pytorch
    user_guide/python/coordinate_conventions
-   user_guide/python/input_output_abi
    user_guide/python/mjx_convention
    user_guide/python/external_forces
    user_guide/python/runtime_model_parameters
@@ -300,6 +299,7 @@ research, cite the original paper and record the software commit or release:
    user_guide/cuda/resource_tier_system
    user_guide/cuda/library_safe_initialization
    user_guide/cuda/workspace_composition
+   user_guide/cuda/input_output_abi
 
 .. toctree::
    :hidden:

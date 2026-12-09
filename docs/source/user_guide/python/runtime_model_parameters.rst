@@ -127,10 +127,7 @@ Add ``runtime_armature=True`` only when updates are needed.
   restores the build-time vector; it does not save live mutations. To deploy
   fitted values, bake them, or save them and call the setter after loading.
 
-For generated C++, pass ``armature=a`` to the generator constructor. Runtime
-builds provide ``validate_armature_params``, ``set_armature_params_checked``
-and ``get_armature_params_checked`` with a buffer length and a CUDA error
-return. The caller owns synchronization around its model.
+The generated C++ functions are listed under :ref:`native-armature-functions`.
 
 Armature identification
 -----------------------
@@ -188,28 +185,6 @@ torque error, and rejects an unexcited negative control on synthetic,
 noise-free data. Run
 ``python examples/armature_identification.py /path/to/robot.urdf`` from a
 checkout; add ``--floating-base`` for a floating model.
-
-For generated CUDA:
-
-.. list-table::
-   :header-rows: 1
-   :widths: 44 56
-
-   * - Function
-     - Contract
-   * - ``armature_regressor_device(out, qdd)``
-     - A collective block-stride write. Keep the output disjoint from the
-       acceleration input and synchronize before reading the result.
-   * - ``forward_dynamics_armature_gradient_device``
-     - A shared-tier collective that returns synchronized output. Reserve
-       ``FORWARD_DYNAMICS_ARMATURE_GRADIENT_DEVICE_SHARED_MEM_BYTES<T>()``
-       and keep inputs and output disjoint from that arena. The size is
-       unspilled even if a kernel tier uses a workspace-backed layout: check
-       that it and the caller's static storage fit the device's shared-memory
-       limit, and use the kernel entry point when they do not.
-
-Both outputs are row-major, ``nv`` by the compact column count. Native callers
-own the model's lifetime and synchronization.
 
 Runtime geometry limits
 -----------------------

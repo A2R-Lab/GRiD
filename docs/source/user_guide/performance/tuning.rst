@@ -65,6 +65,20 @@ To share a configuration, open a pull request that adds the one file. The
 checklist is in `grid_assets/launch_configs/README.md
 <https://github.com/A2R-Lab/GRiD/blob/main/grid_assets/launch_configs/README.md>`_.
 
+.. _baked-launch-profile:
+
+The profile baked into a build
+------------------------------
+
+The launch profile baked into a build is the one among
+``grid_assets/launch_configs/<robot>/*.json`` whose name ends in
+``_sm<arch>`` for the ``cuda_arch`` being built. Several profiles for one
+architecture resolve to the default, else the first by name; GPU models that
+share an architecture are not told apart. With no match the default profile is
+baked with a one-time warning: it is correct but not that GPU's measured
+optimum. The choice is part of the cache key and is recorded in ``meta.json``
+as ``launch_config_gpu``.
+
 Re-baking launch configs: ``refresh_launch_configs.sh``
 -------------------------------------------------------
 

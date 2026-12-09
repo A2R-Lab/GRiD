@@ -111,31 +111,5 @@ and ``tool_fext``. It turns on the runtime inertia table and the runtime
 contact surface, so attaching a tool does not recompile.
 ``bindings/examples/tool_use.py`` has the full recipe.
 
-Native consumers
-~~~~~~~~~~~~~~~~
-
-The baked contact set is also available to CUDA callers. There is no Python
-method for these.
-
-.. list-table::
-   :header-rows: 1
-   :widths: 50 50
-
-   * - Function
-     - Output
-   * - ``grid::contact_frame_positions_device``
-     - The ``3*NUM_CONTACT_FRAMES`` world positions of the points
-       ``f_ext_body`` takes the wrench about, in registration order.
-   * - ``grid::contact_frame_positions_gradient_device``
-     - ``3 x NUM_VEL`` per frame, layout ``[3*NUM_VEL*f + 3*vi + row]``, in
-       the floating tangent ``[v_lin; omega; joints]``.
-   * - ``grid_plant::contact_frame_positions[_gradient](…, s_scratch, …)``
-     - The same with caller scratch, sized by
-       ``CONTACT_FRAME_POSITIONS[_GRADIENT]_DYNAMIC_SHARED_MEM_COUNT``.
-   * - ``grid_plant::multi_target_position[_gradient](…, s_scratch, …)``
-     - The same pair for the default multi-target batch (the
-       ``multi_target_batch`` option and collision spheres), with scratch
-       sized by ``MULTI_TARGET_POSITION[_GRADIENT]_DYNAMIC_SHARED_MEM_BYTES<T>()``.
-
-These functions are emitted with the multi-target code, so a build with a
-dynamics-only ``algorithm_list`` still has them.
+The baked contact set is also available to CUDA callers:
+:ref:`native-contact-frame-positions`.

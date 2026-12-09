@@ -19,9 +19,9 @@ Paths are relative to `docs/source/`.
 | `user_guide/concepts/algorithms/kinematics.rst` | moved | `user_guide/algorithms/kinematics.rst` | none | To Algorithms. |
 | `user_guide/concepts/closed_loops.rst` | moved | `user_guide/algorithms/closed_loops.rst` | none | To Algorithms. |
 | `user_guide/concepts/codegen_architecture.rst` | moved | `contributing/codegen_architecture.rst` | none | To Contributing. |
-| `user_guide/concepts/coordinate_conventions.rst` | moved | `user_guide/python/coordinate_conventions.rst` | none | To Python guide as the Conventions page; it absorbed the dimensions table of python_wrappers, verified_inputs and the handle-facing part of input_output_abi. |
+| `user_guide/concepts/coordinate_conventions.rst` | moved | `user_guide/python/coordinate_conventions.rst` | `api_reference/integration_conventions.rst`, `user_guide/cuda/collisions.rst` | To Python guide as the Conventions page; it absorbed the dimensions table of python_wrappers, verified_inputs and the handle-facing part of input_output_abi. Its fitted-geometry section went to Collisions and its step-Hessian section to the integration conventions. |
 | `user_guide/concepts/design_principles.rst` | moved | `contributing/design_principles.rst` | none | To Contributing. |
-| `user_guide/concepts/input_output_abi.rst` | moved | `user_guide/python/input_output_abi.rst` | none | To Python guide, trimmed to the raw kernel buffer; the handle-facing rules are on Conventions. |
+| `user_guide/concepts/input_output_abi.rst` | moved | `user_guide/cuda/input_output_abi.rst` | none | To Header-only CUDA, trimmed to the raw kernel buffer; the handle-facing rules are on Conventions. |
 | `user_guide/concepts/library_safe_initialization.rst` | moved | `user_guide/cuda/library_safe_initialization.rst` | none | To Header-only CUDA. |
 | `user_guide/concepts/mjx_convention.rst` | moved | `user_guide/python/mjx_convention.rst` | none | To Python guide, rewritten as the MuJoCo interfaces page; it now also holds the world-fixed load contract from migrating_to_0_7_6. |
 | `user_guide/concepts/operand_validation.rst` | moved | `api_reference/operand_validation.rst` | none | To Reference. |

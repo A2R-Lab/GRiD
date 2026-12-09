@@ -12,7 +12,7 @@ It is not the batched GPU handle.
 Quick start
 -----------
 
-After the :doc:`source installation <../user_guide/getting_started/installation>`,
+After the :ref:`source installation <source-install-for-contributors>`,
 run from the GRiD repository root:
 
 .. code-block:: python

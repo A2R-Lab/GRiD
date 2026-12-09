@@ -180,3 +180,64 @@ not make every slot 16-byte aligned. The pose inner aligns its own matrix banks
 inside its padded temporary pool. The inner's scalar-alignment rule therefore
 does not relax the enclosing arena's contract, and an inner-only byte query
 must not replace an enclosing helper's count.
+
+.. _native-contact-frame-positions:
+
+Contact-frame and multi-target positions
+----------------------------------------
+
+The contact set baked by ``contact_frames`` is also available to CUDA callers. There is no Python
+method for these.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 50 50
+
+   * - Function
+     - Output
+   * - ``grid::contact_frame_positions_device``
+     - The ``3*NUM_CONTACT_FRAMES`` world positions of the points
+       ``f_ext_body`` takes the wrench about, in registration order.
+   * - ``grid::contact_frame_positions_gradient_device``
+     - ``3 x NUM_VEL`` per frame, layout ``[3*NUM_VEL*f + 3*vi + row]``, in
+       the floating tangent ``[v_lin; omega; joints]``.
+   * - ``grid_plant::contact_frame_positions[_gradient](…, s_scratch, …)``
+     - The same with caller scratch, sized by
+       ``CONTACT_FRAME_POSITIONS[_GRADIENT]_DYNAMIC_SHARED_MEM_COUNT``.
+   * - ``grid_plant::multi_target_position[_gradient](…, s_scratch, …)``
+     - The same pair for the default multi-target batch (the
+       ``multi_target_batch`` option and collision spheres), with scratch
+       sized by ``MULTI_TARGET_POSITION[_GRADIENT]_DYNAMIC_SHARED_MEM_BYTES<T>()``.
+
+These functions are emitted with the multi-target code, so a build with a
+dynamics-only ``algorithm_list`` still has them.
+
+.. _native-armature-functions:
+
+Armature functions
+------------------
+
+For generated C++, pass ``armature=a`` to the generator constructor. Runtime
+builds provide ``validate_armature_params``, ``set_armature_params_checked``
+and ``get_armature_params_checked`` with a buffer length and a CUDA error
+return. The caller owns synchronization around its model.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 44 56
+
+   * - Function
+     - Contract
+   * - ``armature_regressor_device(out, qdd)``
+     - A collective block-stride write. Keep the output disjoint from the
+       acceleration input and synchronize before reading the result.
+   * - ``forward_dynamics_armature_gradient_device``
+     - A shared-tier collective that returns synchronized output. Reserve
+       ``FORWARD_DYNAMICS_ARMATURE_GRADIENT_DEVICE_SHARED_MEM_BYTES<T>()``
+       and keep inputs and output disjoint from that arena. The size is
+       unspilled even if a kernel tier uses a workspace-backed layout: check
+       that it and the caller's static storage fit the device's shared-memory
+       limit, and use the kernel entry point when they do not.
+
+Both outputs are row-major, ``nv`` by the compact column count. Native callers
+own the model's lifetime and synchronization.

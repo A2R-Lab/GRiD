@@ -5,7 +5,7 @@ This page is the contract for the raw input buffer of the generated kernels.
 It concerns only code that calls the kernels from its own CUDA and packs the
 buffer by hand. The Python handles do not expose this buffer: they take ``q``
 at ``nq`` and velocities at ``nv`` and stage the padded layout themselves
-(:doc:`coordinate_conventions`).
+(:doc:`../python/coordinate_conventions`).
 
 The per-timestep input block
 ----------------------------

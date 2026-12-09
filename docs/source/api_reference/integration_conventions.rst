@@ -132,6 +132,25 @@ floating-plus-spherical and resource-tier restrictions remain separate; metadata
 coverage alone does not establish plant support. The workspace binder in
 :doc:`../user_guide/cuda/workspace_composition` has a narrower scope than the lower-level plant.
 
+.. _the-floating-step-hessian:
+
+The floating step Hessian
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For Euler and semi-implicit Euler, let ``G`` be the step gradient at the
+current state and control. ``plant_step_hessian`` returns ``H[o, a, b]``, the
+derivative of ``G[o, b]`` along tangent direction ``a``. Each gradient uses
+the input tangent basis at its own state and the output tangent basis at its
+own predicted next state, so a finite-difference check perturbs the
+configuration by retraction and recomputes the whole step gradient. The last
+two axes have different roles and may be asymmetric on a free base.
+
+A float32 check on a tilted floating iiwa14 with zero base wrench at
+``dt = 0.0125`` found an absolute discrepancy of 1.24e-4 in the velocity rows
+against a double-precision difference of gradients. Two terms of the
+acceleration Hessian partly cancel on that input. This is one measured
+example, not a bound for other states or robots.
+
 Thread-local generated primitives
 ---------------------------------
 

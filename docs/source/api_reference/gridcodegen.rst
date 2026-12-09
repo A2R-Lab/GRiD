@@ -55,7 +55,7 @@ scratch) exist underneath ``*_device`` for composition; they are callable
 but are not a separate public layer.
 
 Consult the generated header and :doc:`input/output ABI
-<../user_guide/python/input_output_abi>` before allocating buffers. Public
+<../user_guide/cuda/input_output_abi>` before allocating buffers. Public
 Python shapes are not the same as the native packed buffer layouts.
 :doc:`../user_guide/cuda/resource_tier_system` describes shared-memory
 and global-workspace requirements.

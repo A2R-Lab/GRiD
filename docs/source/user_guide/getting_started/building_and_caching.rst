@@ -232,15 +232,8 @@ compiler binaries. An edit that preserves size and timestamp, or a toolchain
 swapped behind an identical path, is not noticed; call
 ``grid_rbd._cache.refresh_build_identity()`` in those cases.
 
-The launch profile baked into a build is the one among
-``grid_assets/launch_configs/<robot>/*.json`` whose name ends in
-``_sm<arch>`` for the ``cuda_arch`` being built. Several profiles for one
-architecture resolve to the default, else the first by name; GPU models that
-share an architecture are not told apart. With no match the default profile is
-baked with a one-time warning: it is correct but not that GPU's measured
-optimum. The choice is part of the cache key and is recorded in ``meta.json``
-as ``launch_config_gpu``. :doc:`../performance/tuning` describes how to add a
-profile.
+How the launch profile baked into a build is chosen is described under
+:ref:`baked-launch-profile`.
 
 .. _robot-build-costs:
 
