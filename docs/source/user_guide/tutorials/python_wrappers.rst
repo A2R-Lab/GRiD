@@ -58,7 +58,7 @@ Register-then-run UX
    qd = np.random.randn(64, handle.num_joints).astype(np.float32)
    u  = np.random.randn(64, handle.num_joints).astype(np.float32)
 
-   qdd = handle.forward_dynamics(q, qd, u)   # shape (64, NJ)
+   qdd = handle.forward_dynamics(q, qd, u)   # shape (64, NV)
    M   = handle.crba(q)                      # shape (64, NV, NV)  (fixed base: NV == NJ)
 
 A complete walkthrough exercising every bound method is at
@@ -68,12 +68,13 @@ Method surface
 --------------
 
 Inputs are 2D arrays of any float dtype, cast to ``float32`` on the way in
-(see Precision below), with the batch on axis 0 and ``num_joints``
-(``NJ``, the configuration width ``nq``) on axis 1. On a floating base that
-is ``NV + 1`` (the quaternion pad; a velocity or torque is passed at the same
-``NJ`` width with the last slot zero). Outputs are batched on axis 0 with the
-shapes below: vectors are ``NJ``-wide; matrices, Jacobians and gradients are
-``NV``-wide (``num_vel``; on a fixed base ``NV == NJ``). ``gravity`` is the
+(see Precision below), with the batch on axis 0. A configuration has
+``num_joints`` entries (``NJ``, the configuration width ``nq``) on axis 1. On
+a floating base that is ``NV + 1``, because the base quaternion has four
+entries; a velocity, acceleration or torque is passed at the tangent width
+``NV`` (``num_vel``). Outputs are batched on axis 0 with the shapes below:
+dynamics vectors, matrices, Jacobians and gradients are ``NV``-wide (on a
+fixed base with scalar joints ``NV == NJ``). ``gravity`` is the
 signed gravitational acceleration, default ``-9.81`` (standard downward
 gravity). This is the same convention as
 ``RBDReference.inverse_dynamics(..., gravity=-9.81)`` and pinocchio, so
@@ -87,17 +88,17 @@ pass the same value to both for cross-validation.
      - Returns
      - Notes
    * - ``inverse_dynamics(q, qd, qdd=None)``
-     - ``(B, NJ)``
+     - ``(B, NV)``
      - Inverse dynamics bias (RNEA); alias ``rnea``. ``qdd=None`` gives the
        bias ``c = h − g``; a nonzero ``qdd`` adds the ``M·qdd`` term.
    * - ``minv(q)``
      - ``(B, NV, NV)``
      - Direct mass-matrix inverse.
    * - ``forward_dynamics(q, qd, u)``
-     - ``(B, NJ)``
+     - ``(B, NV)``
      - ``M⁻¹·(τ − c)``; alias ``fd``.
    * - ``aba(q, qd, u)``
-     - ``(B, NJ)``
+     - ``(B, NV)``
      - Articulated body algorithm FD.
    * - ``crba(q)``
      - ``(B, NV, NV)``
@@ -167,7 +168,7 @@ pass the same value to both for cross-validation.
        bound on all three backends.
    * - ``inverse_dynamics_wrt_params(q, qd, params)`` /
        ``forward_dynamics_wrt_params(q, qd, u, params)``
-     - ``(B, NJ)``
+     - ``(B, NV)``
      - jax/torch only: ID / FD as differentiable-in-π ops; autograd flows
        the analytic ``∂c/∂π = Y`` / ``∂q̈/∂π = −M⁻¹Y`` to ``params``.
    * - ``forward_dynamics_parameter_gradient(q, qd, u)``
@@ -254,8 +255,8 @@ pass the same value to both for cross-validation.
        variant.
 
 Validation against ``RBDReference`` lives at
-``test/python_wrappers/test_iiwa14_smoke.py`` (28 tests, all numerical
-methods pass at float32 precision).
+``test/python_wrappers/test_iiwa14_smoke.py``, which compares the numerical
+methods at float32 precision.
 
 Precision
 ---------
@@ -478,14 +479,14 @@ aliases):
    * - ``nv``
      - ``num_vel``
      - Tangent width: matrix and gradient outputs are ``nv``-wide
-       (``minv`` is ``(B, nv*nv)``, ``*_gradient`` blocks are ``nv`` columns).
+       (``minv`` is ``(B, nv, nv)``, ``*_gradient`` blocks are ``nv`` columns).
        Floating base: ``6 + joints``, ``[v_lin(3), omega(3), joints]`` in the
        pinocchio ``LOCAL`` convention (``output_convention="mujoco"`` flips the
        root block, see :doc:`../concepts/mjx_convention`).
    * - ``nb``
      - ``num_bodies``
      - Body count (base included on a floating base): ``f_ext`` is
-       ``(B, 6*nb)``, one spatial force per body in the local body frame.
+       ``(B, nb, 6)`` or ``(B, 6*nb)``, one wrench per body in the link frame.
 
 Velocity-space inputs and dynamics vector outputs are nv-wide. ``qd``,
 ``qdd`` and ``u`` are passed at the tangent width ``nv`` on every surface
@@ -854,7 +855,7 @@ wrong shape/dtype/contiguity is refused with a clear error.
    h = grid_rbd.get_robot("g1")
    out = h.pinned_empty((B, 4 * h.num_vel ** 3))          # once
    for q, qd, qdd in trajectory:                           # many
-       d2tau_dqdq, d2tau_dvdq, d2tau_dvdv, dM_dq = h.idsva_so(q, qd, qdd, out=out)
+       so = h.idsva_so(q, qd, qdd, out=out)                # so.d2tau_dqdq, so.dM_dq, ...
 
 Measured (g1 ``idsva_so`` @1024): ~40 ms with a pinned ``out``
 versus 120 ms through a fresh array; see the torch/JAX sections below for the
@@ -974,11 +975,11 @@ pullbacks use the model's per-joint coordinate offsets, not a floating-root
 assumption. Old spherical artifacts without this layout metadata must be
 re-registered before using framework autodiff.
 
-``f_ext`` is a non-differentiated input, but the ``q``/``qd`` gradients are
-taken at the given force (a fixed body-local wrench has q-dependent joint
-torques). ``f_ext`` must be ``(B, 6*num_bodies)`` in the body-local frame;
-on the jax surface ``(6*num_bodies,)`` and ``(1, 6*num_bodies)`` broadcast
-forms are materialized to the batch, and any other leading shape is rejected
+A link-frame ``f_ext`` is a differentiated input, and the ``q``/``qd``
+gradients are taken at the given force (a fixed body-local wrench has
+q-dependent joint torques). ``f_ext`` is ``(B, num_bodies, 6)`` or
+``(B, 6*num_bodies)``; a single unbatched force, ``(num_bodies, 6)`` or
+``(6*num_bodies,)``, is applied to every row, and a shape that does not match is rejected
 before the FFI call (the native handlers reject a batch mismatch too).
 
 Shared runtime lifetime
@@ -1035,7 +1036,7 @@ same route: ``torch.from_numpy(a).pin_memory().to("cuda", non_blocking=True)``.
    host = grid_rbd.torch.pinned_host_like(g.static_out)   # once
    for q_new in trajectory:                                # many
        g.static_in[0].copy_(q_new)
-       d2tau_dqdq, d2tau_dvdq, d2tau_dvdv, dM_dq = g.replay_into(host)
+       so = g.replay_into(host)                            # so.d2tau_dqdq, so.dM_dq, ...
 
 .. note::
 
@@ -1107,12 +1108,15 @@ External forces (``f_ext``)
 ---------------------------
 
 Per-body external forces are an opt-in feature of the underlying CUDA
-codegen and the ``RBDReference`` oracle (body-local frame, subtracted
-from the per-body force; an empty/``None`` value reproduces the no-force
-path). The generated host wrappers carry the ``d_f_ext`` argument, and an
-``f_ext=`` kwarg is exposed on the ``RobotHandle`` algorithm methods that
-support it (``inverse_dynamics`` / ``forward_dynamics`` / ``aba`` and
-their gradients); the default ``None`` reproduces the no-force path.
+codegen and the ``RBDReference`` oracle (link frame, subtracted from the
+per-body force; ``None`` reproduces the no-force path). The generated host
+wrappers carry the ``d_f_ext`` argument, and an ``f_ext=`` kwarg is exposed
+on the ``RobotHandle`` methods whose result depends on it:
+``inverse_dynamics``, ``forward_dynamics``, ``aba`` and their gradients,
+``nonlinear_effects``, ``idsva_so``, ``fdsva_so``, the ``integrator`` and
+``plant_step`` families and the parameter gradients. The same methods take
+``wrench_convention`` and ``point``; on the MuJoCo interfaces ``f_ext`` is
+MuJoCo's ``xfrc_applied`` by default.
 
 See also
 --------

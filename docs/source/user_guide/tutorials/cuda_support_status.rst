@@ -30,8 +30,9 @@ Fixed-base CUDA coverage includes the core dynamics and kinematics paths:
 * IDSVA-SO (body-frame and world-frame variants) and FDSVA-SO. The dispatcher
   selects body-frame IDSVA-SO for fixed-base models.
 * Optional per-body external forces (``d_f_ext``) on RNEA, forward
-  dynamics, ABA, and the inverse-/forward-dynamics gradients (opt-in;
-  ``nullptr`` reproduces the no-force path).
+  dynamics, ABA, the nonlinear effects, the first- and second-order
+  derivatives, the integrators and ``plant_step`` (opt-in; ``nullptr``
+  reproduces the no-force path).
 * The ``grid_plant`` layer (``plant_step``, quadratic state/input costs,
   end-effector position cost, and joint position/velocity/torque
   log-barriers), emitted as a sibling ``grid_plant`` namespace.
@@ -158,7 +159,7 @@ Algorithm catalog
 - Second-Order Inverse Dynamics (IDSVA-SO) from `Singh, Russell, & Wensing <https://arxiv.org/abs/2302.06001>`__; the dispatcher selects body-frame for fixed-base and world-frame for floating-base models. See :doc:`../../release_measurements` for measured performance.
 - Second-Order Forward Dynamics (FDSVA-SO) from `Singh, Russell, & Wensing <https://arxiv.org/abs/2302.06001>`__ on both fixed and floating bases
 - A time-integrator family: the discrete step ``x_{k+1}`` plus its gradient ``∂x_{k+1}/∂(x,u)`` and a fused value-and-gradient variant
-- Optional per-body external forces (``f_ext``), threaded through RNEA, forward dynamics, ABA, and the inverse-/forward-dynamics gradients. Opt-in (a ``nullptr``/empty default reproduces the no-force path exactly), supplied in the body-local frame (``6*NUM_BODIES``, body-major) and subtracted from the per-body force.
+- Optional per-body external forces (``f_ext``), threaded through RNEA, forward dynamics, ABA, the nonlinear effects, the inverse-/forward-dynamics gradients, IDSVA-SO, FDSVA-SO, the integrators and the ``plant_step`` family. Opt-in (a ``nullptr`` or ``None`` default reproduces the no-force path exactly), supplied in the body-local frame (``6*NUM_BODIES``, body-major) and subtracted from the per-body force.
 - External-force gradients: ``∂tau/∂f_ext = -Jᵀ`` and ``∂q̈/∂f_ext = M⁻¹Jᵀ``, plus the fixed-base ``∂(inverse_dynamics_gradient)/∂f_ext = -∂Jᵀ/∂q``
 - A trajectory-optimization-oriented ``grid_plant`` layer (emitted as a sibling ``grid_plant`` namespace): a ``plant_step`` integrator wrapper, quadratic state/input costs, an end-effector position cost (with Gauss-Newton Hessian), and joint position/velocity/torque log-barriers.
 - The Coriolis matrix ``C(q,q̇)`` (with ``C·q̇ + g(q) = nonlinear_effects``)

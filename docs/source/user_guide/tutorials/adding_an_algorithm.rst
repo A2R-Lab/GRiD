@@ -86,8 +86,8 @@ Step-by-step recipe (worked example: ``fdsva_so``)
    The Python reference for the algorithm should already live in our
    ``RBDReference`` submodule (or get added there first; see the
    ``RBDReference`` README). For ``fdsva_so`` that is
-   ``RBDReference.fdsva_so(...)`` returning ``(d2tau_dqdq, d2tau_dvdv,
-   d2tau_dvdq, dM_dq)``. The CUDA equivalence test compares the
+   ``RBDReference.fdsva_so(...)`` returning ``(d2qdd_dqdq, d2qdd_dvdq,
+   d2qdd_dvdv, d2qdd_dudq)``. The CUDA equivalence test compares the
    generated GPU output against this reference numerically.
 
 #. Lay out the inner's scratch budget.

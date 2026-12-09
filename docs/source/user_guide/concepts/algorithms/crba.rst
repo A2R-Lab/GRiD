@@ -40,8 +40,8 @@ with independent scalar joints, ``NV`` equals the joint count. A floating
 root contributes six tangent and seven position coordinates; spherical and
 mimic joints require the model's coordinate maps rather than joint counts.
 Pass ``q`` as ``(B, h.nq)`` and obtain ``NV`` from ``h.num_vel``.
-The result does not depend on ``gravity=-9.81``; the keyword only mirrors
-the host signature. With ``output_convention="mujoco"`` the input is
+The mass matrix does not depend on gravity, so ``crba`` takes no ``gravity``
+argument. With ``output_convention="mujoco"`` the input is
 MuJoCo-convention and the matrix comes back in the MuJoCo frame, computed in
 the kernel.
 

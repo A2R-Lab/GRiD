@@ -200,7 +200,7 @@ ptxas budgets a different register cap per tier and can produce different
 register counts and SASS even when the placement is identical. For algorithms
 with no smem spill at all (for example ``inverse_dynamics``) the launch_bounds
 is the only thing that differs between tiers, which is why a looser-bounds
-tier can run slower through register starvation (see the autotune A.7 note).
+tier can run slower through register starvation.
 Large robots (for example h1_2) map the lower tiers to deeper spill levels.
 Because the mapping is per-robot, multiple tiers can share a level, and the
 generated ``*_IN_SMEM<TIER>()`` / ``*_SCRATCH_IN_SMEM<TIER>()`` constexprs

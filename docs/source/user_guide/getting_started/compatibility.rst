@@ -173,7 +173,7 @@ Native interface stability
   argument; the pool-less allocator spellings remain.)
 * Release policy during 0.x: any release may change a documented public
   contract, and a release that does so says so in the changelog with the
-  migration step, as :doc:`migrating_to_0_7` does for this one. Correctness
+  migration step, as :doc:`migrating_to_0_7_6` does for this one. Correctness
   fixes name the affected operations, the numerical change and any rebuild
   they require. The version number records what shipped; it does not promise
   which kind of change a release may carry, a deprecation period, a support

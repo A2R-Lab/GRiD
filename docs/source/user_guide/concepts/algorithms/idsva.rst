@@ -8,9 +8,9 @@ Overview
 GRiD implements the second-order inverse dynamics algorithm (IDSVA-SO)
 from Singh, Russell, & Wensing (`arXiv:2302.06001
 <https://arxiv.org/abs/2302.06001>`_), which produces the rank-3 tensors
-:math:`\partial^2 \tau / \partial q^2`, :math:`\partial^2 \tau / \partial \dot q^2`,
-the mixed :math:`\partial^2 \tau / \partial q \partial \dot q`, and the
-mass-matrix gradient :math:`\partial M / \partial q`.
+:math:`\partial^2 \tau / \partial q^2`, the mixed
+:math:`\partial^2 \tau / \partial \dot q \partial q`,
+:math:`\partial^2 \tau / \partial \dot q^2`, and the mass-matrix gradient :math:`\partial M / \partial q`.
 
 Two mathematically equivalent variants are implemented; they differ only
 in reference frame, and the codegen picks between them per robot
@@ -55,7 +55,7 @@ Example Usage
    rbd = RBDReference(robot)
 
    # Auto-dispatched (recommended):
-   d2tau_dq, d2tau_dvdq, d2tau_dqd, dM_dq = rbd.idsva_so(q, qd, qdd)
+   d2tau_dqdq, d2tau_dvdq, d2tau_dvdv, dM_dq = rbd.idsva_so(q, qd, qdd)
 
    # Or pick a variant explicitly (both are correct on either base):
    out_body  = rbd.idsva_so_body_frame(q, qd, qdd)

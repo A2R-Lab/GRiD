@@ -331,7 +331,7 @@ Derivatives:
 |--------|---------|-------|
 | `inverse_dynamics_gradient(q,qd,qdd=None)` | `(B,NV,2·NV)` | `[∂/∂q \| ∂/∂qd]`; qdd-aware |
 | `forward_dynamics_gradient(q,qd,u)` | `(B,NV,2·NV)` | |
-| `idsva_so(q,qd,qdd)` / `fdsva_so(q,qd,u)` | a `SecondOrderID`/`SecondOrderFD` NamedTuple of 4 × `(B,NV,NV,NV)` tensors | named fields, unpack positionally |
+| `idsva_so(q,qd,qdd)` / `fdsva_so(q,qd,u)` | a `SecondOrderID`/`SecondOrderFD` NamedTuple of 4 × `(B,NV,NV,NV)` tensors | read the blocks by field name, not by position |
 
 Trajectory optimization (`grid_plant`):
 
@@ -396,8 +396,8 @@ the value. `grid_rbd.torch.FORWARD_ONLY_METHODS` lists them.
   cotangent is requested.
 - `inverse_dynamics` is differentiated in `qdd`: `d tau / d qdd = M(q)`. It reads the `crba`
   kernel, so a subset build needs `"crba"` in its `algorithm_list` for that gradient.
-- `f_ext` has shape `(B, 6*num_bodies)`, body-local; jax materializes `(6nb,)`/`(1, 6nb)`
-  broadcasts, and anything else is rejected (natively too).
+- `f_ext` has shape `(B, num_bodies, 6)` or `(B, 6*num_bodies)`, body-local; an unbatched
+  `(num_bodies, 6)` or `(6nb,)` force is applied to every row, and a shape that does not match is rejected.
 
 ## Runtime-mutable model parameters (no recompile)
 
@@ -441,8 +441,10 @@ sensor), select it by joint name. There are two routes; see [`ee_named_targets.p
 
 Default is Pinocchio convention. For MuJoCo/MJX-native I/O (wxyz quat, global-linear free-joint
 velocity) use the `.mujoco` view (`h.mujoco.forward_dynamics(...)`), `output_convention="mujoco"`,
-or set `handle.output_convention`. It is floating-base only (fixed-base, the two coincide) and
-a runtime setting (not in the cache key; same `.so`). The `.mujoco` view applies the convention
+or set `handle.output_convention`. The coordinates coincide on a fixed base without ball joints,
+but on either base `f_ext` is then MuJoCo's `xfrc_applied` and registration with it builds joint
+damping and friction in unless `use_joint_dynamics` is set. Otherwise it is a runtime setting
+(not in the cache key). The `.mujoco` view applies the convention
 per-call and is thread-safe, so it can be mixed with pinocchio-convention calls on the same handle.
 The value methods (id/fd/aba/crba/minv) and the derivative/second-order surfaces
 (`inverse_dynamics_gradient` / `forward_dynamics_gradient` / `idsva_so` / `fdsva_so`) honor

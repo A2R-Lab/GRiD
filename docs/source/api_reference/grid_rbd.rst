@@ -14,7 +14,7 @@ CPU-tested packing and inertial-parameter examples.
    from grid_rbd import register_robot
 
    h = register_robot("iiwa", "path/to/iiwa14.urdf")     # numpy handle
-   tau = h.inverse_dynamics(q, qd, qdd)                  # (batch, nq) float32
+   tau = h.inverse_dynamics(q, qd, qdd)                  # (batch, nv) float32
 
    hj = register_robot("iiwa", "path/to/iiwa14.urdf", backend="jax")
    ht = register_robot("iiwa", "path/to/iiwa14.urdf", backend="torch")

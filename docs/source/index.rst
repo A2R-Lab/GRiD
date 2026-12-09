@@ -81,8 +81,8 @@ What you get per robot
   with gradients and Hessians, ready for a trajectory optimizer.
 * Collisions: self- and environment-collision checks with covering-sphere
   or native-primitive representations and coarse-to-fine evaluation in CUDA.
-* Conventions: Pinocchio by default; MuJoCo/mjx-convention twins of
-  values and derivatives on floating-base robots (``handle.mujoco.<op>``).
+* Conventions: Pinocchio by default; MuJoCo-convention values and
+  derivatives on fixed and floating bases (``handle.mujoco.<op>``).
 
 The test suites compare generated CUDA with CPU references and record GPU
 results in signed receipts. See :doc:`validation <user_guide/tutorials/cuda_validation>`

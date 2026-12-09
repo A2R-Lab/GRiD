@@ -11,8 +11,8 @@ themselves in ``mujoco_convention.py``); the per-method API tour is in
 The two raw differences
 -----------------------
 
-GRiD is natively Pinocchio-convention. MuJoCo differs for the free-floating
-base in exactly two ways:
+GRiD is natively Pinocchio-convention. MuJoCo's coordinates differ for the
+free-floating base in two ways:
 
 1. Quaternion order. MuJoCo ``qpos`` stores the free-flyer quaternion
    wxyz (scalar first); pin/GRiD use xyzw. This is a pure relabel on ``q``
@@ -29,10 +29,14 @@ the body-frame angular velocity in both libraries, so no value, force or
 derivative changes. Under the MuJoCo convention the handles read and return
 every ball quaternion in MuJoCo's order.
 
-Everything else, every scalar joint DOF past the root and every fixed-base
-robot without ball joints, is identical between the conventions.
-``output_convention="mujoco"`` is therefore accepted as a no-op on those
-fixed-base robots, so generic code can set it everywhere.
+Every other coordinate, every scalar joint DOF past the root and every
+fixed-base robot without ball joints, is identical between the conventions.
+``output_convention="mujoco"`` is accepted on those fixed-base robots, so
+generic code can set it everywhere. It still changes two things on any base:
+``f_ext`` is read as MuJoCo's ``xfrc_applied`` unless
+``wrench_convention="grid_link_origin"`` is passed, and a robot registered
+with it is built with joint damping and friction unless
+``use_joint_dynamics`` is set (:doc:`../getting_started/migrating_to_0_7_6`).
 
 An omitted acceleration is zero in the caller's coordinates. Under the MuJoCo
 convention ``inverse_dynamics(qpos, qvel)`` is the bias at a zero ``qacc``,
@@ -74,7 +78,8 @@ Three ways to request it
   mutates shared state (recommended).
 - ``handle.output_convention = "mujoco"``: the handle-wide default.
 - ``register_robot(..., output_convention="mujoco")``: the same default at
-  registration. It is runtime-only and not part of the ``.so`` cache key.
+  registration. The convention is not part of the ``.so`` cache key, but at
+  registration it turns ``use_joint_dynamics`` on by default, which is.
 
 Build cost and opting out
 -------------------------
@@ -104,8 +109,9 @@ Convention map per function
 
 ``G = blockdiag(R, I3)`` on the tangent ``[v_lin(0:3); omega(3:6); joints]``
 is orthogonal (``G^{-1} = G^T``); ``q = [pos(3), quat_xyzw(4), joints]``;
-``R`` is the base rotation; every transform is a no-op on a fixed base (a
-ball quaternion is reordered on either base). Each
+``R`` is the base rotation; every transform below is the identity on a fixed
+base (a ball quaternion is reordered and ``f_ext`` is read as
+``xfrc_applied`` on either base). Each
 entry is verified against real MuJoCo (``mj_jacBody`` / ``mj_fullM`` /
 ``mj_inverse`` / ``mj_energy*`` / ``mj_integratePos`` / ``mj_step``) to
 ~1e-15, or by finite differences along the mjx retraction where MuJoCo has
@@ -115,8 +121,8 @@ no equivalent. The implementation is ``bindings/grid_rbd/_mujoco.py``
 .. code-block:: text
 
    G = blockdiag(R, I3) on tangent [v_lin(0:3); omega(3:6); joints]; ORTHOGONAL so G^{-1}=G^T,
-   G^{-T}=G. q=[pos(3),quat_xyzw(4),joints]. R = base_rotation(q). All transforms are NO-OP on fixed
-   base. Verified vs real MuJoCo (mj_jacBody/mj_fullM/mj_inverse/mj_energy*/mj_integratePos/mj_step)
+   G^{-T}=G. q=[pos(3),quat_xyzw(4),joints]. R = base_rotation(q). All transforms below are the identity on a
+   fixed base. Verified vs real MuJoCo (mj_jacBody/mj_fullM/mj_inverse/mj_energy*/mj_integratePos/mj_step)
    to ~1e-15, or FD-along-mjx-retract / defining-relationship where no MuJoCo equivalent.
 
    ### Helper primitives (emit these once, reuse everywhere) — all act on the base block only:
