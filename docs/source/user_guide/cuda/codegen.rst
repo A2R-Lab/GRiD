@@ -1,12 +1,11 @@
 Generate CUDA for a robot
 ==============================
 
-GRiD's code generator (``grid_codegen/`` in this repository) produces a
-robot-specific ``grid.cuh`` header; generating the header does not compile or
-run CUDA. The ``grid-generate`` CLI ships in the ``grid-rbd`` wheel, so
-``pip install grid-rbd`` (:doc:`installation <../getting_started/installation>`)
-is enough; only a source checkout also needs its Git submodules
-populated.
+The code generator (``grid_codegen/``) writes a robot-specific header,
+``grid.cuh``. Generating the header does not compile or run CUDA. The
+``grid-generate`` command is in the ``grid-rbd`` wheel
+(:doc:`installation <../getting_started/installation>`); a source checkout
+also needs its Git submodules.
 
 Generate a header
 -----------------
@@ -18,26 +17,22 @@ in the checkout, not the wheel; substitute your own URDF path):
 
    grid-generate grid_assets/robots/iiwa14.urdf --algorithm-list dynamics -o /tmp/iiwa_grid.cuh
 
-``--algorithm-list`` restricts emission to named algorithms or profiles
-(next section). Omit it to use the full profile. Add ``-f`` for a floating
-base; use ``--no-mujoco-kernels`` to omit the additional MuJoCo-convention
-kernels. For collision geometry, see :doc:`collisions`.
+``--algorithm-list`` restricts the header to named algorithms or profiles.
+``-f`` selects a floating base. ``--no-mujoco-kernels`` omits the
+MuJoCo-convention kernels. ``--dtype`` accepts ``float32`` (default) or
+``float64`` and sizes the generated scratch for that type. Collision geometry
+is on :doc:`collisions`.
 
 Profiles
 --------
 
-``--algorithm-list`` (and ``algorithm_list=`` / ``codegen_profile=`` in
-Python) accepts algorithm keys (underscored, e.g. ``inverse_dynamics``) and
-profile names (hyphenated). A profile is a curated set; whatever you name is
-expanded with its dependencies before emission. The profiles, from
-``grid_codegen/_algo_profiles.py``:
-
-Omitting ``--algorithm-list`` uses the same selection as Python registration.
-It extends the ``all`` profile with the frame, runtime end-effector and
-step-Hessian operations exposed by the binding. Passing a profile or a list
-selects only those operations and their prerequisites. The ``--dtype``
-option accepts ``float32`` (default) or ``float64`` and sizes the generated
-scratch for that scalar type.
+``--algorithm-list`` (``algorithm_list=`` or ``codegen_profile=`` in Python)
+accepts algorithm keys, which use underscores (``inverse_dynamics``), and
+profile names, which use hyphens. Each name is expanded with its
+dependencies. Without the option, the header holds the same selection as
+Python registration: the ``all`` profile plus the frame, runtime
+end-effector and step-Hessian operations the binding exposes. The profiles
+are defined in ``grid_codegen/_algo_profiles.py``.
 
 .. list-table::
    :header-rows: 1
@@ -87,15 +82,11 @@ scratch for that scalar type.
      - ``inverse_dynamics``, ``minv``, ``f_ext_gradient``
 
 The ``grid_plant`` block (costs, barriers, the plant step and the cost menu)
-rides on the request: it is emitted for ``all``, for any request that carries
-a plant algorithm (the integrators, ``fdsva_so``, the end-effector pose
-derivatives, ``com``, ``ccrba``), baked cost or contact frames, or a
-multi-target batch, and whenever ``--plant`` (``emit_plant=True`` in Python)
-is given. ``kinematics`` and ``dynamics-core`` headers carry no plant block
-unless asked.
-
-Fewer kernels in the header means a smaller header, a faster ``nvcc`` and
-less RAM; see *Compile time and footprint* below.
+is generated for ``all``; for any request that names a plant algorithm (the
+integrators, ``fdsva_so``, the end-effector pose derivatives, ``com``,
+``ccrba``), baked cost or contact frames, or a multi-target batch; and
+whenever ``--plant`` (``emit_plant=True`` in Python) is given. A
+``kinematics`` or ``dynamics-core`` header has no plant block unless asked.
 
 Generate from Python
 --------------------
@@ -112,31 +103,46 @@ Generate from Python
        output_path="/tmp/iiwa_grid.cuh",
    )
 
-``GRiDCodeGenerator`` is the Python class name, not a separate repository
-or installable module. GRiD's code generator vendors GLASS device-side
-linear algebra into the header by default. Set ``vendor_glass=False`` when
-using an external ``glass.cuh`` on your C++ include path.
+.. _codegen-glass-options:
+
+The header vendors the GLASS device-side linear algebra by default.
+
+.. list-table:: GLASS options of ``gen_all_code``
+   :header-rows: 1
+   :widths: 34 66
+
+   * - Option
+     - Effect
+   * - ``vendor_glass=False``
+     - The header includes ``glass.cuh`` from your include path
+       (``-I<GLASS root>``) and aliases ``grid::glass`` to ``::glass``. Use
+       one GLASS per translation unit.
+   * - ``glass_revision="<sha>"`` or ``GRID_GLASS_REVISION=<sha>``
+     - Labels the GLASS revision when generating from a source archive with
+       no ``.git``. The header then equals the one a git checkout produces.
+       A live checkout that disagrees is an error.
+       ``gen.glass_revision_source`` reports ``git``, ``git-verified``,
+       ``supplied-unverified``, ``unknown`` or, for a distribution artifact,
+       ``bundled``.
+
+Every ``*_DYNAMIC_SHARED_MEM_BYTES<T[, TIER]>()`` sizer is ``constexpr``.
 
 Use the generated code
 ----------------------
 
-* For Python applications, :doc:`../python/robot_handle` handles generation,
-  compilation and caching through ``grid_rbd.load_robot(...)``.
-* For CUDA applications, include the header in your own translation unit
-  (next section). See :doc:`../../api_reference/gridcodegen` for the
-  entry-point layers and :doc:`library_safe_initialization` for
-  allocation and cleanup.
-* Use :doc:`../getting_started/building_and_caching` to reduce large-robot build
-  time and memory, and :doc:`../../contributing/cuda_validation` to check generated results.
+* From Python, ``grid_rbd.load_robot(...)`` generates, compiles and caches
+  for you; see :doc:`../python/robot_handle`.
+* From CUDA, include the header in your own translation unit (next
+  section). The entry-point layers are on
+  :doc:`../../api_reference/gridcodegen`, and allocation and cleanup on
+  :doc:`library_safe_initialization`.
 
 Include it in your kernel
 -------------------------
 
-This is the entry point for CUDA applications: the header is self-contained (GLASS
-device-side linear algebra is vendored in by default), so a kernel that
-``#include``\ s it needs only ``nvcc``. Every algorithm has a ``_device``
-routine that runs inside your block on shared-memory operands, which is how
-you fuse GRiD dynamics into an MPC, RL or controls kernel:
+The header is self-contained, so a kernel that includes it needs only
+``nvcc``. Every algorithm has a ``_device`` routine that runs inside your
+block on shared-memory operands:
 
 .. code-block:: cuda
 
@@ -164,25 +170,23 @@ you fuse GRiD dynamics into an MPC, RL or controls kernel:
 
    nvcc -arch=sm_90 $(python -m grid_codegen.nvcc_flags) my_kernel.cu -o my_kernel   # pick your GPU's arch
 
-``python -m grid_codegen.nvcc_flags`` (also ``grid-generate --print-nvcc-flags``)
-prints the one flag list GRiD compiles generated headers with:
-``-std=c++17 -O3 -ftz=true -prec-div=false -prec-sqrt=false -fmad=true``. The
-Python wrapper, the CUDA equivalence tests and the examples all build from it
-(``grid_codegen/nvcc_flags.py``), so a kernel compiled with this command uses the
-floating-point settings the tests validate. ``-ftz``, ``-prec-div``,
-``-prec-sqrt`` and ``-fmad`` change device-code floating point; the ``-O`` level
-only reaches host code. For experiments, the environment variable
-``GRID_NVCC_FP_FLAGS`` replaces the four floating-point flags: ``ieee`` selects
-``-ftz=false -prec-div=true -prec-sqrt=true -fmad=true``, and an explicit
-space-separated list sets individual flags. Every compiled-binary cache keys on
-the resolved list.
+``python -m grid_codegen.nvcc_flags`` (also ``grid-generate
+--print-nvcc-flags``) prints the flag list GRiD compiles generated headers
+with: ``-std=c++17 -O3 -ftz=true -prec-div=false -prec-sqrt=false
+-fmad=true``. The Python wrapper, the CUDA equivalence tests and the examples
+build with it, so a kernel compiled with this command uses the floating-point
+settings the tests validate. ``-ftz``, ``-prec-div``, ``-prec-sqrt`` and
+``-fmad`` change device-code floating point; ``-O`` affects host code only.
+The environment variable ``GRID_NVCC_FP_FLAGS`` replaces the four
+floating-point flags: ``ieee`` selects ``-ftz=false -prec-div=true
+-prec-sqrt=true -fmad=true``, and a space-separated list sets individual
+flags. Every compiled-binary cache key includes the resolved list.
 
 Initialising the header: aggregate or per algorithm
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Before the first launch the generated kernels' dynamic shared-memory
-attributes must be registered and the host streams created. The header
-offers two spellings of that:
+Before the first launch, register the kernels' dynamic shared-memory
+attributes and create the host streams. There are two forms:
 
 .. code-block:: cuda
 
@@ -196,56 +200,62 @@ offers two spellings of that:
    gpuErrchk(grid::init_grid_kernel_attr_inverse_dynamics_checked<float>());
    // one init_grid_kernel_attr_<algo>_checked<T>() per algorithm you launch
 
-``init_grid<T>()`` is the shortest path when the header was
-generated with a trimmed ``--algorithm-list``, because then "every kernel"
-is the handful you asked for. With a full-profile header it is what makes a
-small ``.cu`` file take minutes to compile: a translation unit compiles every
-kernel it takes the address of, so compile time and peak RAM scale with the
-number of kernels in the header, not with the number you call. The
-per-algorithm twins ``init_grid_streams<T>()`` +
-``init_grid_kernel_attr_<algo>_checked<T>()`` (one per algorithm key, e.g.
-``..._attr_forward_dynamics_checked``, ``..._attr_minv_checked``; grep your
-header for ``init_grid_kernel_attr_``) register only what you name, so the
-rest of the header stays uncompiled. The ``_checked`` form returns
-``cudaError_t`` and never exits; :doc:`library_safe_initialization`
-has the full contract and the matching teardown.
+A translation unit compiles every kernel whose address it takes, so compile
+time and peak memory grow with the number of kernels registered, not the
+number called. ``init_grid<T>()`` suits a header generated with a short
+``--algorithm-list``. With a full header it makes a small ``.cu`` file take
+minutes to compile; use ``init_grid_streams<T>()`` and one
+``init_grid_kernel_attr_<algo>_checked<T>()`` per algorithm you launch
+(search the header for ``init_grid_kernel_attr_``). The ``_checked`` form
+returns ``cudaError_t`` and never exits. The full contract and the teardown
+are on :doc:`library_safe_initialization`.
 
 Compile time and footprint
 --------------------------
 
-Three levers decide how long ``nvcc`` takes on a generated header and how
-much RAM it needs:
+.. list-table::
+   :header-rows: 1
+   :widths: 20 80
 
-* Emit less: ``--algorithm-list`` / ``algorithm_list=`` with the
-  profiles above (and ``--no-mujoco-kernels`` on a floating base, where the
-  MuJoCo-convention twins roughly double a build). The header only contains
-  what you name plus dependencies.
-* Register less: with a full header, the per-algorithm init twins above
-  compile only the kernels you launch.
-* Fit the device: the :doc:`resource tiers <resource_tier_system>`
-  trade shared memory for global workspace per kernel; the tier you
-  instantiate is the one that gets compiled.
+   * - To reduce
+     - Do
+   * - Kernels generated
+     - Use ``--algorithm-list`` with a profile, and ``--no-mujoco-kernels``
+       on a floating base, where the MuJoCo-convention twins roughly double
+       a build.
+   * - Kernels compiled
+     - With a full header, register per algorithm.
+   * - Shared memory
+     - Choose a :doc:`resource tier <resource_tier_system>`. Only the tier
+       you instantiate is compiled.
 
-Measured cold-build times, RAM and the warm path for the Python wrapper's
-``.so`` (which compiles the same header) are tabulated on
+Cold-build times, memory and the warm path for the Python wrapper, which
+compiles the same header, are on
 :doc:`../getting_started/building_and_caching`.
 
-``examples/cuda/`` holds the full version of this kernel (the easy ``_device``
-call and the full-control ``_inner`` call with explicit workspace), plus
-``build_and_validate.sh``, which generates the header, builds, runs and checks
-the output against the reference implementation; the notebook
-``examples/notebooks/07_inline_cuda.ipynb`` is the same walk-through run
-inline. Each ``_device`` routine's dynamic shared-memory requirement is
-exposed as ``grid::<ALGO>_DEVICE_DYNAMIC_SHARED_MEM_BYTES<T>()``; the
-:doc:`resource tiers <resource_tier_system>` page covers fitting a
-routine into a tight outer kernel.
+``examples/cuda/`` holds the full version of this kernel, with the
+``_device`` call and the ``_inner`` call with explicit workspace, and
+``build_and_validate.sh``, which generates the header, builds, runs and
+checks the output against the reference. The notebook
+``examples/notebooks/07_inline_cuda.ipynb`` is the same walkthrough. Each
+``_device`` routine's dynamic shared-memory requirement is
+``grid::<ALGO>_DEVICE_DYNAMIC_SHARED_MEM_BYTES<T>()``.
 
-Three reference pages specify what a kernel that includes the header can rely
-on: :doc:`../../api_reference/model_coordinates` for coordinate ownership,
-joint and frame identifiers and the ``grid::model`` accessors;
-:doc:`../../api_reference/integration_conventions` for the native
-difference, step derivatives and the thread-local transform and difference
-primitives; and :doc:`workspace_composition` for the
-``grid_plant`` workspace views that size and bind storage inside your own
-kernel. Consumers that build and reload compiled artifacts through
-``grid_rbd`` start from :doc:`../getting_started/migrating_to_0_7`.
+.. list-table:: What a kernel that includes the header can rely on
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Page
+     - Specifies
+   * - :doc:`../../api_reference/model_coordinates`
+     - coordinate ownership, joint and frame identifiers, the ``grid::model``
+       accessors
+   * - :doc:`../../api_reference/integration_conventions`
+     - the native difference, step derivatives, the thread-local transform
+       and difference primitives
+   * - :doc:`workspace_composition`
+     - the ``grid_plant`` workspace views that size and bind storage inside
+       your kernel
+
+Code that builds and reloads compiled artifacts through ``grid_rbd`` starts
+from :doc:`../getting_started/migrating_to_0_7`.
