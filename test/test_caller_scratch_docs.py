@@ -358,13 +358,18 @@ def test_interface_index_lists_the_emitted_definitions(generated):
     preamble = header[:header.index('*/')]
     entries = interface_index(header)
     assert len(entries) > 100
-    flattened = ' '.join(header[header.index('*/'):].split())
+    # Text tools find a definition by `void name(` under a `template <` line
+    # (grid_rbd._compile.mjx_signature_flags); the index must not look like one.
+    assert not re.search(r'\bvoid \w+\(', preamble) and 'template <' not in preamble
+    flattened = ''.join(header[header.index('*/'):].split())
     for entry in entries:
         assert entry in preamble, entry
-        signature = entry.split(None, 1)[1].split('  [template')[0]
-        assert signature in flattened, f'the index lists a signature the header does not define: {signature}'
+        call, returned = entry.split(None, 1)[1].split('  [<')[0].rsplit(' -> ', 1)
+        definition = ''.join((returned + call).split())
+        assert definition in flattened, f'the index lists a signature the header does not define: {entry}'
     minv = [entry for entry in entries if ' minv_inner(' in entry]
-    assert len(minv) == 1 and minv[0].split('  [')[0].endswith('T *s_temp, T *d_workspace)') and 's_F' not in minv[0]
+    assert len(minv) == 1 and 's_F' not in minv[0]
+    assert minv[0].split(' -> ')[0].endswith('T *s_temp, T *d_workspace)')
     kernels = {function.name for function in generated.functions if function.name.endswith('_kernel')}
     listed = set(re.findall(r'(\w+_kernel)\(', preamble))
     assert kernels and kernels <= listed, sorted(kernels - listed)

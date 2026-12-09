@@ -802,8 +802,8 @@ class GRiDCodeGenerator:
         # The interface index is filled in from the emitted definitions once the
         # whole header exists (_interface_index.fill_interface_index, below).
         from ._interface_index import PLACEHOLDER as _INTERFACE_INDEX_PLACEHOLDER
-        file_notes = [ "Interface (generated from the definitions in this file; each is documented where it is defined;", \
-            "a bracketed template list is given when it is not just <typename T>):", \
+        file_notes = [ "Interface, generated from the definitions in this file, each documented where it is defined. An entry reads", \
+            "name(parameters) -> return type, with the template parameters in brackets when they are not just <typename T>:", \
             "    " + _INTERFACE_INDEX_PLACEHOLDER, \
             "    __host__   init_grid_kernel_attr_<algorithm>_checked<T>() registers the kernels of one algorithm; init_grid_kernel_attrs<T>() registers all of them", \
             "","Suggested Type T is float",\

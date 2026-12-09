@@ -5,6 +5,12 @@ signature listed there is the signature the compiler sees. It covers the
 layered entry points of every emitted algorithm (host launcher, kernel, device
 function and inner) and the host set-up and tear-down functions; helpers and
 the timing twins are left to their own documentation at the definition.
+
+An entry is written `name(parameters) -> return type  [<template parameters>]`
+and never as a C++ definition. Tools read a generated header as text and find
+a definition by `void name(` with its `template <...>` line just above
+(grid_rbd._compile derives its MuJoCo signature flags that way); an index
+written like the definitions would be found first.
 """
 import re
 
@@ -79,9 +85,11 @@ def interface_index(header_text):
                 and not name.startswith("init_grid_kernel_attr"))
         if not (layered or host):
             continue
-        entry = qualifier.ljust(10) + " " + signature
+        head = signature[:signature.index("(")]
+        returned = head[:_NAME.search(head + "(").start(1)].strip()
+        entry = qualifier.ljust(10) + " " + name + signature[signature.index("("):] + " -> " + returned
         if template and template != "template <typename T>":
-            entry += "  [" + template + "]"
+            entry += "  [" + template[len("template"):].strip() + "]"
         if entry not in seen:
             seen.add(entry)
             entries.append(entry)
