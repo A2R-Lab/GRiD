@@ -1,17 +1,10 @@
 Codegen architecture
 ====================
 
-Every GRiD algorithm is emitted in three layers (``_host`` / ``_kernel`` /
-``_device``). The layering matters when composing generated functions,
-calling kernels from your own CUDA host code, or reading the emitter source
-in ``grid_codegen/algorithms/``.
-
-.. note::
-
-   :doc:`design_principles` is the shared model behind these layers: smart
-   inners and thin wrappers, the inner owning its memory placement, the spill
-   ladder, validation, and the anti-patterns. This page covers the mechanics
-   of the three layers.
+Every GRiD algorithm is emitted in three layers: a host function, a kernel
+and a device function. This page describes the layers, the tables that
+drive them and the binding code generated from them. The rules the layers
+obey are on :doc:`design_principles`.
 
 The three emission layers
 -------------------------
@@ -46,45 +39,20 @@ algorithms' ``_inner`` helpers when they are placement-free building blocks
 Scratch ownership
 -----------------
 
-Composing algorithms reuse placement-free ``_inner`` helpers. Public device
-entry points perform the required setup; their buffer and resource-tier
-contracts vary. The shared emitter helper ``gen_device_wrapper`` implements
-the simple device-wrapper pattern. Inspect the generated signature rather
-than relying on historical ``_full_inner`` names.
+Public device entry points perform their own setup, and their buffer and
+tier arguments vary by algorithm. The shared emitter helper
+``gen_device_wrapper`` implements the simple device-wrapper pattern. Read
+the generated signature; do not rely on the older ``_full_inner`` names.
 
 Nested composition
 ------------------
 
-The split exists for nested composition. Higher-level algorithms call
-other algorithms' ``_inner`` (the placement-free math) directly to reuse one
-expensive ``XImats`` load.
-
-For example, second-order forward dynamics
+A higher-level algorithm calls other algorithms' ``_inner`` directly, so that
+one ``XImats`` load serves all of them. Second-order forward dynamics
 (`_fdsva_so.py <https://github.com/A2R-Lab/GRiD/blob/main/grid_codegen/algorithms/_fdsva_so.py>`_)
-needs both forward dynamics and direct inverse-mass-matrix outputs
-internally. ``fdsva_so_device`` loads XImats once at the top, then calls the
-placement-free ``_inner`` variants.
-
-The final ``-Minv`` contraction of ``fdsva_so_contract`` (``iL,Ljk->ijk`` over the four
-n³ tensors) is emitted register-tiled along ``i``: each thread produces ``R`` outputs
-that share every strided arena load, where ``R`` is the largest divisor of ``n`` that is
-at most 8 and leaves at least two tiles (35 gives 7, 18 gives 6, 7 gives 1). The per-cell dot is
-accumulated in exactly the untiled order, so the outputs are bit-identical to the
-one-output-per-thread loop; measured on g1-floating the kernel is 7–11% faster.
-``GRID_FDSVA_SO_MINV_TILE=1`` at generation time forces the untiled loop,
-an A/B knob that is part of every header cache key.
-
-The world-frame second-order inner (``idsva_so_world_frame_inner``, the floating-base
-and mimic path) runs its triple ancestor walk with one pair of block barriers per body
-column: every ancestor-or-self velocity column ``(j, t)`` of body ``i`` is built into a
-per-pair scratch slab (``72 × WF_MAX_PAIRS`` floats, a codegen constant) in one parallel
-loop, and one flattened ``(pair, k, r)`` loop then performs every contraction. The write
-set was enumerated per topology to prove the cells written by different pairs are
-disjoint, except the symmetric ``dM_dq`` pair on a multi-column body (the floating root),
-whose sequential last writer (``vel_j > vel_k``) is made the sole writer. The outputs
-are therefore bit-identical to the former per-pair loop while the kernel's barrier count
-falls by an order of magnitude (go2 from 264 to 36; g1 from 712 to 70 per launch). Measured:
-idsva_so −20% and fdsva_so −18% of compute on g1-floating, −13…−52% on go2.
+needs forward dynamics and the inverse mass matrix internally.
+``fdsva_so_device`` loads ``XImats`` once and then calls the ``_inner``
+variants:
 
 .. code-block:: text
 
@@ -97,10 +65,32 @@ idsva_so −20% and fdsva_so −18% of compute on g1-floating, −13…−52% on
      ├── idsva_so_{world,body}_inner()
      └── fdsva_so_contract()        # the rank-3 contraction step
 
-If the ``_inner`` building blocks were collapsed into their owning
-``_device``, the compositional algorithms would pay the XImats load three
-times instead of once. The separation is a performance contract, not a
-stylistic preference.
+If each ``_inner`` were merged into its ``_device``, a composing algorithm
+would pay the load three times.
+
+Two emission details of the second-order kernels:
+
+* The final ``-Minv`` contraction of ``fdsva_so_contract`` (``iL,Ljk->ijk``
+  over the four n³ tensors) is register-tiled along ``i``. Each thread
+  produces ``R`` outputs that share every strided arena load, where ``R`` is
+  the largest divisor of ``n`` that is at most 8 and leaves at least two
+  tiles (35 gives 7, 18 gives 6, 7 gives 1). The dot product of each cell is
+  accumulated in the untiled order, so the outputs are bit-identical to the
+  loop with one output per thread. On g1 floating the kernel is 7 to 11 %
+  faster. ``GRID_FDSVA_SO_MINV_TILE=1`` at generation time forces the untiled
+  loop; the variable is part of every header cache key.
+* ``idsva_so_world_frame_inner`` (the floating-base and mimic path) runs its
+  triple ancestor walk with one pair of block barriers per body column.
+  Every ancestor-or-self velocity column ``(j, t)`` of body ``i`` is built
+  into a per-pair scratch slab (``72 × WF_MAX_PAIRS`` floats, a generator
+  constant) in one parallel loop, and one flattened ``(pair, k, r)`` loop
+  performs every contraction. The cells written by different pairs are
+  disjoint, except the symmetric ``dM_dq`` pair on a body with several
+  columns (the floating root), for which the sequential last writer
+  (``vel_j > vel_k``) is the only writer. The outputs are bit-identical to a
+  per-pair loop. Barriers per launch fall from 264 to 36 on go2 and from 712
+  to 70 on g1; measured compute falls by 20 % for ``idsva_so`` and 18 % for
+  ``fdsva_so`` on g1 floating, and by 13 to 52 % on go2.
 
 Schematic layers (RNEA / inverse_dynamics)
 ------------------------------------------------------------
@@ -170,82 +160,59 @@ users size their smem from ``*_DEVICE_INLINE_SMEM_BYTES<T, TIER>()`` and
 Thread-count assumptions
 ------------------------
 
-GRiD emits a ``MAX_PERF_LEVEL_THREADS`` constant per generated header,
-computed from the robot's DVA parallelism (rounded up to a warp, capped at
-512); for iiwa14 it is 352 and for go2_fixed it is 288. The host wrappers
-default to launching with ``dim3(MAX_PERF_LEVEL_THREADS, 1, 1)``.
+Each generated header defines ``MAX_PERF_LEVEL_THREADS``, computed from the
+robot's parallel width, rounded up to a warp and capped at 512. It is 352
+for iiwa14 and 288 for go2 fixed. The host wrappers launch with
+``dim3(MAX_PERF_LEVEL_THREADS, 1, 1)`` by default.
 
-``MAX_PERF_LEVEL_THREADS`` is a hint, not an enforced floor. Every emitted
-``X_inner`` does block-cooperative compute on one timestep: threads within a
-block split work via block-stride loops (the ``gen_add_parallel_loop``
-helper emits ``for (int i = threadIdx.x + threadIdx.y*blockDim.x; i < max_val;
-i += blockDim.x*blockDim.y)``). Any block size that fits per block covers
-the work correctly. Batching across timesteps is handled by the outer
-``X_kernel`` via a grid-stride loop over ``blockIdx``; each block processes
-one or more timesteps.
+The constant is a suggestion. Every ``X_inner`` computes one timestep
+block-cooperatively with block-stride loops (``gen_add_parallel_loop``
+emits ``for (int i = threadIdx.x + threadIdx.y*blockDim.x; i < max_val;
+i += blockDim.x*blockDim.y)``), so any block size that fits is correct.
+``X_kernel`` batches over timesteps with a grid-stride loop over
+``blockIdx``. A caller may override the block size
+(:py:meth:`grid_rbd.RobotHandle.set_threads_per_block`, or
+``grid_rbd_set_threads_per_block`` in the C ABI). A smaller block is slower
+at the same batch size, because the work per block is constant.
 
-CUDA-inline users can launch GRiD kernels with any block size that suits
-their outer kernel. cuBLASDx, whose call sites pinned a minimum block size,
-was removed in favour of GLASS primitives before the first packaged release
-(0.5.0). The design record lives in ``docs/design_history/`` in the
-repository.
+Each ``X_kernel`` is emitted with
+``__launch_bounds__(tier_max_threads<RESOURCE_TIER>())``. That bound is what
+``grid_rbd_kernel_max_threads`` reports and what the baked thread count is
+clamped against. Only the integrator family uses ``MAX_PERF_LEVEL_THREADS``
+as its bound.
 
 Target batch sizes
 ~~~~~~~~~~~~~~~~~~
 
-The one-timestep-per-block layout, block-cooperative compute inside and
-grid-stride over the batch outside, is tuned for batch sizes in the tens to
-hundreds. Many batch robotics workloads (MPC shooting nodes, trajectory
-optimization horizons, behavioral cloning rollouts, real-time control with N
-robots) sit in that range, which is the design target.
-
-For very small batches (N=1-8) the per-block fixed overhead dominates, and a
-design that packed multiple timesteps per block could be faster; for very
-large batches (N=10k+) a design that splits one timestep across multiple
-blocks could expose more parallelism. Neither is what GRiD optimizes for.
-For a workload at one of those extremes, a codegen layered on a different
-parallelism map (or a different library) will likely beat GRiD; for the
-tens-to-hundreds range, GRiD's layout is the right tool.
-
-The ``MAX_PERF_LEVEL_THREADS`` constant is what the codegen picks as the
-best block-cooperative thread count for this robot (DOF-aware,
-warp-rounded). External callers may override it (see
-:py:meth:`grid_rbd.RobotHandle.set_threads_per_block` or
-``grid_rbd_set_threads_per_block`` in the C ABI), but smaller block sizes
-will be slower at the same batch size, because work per block stays
-constant and fewer threads cover it.
-
-Each ``X_kernel`` is emitted with ``__launch_bounds__(tier_max_threads<RESOURCE_TIER>())``.
-The bound is tier-templated and is what ``grid_rbd_kernel_max_threads`` introspects and
-what the baked-THREADS clamp validates against. Only the integrator family uses
-``MAX_PERF_LEVEL_THREADS``.
+One timestep per block, with block-cooperative compute inside and a
+grid-stride loop outside, targets batch sizes in the tens to hundreds: MPC
+shooting nodes, trajectory optimization horizons and rollouts. For a batch
+of 1 to 8 the fixed cost per block dominates, and a layout with several
+timesteps per block could be faster. For a batch above ten thousand, a
+layout that splits one timestep across blocks could expose more
+parallelism. GRiD optimizes for neither extreme.
 
 Per-algorithm metadata: the descriptor table
 --------------------------------------------
 
-Each algorithm also carries a small amount of irregular per-algorithm
-metadata: which autotune launch-config key(s) it uses, the
-``cudaFuncSetAttribute`` opt-in gate, the dynamic-shared-memory bytes-macro
-stem, whether it has an mjx (MUJOCO_OUTPUT) twin, and so on. This lives as
-one ``AlgoDescriptor`` row per algorithm in ``grid_codegen/algo_registry.py``
-(the ``ALGO_DESCRIPTORS`` tuple), from which the generator derives:
+Each algorithm has one ``AlgoDescriptor`` row in
+``grid_codegen/algo_registry.py`` (the ``ALGO_DESCRIPTORS`` tuple). The row
+holds its launch-config keys, its ``cudaFuncSetAttribute`` gate, the stem of
+its dynamic shared-memory macro and whether it has a MuJoCo twin. The
+generator derives from the table:
 
-* the ``GridAlgo`` enum and the launch-config symbol map (``build_launch_config_algo_to_symbol``),
-* the ``KERNEL_ATTR_MANIFEST`` and the mjx (floating-twin) manifest heads.
+* the ``GridAlgo`` enum and the launch-config symbol map
+  (``build_launch_config_algo_to_symbol``);
+* the ``KERNEL_ATTR_MANIFEST`` and the MuJoCo-twin manifest heads;
+* the arena and spill sizes (``ArenaCtx``, ``compose_arena_full``,
+  ``compose_arena_rungs``), which feed every ``select_shared_tier_3way``
+  call.
 
-Adding an algorithm is, metadata-wise, one row.
-``test/test_algo_descriptor_parity.py`` locks the table to the generated
-output so a mismatch fails CPU-only in CI. The per-algorithm arena/spill
-``t_count`` math is folded into the table as well (the ``ArenaCtx`` /
-``compose_arena_*`` machinery in ``algo_registry.py``, composed by
-``compose_arena_full`` / ``compose_arena_rungs``): every
-``select_shared_tier_3way`` site is driven from the composer, so arena sizes
-are not hand-written in ``GRiDCodeGenerator.py``. The arena's correctness is
-guarded independently by ``test/test_shared_arena_covers_carve.py``, which
-checks each kernel's launch-sizing macro against the regions the kernel
-carves. To change an algorithm's arena, edit its closure in
-``algo_registry.py``; do not hand-edit ``t_count`` expressions in the
-generator.
+``test/test_algo_descriptor_parity.py`` checks the table against the
+generated output on CPU. ``test/test_shared_arena_covers_carve.py`` checks
+each kernel's launch-sizing macro against the regions the kernel uses. To
+change an algorithm's arena, edit its closure in ``algo_registry.py``; do not
+write ``t_count`` expressions in the generator.
 
 The binding surface: generated from ``abi_specs.py``
 -----------------------------------------------------
@@ -277,8 +244,7 @@ generated body, edit the spec row (or the emitter) and regenerate::
 ``test/test_abi_spec_crosscheck.py`` validates every spec field against the
 template text, so a hand-edit inside a marker region, or a stale block after
 a table edit, fails a plain ``pytest -q``. Only ``tool_fext``,
-``contact_fext`` (``wrapper_template.cu`` ~:902-967, outside the generated
-C-ABI region), ``fk_batched``, the four plant cost twins, and the
+``contact_fext``, ``fk_batched``, the four plant cost twins, and the
 plant/FFI/torch/pybind scaffolding outside the marker regions remain
 hand-written.
 
