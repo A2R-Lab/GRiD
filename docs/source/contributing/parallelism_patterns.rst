@@ -1,24 +1,19 @@
 Parallelism patterns
 ====================
 
-.. note::
+A GRiD kernel is a single block (see :doc:`design_principles`). On a modern
+GPU such as an RTX 5090 the limit on its speed is the serial chain of
+dependent operations, not occupancy. Every algorithm therefore spreads
+independent work across the threads of the block and shortens that chain.
+Leaving work serial to save threads is almost always wrong.
 
-   On a modern GPU (for example an RTX 5090) a single GRiD kernel is a single
-   block (see :doc:`design_principles`), and the SMs are not the bottleneck;
-   nvcc compile time and latency-bound serial chains are. The goal of every
-   algorithm is therefore to fan independent work across the threads within
-   the block and to shrink the critical path (the serial chain of dependent
-   operations), not to conserve occupancy. Leaving work serial to save threads
-   is almost always wrong.
-
-GRiD exposes four recurring levers. P1 to P3 are sources of in-block
-parallelism: they decide what work to fan across threads. P4 is the offline
-memory layout that makes those parallel reads coalesced, so that the fan-out
-is not bandwidth- or indirection-bound. All four are design requirements:
-every algorithm is reviewed against them, and every remaining serial block,
-strided access or uncoalesced access must justify why none of P1, P2, P3 or
-P4 applies. This document is the canonical reference; a condensed checklist
-lives in the `debugging guide <https://github.com/A2R-Lab/GRiD/blob/main/docs/agent_debugging_guide.md>`_ §4.
+Four patterns recur. P1 to P3 decide which work is spread across threads.
+P4 is the memory layout, fixed at generation time, that makes the parallel
+reads coalesced. Every algorithm is reviewed against all four, and every
+remaining serial block or uncoalesced access must state why none applies. A
+condensed checklist is in the `debugging guide
+<https://github.com/A2R-Lab/GRiD/blob/main/docs/agent_debugging_guide.md>`_
+§4.
 
 ----
 
@@ -54,20 +49,15 @@ segmented paths for the backward pass.
 
 .. warning::
 
-   P1 is not automatically a win: A/B-time it, and preserve the GLASS
-   operations. The serial per-body loop already calls tuned GLASS
-   ``gemm``/``gemv`` that parallelize each 6×6's inner reduction across
-   threads. Replacing them with a hand-rolled per-output-element ``dot_prod``
-   (a serial 6-element reduction per thread) to level-batch trades GLASS's
-   intra-op parallelism for a shorter sync chain, and for the modest level
-   widths of most branched robots that loses (measured: ABA on g1 ~2 % slower,
-   reverted). The right P1 keeps the GLASS operations and interleaves them
-   across a level without per-op block syncs, a harder rewrite that may still
-   not beat serial GLASS for narrow levels. A/B time at N=256 and revert a
-   regression. Verify that the benchmarked robot compiles the path being
-   optimized: mimic robots (h1_2) route fixed-base ABA through the
-   ``Minv·(τ−rnea)`` compose path, not the ABA backward recursion, so that
-   cost is really CRBA/Minv.
+   Time P1 before keeping it. The serial per-body loop already calls GLASS
+   ``gemm`` and ``gemv``, which spread each 6×6 reduction across threads.
+   Replacing them with a per-element ``dot_prod`` to batch a level trades
+   that for a shorter sync chain, and loses at the level widths of most
+   branched robots (ABA on g1 was about 2 % slower). Keep the GLASS
+   operations and interleave them across a level. Compare at N=256, and
+   check that the benchmarked robot compiles the path being changed: a mimic
+   robot such as h1_2 routes fixed-base ABA through ``Minv·(τ−rnea)``, not
+   the ABA backward recursion.
 
 ----
 
@@ -158,17 +148,11 @@ online kernel does a coalesced array lookup instead of branchy per-thread
 index arithmetic. These helpers are also what make P1 (level and branch
 grouping) and P2 (column maps) expressible without per-thread divergence.
 
-P1 to P3 shorten the compute critical path; P4 ensures the memory path keeps
-up with coalesced, minimal-byte, branch-free indexing. On a single-block
-kernel the warp's read efficiency and the smem footprint (which sets the
-tier) are first-order; an algorithm can be fully parallel on paper and still
-be slow if its accesses are strided or it carries known zeros.
-
-Compaction and custom layouts make the emit more robot-specialized; that is
-the GRiD bet, and power users get hand-tuned per-robot code in return. Keep
-the index math in offline-baked helper arrays, not online branches. Topology
-helpers cost a little constant memory but remove online indirection and
-divergence.
+P1 to P3 shorten the compute path, and P4 keeps the memory path coalesced,
+compact and free of branches. An algorithm can be fully parallel on paper
+and still be slow if its accesses are strided or it stores known zeros.
+Keep index arithmetic in arrays baked at generation time, not in branches
+at run time.
 
 Review cue: look for dense loops or stores over structurally zero entries;
 per-thread index arithmetic that could be a baked array lookup; a
