@@ -24,9 +24,9 @@ comparison drawn from it.
        Each Python surface is measured as its default call and with its
        buffers allocated once and reused.
    * - Size
-     - 315 worker processes and 1,890 measurements at 300 samples per
-       repeat, all passing the strict numerical checks. No numerical
-       tolerance was relaxed.
+     - 315 worker processes and 1,890 measurements (630 validated cells,
+       three repeats each) at 300 samples per repeat, all passing the strict
+       numerical checks. No numerical tolerance was relaxed.
 
 The session ran the core collection, the wrapper collection, the Hessian
 wrapper collection and the CPU and GPU baseline collection, in that order.
@@ -344,7 +344,7 @@ Protocol
   after timing against RBDReference's Pinocchio-backed fp64 oracle, and for
   repeatability and boundary agreement (entrywise ``rtol=2e-4, atol=1e-3``).
   When checking Pinocchio itself this is a separate reference path, not an
-  independent library. All 1,800 measurements pass the strict checks.
+  independent library. All 1,890 measurements pass the strict checks.
 * Allocate-once calls. Buffers are set up once per batch size, before the
   warm-up and outside the timed window. Validation outputs are copied out of
   the reused buffers, so the oracle checks compare snapshots.
@@ -354,7 +354,8 @@ Downloads and reproduction
 
 * `Browse both complete tables <_static/release/tables.html>`_.
 * :download:`Core and wrapper CSV <_static/release/table.csv>`:
-  792 planned cells, including 600 validated and 192 explicit N/A cells.
+  756 planned cells: 630 validated and 126 with a recorded reason (54
+  ``excluded_method``, 54 ``adapter_pending``, 18 ``not_applicable``).
 * :download:`Secondary-operation CSV <_static/release/secondary_table.csv>`:
   the remaining operations, retained from the earlier 30-sample collection.
   This is a separate population, not mixed with 300-sample core comparisons.

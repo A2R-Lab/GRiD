@@ -44,6 +44,23 @@ registration.
 A fixed-base robot never gets twins and accepts ``output_convention="mujoco"``,
 so generic code can set it for every robot.
 
+A floating-base robot with a ball joint gets no twins, so the setter and
+``register_robot(..., output_convention="mujoco")`` raise ``ValueError`` for
+it. The convention is still available per call through ``handle.mujoco`` on
+the NumPy handle, which composes the result on the host from the standard
+kernels:
+
+* ``inverse_dynamics``, ``forward_dynamics`` and ``nonlinear_effects`` run
+  with and without a world-fixed load.
+* ``inverse_dynamics_gradient`` and ``forward_dynamics_gradient`` run when
+  ``f_ext`` is given, and a zero load is accepted. Without ``f_ext`` they
+  raise ``NotImplementedError``.
+* The ball quaternion is ``wxyz`` there as well.
+
+On the JAX and PyTorch handles a world-fixed load on such a robot raises
+``NotImplementedError``. Convert the load with ``xfrc_to_link_wrench`` and
+call the standard interface.
+
 What differs under the MuJoCo convention
 ----------------------------------------
 

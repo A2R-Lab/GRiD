@@ -110,7 +110,10 @@ depends on them. ``gravity`` is the signed gravitational acceleration, default
      - ``[xyz, rpy]`` per end effector.
    * - ``end_effector_pose_gradient(q)``
      - ``(B, 6*NUM_EES, NV)``
-     - Pose Jacobian in tangent coordinates, as in Pinocchio.
+     - Pose Jacobian in tangent coordinates, as in Pinocchio. Rows are
+       ``[xyz; rpy]`` per end effector. On a floating base the first six
+       columns are the base tangent ``[v; omega]``; under the MuJoCo
+       convention the three linear columns are in the world frame.
    * - ``end_effector_pose_hessian(q)``
      - ``(B, 6*NUM_EES, NV, NV)``
      - Pose Hessian.

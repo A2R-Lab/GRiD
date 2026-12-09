@@ -334,10 +334,11 @@ Three choices keep a large build tractable.
       grid_rbd.load_robot("g1.urdf", floating_base=True,
                           enable_mujoco_kernels=False)
 
-   Fixed-base robots and robots with mimic joints (``h1_2``, for example)
-   never get twins, so the flag does nothing there. It cannot be combined with
-   ``output_convention="mujoco"``. The generator warns and names this flag when
-   it detects a large floating-base robot without mimic joints.
+   Fixed-base robots and robots with mimic joints (``h1_2``, for example),
+   skew joint axes or ball joints never get twins, so the flag does nothing
+   there. It cannot be combined with ``output_convention="mujoco"``. The
+   generator warns and names this flag when it emits twins for a robot with
+   ``nv >= 30``.
 
 2. Build only the algorithms needed, with ``algorithm_list=``. The named
    algorithms and their dependencies are compiled, which cuts compile time,

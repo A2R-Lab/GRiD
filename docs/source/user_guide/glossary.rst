@@ -75,7 +75,7 @@ defined here.
    mimic joint
       A URDF joint tied to another through ``<mimic>`` (``q_child =
       m·q_parent + o``). It owns no coordinate, so ``nv`` is below the joint
-      count. Mimic robots never get mjx twins.
+      count. Mimic robots never get MuJoCo twins.
 
    subset build / ``algorithm_list``
       Building only the named algorithms and their dependencies into a

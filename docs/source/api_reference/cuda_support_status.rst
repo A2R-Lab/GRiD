@@ -34,8 +34,10 @@ Operations
 ----------
 
 The rows follow the ABI table ``grid_codegen/abi_specs.py``. A MuJoCo twin is
-a second kernel in the MuJoCo convention; it is generated for floating-base
-robots without mimic joints (see :doc:`../user_guide/python/mjx_convention`).
+a second kernel in the MuJoCo convention. The generator emits the twins for a
+floating-base robot without mimic joints, skew joint axes or ball joints,
+unless the build sets ``enable_mujoco_kernels=False`` (see
+:doc:`../user_guide/python/mjx_convention`).
 
 .. list-table:: Operations in the ABI table
    :header-rows: 1
@@ -115,6 +117,17 @@ robots without mimic joints (see :doc:`../user_guide/python/mjx_convention`).
      - no
      - CUDA kernel only in the ABI table
 
+The ABI table also carries the field ``mjx_rejects_f_ext``. It is true for
+every operation with an optional ``f_ext`` and a MuJoCo twin, because the twin
+does not reframe a link-frame wrench. A world-fixed load, the default meaning
+of ``f_ext`` on the MuJoCo interfaces, does not pass through the twin as a
+force and is not affected. The field matters for a link-frame wrench
+(``wrench_convention="grid_link_origin"``) given in MuJoCo coordinates on a
+floating base. The JAX and PyTorch handles then raise ``NotImplementedError``
+for every such operation. The NumPy handle serves ``inverse_dynamics``,
+``forward_dynamics``, ``aba`` and ``nonlinear_effects`` from the standard
+kernel with a host transform and raises for the others.
+
 Operations that the header generates outside this table include
 ``inverse_dynamics_regressor_gradient``, ``multi_target_position``,
 ``multi_target_position_gradient``, ``integrator_hessian`` and the collision
@@ -154,19 +167,26 @@ Base type
    * - ``coriolis_matrix``, the energy regressors, the ``_runtime``
        end-effector operations, runtime inertial parameters
      - tested
-     - implemented; unqualified here
+     - tested
    * - ``f_ext`` on the operations that take it
      - tested
-     - implemented; unqualified here
+     - tested: link-frame wrenches on ``inverse_dynamics``,
+       ``forward_dynamics``, ``aba`` and the first-order gradients;
+       world-fixed loads on the values, the steps and the derivatives
    * - ``grid_plant`` (``plant_step``, costs, barriers)
      - tested
-     - implemented; unqualified here
+     - tested: the costs, the barriers and the step Hessian on ``go2``;
+       ``plant_step`` and its gradient through the Python handle
    * - ``f_ext_gradient``
      - tested
-     - implemented; unqualified here
+     - tested
    * - ``f_ext_gradient_dq``
      - tested
-     - unqualified
+     - tested
+
+The tests behind the floating-base entries of the last five rows are in the
+receipt collection ``test/gpu-proof-tests.txt``, so a full receipt of a
+release validates them.
 
 .. _joint-and-interface-restrictions:
 
@@ -223,7 +243,9 @@ operation is requested.
        ``inverse_dynamics_regressor``, its gradient,
        ``forward_dynamics_parameter_gradient`` and the end-effector pose
        with its gradient and Hessian. Every other operation is refused. No
-       MuJoCo twin is validated for a model with a spherical joint.
+       MuJoCo twin is generated. ``handle.mujoco`` on the NumPy handle
+       composes the dynamics values and the loaded first-order gradients on
+       the host (:doc:`../user_guide/python/mjx_convention`).
 
 Integration schemes:
 
