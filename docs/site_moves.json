@@ -1,0 +1,4 @@
+{
+ "note": "Pages of the published site that moved, merged, split or were dropped. docs/build_site.py writes a redirect at the old path for each entry, docs/check_site.py checks the entries against docs/site_inventory.json. Paths are Sphinx document names under docs/source.",
+ "moves": []
+}

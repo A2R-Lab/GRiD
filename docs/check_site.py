@@ -10,6 +10,7 @@ against the URLs readers already hold.
 import argparse
 import hashlib
 import json
+import posixpath
 import re
 import subprocess
 import sys
@@ -17,7 +18,10 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from build_site import LEGACY_ROUTES
+from build_site import LEGACY_ROUTES, load_moves
+
+INVENTORY_FILE = Path(__file__).resolve().with_name("site_inventory.json")
+REDIRECT = re.compile(r'<script>var t = (".*?"), m = (\{.*?\}), h = location\.hash')
 
 
 class Links(HTMLParser):
@@ -96,7 +100,72 @@ def inventory(root, repo):
     return {"pages": pages, "inbound_links": inbound_links(repo)}
 
 
-def check(root, allow_preview=False):
+def follow(root, path, fragment=None):
+    """Where a browser ends up from ``path#fragment``: the redirect pages' own rule.
+
+    Returns the site-relative path and fragment of the first page that is not a
+    redirect, or ``None`` when a hop is missing or the chain does not end.
+    """
+    for _ in range(4):
+        page = root / path
+        if not page.is_file():
+            return None
+        redirect = REDIRECT.search(page.read_text(encoding="utf-8"))
+        if not redirect:
+            return path, fragment
+        target, anchors = json.loads(redirect.group(1)), json.loads(redirect.group(2))
+        moved = fragment in anchors
+        if moved:
+            target = anchors[fragment]
+        target, _, target_fragment = target.partition("#")
+        if target_fragment or moved:
+            fragment = target_fragment or None
+        path = posixpath.normpath(posixpath.join(posixpath.dirname(path), unquote(target)))
+    return None
+
+
+def check_inventory(root, inventory, moves, ids):
+    """Every URL of the inventoried site still reaches a page, and every anchor a section.
+
+    Both published forms are followed: the legacy root (``/page.html``) and
+    ``/docs/page.html``. A moved page must arrive where the moves ledger says.
+    """
+    errors = []
+
+    def arrive(start, fragment, expected=None):
+        url = start + ("#" + fragment if fragment else "")
+        end = follow(root, start, fragment)
+        if end is None:
+            errors.append(f"Published URL no longer resolves: {url}")
+        elif expected and end[0] != expected:
+            errors.append(f"Published URL arrives at {end[0]}, ledger says {expected}: {url}")
+        elif end[1] and end[1] not in ids(root / end[0]):
+            errors.append(f"Published anchor has no section at {end[0]}#{end[1]}: {url}")
+        elif fragment and not end[1] and end[0] != start:
+            errors.append(f"Published anchor lost its section at {end[0]}: {url}")
+
+    for page, anchors in inventory["pages"].items():
+        new, moved_anchors = moves.get(page, (page, {}))
+        for start in (page, "docs/" + page):
+            if start == page and (page == "index.html" or page.startswith("_")):
+                # The cover owns /index.html; underscore directories are copied, not redirected.
+                if not (root / page).is_file():
+                    errors.append(f"Published URL no longer resolves: {page}")
+                continue
+            arrive(start, None, "docs/" + new.partition("#")[0])
+            for anchor in anchors:
+                target = moved_anchors.get(anchor, new).partition("#")[0]
+                arrive(start, anchor, "docs/" + target)
+    for link in inventory.get("inbound_links", ()):
+        path, _, fragment = link["target"].partition("#")
+        before = len(errors)
+        arrive(path, fragment or None)
+        errors[before:] = [f"{link['file']}:{link['line']}: {error}" for error in errors[before:]]
+    return errors
+
+
+def check(root, allow_preview=False, moves=None, inventory=None):
+    moves = moves or {}
     if allow_preview and not (root / 'LOCAL_PREVIEW.txt').is_file():
         raise SystemExit('Preview validation requires a locally assembled preview marker')
     errors = []
@@ -134,7 +203,8 @@ def check(root, allow_preview=False):
                     errors.append(f"{page.relative_to(root)}: missing anchor: {link}")
     routes = {p.relative_to(root / "docs").as_posix(): p.relative_to(root / "docs").as_posix()
               for p in pages if p.is_relative_to(root / "docs")
-              and p != root / "docs/index.html"}
+              and p != root / "docs/index.html"
+              and p.relative_to(root / "docs").as_posix() not in moves}
     routes.update(LEGACY_ROUTES)
     for old, new in routes.items():
         legacy = root / old
@@ -147,6 +217,16 @@ def check(root, allow_preview=False):
             errors.append(f"Wrong legacy redirect destination: {old}")
         if "location.search + location.hash" not in legacy.read_text(encoding="utf-8"):
             errors.append(f"Legacy query/fragment preservation missing: {old}")
+    for old, (new, anchors) in moves.items():
+        for start in (old, "docs/" + old):
+            if follow(root, start) != ("docs/" + new.partition("#")[0], new.partition("#")[2] or None):
+                errors.append(f"Wrong redirect for moved page: {start}")
+            for anchor, target in anchors.items():
+                if follow(root, start, anchor) != ("docs/" + target.partition("#")[0],
+                                                   target.partition("#")[2] or None):
+                    errors.append(f"Wrong redirect for moved anchor: {start}#{anchor}")
+    if inventory is not None:
+        errors += check_inventory(root, inventory, moves, lambda page: parse(page).ids)
     if errors:
         raise SystemExit("\n".join(errors))
     assets = root / "docs/_static/release"
@@ -158,7 +238,10 @@ def check(root, allow_preview=False):
             path = assets / name
             if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
                 raise SystemExit(f"Release figure asset hash mismatch: {name}")
-    print(f"PASS: {len(pages)} pages; local links/assets and anchors, {len(routes)} redirects")
+    print(f"PASS: {len(pages)} pages; local links/assets and anchors, {len(routes)} redirects, "
+          f"{len(moves)} moved pages"
+          + (f"; {len(inventory['pages'])} published paths and "
+             f"{sum(map(len, inventory['pages'].values()))} anchors still resolve" if inventory else ""))
 
 
 if __name__ == "__main__":
@@ -178,4 +261,5 @@ if __name__ == "__main__":
         print(f"Inventory: {len(data['pages'])} pages, {sum(map(len, data['pages'].values()))} anchors, "
               f"{len(data['inbound_links'])} in-repo links -> {args.write_inventory}")
         raise SystemExit(0)
-    check(args.root.resolve(), args.allow_preview)
+    check(args.root.resolve(), args.allow_preview, moves=load_moves(),
+          inventory=json.loads(INVENTORY_FILE.read_text(encoding="utf-8")))

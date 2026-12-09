@@ -25,19 +25,48 @@ LEGACY_ROUTES = {
     "user_guide/concepts/resource_tier_changelog.html": "user_guide/concepts/resource_tier_system.html",
 }
 
+MOVES_FILE = Path(__file__).resolve().with_name("site_moves.json")
 
-def redirect_page(target):
+
+def load_moves(path=MOVES_FILE):
+    """Read the moves ledger as ``{old.html: (new.html[#id], {old id: new.html#id})}``.
+
+    A page that leaves ``docs/source`` keeps its URL through an entry here: the
+    assembler writes a redirect at the old path under the legacy root and under
+    ``/docs/``. ``anchors`` sends an old section id to the page and id that hold
+    the section now; an id that is not listed is kept on the new page as is.
+    """
+    def html(target, default):
+        name, _, fragment = target.partition("#")
+        return (name or default) + ".html" + ("#" + fragment if fragment else "")
+
+    moves = {}
+    for entry in json.loads(Path(path).read_text(encoding="utf-8"))["moves"]:
+        new = entry["new"].partition("#")[0]
+        moves[entry["old"] + ".html"] = (html(entry["new"], new), {
+            anchor: html(target, new) for anchor, target in entry.get("anchors", {}).items()})
+    return moves
+
+
+def redirect_page(target, anchors=None):
     escaped = html.escape(target, quote=True)
+    # json.dumps leaves "</" alone; a target is a relative URL and never holds it.
     return f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GRiD documentation has moved</title>
-<script>var t = {json.dumps(target)}, i = t.indexOf("#");
-location.replace(i < 0 ? t + location.search + location.hash : t.slice(0, i) + location.search + t.slice(i));</script>
+<script>var t = {json.dumps(target)}, m = {json.dumps(anchors or {}, sort_keys=True)}, h = location.hash.slice(1);
+try {{ h = decodeURIComponent(h); }} catch (e) {{}}
+var moved = Object.prototype.hasOwnProperty.call(m, h);
+if (moved) t = m[h];
+var i = t.indexOf("#");
+if (moved && i < 0) location.replace(t + location.search);
+else location.replace(i < 0 ? t + location.search + location.hash : t.slice(0, i) + location.search + t.slice(i));</script>
 </head><body><p>GRiD documentation has moved. <a href="{escaped}">Continue to the documentation</a>.</p></body></html>
 '''
 
 
-def assemble(sphinx, landing, output, preview_assets=None):
+def assemble(sphinx, landing, output, preview_assets=None, moves=None):
+    moves = moves or {}
     if not (sphinx / "index.html").is_file():
         raise ValueError(f"Missing Sphinx HTML build: {sphinx}")
     if output.exists():
@@ -55,6 +84,12 @@ def assemble(sphinx, landing, output, preview_assets=None):
         # validates the anchor itself once the redirect page is assembled.
         if not (sphinx / target.split("#", 1)[0]).is_file():
             raise ValueError(f"Missing legacy route destination: {target}")
+    for old, (new, anchors) in moves.items():
+        if (sphinx / old).is_file():
+            raise ValueError(f"Moved page is still built: {old}")
+        for target in (new, *anchors.values()):
+            if not (sphinx / target.split("#", 1)[0]).is_file():
+                raise ValueError(f"Missing moved page destination: {old} -> {target}")
     # Keep legacy assets/downloads available as well as the new /docs paths.
     shutil.copytree(sphinx, output, ignore=shutil.ignore_patterns(".doctrees"))
     shutil.copytree(sphinx, output / "docs", ignore=shutil.ignore_patterns(".doctrees"))
@@ -63,11 +98,21 @@ def assemble(sphinx, landing, output, preview_assets=None):
                  if not any(part.startswith("_") for part in p.relative_to(sphinx).parts)
                  and p.relative_to(sphinx).as_posix() != "index.html"}
     redirects.update(LEGACY_ROUTES)
-    for old, new in redirects.items():
-        page = output / old
-        page.parent.mkdir(parents=True, exist_ok=True)
-        target = "../" * (len(Path(old).parts) - 1) + "docs/" + quote(new, safe="/#")
-        page.write_text(redirect_page(target), encoding="utf-8")
+    redirects = {old: (new, {}) for old, new in redirects.items()}
+    redirects.update(moves)
+    for old, (new, anchors) in redirects.items():
+        up = "../" * (len(Path(old).parts) - 1)
+        # The legacy root always redirects into /docs. A moved page also leaves
+        # a redirect at its old /docs path, which LEGACY_ROUTES alone never wrote.
+        for base, prefix in ((output, up + "docs/"), (output / "docs", up)):
+            if base != output and old not in moves:
+                continue
+            page = base / old
+            page.parent.mkdir(parents=True, exist_ok=True)
+            page.write_text(redirect_page(
+                prefix + quote(new, safe="/#"),
+                {anchor: prefix + quote(target, safe="/#") for anchor, target in anchors.items()}),
+                encoding="utf-8")
     shutil.copytree(landing, output / "landing",
                     ignore=shutil.ignore_patterns("README.md", "index.html"))
     shutil.copyfile(landing / "index.html", output / "index.html")
@@ -99,7 +144,8 @@ def main():
     parser.add_argument("--preview-assets", type=Path,
                         help="Overlay audited local figure/table exports without changing tracked assets")
     args = parser.parse_args()
-    assemble(args.sphinx.resolve(), docs / "landing", args.output.resolve(), args.preview_assets)
+    assemble(args.sphinx.resolve(), docs / "landing", args.output.resolve(), args.preview_assets,
+             moves=load_moves())
 
 
 if __name__ == "__main__":

@@ -1,10 +1,15 @@
 """CPU-only regression tests for website assembly and legacy URL handling."""
+import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from build_site import LEGACY_ROUTES, assemble
-from check_site import ArticleIds, check
+from build_site import LEGACY_ROUTES, MOVES_FILE, assemble, load_moves
+from check_site import INVENTORY_FILE, ArticleIds, check, follow
+
+DOCS = Path(__file__).resolve().parent
 
 
 class SiteTests(unittest.TestCase):
@@ -136,6 +141,106 @@ class SiteTests(unittest.TestCase):
                     '<span id="label"></span><input id="sd-tab-item-0"></section></article>'
                     '<footer id="after"></footer></div>')
         self.assertEqual(parser.ids, ["topic", "label"])
+
+    # A page that left the Sphinx tree: "guide/old" was split between
+    # "guide/topic" and "index", and its section "kept" keeps its id.
+    MOVES = {"guide/old.html": ("guide/topic.html", {"went": "index.html#section",
+                                                     "renamed": "guide/topic.html#section"})}
+    INVENTORY = {"pages": {"guide/old.html": ["went", "renamed", "section"],
+                           "guide/topic.html": ["section"], "index.html": ["section"]},
+                 "inbound_links": [{"file": "README.md", "line": 1, "target": "docs/guide/old.html#went"}]}
+
+    def test_moved_page_redirects_at_both_published_paths(self):
+        assemble(self.sphinx, self.landing, self.output, moves=self.MOVES)
+        check(self.output, moves=self.MOVES, inventory=self.INVENTORY)
+        for start in ("guide/old.html", "docs/guide/old.html"):
+            self.assertEqual(follow(self.output, start), ("docs/guide/topic.html", None))
+            self.assertEqual(follow(self.output, start, "went"), ("docs/index.html", "section"))
+            self.assertEqual(follow(self.output, start, "renamed"), ("docs/guide/topic.html", "section"))
+            # an id the ledger does not list is carried to the new page unchanged
+            self.assertEqual(follow(self.output, start, "section"), ("docs/guide/topic.html", "section"))
+        text = (self.output / "docs/guide/old.html").read_text()
+        self.assertIn('var t = "../guide/topic.html", m = {"renamed": "../guide/topic.html#section", "went": "../index.html#section"}', text)
+        self.assertIn("location.search + location.hash", text)
+
+    def test_legacy_route_alone_leaves_no_docs_redirect(self):
+        self.assemble()
+        self.assertTrue((self.output / "faq.html").is_file())
+        self.assertFalse((self.output / "docs/faq.html").exists())
+
+    def test_moved_page_still_built_rejected(self):
+        with self.assertRaisesRegex(ValueError, "still built"):
+            assemble(self.sphinx, self.landing, self.output,
+                     moves={"guide/topic.html": ("index.html", {})})
+
+    def test_missing_moved_destination_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Missing moved page destination"):
+            assemble(self.sphinx, self.landing, self.output,
+                     moves={"guide/old.html": ("guide/absent.html", {})})
+
+    def test_published_path_without_redirect_detected(self):
+        self.assemble()
+        with self.assertRaisesRegex(SystemExit, "no longer resolves: guide/old.html"):
+            check(self.output, inventory=self.INVENTORY)
+
+    def test_published_anchor_without_section_detected(self):
+        assemble(self.sphinx, self.landing, self.output, moves=self.MOVES)
+        inventory = {"pages": {"guide/old.html": ["absent"]}}
+        with self.assertRaisesRegex(SystemExit, "no section at docs/guide/topic.html#absent"):
+            check(self.output, moves=self.MOVES, inventory=inventory)
+
+    def test_redirect_disagreeing_with_ledger_detected(self):
+        assemble(self.sphinx, self.landing, self.output, moves=self.MOVES)
+        with self.assertRaisesRegex(SystemExit, "Wrong redirect for moved page: docs/guide/old.html"):
+            check(self.output, moves={"guide/old.html": ("index.html", {})})
+
+    def test_ledger_loads_document_names(self):
+        ledger = self.root / "moves.json"
+        ledger.write_text(json.dumps({"moves": [{
+            "old": "guide/old", "new": "guide/topic#top", "kind": "split",
+            "anchors": {"went": "index#section", "renamed": "#section"}}]}))
+        self.assertEqual(load_moves(ledger), {"guide/old.html": (
+            "guide/topic.html#top", {"went": "index.html#section", "renamed": "guide/topic.html#section"})})
+
+
+class PublishedSiteTests(unittest.TestCase):
+    """The real site, built and assembled as the Pages workflow does (no GPU)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.temp.cleanup)
+        root = Path(cls.temp.name)
+        subprocess.run([sys.executable, "-m", "sphinx", "-b", "html", "-W", "-q",
+                        str(DOCS / "source"), str(root / "html")], check=True)
+        cls.site = root / "site"
+        cls.moves = load_moves(MOVES_FILE)
+        cls.inventory = json.loads(INVENTORY_FILE.read_text())
+        assemble(root / "html", DOCS / "landing", cls.site, moves=cls.moves)
+
+    def test_every_published_path_and_anchor_resolves_in_both_forms(self):
+        self.assertGreater(len(self.inventory["pages"]), 50)
+        self.assertGreater(sum(map(len, self.inventory["pages"].values())), 700)
+        check(self.site, moves=self.moves, inventory=self.inventory)
+
+    def arrives(self, start, fragment):
+        end = follow(self.site, start, fragment)
+        self.assertIsNotNone(end, f"{start}#{fragment}")
+        path, anchor = end
+        self.assertTrue(path.startswith("docs/"), path)
+        self.assertIn(f'id="{anchor}"', (self.site / path).read_text())
+        return path
+
+    def test_deep_measurement_link(self):
+        for start in ("release_measurements.html", "docs/release_measurements.html"):
+            path = self.arrives(start, "figure-1-where-the-time-goes")
+            self.assertIn("Figure 1", (self.site / path).read_text())
+
+    def test_old_go2_quickstart_anchor(self):
+        old = "user_guide/getting_started/fast_robot_setup.html"
+        for start in (old, "docs/" + old):
+            path = self.arrives(start, "go2-first-run")
+            self.assertIn("go2_self_clearance.py", (self.site / path).read_text())
 
 
 if __name__ == "__main__":
