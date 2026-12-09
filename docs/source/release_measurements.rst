@@ -318,38 +318,36 @@ of the release dataset above.
 Protocol
 --------
 
-* Three independent worker-process repeats per robot, backend and operation.
-  Each boundary warms for at least five calls and 1.5 seconds, then records
-  300 samples for the main and wrapper figures. Reported times are medians
-  of the three process means, with every repeat retained.
-* CPU governors were ``performance`` on all 24 CPUs, with all CPUs available
-  to the processes. Raw EPP was ``default`` under active ``intel_pstate``;
-  the complete policy is captured.
-* The box was reserved for serial measurement, with quiet checks between
-  workers. Native CUDA, C ABI, NumPy, PyTorch, Warp and the other stable paths
-  were not exempted from variability checks. Of 600 supported groups, 28
-  full-call groups span more than 1.5× across process means; 21 of 240
-  resident groups do so. These are marked, not selectively rerun.
-* Resident means inputs already on the GPU and outputs left there, including
-  synchronization and any device-side copies. Full call includes host input
-  upload and output download. CUDA boundaries use the generated host functions
-  through a C++ timing harness.
-* fp32 arithmetic except marked ``*`` cells: Pinocchio analytical Hessians
-  and MuJoCo CPU in this core study. Secondary tables also include fp64
-  Pinocchio end-effector pose and pose gradient. Every JAX cell (GRiD, MJX,
-  Frax) runs with ``jax_default_matmul_precision="highest"``: TF32 matmuls,
-  JAX's GPU default, miss the oracle gate at the 1e-3 level on Frax's
-  matmul-based dynamics. Input precision is recorded separately.
-* Identical seeded states, normalized quaternions, URDF hashes and input-value
-  hashes are used across backends. Every timed cell is checked before and
-  after timing against RBDReference's Pinocchio-backed fp64 oracle, plus
+* Repeats. Three independent worker processes per robot, backend and
+  operation. Each boundary warms for at least five calls and 1.5 seconds,
+  then records 300 samples. A reported time is the median of the three
+  process means, and every repeat is kept.
+* CPU. Governors were ``performance`` on all 24 CPUs, all available to the
+  processes. Raw EPP was ``default`` under active ``intel_pstate``; the
+  complete policy is captured.
+* Variability. The machine was reserved for serial measurement, with quiet
+  checks between workers. No path was exempt from variability checks. Of 600
+  supported groups, 28 full-call groups span more than 1.5× across process
+  means, as do 21 of 240 resident groups. These are marked, not rerun.
+* Boundaries. Resident means inputs already on the GPU and outputs left
+  there, including synchronization and any device-side copies. A full call
+  includes host input upload and output download. CUDA boundaries use the
+  generated host functions through a C++ timing harness.
+* Precision. fp32, except the cells marked ``*``: Pinocchio analytical
+  Hessians and MuJoCo CPU in the core study, and fp64 Pinocchio end-effector
+  pose and pose gradient in the secondary tables. Every JAX cell (GRiD, MJX,
+  Frax) runs with ``jax_default_matmul_precision="highest"``, because TF32
+  matmuls, JAX's GPU default, miss the oracle gate at the 1e-3 level on
+  Frax's matmul-based dynamics. Input precision is recorded separately.
+* Validation. Backends share seeded states, normalized quaternions, URDF
+  hashes and input-value hashes. Every timed cell is checked before and
+  after timing against RBDReference's Pinocchio-backed fp64 oracle, and for
   repeatability and boundary agreement (entrywise ``rtol=2e-4, atol=1e-3``).
-  This is a separate reference path, not an independent library when checking
-  Pinocchio itself. All 1,800 measurements pass the strict checks.
-* Allocate-once calls set up their buffers once per batch size, before the
-  warm-up, and never inside the timed window. Their validation outputs are
-  copied out of the reused buffers, so the before/after oracle checks compare
-  snapshots and not two views of one buffer.
+  When checking Pinocchio itself this is a separate reference path, not an
+  independent library. All 1,800 measurements pass the strict checks.
+* Allocate-once calls. Buffers are set up once per batch size, before the
+  warm-up and outside the timed window. Validation outputs are copied out of
+  the reused buffers, so the oracle checks compare snapshots.
 
 Downloads and reproduction
 --------------------------
@@ -404,9 +402,9 @@ From the repository root, plan without launching GPU work:
    .venv/bin/python -m test.benchmarks.release.report <matched-capture> --output <report>
    .venv/bin/python docs/release_pipeline.py --output <new-review-directory>
 
-Add ``--execute --output <fresh-capture>`` only in a coordinated quiet window.
-Raw captures remain in the local benchmark archive (not tracked); published
-assets contain their hashes and provenance.
+Add ``--execute --output <fresh-capture>`` only in a coordinated quiet
+window. Raw captures stay in the local benchmark archive, which is not
+tracked; the published assets contain their hashes and provenance.
 
 Regenerating the figures
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -418,13 +416,13 @@ reviewed report directory and are never edited by hand. The procedure is on
 Measurement scope
 -----------------
 
-* One desktop CPU/GPU system and three robots do not establish performance on
-  every robot or on Jetson. Some JAX, MJX and Pinocchio cells remain variable;
-  these measurements do not establish a root cause.
-* Core Pinocchio candidate thread counts extend to 24; secondary operations
-  retain the original eight-worker cap. Neither establishes optimal CPU
-  threading. Its fp64 Hessians are a precision exception, not
-  an equal-precision comparison with GRiD's fp32 Hessians.
-* Boundary increments do not separately identify framework dispatch, staging,
+* One desktop system and three robots do not establish performance on every
+  robot or on Jetson. Some JAX, MJX and Pinocchio cells are variable, and
+  these measurements do not identify the cause.
+* Pinocchio's candidate thread counts extend to 24 in the core study and 8
+  in the secondary operations. Neither establishes optimal CPU threading.
+  Its fp64 Hessians are not an equal-precision comparison with GRiD's fp32
+  Hessians.
+* Boundary increments do not separately identify framework dispatch, staging
   or large-output costs.
-* This dataset does not measure collision performance.
+* The dataset contains no collision measurements.
