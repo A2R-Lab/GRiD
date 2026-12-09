@@ -32,7 +32,7 @@ def classify(path):
     if path in {'pyproject.toml', 'setup.py', 'setup.cfg', 'CMakeLists.txt', 'Makefile'}:
         return 'object'
     if path.startswith('docs/') or path in {'README.md', 'LICENSE', 'CLAUDE.md',
-                                           'CONTRIBUTING.md', 'RELEASING.md'}:
+                                           '.github/CONTRIBUTING.md', 'RELEASING.md'}:
         return 'ignored-documentation'
     return 'unknown'
 

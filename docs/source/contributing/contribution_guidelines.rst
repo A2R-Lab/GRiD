@@ -103,7 +103,7 @@ If you have a GPU, you can attach provisional evidence:
 CI verifies it with the base branch's verifier code and policy, bound to the
 pull request author's keys. A missing provisional receipt is neutral.
 Evidence from unknown hardware is not a support claim. No fork code runs
-automatically on lab hardware. ``CONTRIBUTING.md`` has the exact command and
+automatically on lab hardware. ``.github/CONTRIBUTING.md`` has the exact command and
 the clean-checkout requirement.
 
 Before ``main`` moves, a maintainer refreshes ``gpu-proof.json``. A release

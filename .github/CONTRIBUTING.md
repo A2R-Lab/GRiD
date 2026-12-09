@@ -3,7 +3,7 @@
 The contributor guide (code and test expectations, the docs build pipeline,
 licensing) is the site page
 [Contributing to GRiD](https://a2r-lab.org/GRiD/docs/contribution_guidelines.html)
-(source: [`docs/source/contribution_guidelines.rst`](docs/source/contribution_guidelines.rst)).
+(source: [`docs/source/contributing/contribution_guidelines.rst`](../docs/source/contributing/contribution_guidelines.rst)).
 This file covers only the GitHub-side mechanics.
 
 ## Setup
@@ -37,7 +37,7 @@ GRiD has three stages. Each may be ahead of the next.
 |---|---|---|
 | `dev` | a reviewed pull request | the CPU lane, the packaging jobs and the docs build pass |
 | `main` | a maintainer merges `dev` | the GPU suite passes on the maintainers' primary GPU; the signed receipt `gpu-proof.json` matches the source |
-| PyPI | a maintainer tags `main` | a fresh full receipt with no carried shards, and the installed-artifact gates of [`RELEASING.md`](RELEASING.md) |
+| PyPI | a maintainer tags `main` | a fresh full receipt with no carried shards, and the installed-artifact gates of [`RELEASING.md`](../RELEASING.md) |
 
 Open pull requests against `dev`. You do not need a GPU or a receipt for a
 pull request into `dev`: historical receipts are checked for validity, while
@@ -85,9 +85,9 @@ bash install/base_install.sh && source .venv/bin/activate
 - Target `dev`. A pull request opened against `main` from another branch is
   asked to change its base.
 - Keep a PR focused: one change, with its motivation, implementation and
-  validation results. The [PR template](.github/PULL_REQUEST_TEMPLATE.md) is
+  validation results. The [PR template](PULL_REQUEST_TEMPLATE.md) is
   the checklist reviewers apply.
-- Read [`CLAUDE.md`](CLAUDE.md) first. It holds the durable engineering
+- Read [`CLAUDE.md`](../CLAUDE.md) first. It holds the durable engineering
   conventions (single-block / thread-invariant kernels, byte-identical codegen
   discipline, fix-don't-guard, Pinocchio-authoritative physics) that both AI
   agents and humans follow in this repo.
