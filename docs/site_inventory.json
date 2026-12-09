@@ -1,0 +1,1130 @@
+{
+ "inbound_links": [
+  {
+   "file": "CONTRIBUTING.md",
+   "line": 5,
+   "target": "docs/contribution_guidelines.html"
+  },
+  {
+   "file": "CONTRIBUTING.md",
+   "line": 21,
+   "target": "docs/user_guide/tutorials/cuda_validation.html"
+  },
+  {
+   "file": "CONTRIBUTING.md",
+   "line": 103,
+   "target": "docs/user_guide/tutorials/cuda_validation.html"
+  },
+  {
+   "file": "README.md",
+   "line": 23,
+   "target": "docs/how_do_i.html"
+  },
+  {
+   "file": "README.md",
+   "line": 29,
+   "target": "docs/user_guide/getting_started/compatibility.html"
+  },
+  {
+   "file": "README.md",
+   "line": 39,
+   "target": "docs/user_guide/getting_started/fast_robot_setup.html#go2-first-run"
+  },
+  {
+   "file": "README.md",
+   "line": 52,
+   "target": "docs/user_guide/tutorials/python_wrappers.html"
+  },
+  {
+   "file": "README.md",
+   "line": 53,
+   "target": "docs/user_guide/getting_started/installation.html"
+  },
+  {
+   "file": "README.md",
+   "line": 54,
+   "target": "docs/user_guide/tutorials/jax_ik_gradient_descent.html"
+  },
+  {
+   "file": "README.md",
+   "line": 67,
+   "target": "docs/user_guide/tutorials/codegen.html"
+  },
+  {
+   "file": "README.md",
+   "line": 69,
+   "target": "docs/user_guide/tutorials/fused_cuda_control_step.html"
+  },
+  {
+   "file": "README.md",
+   "line": 79,
+   "target": "docs/user_guide/getting_started/installation.html"
+  },
+  {
+   "file": "README.md",
+   "line": 85,
+   "target": "docs/how_do_i.html"
+  },
+  {
+   "file": "README.md",
+   "line": 86,
+   "target": "docs/user_guide/tutorials/python_wrappers.html"
+  },
+  {
+   "file": "README.md",
+   "line": 87,
+   "target": "docs/user_guide/tutorials/codegen.html"
+  },
+  {
+   "file": "README.md",
+   "line": 88,
+   "target": "docs/api_reference/urdf.html"
+  },
+  {
+   "file": "README.md",
+   "line": 89,
+   "target": "docs/user_guide/tutorials/cuda_support_status.html"
+  },
+  {
+   "file": "README.md",
+   "line": 89,
+   "target": "docs/user_guide/tutorials/backend_coverage.html"
+  },
+  {
+   "file": "README.md",
+   "line": 90,
+   "target": "docs/user_guide/concepts/codegen_architecture.html"
+  },
+  {
+   "file": "README.md",
+   "line": 91,
+   "target": "docs/user_guide/tutorials/cuda_validation.html"
+  },
+  {
+   "file": "README.md",
+   "line": 92,
+   "target": "docs/user_guide/tutorials/benchmarks.html"
+  },
+  {
+   "file": "README.md",
+   "line": 93,
+   "target": "docs/release_measurements.html"
+  },
+  {
+   "file": "README.md",
+   "line": 94,
+   "target": "docs/contribution_guidelines.html"
+  },
+  {
+   "file": "README.md",
+   "line": 94,
+   "target": "docs/user_guide/tutorials/adding_an_algorithm.html"
+  },
+  {
+   "file": "README.md",
+   "line": 115,
+   "target": "docs/release_measurements.html"
+  },
+  {
+   "file": "bindings/README.md",
+   "line": 47,
+   "target": "docs/user_guide/tutorials/backend_coverage.html"
+  },
+  {
+   "file": "bindings/README.md",
+   "line": 49,
+   "target": "docs/user_guide/tutorials/python_wrappers.html"
+  },
+  {
+   "file": "bindings/README.md",
+   "line": 99,
+   "target": "docs/user_guide/tutorials/python_wrappers.html"
+  },
+  {
+   "file": "bindings/README.md",
+   "line": 135,
+   "target": "docs/user_guide/tutorials/python_wrappers.html"
+  },
+  {
+   "file": "bindings/examples/AGENT_INTEGRATION_GUIDE.md",
+   "line": 101,
+   "target": "docs/user_guide/tutorials/python_wrappers.html#wrapper-compiler-environment"
+  },
+  {
+   "file": "bindings/examples/AGENT_INTEGRATION_GUIDE.md",
+   "line": 142,
+   "target": "docs/user_guide/tutorials/collisions.html#inspect-a-sphere-cover-before-choosing-a-self-clearance-margin"
+  },
+  {
+   "file": "docs/landing/index.html",
+   "line": 40,
+   "target": "docs/user_guide/tutorials/cuda_support_status.html"
+  },
+  {
+   "file": "docs/landing/index.html",
+   "line": 40,
+   "target": "docs/user_guide/getting_started/library_overview.html"
+  },
+  {
+   "file": "docs/landing/index.html",
+   "line": 47,
+   "target": "docs/user_guide/tutorials/cuda_support_status.html"
+  },
+  {
+   "file": "docs/landing/index.html",
+   "line": 55,
+   "target": "docs/release_measurements.html"
+  },
+  {
+   "file": "docs/landing/index.html",
+   "line": 57,
+   "target": "docs/release_measurements.html#figure-1-where-the-time-goes"
+  },
+  {
+   "file": "docs/landing/index.html",
+   "line": 58,
+   "target": "docs/release_measurements.html#figure-3-speedup-against-the-gpu-libraries"
+  },
+  {
+   "file": "docs/landing/index.html",
+   "line": 59,
+   "target": "docs/release_measurements.html#figure-2b-grid-kernel-against-the-cpu-libraries-no-i-o"
+  },
+  {
+   "file": "docs/landing/index.html",
+   "line": 62,
+   "target": "docs/_static/release/tables.html"
+  },
+  {
+   "file": "docs/landing/index.html",
+   "line": 62,
+   "target": "docs/release_measurements.html#downloads-and-reproduction"
+  },
+  {
+   "file": "docs/landing/index.html",
+   "line": 71,
+   "target": "docs/user_guide/getting_started/fast_robot_setup.html#go2-first-run"
+  },
+  {
+   "file": "docs/landing/index.html",
+   "line": 78,
+   "target": "docs/user_guide/tutorials/fused_cuda_control_step.html"
+  },
+  {
+   "file": "docs/landing/index.html",
+   "line": 80,
+   "target": "docs/user_guide/getting_started/installation.html"
+  },
+  {
+   "file": "docs/landing/index.html",
+   "line": 80,
+   "target": "docs/user_guide/tutorials/python_wrappers.html"
+  },
+  {
+   "file": "docs/landing/index.html",
+   "line": 80,
+   "target": "docs/user_guide/tutorials/jax_ik_gradient_descent.html"
+  },
+  {
+   "file": "docs/landing/index.html",
+   "line": 80,
+   "target": "docs/user_guide/tutorials/collisions.html"
+  },
+  {
+   "file": "docs/landing/index.html",
+   "line": 81,
+   "target": "docs/user_guide/getting_started/compatibility.html"
+  },
+  {
+   "file": "examples/README.md",
+   "line": 3,
+   "target": "docs/user_guide/getting_started/fast_robot_setup.html#go2-first-run"
+  },
+  {
+   "file": "examples/notebooks/README.md",
+   "line": 75,
+   "target": "docs/user_guide/getting_started/fast_robot_setup.html"
+  }
+ ],
+ "pages": {
+  "_modules/grid_rbd.html": [
+   "build_plan",
+   "get_robot",
+   "load_robot",
+   "precompile",
+   "register_robot"
+  ],
+  "_modules/grid_rbd/_artifacts.html": [
+   "ArtifactIncompatibleError",
+   "ArtifactNotFoundError",
+   "ConsumerArtifact",
+   "ConsumerArtifactError",
+   "build_artifact",
+   "list_artifacts",
+   "load_artifact"
+  ],
+  "_modules/grid_rbd/_handle.html": [
+   "RobotHandle",
+   "RobotHandle.aba",
+   "RobotHandle.apply_batch_overlay",
+   "RobotHandle.apply_profile_overlay",
+   "RobotHandle.armature_regressor",
+   "RobotHandle.attach_tool",
+   "RobotHandle.capabilities",
+   "RobotHandle.ccrba",
+   "RobotHandle.close",
+   "RobotHandle.cmm_time_variation",
+   "RobotHandle.com",
+   "RobotHandle.com_cost",
+   "RobotHandle.contact_fext",
+   "RobotHandle.context",
+   "RobotHandle.coriolis_matrix",
+   "RobotHandle.crba",
+   "RobotHandle.dccrba",
+   "RobotHandle.detach_tool",
+   "RobotHandle.ee_pos_cost",
+   "RobotHandle.end_effector_pose",
+   "RobotHandle.end_effector_pose_gradient",
+   "RobotHandle.end_effector_pose_gradient_runtime",
+   "RobotHandle.end_effector_pose_hessian",
+   "RobotHandle.end_effector_pose_runtime",
+   "RobotHandle.energy",
+   "RobotHandle.f_ext_gradient",
+   "RobotHandle.fdsva_so",
+   "RobotHandle.fk_batched",
+   "RobotHandle.forward_dynamics",
+   "RobotHandle.forward_dynamics_armature_gradient",
+   "RobotHandle.forward_dynamics_gradient",
+   "RobotHandle.frame_acceleration",
+   "RobotHandle.frame_acceleration_gradient",
+   "RobotHandle.frame_jacobian",
+   "RobotHandle.frame_jacobian_dot",
+   "RobotHandle.frame_velocity",
+   "RobotHandle.frame_velocity_gradient",
+   "RobotHandle.generalized_gravity",
+   "RobotHandle.idsva_so",
+   "RobotHandle.install_device_pool",
+   "RobotHandle.integrator",
+   "RobotHandle.integrator_gradient",
+   "RobotHandle.inverse_dynamics",
+   "RobotHandle.inverse_dynamics_gradient",
+   "RobotHandle.inverse_dynamics_regressor",
+   "RobotHandle.is_pinned",
+   "RobotHandle.joint_position_barrier",
+   "RobotHandle.joint_torque_barrier",
+   "RobotHandle.joint_velocity_barrier",
+   "RobotHandle.kernel_max_threads",
+   "RobotHandle.kinetic_energy_regressor",
+   "RobotHandle.link_wrench_to_xfrc",
+   "RobotHandle.minv",
+   "RobotHandle.momentum_cost",
+   "RobotHandle.nonlinear_effects",
+   "RobotHandle.osc_inertia",
+   "RobotHandle.pinned_empty",
+   "RobotHandle.plant_step",
+   "RobotHandle.plant_step_gradient",
+   "RobotHandle.potential_energy_regressor",
+   "RobotHandle.project_body_names",
+   "RobotHandle.quadratic_input_cost",
+   "RobotHandle.quadratic_state_cost",
+   "RobotHandle.set_armature",
+   "RobotHandle.set_inertia_params",
+   "RobotHandle.set_joint_dynamics",
+   "RobotHandle.set_threads_per_block",
+   "RobotHandle.set_transform_params",
+   "RobotHandle.tool_fext",
+   "RobotHandle.world_wrench_gradient",
+   "RobotHandle.world_wrench_hessian",
+   "RobotHandle.world_wrench_jacobian",
+   "RobotHandle.xfrc_from_mujoco",
+   "RobotHandle.xfrc_gradient",
+   "RobotHandle.xfrc_to_link_wrench",
+   "RobotHandle.xfrc_to_mujoco"
+  ],
+  "_modules/grid_rbd/_model.html": [
+   "describe_model"
+  ],
+  "_modules/grid_rbd/_sphere_overlap.html": [
+   "sphere_overlap_report"
+  ],
+  "_modules/grid_rbd/conventions.html": [
+   "PinocchioMap",
+   "PinocchioMap.__init__",
+   "PinocchioMap.a_from_pinocchio",
+   "PinocchioMap.a_to_pinocchio",
+   "PinocchioMap.configuration_jacobian",
+   "PinocchioMap.q_from_pinocchio",
+   "PinocchioMap.q_to_pinocchio",
+   "PinocchioMap.tau_from_pinocchio",
+   "PinocchioMap.tau_to_pinocchio",
+   "PinocchioMap.v_from_pinocchio",
+   "PinocchioMap.v_to_pinocchio",
+   "PinocchioMap.velocity_matrix",
+   "PinocchioMap.velocity_matrix_rate",
+   "q_from_mujoco",
+   "q_to_mujoco",
+   "v_from_mujoco",
+   "v_to_mujoco"
+  ],
+  "_modules/grid_rbd/gc_cache.html": [
+   "gc_cache"
+  ],
+  "_modules/index.html": [],
+  "api_reference/grid_rbd.html": [
+   "cache-tools",
+   "consumer-artifacts",
+   "coordinate-conventions",
+   "grid-rbd-python-bindings",
+   "grid_rbd.ArtifactIncompatibleError",
+   "grid_rbd.ArtifactNotFoundError",
+   "grid_rbd.ConsumerArtifact",
+   "grid_rbd.ConsumerArtifact.__init__",
+   "grid_rbd.ConsumerArtifact.compiled",
+   "grid_rbd.ConsumerArtifact.consumer",
+   "grid_rbd.ConsumerArtifact.content_key",
+   "grid_rbd.ConsumerArtifact.cuda_arch",
+   "grid_rbd.ConsumerArtifact.header",
+   "grid_rbd.ConsumerArtifact.input_key",
+   "grid_rbd.ConsumerArtifact.meta",
+   "grid_rbd.ConsumerArtifact.model_descriptor",
+   "grid_rbd.ConsumerArtifact.name",
+   "grid_rbd.ConsumerArtifact.path",
+   "grid_rbd.ConsumerArtifact.store_dir",
+   "grid_rbd.ConsumerArtifactError",
+   "grid_rbd.RobotHandle",
+   "grid_rbd.RobotHandle.aba",
+   "grid_rbd.RobotHandle.apply_batch_overlay",
+   "grid_rbd.RobotHandle.apply_profile_overlay",
+   "grid_rbd.RobotHandle.armature",
+   "grid_rbd.RobotHandle.armature_regressor",
+   "grid_rbd.RobotHandle.armature_slots",
+   "grid_rbd.RobotHandle.armature_units",
+   "grid_rbd.RobotHandle.assume_unit_quaternions",
+   "grid_rbd.RobotHandle.attach_tool",
+   "grid_rbd.RobotHandle.capabilities",
+   "grid_rbd.RobotHandle.ccrba",
+   "grid_rbd.RobotHandle.close",
+   "grid_rbd.RobotHandle.cmm_time_variation",
+   "grid_rbd.RobotHandle.com",
+   "grid_rbd.RobotHandle.com_cost",
+   "grid_rbd.RobotHandle.configuration_layout",
+   "grid_rbd.RobotHandle.contact_fext",
+   "grid_rbd.RobotHandle.contact_frames",
+   "grid_rbd.RobotHandle.context",
+   "grid_rbd.RobotHandle.coriolis_matrix",
+   "grid_rbd.RobotHandle.crba",
+   "grid_rbd.RobotHandle.ctx_id",
+   "grid_rbd.RobotHandle.dccrba",
+   "grid_rbd.RobotHandle.detach_tool",
+   "grid_rbd.RobotHandle.device_profile",
+   "grid_rbd.RobotHandle.dtype",
+   "grid_rbd.RobotHandle.ee_pos_cost",
+   "grid_rbd.RobotHandle.end_effector_pose",
+   "grid_rbd.RobotHandle.end_effector_pose_gradient",
+   "grid_rbd.RobotHandle.end_effector_pose_gradient_runtime",
+   "grid_rbd.RobotHandle.end_effector_pose_hessian",
+   "grid_rbd.RobotHandle.end_effector_pose_runtime",
+   "grid_rbd.RobotHandle.energy",
+   "grid_rbd.RobotHandle.f_ext_gradient",
+   "grid_rbd.RobotHandle.fd",
+   "grid_rbd.RobotHandle.fdsva_so",
+   "grid_rbd.RobotHandle.fk_batched",
+   "grid_rbd.RobotHandle.floating_base",
+   "grid_rbd.RobotHandle.forward_dynamics",
+   "grid_rbd.RobotHandle.forward_dynamics_armature_gradient",
+   "grid_rbd.RobotHandle.forward_dynamics_gradient",
+   "grid_rbd.RobotHandle.frame_acceleration",
+   "grid_rbd.RobotHandle.frame_acceleration_gradient",
+   "grid_rbd.RobotHandle.frame_jacobian",
+   "grid_rbd.RobotHandle.frame_jacobian_dot",
+   "grid_rbd.RobotHandle.frame_velocity",
+   "grid_rbd.RobotHandle.frame_velocity_gradient",
+   "grid_rbd.RobotHandle.friction_model",
+   "grid_rbd.RobotHandle.generalized_gravity",
+   "grid_rbd.RobotHandle.idsva_so",
+   "grid_rbd.RobotHandle.inertia_params",
+   "grid_rbd.RobotHandle.initial_armature",
+   "grid_rbd.RobotHandle.install_device_pool",
+   "grid_rbd.RobotHandle.integrator",
+   "grid_rbd.RobotHandle.integrator_gradient",
+   "grid_rbd.RobotHandle.inverse_dynamics",
+   "grid_rbd.RobotHandle.inverse_dynamics_gradient",
+   "grid_rbd.RobotHandle.inverse_dynamics_regressor",
+   "grid_rbd.RobotHandle.is_pinned",
+   "grid_rbd.RobotHandle.joint_damping",
+   "grid_rbd.RobotHandle.joint_effort_limits",
+   "grid_rbd.RobotHandle.joint_friction",
+   "grid_rbd.RobotHandle.joint_friction_width",
+   "grid_rbd.RobotHandle.joint_names",
+   "grid_rbd.RobotHandle.joint_pos_limits",
+   "grid_rbd.RobotHandle.joint_position_barrier",
+   "grid_rbd.RobotHandle.joint_torque_barrier",
+   "grid_rbd.RobotHandle.joint_vel_limits",
+   "grid_rbd.RobotHandle.joint_velocity_barrier",
+   "grid_rbd.RobotHandle.kernel_max_threads",
+   "grid_rbd.RobotHandle.kinetic_energy_regressor",
+   "grid_rbd.RobotHandle.link_wrench_to_xfrc",
+   "grid_rbd.RobotHandle.max_batch",
+   "grid_rbd.RobotHandle.max_perf_level_threads",
+   "grid_rbd.RobotHandle.meta",
+   "grid_rbd.RobotHandle.minv",
+   "grid_rbd.RobotHandle.model_descriptor",
+   "grid_rbd.RobotHandle.model_version",
+   "grid_rbd.RobotHandle.momentum_cost",
+   "grid_rbd.RobotHandle.mujoco",
+   "grid_rbd.RobotHandle.name",
+   "grid_rbd.RobotHandle.nb",
+   "grid_rbd.RobotHandle.nonlinear_effects",
+   "grid_rbd.RobotHandle.nq",
+   "grid_rbd.RobotHandle.num_armature_params",
+   "grid_rbd.RobotHandle.num_bodies",
+   "grid_rbd.RobotHandle.num_ees",
+   "grid_rbd.RobotHandle.num_joints",
+   "grid_rbd.RobotHandle.num_vel",
+   "grid_rbd.RobotHandle.nv",
+   "grid_rbd.RobotHandle.osc_inertia",
+   "grid_rbd.RobotHandle.output_convention",
+   "grid_rbd.RobotHandle.pinned_empty",
+   "grid_rbd.RobotHandle.planar_base",
+   "grid_rbd.RobotHandle.plant_step",
+   "grid_rbd.RobotHandle.plant_step_gradient",
+   "grid_rbd.RobotHandle.plant_step_hessian",
+   "grid_rbd.RobotHandle.potential_energy_regressor",
+   "grid_rbd.RobotHandle.project_body_names",
+   "grid_rbd.RobotHandle.quadratic_input_cost",
+   "grid_rbd.RobotHandle.quadratic_state_cost",
+   "grid_rbd.RobotHandle.rnea",
+   "grid_rbd.RobotHandle.runtime_armature",
+   "grid_rbd.RobotHandle.runtime_inertia",
+   "grid_rbd.RobotHandle.runtime_joint_dynamics",
+   "grid_rbd.RobotHandle.runtime_transform",
+   "grid_rbd.RobotHandle.set_armature",
+   "grid_rbd.RobotHandle.set_inertia_params",
+   "grid_rbd.RobotHandle.set_joint_dynamics",
+   "grid_rbd.RobotHandle.set_threads_per_block",
+   "grid_rbd.RobotHandle.set_transform_params",
+   "grid_rbd.RobotHandle.threads_per_block",
+   "grid_rbd.RobotHandle.tool",
+   "grid_rbd.RobotHandle.tool_fext",
+   "grid_rbd.RobotHandle.transform_params",
+   "grid_rbd.RobotHandle.world_wrench_gradient",
+   "grid_rbd.RobotHandle.world_wrench_hessian",
+   "grid_rbd.RobotHandle.world_wrench_jacobian",
+   "grid_rbd.RobotHandle.xfrc_from_mujoco",
+   "grid_rbd.RobotHandle.xfrc_gradient",
+   "grid_rbd.RobotHandle.xfrc_points",
+   "grid_rbd.RobotHandle.xfrc_to_link_wrench",
+   "grid_rbd.RobotHandle.xfrc_to_mujoco",
+   "grid_rbd.build_artifact",
+   "grid_rbd.build_plan",
+   "grid_rbd.conventions.PinocchioMap",
+   "grid_rbd.conventions.PinocchioMap.__init__",
+   "grid_rbd.conventions.PinocchioMap.a_from_pinocchio",
+   "grid_rbd.conventions.PinocchioMap.a_to_pinocchio",
+   "grid_rbd.conventions.PinocchioMap.configuration_jacobian",
+   "grid_rbd.conventions.PinocchioMap.q_from_pinocchio",
+   "grid_rbd.conventions.PinocchioMap.q_to_pinocchio",
+   "grid_rbd.conventions.PinocchioMap.tau_from_pinocchio",
+   "grid_rbd.conventions.PinocchioMap.tau_to_pinocchio",
+   "grid_rbd.conventions.PinocchioMap.v_from_pinocchio",
+   "grid_rbd.conventions.PinocchioMap.v_to_pinocchio",
+   "grid_rbd.conventions.PinocchioMap.velocity_matrix",
+   "grid_rbd.conventions.PinocchioMap.velocity_matrix_rate",
+   "grid_rbd.conventions.q_from_mujoco",
+   "grid_rbd.conventions.q_to_mujoco",
+   "grid_rbd.conventions.sphere_overlap_report",
+   "grid_rbd.conventions.v_from_mujoco",
+   "grid_rbd.conventions.v_to_mujoco",
+   "grid_rbd.describe_model",
+   "grid_rbd.gc_cache",
+   "grid_rbd.get_robot",
+   "grid_rbd.list_artifacts",
+   "grid_rbd.load_artifact",
+   "grid_rbd.load_robot",
+   "grid_rbd.precompile",
+   "grid_rbd.register_robot",
+   "jax-and-torch-handles",
+   "model-inspection",
+   "registration",
+   "step-hessian",
+   "the-numpy-handle"
+  ],
+  "api_reference/gridcodegen.html": [
+   "extending-and-validating-the-generator",
+   "generated-cuda-layers",
+   "grid-s-code-generator",
+   "python-entry-points"
+  ],
+  "api_reference/index.html": [
+   "api-reference"
+  ],
+  "api_reference/integration_conventions.html": [
+   "configuration-and-state-maps",
+   "first-derivatives-and-defect-composition",
+   "full-base-force-inputs",
+   "integration-derivatives-and-model-primitives",
+   "parameters-identity-and-mutation",
+   "thread-local-generated-primitives",
+   "what-plant-step-hessian-means"
+  ],
+  "api_reference/model_coordinates.html": [
+   "coordinate-ownership",
+   "generated-access",
+   "id1",
+   "identity-and-prepared-deployment",
+   "inspecting-a-model",
+   "model-coordinates-and-named-frames",
+   "planar-base-and-unbounded-coordinates",
+   "support-boundary",
+   "transforms-and-frames"
+  ],
+  "api_reference/rbd.html": [
+   "dynamics-and-derivatives",
+   "kinematics-centroidal-quantities-and-energy",
+   "quick-start",
+   "rbdreference",
+   "source-and-validation",
+   "state-operations-and-plant"
+  ],
+  "api_reference/urdf.html": [
+   "installation",
+   "joint-api",
+   "link-api",
+   "parse-options-and-errors",
+   "planar-joints-and-the-planar-base",
+   "robot-api",
+   "supported-joint-types",
+   "urdfparser",
+   "usage"
+  ],
+  "api_reference/workspace_composition.html": [
+   "caller-owned-device-pools",
+   "composing-generated-workspaces",
+   "cost-menus",
+   "enclosing-plant-helpers",
+   "end-effector-inner-scratch",
+   "plant-gradients",
+   "plant-hessians",
+   "preparation-and-lifetime"
+  ],
+  "contribution_guidelines.html": [
+   "branches-and-receipts",
+   "code-and-tests",
+   "contributing-to-grid",
+   "documentation",
+   "license",
+   "writing-style"
+  ],
+  "genindex.html": [
+   "A",
+   "B",
+   "C",
+   "D",
+   "E",
+   "F",
+   "G",
+   "H",
+   "I",
+   "J",
+   "K",
+   "L",
+   "M",
+   "N",
+   "O",
+   "P",
+   "Q",
+   "R",
+   "S",
+   "T",
+   "V",
+   "W",
+   "X",
+   "_",
+   "index"
+  ],
+  "how_do_i.html": [
+   "how-do-i"
+  ],
+  "index.html": [
+   "citation",
+   "go-deeper",
+   "grid-documentation",
+   "landing-quickstart",
+   "performance-and-release-measurements",
+   "portable-by-construction",
+   "quickstart",
+   "what-you-get-per-robot"
+  ],
+  "release_measurements.html": [
+   "downloads-and-reproduction",
+   "figure-1-where-the-time-goes",
+   "figure-2-speedup-against-pinocchio-cpu",
+   "figure-2b-grid-kernel-against-the-cpu-libraries-no-i-o",
+   "figure-3-speedup-against-the-gpu-libraries",
+   "figure-4-wrapper-costs",
+   "measurement-scope",
+   "protocol",
+   "regenerating-the-figures",
+   "release-measurements",
+   "the-fused-control-step",
+   "what-the-measurements-show"
+  ],
+  "search.html": [],
+  "user_guide/concepts/algorithms/aba.html": [
+   "aba-articulated-body-algorithm",
+   "implementation",
+   "in-grid",
+   "overview",
+   "see-also",
+   "signature"
+  ],
+  "user_guide/concepts/algorithms/centroidal_and_bias.html": [
+   "bias-terms-centroidal-quantities-and-energy",
+   "implementation",
+   "in-grid",
+   "overview",
+   "see-also",
+   "signature"
+  ],
+  "user_guide/concepts/algorithms/crba.html": [
+   "crba-composite-rigid-body-algorithm",
+   "implementation",
+   "in-grid",
+   "overview",
+   "see-also",
+   "signature"
+  ],
+  "user_guide/concepts/algorithms/fdsva_so.html": [
+   "example-usage",
+   "fdsva-so-forward-dynamics-second-order",
+   "implementation",
+   "overview",
+   "performance-characteristics",
+   "see-also",
+   "shared-memory-spill-ladder"
+  ],
+  "user_guide/concepts/algorithms/frame_jacobian.html": [
+   "frame-jacobian-general-frame-geometric-jacobian",
+   "implementation",
+   "overview",
+   "python-handle-calls",
+   "reference-frames",
+   "see-also",
+   "signature",
+   "validation-pinocchio-oracle"
+  ],
+  "user_guide/concepts/algorithms/idsva.html": [
+   "dispatcher",
+   "example-usage",
+   "idsva-idsva-so-inverse-dynamics-second-order",
+   "implementation",
+   "overview",
+   "performance-characteristics",
+   "see-also"
+  ],
+  "user_guide/concepts/algorithms/index.html": [
+   "algorithm-overview",
+   "algorithms"
+  ],
+  "user_guide/concepts/algorithms/integrators_and_plant.html": [
+   "implementation",
+   "in-grid",
+   "inputs-outputs-and-scope",
+   "integrators-and-the-plant-layer",
+   "overview",
+   "see-also",
+   "signature",
+   "tracking-on-quaternion-models"
+  ],
+  "user_guide/concepts/algorithms/inverse_dynamics.html": [
+   "implementation",
+   "in-grid",
+   "inverse-dynamics-rnea-recursive-newton-euler-algorithm",
+   "overview",
+   "see-also",
+   "signature",
+   "the-gradient"
+  ],
+  "user_guide/concepts/algorithms/kinematics.html": [
+   "building-and-selecting-targets",
+   "implementation",
+   "in-grid",
+   "kinematics-end-effector-pose-jacobian-hessian",
+   "overview",
+   "see-also",
+   "signature"
+  ],
+  "user_guide/concepts/algorithms/minv.html": [
+   "implementation",
+   "in-grid",
+   "minv-direct-mass-matrix-inverse",
+   "overview",
+   "see-also",
+   "signature"
+  ],
+  "user_guide/concepts/closed_loops.html": [
+   "closed-loops-by-constraint-embedding",
+   "explicit-coupling-kinds",
+   "joint-damping-and-friction-on-a-follower",
+   "the-projection",
+   "what-a-polynomial-robot-can-generate-today"
+  ],
+  "user_guide/concepts/codegen_architecture.html": [
+   "codegen-architecture",
+   "nested-composition",
+   "orchestrator-signature-fdsva-so-inverse-dynamics-gradient-forward-dynamics-gradient-integrator-gradient",
+   "per-algorithm-metadata-the-descriptor-table",
+   "schematic-layers-rnea-inverse-dynamics",
+   "scratch-ownership",
+   "see-also",
+   "target-batch-sizes",
+   "the-binding-surface-generated-from-abi-specs-py",
+   "the-three-emission-layers",
+   "thread-count-assumptions"
+  ],
+  "user_guide/concepts/coordinate_conventions.html": [
+   "configuration-and-velocity-per-joint-type",
+   "converting-in-code",
+   "coordinate-conventions-across-libraries",
+   "inspecting-the-fitted-geometry",
+   "the-floating-step-hessian",
+   "the-maps",
+   "why-the-conventions-differ"
+  ],
+  "user_guide/concepts/design_principles.html": [
+   "adding-or-modifying-an-algorithm",
+   "algorithm-design-principles",
+   "anti-patterns",
+   "further-reading",
+   "memory-hierarchy-design",
+   "project-wide-conformance",
+   "smart-inners-thin-wrappers",
+   "summary",
+   "the-inner-owns-its-memory-placement",
+   "the-spill-ladder-and-per-tier-picks",
+   "validation"
+  ],
+  "user_guide/concepts/index.html": [
+   "concepts"
+  ],
+  "user_guide/concepts/input_output_abi.html": [
+   "floating-base",
+   "input-output-abi-h-q-qd-u",
+   "protection-by-surface",
+   "stability",
+   "the-per-timestep-input-block"
+  ],
+  "user_guide/concepts/library_safe_initialization.html": [
+   "legacy-spellings",
+   "library-safe-initialization-and-cleanup",
+   "owning-handle",
+   "streams-arena-and-teardown",
+   "testing-the-failure-paths",
+   "the-contract"
+  ],
+  "user_guide/concepts/mjx_convention.html": [
+   "build-cost-and-opting-out",
+   "convention-map-per-function",
+   "how-grid-serves-it-native-kernel-twins",
+   "the-mujoco-mjx-output-convention",
+   "the-parity-contract",
+   "the-two-raw-differences",
+   "three-ways-to-request-it",
+   "value-and-derivative-transforms"
+  ],
+  "user_guide/concepts/operand_validation.html": [
+   "operand-validation",
+   "the-rule-set",
+   "where-each-surface-enforces-the-rules"
+  ],
+  "user_guide/concepts/parallelism_patterns.html": [
+   "p1-level-batching-of-tree-recursions",
+   "p2-parallel-independent-columns-gradients-jacobians-hessians",
+   "p3-loop-invariant-hoisting-with-stored-temporaries",
+   "p4-offline-memory-layout-sparse-compaction-coalesced-distribution-topology-helpers",
+   "parallelism-patterns",
+   "the-parallelism-review"
+  ],
+  "user_guide/concepts/resource_tier_system.html": [
+   "a-separate-lite-smem-target",
+   "audience-and-entry-points",
+   "block-wide-parallelism-in-the-inners",
+   "definition",
+   "design-rationale",
+   "exposed-sizing-and-placement-constants",
+   "id1",
+   "id2",
+   "id3",
+   "inline-cuda-entry-points",
+   "memory-hierarchy-shared-versus-global-spills-and-l2-pinning",
+   "no-tier-knob-on-the-python-surface",
+   "one-body-per-algorithm",
+   "references",
+   "relation-to-block-size",
+   "resource-tier-system",
+   "suggested-thread-counts"
+  ],
+  "user_guide/concepts/runtime_contexts.html": [
+   "captured-graphs-torch-capture-graphcallable",
+   "device-profile",
+   "explicit-contexts",
+   "identity-rules",
+   "mutation-model-versions-and-autograd",
+   "runtime-contexts",
+   "synchronisation-limits",
+   "the-default-context"
+  ],
+  "user_guide/getting_started/compatibility.html": [
+   "build-cost",
+   "captured-cuda-graphs-torch",
+   "compatibility-and-known-limitations",
+   "differentiation",
+   "id1",
+   "native-interface-stability",
+   "operands",
+   "platforms-and-toolchain",
+   "runtime-contexts",
+   "sanitizer-diagnostics-with-jax",
+   "what-we-ran"
+  ],
+  "user_guide/getting_started/fast_robot_setup.html": [
+   "build-inspection-build-plan",
+   "cache-anatomy",
+   "cold-and-warm-build-times",
+   "fast-robot-setup",
+   "from-a-bundled-robot-to-self-clearance",
+   "go2-first-run",
+   "gpu-memory-and-the-framework-allocator-pool",
+   "non-interactive-warming-for-ci-and-scripts",
+   "ram-safe-big-robot-builds",
+   "robot-build-costs",
+   "see-also",
+   "the-three-build-calls",
+   "the-three-line-path",
+   "warming-the-jax-torch-backends"
+  ],
+  "user_guide/getting_started/installation.html": [
+   "add-the-following-to-bashrc",
+   "bundled-provenance",
+   "conda-environment",
+   "containers",
+   "docker-image",
+   "download-and-install-cuda",
+   "header-only-use-cuda-power-users",
+   "install-cuda-dependencies",
+   "install-from-pypi",
+   "installation",
+   "release-check",
+   "runtime-requirements",
+   "source-installation-development",
+   "uv"
+  ],
+  "user_guide/getting_started/library_overview.html": [
+   "contents",
+   "i-rbdreference",
+   "id1",
+   "id10",
+   "id2",
+   "id3",
+   "id4",
+   "id5",
+   "id6",
+   "id7",
+   "id8",
+   "id9",
+   "ii-urdfparser",
+   "iii-grid-s-code-generator-and-bindings",
+   "iv-glass",
+   "library-overview",
+   "v-validation-tooling"
+  ],
+  "user_guide/getting_started/migrating_to_0_7.html": [
+   "build-lookup-and-prepared-execution-are-different-paths",
+   "collision-margins",
+   "declare-python-extensions",
+   "defects-duals-and-the-second-derivative",
+   "dimensions",
+   "migrating-from-0-6-to-0-7",
+   "pin-and-keep-the-old-environment",
+   "rebuild-prepared-artifacts-once",
+   "validate",
+   "workspaces-inside-your-kernel"
+  ],
+  "user_guide/getting_started/migrating_to_0_7_6.html": [
+   "arguments-that-were-accepted-and-ignored-are-gone",
+   "configurations-and-omitted-accelerations-under-the-mujoco-convention",
+   "external-force-one-layout-validated",
+   "geometric-cost-derivatives-use-the-tangent-state",
+   "gradients-in-the-acceleration-and-in-a-link-frame-load-are-no-longer-zero",
+   "joint-damping-and-friction-under-the-mujoco-convention",
+   "migrating-from-0-7-5-to-0-7-6",
+   "rebuild-once",
+   "second-order-results-unpack-by-field-name",
+   "the-cpu-reference",
+   "world-fixed-loads",
+   "world-fixed-loads-on-the-three-handles"
+  ],
+  "user_guide/glossary.html": [
+   "glossary",
+   "term-GLASS",
+   "term-_inner-_device-_kernel-host",
+   "term-arena",
+   "term-batch-to-land",
+   "term-ffi_bases",
+   "term-fingerprint",
+   "term-mimic-joint",
+   "term-mjx-twin-pin",
+   "term-precompile-variants",
+   "term-receipt-shard-carry",
+   "term-resource-tier",
+   "term-spill-rung",
+   "term-subset-build-algorithm_list"
+  ],
+  "user_guide/tutorials/adding_an_algorithm.html": [
+   "adding-a-new-algorithm",
+   "code-generation-helpers",
+   "common-pitfalls",
+   "generator-functions",
+   "step-by-step-recipe-worked-example-fdsva-so",
+   "submitting-the-algorithm"
+  ],
+  "user_guide/tutorials/backend_coverage.html": [
+   "how-to-interpret-availability",
+   "id1",
+   "joint-and-interface-restrictions",
+   "python-backend-interfaces"
+  ],
+  "user_guide/tutorials/benchmarks.html": [
+   "algorithms-measured",
+   "autotune-launch-config",
+   "autotune-launch-config-for-your-robot-gpu",
+   "benchmarks",
+   "gpu-resident-pipelines-no-transfer-timing",
+   "output-schema",
+   "per-host-autotuning-recommended-for-production",
+   "pre-glass-regression-check",
+   "quick-start",
+   "re-baking-launch-configs-refresh-launch-configs-sh",
+   "second-order-derivatives-transfer-cost",
+   "see-also",
+   "stability-and-compile-flags",
+   "staying-resident-jax"
+  ],
+  "user_guide/tutorials/codegen.html": [
+   "compile-time-and-footprint",
+   "generate-a-header",
+   "generate-cuda-for-a-robot",
+   "generate-from-python",
+   "include-it-in-your-kernel",
+   "initialising-the-header-aggregate-or-per-algorithm",
+   "profiles",
+   "use-the-generated-code"
+  ],
+  "user_guide/tutorials/collisions.html": [
+   "collision-code-generation",
+   "device-api-surfaces",
+   "generate-collision-routines",
+   "geometry-coverage-and-correctness",
+   "inspect-a-sphere-cover-before-choosing-a-self-clearance-margin",
+   "reusing-world-space-sphere-positions",
+   "sphere-models-and-fidelity-reports"
+  ],
+  "user_guide/tutorials/cuda_support_status.html": [
+   "algorithm-catalog",
+   "cuda-support-status",
+   "fixed-base-robots",
+   "floating-base-robots",
+   "joint-and-interface-restrictions",
+   "known-caveats",
+   "shared-memory-fallbacks"
+  ],
+  "user_guide/tutorials/cuda_validation.html": [
+   "compile-memory-estimates",
+   "cuda-artifact-cache",
+   "cuda-validation-and-performance-reporting",
+   "gpu-proof-signed-receipts",
+   "linear-algebra-backend",
+   "performance-reporting",
+   "progress-output",
+   "register-pressure-and-tier-analysis",
+   "sample-selection",
+   "shared-memory-and-l2-controls",
+   "targeted-checks",
+   "the-driver-and-the-thin-wrapper",
+   "the-launcher",
+   "the-two-tier-receipt-policy"
+  ],
+  "user_guide/tutorials/fused_cuda_control_step.html": [
+   "adapting-the-kernel",
+   "build-check-and-time",
+   "fuse-dynamics-into-your-own-kernel",
+   "generate-the-header",
+   "initialise-and-launch",
+   "the-control-step",
+   "the-layered-path",
+   "why-fusion-is-faster",
+   "write-the-kernel"
+  ],
+  "user_guide/tutorials/index.html": [
+   "contributing-to-grid",
+   "tutorials",
+   "using-grid"
+  ],
+  "user_guide/tutorials/jax_ik_gradient_descent.html": [
+   "gradient-descent-through-grid-with-plain-jax",
+   "load-the-robot",
+   "loss-and-gradient",
+   "run-it",
+   "targets",
+   "the-descent-as-one-gpu-program",
+   "what-grid-provides-and-what-jax-provides"
+  ],
+  "user_guide/tutorials/python_algorithms.html": [
+   "dependencies",
+   "methods-and-validation",
+   "rbdreference",
+   "run-a-reference-calculation"
+  ],
+  "user_guide/tutorials/python_wrappers.html": [
+   "armature-identification",
+   "build-cost-on-large-floating-base-robots",
+   "cache-layout",
+   "compile-on-first-use",
+   "compiler-include-paths-and-wrapper-reuse",
+   "contact-frames-and-welded-tools",
+   "dimensions-layouts-and-differentiability",
+   "end-effector-target-selection",
+   "external-forces-f-ext",
+   "garbage-collection",
+   "gradient-semantics",
+   "grid-plant-cost-barrier-plant-step-methods",
+   "host-round-trips-numpy-allocate-once-reuse",
+   "install",
+   "jax-ffi-grid-rbd-jax",
+   "jax-ffi-quickstart",
+   "method-surface",
+   "precision",
+   "python-wrappers-grid-rbd",
+   "pytorch-backend-backend-torch",
+   "register-then-run-ux",
+   "rotor-armature",
+   "runtime-geometry-limits",
+   "see-also",
+   "shared-runtime-lifetime",
+   "wrapper-compiler-environment"
+  ],
+  "user_guide/tutorials/urdf_parser.html": [
+   "checking-a-model-before-generating-code",
+   "inspecting-a-robot-model-with-urdfparser",
+   "parse-and-look-around",
+   "where-the-built-model-can-differ-from-the-file"
+  ],
+  "user_guide/tutorials/verified_inputs.html": [
+   "an-integrator-diagnostic",
+   "constructing-a-regressor-parameter-vector",
+   "cpu-checked-input-examples",
+   "fixed-and-floating-input-packing"
+  ]
+ },
+ "source_commit": "740ad5ff"
+}

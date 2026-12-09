@@ -1,8 +1,17 @@
 #!/usr/bin/env python3
-"""Check local page/asset targets, homepage anchors, and legacy redirects."""
+"""Check local page/asset targets, homepage anchors, and legacy redirects.
+
+``--write-inventory`` records the published URL surface of an assembled site
+(every HTML path under /docs, the anchors of each page's article, and the links
+into the site from files in the repository) in ``site_inventory.json``. The
+inventory is taken before pages move, so that later moves can be checked
+against the URLs readers already hold.
+"""
 import argparse
 import hashlib
 import json
+import re
+import subprocess
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
@@ -27,6 +36,64 @@ class Links(HTMLParser):
         for key in ("href", "src"):
             if key in attrs:
                 self.links.append(attrs[key])
+
+
+class ArticleIds(HTMLParser):
+    """The ids inside a Sphinx page's article; theme chrome is not a link target."""
+    def __init__(self):
+        super().__init__()
+        self.depth = 0
+        self.ids = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "article":
+            if self.depth or "bd-article" in (attrs.get("class") or "").split():
+                self.depth += 1
+        # sphinx-design numbers its tab inputs by position on the page.
+        if self.depth and attrs.get("id") and not attrs["id"].startswith("sd-tab-"):
+            self.ids.append(attrs["id"])
+
+    def handle_endtag(self, tag):
+        if tag == "article" and self.depth:
+            self.depth -= 1
+
+
+SITE_URL = re.compile(r"https?://a2r-lab\.org/GRiD/([A-Za-z0-9_./%-]+\.html(?:#[A-Za-z0-9_.:%-]+)?)")
+COVER_HREF = re.compile(r'href="(docs/[^"#?]+\.html(?:#[^"]+)?)"')
+# Files outside the Sphinx sources that link into the published site.
+INBOUND_SOURCES = ("README.md", "CONTRIBUTING.md", "CLAUDE.md", "bindings/README.md", "bindings/examples",
+                   "examples", "docs/landing/index.html", "docs/examples", "grid_assets", "test")
+
+
+def inbound_links(repo):
+    """Links into the site from tracked files: (file, line, site-relative target)."""
+    files = subprocess.run(["git", "-C", str(repo), "ls-files", "--", *INBOUND_SOURCES],
+                           check=True, capture_output=True, text=True).stdout.split()
+    found = []
+    for name in sorted(files):
+        path = repo / name
+        if path.suffix not in (".md", ".py", ".ipynb", ".html", ".rst", ".txt", ".cu", ".sh"):
+            continue
+        pattern = COVER_HREF if name == "docs/landing/index.html" else SITE_URL
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            for target in pattern.findall(line):
+                found.append({"file": name, "line": number, "target": target})
+    return found
+
+
+def inventory(root, repo):
+    """The published URL surface of an assembled site, as plain data."""
+    docs = root / "docs"
+    pages = {}
+    for page in sorted(docs.rglob("*.html")):
+        relative = page.relative_to(docs).as_posix()
+        if relative.startswith("_static/"):
+            continue
+        parser = ArticleIds()
+        parser.feed(page.read_text(encoding="utf-8"))
+        pages[relative] = sorted(set(parser.ids))
+    return {"pages": pages, "inbound_links": inbound_links(repo)}
 
 
 def check(root, allow_preview=False):
@@ -99,5 +166,16 @@ if __name__ == "__main__":
     parser.add_argument('root', type=Path)
     parser.add_argument('--allow-preview', action='store_true',
                         help='Validate a marked local preview without approving publication')
+    parser.add_argument('--write-inventory', type=Path, metavar='JSON',
+                        help='Record the published paths, anchors and in-repo links of this site, then exit')
+    parser.add_argument('--source-commit', default='',
+                        help='Commit the inventoried site was built from (recorded in the inventory)')
     args = parser.parse_args()
+    if args.write_inventory:
+        data = {"source_commit": args.source_commit,
+                **inventory(args.root.resolve(), Path(__file__).resolve().parents[1])}
+        args.write_inventory.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        print(f"Inventory: {len(data['pages'])} pages, {sum(map(len, data['pages'].values()))} anchors, "
+              f"{len(data['inbound_links'])} in-repo links -> {args.write_inventory}")
+        raise SystemExit(0)
     check(args.root.resolve(), args.allow_preview)

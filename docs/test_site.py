@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from build_site import LEGACY_ROUTES, assemble
-from check_site import check
+from check_site import ArticleIds, check
 
 
 class SiteTests(unittest.TestCase):
@@ -129,6 +129,13 @@ class SiteTests(unittest.TestCase):
         (self.output / "docs/index.html").write_text('<a data-grid-home href="#">Project home</a>')
         with self.assertRaisesRegex(SystemExit, "Project home must return to cover"):
             check(self.output)
+
+    def test_inventory_reads_article_anchors_only(self):
+        parser = ArticleIds()
+        parser.feed('<div id="chrome"><article class="bd-article"><section id="topic">'
+                    '<span id="label"></span><input id="sd-tab-item-0"></section></article>'
+                    '<footer id="after"></footer></div>')
+        self.assertEqual(parser.ids, ["topic", "label"])
 
 
 if __name__ == "__main__":
