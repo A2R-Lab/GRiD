@@ -1,7 +1,8 @@
 How do I…?
 ==========
 
-For a first result, :ref:`inspect the downloadable go2 model on CPU and run
+For a first result, see :doc:`user_guide/getting_started/first_result`. For
+collisions, :ref:`inspect the downloadable go2 model on CPU and run
 two poses on a GPU <go2-first-run>`. For other platforms and optional
 backends, see :doc:`user_guide/getting_started/installation`.
 

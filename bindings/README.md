@@ -44,10 +44,10 @@ and `forward_dynamics_parameter_gradient` = ∂q̈/∂π), runtime welded tools
 (`attach_tool` / `tool_fext`), and multi-contact wrench mapping
 (`contact_fext` / `register_robot(contact_frames=...)`). `*_wrt_params` and
 `forward_dynamics_parameter_gradient` are JAX/PyTorch interfaces, not NumPy
-handle methods. See the [backend inventory](https://a2r-lab.org/GRiD/docs/user_guide/tutorials/backend_coverage.html).
+handle methods. See the [backend inventory](https://a2r-lab.org/GRiD/docs/api_reference/backend_coverage.html).
 The per-method table (shapes, arguments, conventions) lives in the
-[Python wrappers docs](https://a2r-lab.org/GRiD/docs/user_guide/tutorials/python_wrappers.html)
-(`docs/source/user_guide/tutorials/python_wrappers.rst` in-repo).
+[robot handle docs](https://a2r-lab.org/GRiD/docs/user_guide/python/robot_handle.html#method-surface)
+(`docs/source/user_guide/python/robot_handle.rst` in-repo).
 
 Shape legend: `NJ = num_joints (== num_pos == nq)`, `NV = num_vel (tangent /
 velocity space)`, `NB = num_bodies`. Every handle also exposes the read-only
@@ -96,7 +96,7 @@ def step(q, qd, u):
     return handle.forward_dynamics(q, qd, u)
 ```
 
-See the [Python wrappers docs](https://a2r-lab.org/GRiD/docs/user_guide/tutorials/python_wrappers.html)
+See the [JAX and PyTorch docs](https://a2r-lab.org/GRiD/docs/user_guide/python/jax_and_pytorch.html#jax-ffi-grid-rbd-jax)
 for the JAX surface details (autograd-aware methods, `f_ext` parity, the
 π-regressor VJP path, and the forward-only value ops).
 
@@ -132,8 +132,9 @@ cu128 torch wheel on a CUDA 13.2 toolkit; other torch wheels are untested.
 ## Further reference
 
 The full reference for the rest of the surface lives in the
-[Python wrappers docs](https://a2r-lab.org/GRiD/docs/user_guide/tutorials/python_wrappers.html)
-(`docs/source/user_guide/tutorials/python_wrappers.rst` in-repo):
+[Python guide](https://a2r-lab.org/GRiD/docs/user_guide/python/robot_handle.html)
+(`docs/source/user_guide/python/` in-repo) and
+[building and caching](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/building_and_caching.html):
 
 * the per-method table (shapes, `qdd=`-aware gradients, `ee_joint_names`)
   and the precision section. GRiD computes in fp32 on the GPU:

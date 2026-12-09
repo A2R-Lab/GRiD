@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from build_site import LEGACY_ROUTES, MOVES_FILE, assemble, load_moves
-from check_site import INVENTORY_FILE, ArticleIds, check, follow
+from check_site import INVENTORY_FILE, ArticleIds, check, follow, inbound_links
 
 DOCS = Path(__file__).resolve().parent
 
@@ -230,6 +230,25 @@ class PublishedSiteTests(unittest.TestCase):
         self.assertTrue(path.startswith("docs/"), path)
         self.assertIn(f'id="{anchor}"', (self.site / path).read_text())
         return path
+
+    def test_links_from_the_repository_reach_their_sections(self):
+        links = inbound_links(DOCS.parent)
+        self.assertGreater(len(links), 30)
+        for link in links:
+            path, _, fragment = link["target"].partition("#")
+            with self.subTest(f"{link['file']}:{link['line']}"):
+                end = follow(self.site, path, fragment or None)
+                self.assertIsNotNone(end, link["target"])
+                if end[1]:
+                    self.assertIn(f'id="{end[1]}"', (self.site / end[0]).read_text(), link["target"])
+
+    def test_entrances_lead_to_first_result(self):
+        first = "docs/user_guide/getting_started/first_result.html"
+        self.assertTrue((self.site / first).is_file())
+        self.assertIn(f'<a class="button primary" href="{first}">', (self.site / "index.html").read_text())
+        self.assertIn("https://a2r-lab.org/GRiD/" + first, (DOCS.parent / "README.md").read_text())
+        self.assertIn('href="user_guide/getting_started/first_result.html"',
+                      (self.site / "docs/index.html").read_text())
 
     def test_deep_measurement_link(self):
         for start in ("release_measurements.html", "docs/release_measurements.html"):

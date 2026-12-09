@@ -129,7 +129,8 @@ tested deployment platform of this release is Linux x86_64; see
 Quickstart
 ----------
 
-Start with the :ref:`go2 walkthrough <go2-first-run>`. Download the URDF, Python script and CUDA source.
+Start with :doc:`First result <user_guide/getting_started/first_result>`.
+For collisions, the :ref:`go2 walkthrough <go2-first-run>` has a URDF, Python script and CUDA source to download.
 Inspect the robot on CPU, then compute self-clearance on the GPU and check
 the minimum independently in NumPy using the same world centres.
 
@@ -200,12 +201,12 @@ Go deeper
       One table that routes every task: calling, generating, testing,
       benchmarking and debugging.
 
-   .. grid-item-card:: Concepts
+   .. grid-item-card:: Algorithms
       :link: user_guide/algorithms/index
       :link-type: doc
 
-      Design principles, the codegen architecture, resource tiers, runtime
-      contexts, operand validation, the I/O ABI, mjx conventions.
+      Dynamics, kinematics, centroidal quantities, integrators and the plant
+      layer.
 
 .. grid:: 1 1 3 3
    :gutter: 3

@@ -66,9 +66,10 @@
     <div class="eyebrow">Get started</div><h2>Start with one robot and one computation.</h2>
     <p>GRiD has two entry points to the same generated CUDA.</p>
     <div class="grid">
-      <div class="card"><h3>Try the go2 model</h3>
-      <p>Inspect the robot’s 52 preview spheres on CPU. Compute the minimum self-clearance for two poses on the GPU. Check the result in NumPy using the baked sphere cover and world centres.</p>
-      <p><a class="button primary" href="docs/user_guide/cuda/collisions.html#go2-first-run">Run the go2 quickstart</a></p>
+      <div class="card"><h3>Python</h3>
+      <p><a class="button primary" href="docs/user_guide/getting_started/first_result.html">First result</a></p>
+      <p>Collision example on the go2 model: inspect the robot’s 52 preview spheres on CPU. Compute the minimum self-clearance for two poses on the GPU. Check the result in NumPy using the baked sphere cover and world centres.</p>
+      <p><a class="button" href="docs/user_guide/cuda/collisions.html#go2-first-run">Run the go2 walkthrough</a></p>
       <p class="note">The walkthrough includes the URDF, Python script and CUDA source. The GPU step needs a supported NVIDIA GPU and CUDA toolkit.</p></div>
       <div class="card"><h3>Header-only CUDA</h3><p>Generate one self-contained <code>grid.cuh</code> and <code>#include</code> it in your own kernels, for example to fuse dynamics, derivatives and collisions into an MPC, RL or controls kernel. This path needs only the generator and <code>nvcc</code>: no per-robot <code>.so</code> and no Python at runtime.</p>
       <pre><code>pip install grid-rbd
