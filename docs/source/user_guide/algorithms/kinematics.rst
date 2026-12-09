@@ -97,6 +97,10 @@ target does not add an operation to an existing artifact. Close the handle
 when finished. Registration and the list of built operations are on
 :doc:`../python/robot_handle`.
 
+For CUDA callers the header also generates ``multi_target_position`` and
+``multi_target_position_gradient``, the positions of a batch of targets and
+their Jacobian (:ref:`native-contact-frame-positions`).
+
 Related pages: :doc:`frame_jacobian` for the geometric Jacobian of any frame,
 :doc:`integrators_and_plant` for the end-effector position cost, and the
 :doc:`support matrix <../../api_reference/cuda_support_status>`.

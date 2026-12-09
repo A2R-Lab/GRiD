@@ -94,6 +94,12 @@ The last five rows are specified under :ref:`world-fixed-loads`.
 :doc:`differentiation` covers ``jax.grad`` and PyTorch ``backward`` in
 ``f_ext``.
 
+The generated header also holds the CUDA kernels ``f_ext_gradient`` and
+``f_ext_gradient_dq``, which have no Python binding, and ``f_ext_contact``,
+the kernel behind the contact and tool wrench mapping. Their coverage by base
+and joint type is on the :doc:`support matrix
+<../../api_reference/cuda_support_status>`.
+
 Contact frames and welded tools
 -------------------------------
 

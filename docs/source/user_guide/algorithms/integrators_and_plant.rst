@@ -83,7 +83,10 @@ acceleration.
    * - ``plant_step_hessian``
      - Euler and semi-implicit Euler, fixed and floating bases. The JAX and
        PyTorch handles run it through the NumPy handle on concrete arrays.
-       The build must include ``fdsva_so``.
+       The build must include ``fdsva_so``. The generated operation is
+       ``integrator_hessian``. The default build includes it, and a subset
+       ``algorithm_list`` must name it
+       (:doc:`support matrix <../../api_reference/cuda_support_status>`).
    * - Multi-stage integrator gradients
      - Not on robots with spherical joints.
    * - MuJoCo-convention integration, values and gradients

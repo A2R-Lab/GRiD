@@ -85,5 +85,9 @@ operation. For the centroidal momentum matrix, Pinocchio's standard API is
 faster than GRiD's host call on the floating-base robots at every measured
 batch size. That timing does not identify the cause.
 
+The header also generates ``inverse_dynamics_regressor_gradient``, the
+derivatives of ``Y`` in ``q`` and ``qd``, as a CUDA operation without a Python
+method; see the :doc:`support matrix <../../api_reference/cuda_support_status>`.
+
 Related: :ref:`dynamics-inverse-dynamics`, and :doc:`integrators_and_plant`
 for the centre-of-mass and momentum costs.
