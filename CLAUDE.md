@@ -45,8 +45,9 @@ numpy oracle in `RBDReference` (validated against Pinocchio) and the generated C
 ```bash
 bash install/base_install.sh && source .venv/bin/activate      # single `pip install -e .` + `grid-generate` CLI
 grid-generate path/to/robot.urdf [-f | -p] [-t EE_JOINT] [-n NAMESPACE] [-c] [-d]
-.venv/bin/python examples/codegen/generate_iiwa14.py             # fixed-base example
-.venv/bin/python examples/codegen/generate_go2_floating.py       # floating-base example
+grid-generate grid_assets/robots/iiwa14.urdf -t iiwa_joint_ee -o grid.cuh          # fixed-base example
+grid-generate grid_assets/robots/go2.urdf -f --algorithm-list dynamics -o grid.cuh  # floating-base example
+# examples/codegen/README.md lists more commands; test/test_codegen_examples.py runs them
 ```
 
 Always use `.venv/bin/python` (never bare `python`). The editable install puts `grid_codegen`,

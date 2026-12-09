@@ -1,59 +1,31 @@
-#!/usr/bin/env python3
-"""Multi-target kinematics codegen: batched `multi_target_position{,_gradient}` for iiwa14.
+"""Generate a header with a baked batch of position targets.
 
-`multi_target_batch` bakes a set of end-effector targets — each an anchor joint id
-plus a body-frame offset — into the generated header, emitting batched
-`multi_target_position` and `multi_target_position_gradient` kernels + host wrappers.
-One compiled robot then evaluates FK (and its Jacobian) at every baked target in a
-single launch. Targets are given as a list of {"anchor_jid": int, "offset": (x,y,z)}.
+``multi_target_batch`` is a list of targets, each a joint frame
+(``anchor_jid``) and an offset in that frame. The header then holds
+``multi_target_position`` and ``multi_target_position_gradient``, which
+evaluate every target in one launch. ``grid-generate`` has no flag for a list
+of targets, so this option goes through the Python generator.
 
-Uses the vendored URDF under grid_assets/robots/ (no extra dependency)
-
-Run:
-    python examples/codegen/generate_multi_target.py --output /tmp/grid_iiwa14_mt.cuh
+Run: python examples/codegen/generate_multi_target.py --output grid.cuh
 """
-from __future__ import annotations
-
 import argparse
-from pathlib import Path
 
-
-from URDFParser import URDFParser
+import grid_rbd
 from grid_codegen import GRiDCodeGenerator
+from URDFParser import URDFParser
 
-URDF_PATH = str(Path(__file__).resolve().parents[2] / "grid_assets" / "robots" / "iiwa14.urdf")  # vendored copy
+parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+parser.add_argument("--output", default="grid.cuh")
+args = parser.parse_args()
 
+robot = URDFParser().parse(grid_rbd.example_urdf("iiwa14"), floating_base=False)
+leaf = int(robot.get_leaf_nodes()[0])
+targets = [{"anchor_jid": leaf, "offset": (0.0, 0.0, 0.0)},        # the end-effector frame origin
+           {"anchor_jid": leaf, "offset": (0.03, -0.02, 0.05)},    # a tool point in that frame
+           {"anchor_jid": 3, "offset": (0.0, 0.0, 0.0)}]           # the frame of joint 3
 
-def build_batch(robot):
-    """One zero-offset control target per leaf, plus one nonzero-offset target per leaf."""
-    leaves = robot.get_leaf_nodes()
-    targets = [{"anchor_jid": int(jid), "offset": (0.0, 0.0, 0.0)} for jid in leaves]
-    for e, jid in enumerate(leaves):
-        targets.append({"anchor_jid": int(jid), "offset": (0.03 + 0.01 * e, -0.02, 0.05)})
-    return targets
+GRiDCodeGenerator(robot, FILE_NAMESPACE="grid").gen_all_code(output_path=args.output, multi_target_batch=targets)
 
-
-def main():
-    ap = argparse.ArgumentParser(description="Generate iiwa14 GRiD code with a multi-target batch.")
-    ap.add_argument("--output", default="grid.cuh", help="Path for the generated CUDA header.")
-    args = ap.parse_args()
-    output_path = Path(args.output)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-
-    print(f"Parsing URDF: {URDF_PATH}")
-    parser = URDFParser()
-    robot = parser.parse(URDF_PATH, floating_base=False)
-
-    targets = build_batch(robot)
-    print(f"Multi-target batch: {len(targets)} targets across {len(robot.get_leaf_nodes())} leaf frame(s).")
-
-    print("Generating GRiD CUDA code with multi_target_position{,_gradient} kernels...")
-    codegen = GRiDCodeGenerator(robot, FILE_NAMESPACE="grid")
-    codegen.gen_all_code(output_path=str(output_path), multi_target_batch=targets)
-
-    print(f"Done: {output_path} written (NUM_MULTI_TARGETS = {len(targets)}).")
-    print("Validate on-GPU with: pytest test/cuda_equivalents/test_cuda_multi_target_position.py")
-
-
-if __name__ == "__main__":
-    main()
+header = open(args.output).read()
+assert f"NUM_MULTI_TARGETS = {len(targets)}" in header and "multi_target_position_gradient" in header
+print(f"wrote {args.output} with {len(targets)} baked targets")

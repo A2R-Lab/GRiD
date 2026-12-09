@@ -27,8 +27,7 @@ environment and the required scratch.
 and covering spheres elsewhere. It is a different approximation; label it
 separately in a comparison.
 
-``examples/codegen/generate_collision.py`` shows the two-tier flow from
-Python. Geometry types are in
+``examples/codegen/README.md`` lists the two-tier command. Geometry types are in
 ``grid_codegen/collision/grid_collision_geometry.cuh``, and scratch layouts
 and device calls in ``grid_codegen/collision/HANDOFF.md``.
 
