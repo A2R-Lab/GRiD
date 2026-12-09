@@ -115,5 +115,5 @@ The same structure extends to dynamics. ``robot.forward_dynamics`` and
 ``robot.inverse_dynamics`` carry analytic backward passes as well
 (:doc:`differentiation`), so a short trajectory-optimisation loop replaces
 ``end_effector_pose`` with a rollout and the position error with a running
-cost. ``test/benchmarks/jax_gpu_resident.py`` shows the rollout under
+cost. ``examples/notebooks/04_jax_backend.ipynb`` shows a rollout under
 ``jax.lax.scan``.
