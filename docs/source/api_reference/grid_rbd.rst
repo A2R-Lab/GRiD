@@ -5,8 +5,9 @@ The ``grid-rbd`` package is the surface most users call: it turns a
 URDF into a cached per-robot ``.so`` and hands back a batched handle on the
 numpy, JAX, or PyTorch backend.
 
-See :doc:`backend_coverage` for a source-checked
-method inventory and :doc:`../user_guide/python/verified_inputs` for
+See :ref:`python-backend-interfaces` for a source-checked
+method inventory and :ref:`fixed-and-floating-input-packing` and
+:ref:`constructing-a-regressor-parameter-vector` for
 CPU-tested packing and inertial-parameter examples.
 
 .. code:: python

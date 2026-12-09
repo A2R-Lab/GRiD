@@ -48,7 +48,7 @@ def test_backend_inventory_matches_class_definitions():
         tree = ast.parse((ROOT / path).read_text())
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == name)
         methods.append({n.name for n in cls.body if isinstance(n, ast.FunctionDef)})
-    page = ROOT / "docs/source/api_reference/backend_coverage.rst"
+    page = ROOT / "docs/source/api_reference/cuda_support_status.rst"
     table = page.read_text().split("   :widths: 55, 15, 15, 15\n\n", 1)[1].split("\n\n", 1)[0]
     rows = list(csv.reader(table.splitlines(), skipinitialspace=True))
     assert len(rows) == 39  # Guard against accidentally testing an empty/truncated table.

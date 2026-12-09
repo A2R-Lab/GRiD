@@ -93,7 +93,7 @@ What you get per robot
 
 The test suites compare generated CUDA with CPU references and record GPU
 results in signed receipts. See :doc:`validation <contributing/cuda_validation>`
-for the test workflow and :doc:`backend coverage <api_reference/backend_coverage>`
+for the test workflow and :doc:`support matrix <api_reference/cuda_support_status>`
 for operation-specific support.
 
 Performance and release measurements
@@ -277,7 +277,6 @@ research, cite the original paper and record the software commit or release:
    user_guide/python/differentiation
    user_guide/python/jax_and_pytorch
    user_guide/python/coordinate_conventions
-   user_guide/python/verified_inputs
    user_guide/python/input_output_abi
    user_guide/python/mjx_convention
    user_guide/python/external_forces
@@ -316,14 +315,11 @@ research, cite the original paper and record the software commit or release:
    api_reference/index
    api_reference/grid_rbd
    api_reference/rbd
-   api_reference/python_algorithms
    api_reference/urdf
-   api_reference/urdf_parser
    api_reference/gridcodegen
    api_reference/model_coordinates
    api_reference/integration_conventions
    api_reference/operand_validation
-   api_reference/backend_coverage
    api_reference/cuda_support_status
 
 .. toctree::

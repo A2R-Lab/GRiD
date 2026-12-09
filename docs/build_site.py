@@ -57,7 +57,8 @@ def ledger_markdown(path=MOVES_FILE):
     """The removals-and-moves ledger a pull request cites, written from the moves data."""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     moves = sorted(data["moves"], key=lambda entry: (KINDS.index(entry["kind"]), entry["old"]))
-    count = {kind: sum(entry["kind"] == kind for entry in moves) for kind in KINDS}
+    published = [entry for entry in moves if not entry.get("unpublished")]
+    count = {kind: sum(entry["kind"] == kind for entry in published) for kind in KINDS}
 
     def source(target):
         name, _, fragment = target.partition("#")
@@ -72,8 +73,9 @@ def ledger_markdown(path=MOVES_FILE):
         "path and anchor of the site as it was published (`docs/site_inventory.json`) to an existing section.",
         "Paths are relative to `docs/source/`.",
         "",
-        f"{len(moves)} pages: " + ", ".join(f"{count[kind]} {kind}" for kind in KINDS)
-        + f". {len(data['created'])} pages were created to receive them.",
+        f"{len(published)} published pages: " + ", ".join(f"{count[kind]} {kind}" for kind in KINDS)
+        + f". {len(data['created'])} pages were created to receive them. {len(moves) - len(published)} further rows"
+        " are paths that were never published and redirect only for links written during the release.",
         "",
         "| Old page | What happened | Now at | Sections that went to another page | Note |",
         "|---|---|---|---|---|",

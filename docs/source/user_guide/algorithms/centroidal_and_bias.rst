@@ -43,8 +43,8 @@ per body use GRiD's order
 inertia is about the body-frame origin, not the centre of mass. This differs
 from Pinocchio's ``toDynamicParameters`` (which places ``Iyy`` before
 ``Ixz``); do not multiply a GRiD regressor by an unconverted Pinocchio vector.
-See :doc:`../python/verified_inputs` for a CPU-tested parameter-vector
-construction and regressor identity check.
+See :ref:`constructing-a-regressor-parameter-vector` for a CPU-tested
+parameter-vector construction and regressor identity check.
 
 ``q`` is ``(B, h.nq)`` and ``qd``, ``qdd`` are ``(B, h.nv)``. ``dccrba`` is
 indexed ``dA[b, row, column, tangent_direction]``. Name the operations in

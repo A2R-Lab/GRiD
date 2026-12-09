@@ -6,7 +6,7 @@ row at the old path, under the legacy root and under `/docs/`, and `docs/check_s
 path and anchor of the site as it was published (`docs/site_inventory.json`) to an existing section.
 Paths are relative to `docs/source/`.
 
-41 pages: 28 moved, 3 split, 7 merged, 3 dropped. 10 pages were created to receive them.
+41 published pages: 25 moved, 3 split, 10 merged, 3 dropped. 9 pages were created to receive them. 4 further rows are paths that were never published and redirect only for links written during the release.
 
 | Old page | What happened | Now at | Sections that went to another page | Note |
 |---|---|---|---|---|
@@ -29,25 +29,29 @@ Paths are relative to `docs/source/`.
 | `user_guide/concepts/resource_tier_system.rst` | moved | `user_guide/cuda/resource_tier_system.rst` | none | To Header-only CUDA. |
 | `user_guide/concepts/runtime_contexts.rst` | moved | `user_guide/python/runtime_contexts.rst` | none | To Python guide. |
 | `user_guide/tutorials/adding_an_algorithm.rst` | moved | `contributing/adding_an_algorithm.rst` | none | To Contributing. |
-| `user_guide/tutorials/backend_coverage.rst` | moved | `api_reference/backend_coverage.rst` | none | To Reference. |
 | `user_guide/tutorials/codegen.rst` | moved | `user_guide/cuda/codegen.rst` | none | To Header-only CUDA. |
 | `user_guide/tutorials/collisions.rst` | moved | `user_guide/cuda/collisions.rst` | none | To Header-only CUDA; gains the go2 self-clearance walkthrough from fast_robot_setup. |
 | `user_guide/tutorials/cuda_support_status.rst` | moved | `api_reference/cuda_support_status.rst` | none | To Reference. |
 | `user_guide/tutorials/cuda_validation.rst` | moved | `contributing/cuda_validation.rst` | none | To Contributing. |
 | `user_guide/tutorials/fused_cuda_control_step.rst` | moved | `user_guide/cuda/fused_cuda_control_step.rst` | none | To Header-only CUDA. |
 | `user_guide/tutorials/jax_ik_gradient_descent.rst` | moved | `user_guide/python/jax_ik_gradient_descent.rst` | none | To Python guide. |
-| `user_guide/tutorials/python_algorithms.rst` | moved | `api_reference/python_algorithms.rst` | none | To Reference. |
-| `user_guide/tutorials/urdf_parser.rst` | moved | `api_reference/urdf_parser.rst` | none | To Reference. |
 | `user_guide/getting_started/fast_robot_setup.rst` | split | `user_guide/getting_started/building_and_caching.rst` | `user_guide/cuda/collisions.rst`, `user_guide/getting_started/first_result.rst` | Build calls, cache, build times and warming to Building and caching; the load_robot passage to First result; the go2 self-clearance walkthrough to Collisions. |
 | `user_guide/tutorials/benchmarks.rst` | split | `contributing/benchmarks.rst` | `user_guide/performance/tuning.rst` | Benchmark harness to Contributing; the three autotuning sections to Performance, "Tuning for your GPU". |
 | `user_guide/tutorials/python_wrappers.rst` | split | `user_guide/python/robot_handle.rst` | `user_guide/getting_started/building_and_caching.rst`, `user_guide/getting_started/installation.rst`, `user_guide/python/coordinate_conventions.rst`, `user_guide/python/differentiation.rst`, `user_guide/python/external_forces.rst`, `user_guide/python/jax_and_pytorch.rst`, `user_guide/python/runtime_model_parameters.rst` | Split by section into the robot handle, Differentiation, JAX and PyTorch, External forces, contacts, tools and Runtime model parameters; its build-cost and cache sections joined Building and caching. |
+| `api_reference/backend_coverage.rst` | merged | `api_reference/cuda_support_status.rst` (`#python-backend-interfaces`) | none | Path used only while 0.7.6 was prepared (the published page was user_guide/tutorials/backend_coverage); it redirects because README files link to it. Merged into the support matrix: the method-by-handle table is its section "Methods by Python handle", and the restrictions are in its joint-type table. |
+| `api_reference/python_algorithms.rst` | merged | `api_reference/rbd.rst` | none | Path used only while 0.7.6 was prepared (the published page was user_guide/tutorials/python_algorithms); it redirects because README files link to it. Merged into the RBDReference reference page. |
+| `api_reference/urdf_parser.rst` | merged | `api_reference/urdf.rst` | none | Path used only while 0.7.6 was prepared (the published page was user_guide/tutorials/urdf_parser); it redirects because README files link to it. Merged into the URDFParser reference page; the three sections keep their ids. |
 | `user_guide/concepts/algorithms/aba.rst` | merged | `user_guide/algorithms/dynamics.rst` (`#dynamics-aba`) | none | Merged into the Dynamics page as a subsection. |
 | `user_guide/concepts/algorithms/crba.rst` | merged | `user_guide/algorithms/dynamics.rst` (`#dynamics-crba`) | none | Merged into the Dynamics page as a subsection. |
 | `user_guide/concepts/algorithms/fdsva_so.rst` | merged | `user_guide/algorithms/dynamics.rst` (`#dynamics-fdsva-so`) | none | Merged into the Dynamics page as a subsection. |
 | `user_guide/concepts/algorithms/idsva.rst` | merged | `user_guide/algorithms/dynamics.rst` (`#dynamics-idsva`) | none | Merged into the Dynamics page as a subsection. |
 | `user_guide/concepts/algorithms/inverse_dynamics.rst` | merged | `user_guide/algorithms/dynamics.rst` (`#dynamics-inverse-dynamics`) | none | Merged into the Dynamics page as a subsection. |
 | `user_guide/concepts/algorithms/minv.rst` | merged | `user_guide/algorithms/dynamics.rst` (`#dynamics-minv`) | none | Merged into the Dynamics page as a subsection. |
-| `user_guide/tutorials/verified_inputs.rst` | merged | `user_guide/python/coordinate_conventions.rst` | none | Merged into Conventions. A pointer page remains at user_guide/python/verified_inputs until the pages that link to it are updated. |
+| `user_guide/python/verified_inputs.rst` | merged | `user_guide/python/coordinate_conventions.rst` | none | Path used only while 0.7.6 was prepared (the published page was user_guide/tutorials/verified_inputs); it redirects because README files link to it. Merged into Conventions; the sections keep their ids. |
+| `user_guide/tutorials/backend_coverage.rst` | merged | `api_reference/cuda_support_status.rst` (`#python-backend-interfaces`) | none | Merged into the support matrix: the method-by-handle table is its section "Methods by Python handle", and the restrictions are in its joint-type table. |
+| `user_guide/tutorials/python_algorithms.rst` | merged | `api_reference/rbd.rst` | none | Merged into the RBDReference reference page. |
+| `user_guide/tutorials/urdf_parser.rst` | merged | `api_reference/urdf.rst` | none | Merged into the URDFParser reference page; the three sections keep their ids. |
+| `user_guide/tutorials/verified_inputs.rst` | merged | `user_guide/python/coordinate_conventions.rst` | none | Merged into Conventions; the sections keep their ids. |
 | `user_guide/concepts/index.rst` | dropped | removed; the old URL redirects to `index.rst` (`#grid-documentation`) | none | Retired; a toctree shell whose pages are listed in the documentation index. |
 | `user_guide/getting_started/library_overview.rst` | dropped | removed; the old URL redirects to `index.rst` (`#library-overview`) | none | Retired; one sentence for each of RBDReference, URDFParser, the generator and GLASS moved to the documentation index. |
 | `user_guide/tutorials/index.rst` | dropped | removed; the old URL redirects to `index.rst` (`#grid-documentation`) | none | Retired; a toctree shell whose pages are listed in the documentation index. |
@@ -65,4 +69,3 @@ Paths are relative to `docs/source/`.
 | `user_guide/python/runtime_model_parameters.rst` | From python_wrappers: joint damping and friction, rotor armature, armature identification, runtime geometry limits. |
 | `user_guide/algorithms/dynamics.rst` | The six core algorithm pages (inverse_dynamics, aba, crba, minv, idsva, fdsva_so), one after the other as subsections. |
 | `user_guide/performance/tuning.rst` | From benchmarks: per-host autotuning, launch-config autotuning and re-baking. |
-| `user_guide/python/verified_inputs.rst` | Pointer page: its content merged into Conventions. Kept because the toctree and three pages outside this pass link to it; remove it with those links. |

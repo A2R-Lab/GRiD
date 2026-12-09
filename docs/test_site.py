@@ -233,7 +233,10 @@ class PublishedSiteTests(unittest.TestCase):
         published = {page[:-len(".html")] for page in self.inventory["pages"]
                      if not page.startswith("_") and page not in ("genindex.html", "search.html", "py-modindex.html")}
         built = {path.relative_to(source).with_suffix("").as_posix() for path in source.rglob("*.rst")}
-        self.assertEqual({entry["old"] for entry in data["moves"]}, published - built)
+        # An "unpublished" entry is a path that only this release's candidate tree used.
+        unpublished = {entry["old"] for entry in data["moves"] if entry.get("unpublished")}
+        self.assertEqual({entry["old"] for entry in data["moves"]} - unpublished, published - built)
+        self.assertFalse(unpublished & (published | built))
         created = {entry["page"] for entry in data["created"]}
         arrived = {entry["new"].partition("#")[0] for entry in data["moves"]}
         self.assertEqual(created | arrived - published, built - published)

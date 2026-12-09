@@ -70,8 +70,8 @@ The ``integrator`` calls take ``q`` of shape ``(B, NQ)`` and ``qd``, ``u`` of
 shape ``(B, NV)``. The ``plant_step`` calls take ``x`` of shape
 ``(B, NQ+NV)`` and ``u`` of shape ``(B, NV)``. Both return the state of width
 ``NX = NQ + NV``. Derivative outputs use the ``2*NV`` tangent state, not the
-stored quaternion coordinates. A :doc:`CPU diagnostic
-<../python/verified_inputs>` shows the position update under constant
+stored quaternion coordinates. A :ref:`CPU diagnostic
+<an-integrator-diagnostic>` shows the position update under constant
 acceleration.
 
 .. list-table:: Limits; each unsupported case raises an error

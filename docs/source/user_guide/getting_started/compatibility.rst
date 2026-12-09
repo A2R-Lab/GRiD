@@ -153,7 +153,7 @@ Known limitations
        sensitivity of the compiled model to its inertial parameters and does
        not install a new model.
      - :doc:`../python/differentiation`,
-       :doc:`../../api_reference/backend_coverage`
+       :ref:`python-backend-interfaces`
    * - Build cost
      - A humanoid build with every algorithm is expensive. Use
        ``algorithm_list=`` and ``enable_mujoco_kernels=False`` when compile

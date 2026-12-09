@@ -1,5 +1,5 @@
 {
- "note": "Pages of the published site that moved, merged, split or were dropped, and the pages created for them. docs/build_site.py writes a redirect at the old path for each entry of \"moves\", docs/check_site.py checks the entries against docs/site_inventory.json, and docs/MOVES_0_7_6.md is written from this file (python docs/build_site.py --write-ledger). Paths are Sphinx document names under docs/source.",
+ "note": "Pages of the published site that moved, merged, split or were dropped, and the pages created for them. docs/build_site.py writes a redirect at the old path for each entry of \"moves\", docs/check_site.py checks the entries against docs/site_inventory.json, and docs/MOVES_0_7_6.md is written from this file (python docs/build_site.py --write-ledger). Paths are Sphinx document names under docs/source. An entry with \"unpublished\": true is a path that was never on the published site and exists in this file only so that links written during the release still resolve.",
  "release": "0.7.6",
  "created": [
   {
@@ -37,10 +37,6 @@
   {
    "page": "user_guide/performance/tuning",
    "note": "From benchmarks: per-host autotuning, launch-config autotuning and re-baking."
-  },
-  {
-   "page": "user_guide/python/verified_inputs",
-   "note": "Pointer page: its content merged into Conventions. Kept because the toctree and three pages outside this pass link to it; remove it with those links."
   }
  ],
  "moves": [
@@ -292,9 +288,14 @@
   },
   {
    "old": "user_guide/tutorials/backend_coverage",
-   "new": "api_reference/backend_coverage",
-   "kind": "moved",
-   "note": "To Reference."
+   "new": "api_reference/cuda_support_status#python-backend-interfaces",
+   "kind": "merged",
+   "note": "Merged into the support matrix: the method-by-handle table is its section \"Methods by Python handle\", and the restrictions are in its joint-type table.",
+   "anchors": {
+    "id1": "api_reference/cuda_support_status#python-backend-interfaces",
+    "how-to-interpret-availability": "api_reference/cuda_support_status#how-to-interpret-availability",
+    "joint-and-interface-restrictions": "api_reference/cuda_support_status#joint-and-interface-restrictions"
+   }
   },
   {
    "old": "user_guide/tutorials/benchmarks",
@@ -357,9 +358,12 @@
   },
   {
    "old": "user_guide/tutorials/python_algorithms",
-   "new": "api_reference/python_algorithms",
-   "kind": "moved",
-   "note": "To Reference."
+   "new": "api_reference/rbd",
+   "kind": "merged",
+   "note": "Merged into the RBDReference reference page.",
+   "anchors": {
+    "dependencies": "api_reference/rbd#rbdreference-dependencies"
+   }
   },
   {
    "old": "user_guide/tutorials/python_wrappers",
@@ -392,21 +396,69 @@
   },
   {
    "old": "user_guide/tutorials/urdf_parser",
-   "new": "api_reference/urdf_parser",
-   "kind": "moved",
-   "note": "To Reference."
+   "new": "api_reference/urdf",
+   "kind": "merged",
+   "note": "Merged into the URDFParser reference page; the three sections keep their ids.",
+   "anchors": {
+    "inspecting-a-robot-model-with-urdfparser": "api_reference/urdf#urdfparser"
+   }
   },
   {
    "old": "user_guide/tutorials/verified_inputs",
    "new": "user_guide/python/coordinate_conventions",
    "kind": "merged",
-   "note": "Merged into Conventions. A pointer page remains at user_guide/python/verified_inputs until the pages that link to it are updated.",
+   "note": "Merged into Conventions; the sections keep their ids.",
    "anchors": {
     "an-integrator-diagnostic": "user_guide/python/coordinate_conventions#an-integrator-diagnostic",
     "constructing-a-regressor-parameter-vector": "user_guide/python/coordinate_conventions#constructing-a-regressor-parameter-vector",
     "cpu-checked-input-examples": "user_guide/python/coordinate_conventions#cpu-checked-input-examples",
     "fixed-and-floating-input-packing": "user_guide/python/coordinate_conventions#fixed-and-floating-input-packing"
    }
+  },
+  {
+   "old": "api_reference/backend_coverage",
+   "new": "api_reference/cuda_support_status#python-backend-interfaces",
+   "kind": "merged",
+   "note": "Path used only while 0.7.6 was prepared (the published page was user_guide/tutorials/backend_coverage); it redirects because README files link to it. Merged into the support matrix: the method-by-handle table is its section \"Methods by Python handle\", and the restrictions are in its joint-type table.",
+   "anchors": {
+    "id1": "api_reference/cuda_support_status#python-backend-interfaces",
+    "how-to-interpret-availability": "api_reference/cuda_support_status#how-to-interpret-availability",
+    "joint-and-interface-restrictions": "api_reference/cuda_support_status#joint-and-interface-restrictions"
+   },
+   "unpublished": true
+  },
+  {
+   "old": "api_reference/python_algorithms",
+   "new": "api_reference/rbd",
+   "kind": "merged",
+   "note": "Path used only while 0.7.6 was prepared (the published page was user_guide/tutorials/python_algorithms); it redirects because README files link to it. Merged into the RBDReference reference page.",
+   "anchors": {
+    "dependencies": "api_reference/rbd#rbdreference-dependencies"
+   },
+   "unpublished": true
+  },
+  {
+   "old": "api_reference/urdf_parser",
+   "new": "api_reference/urdf",
+   "kind": "merged",
+   "note": "Path used only while 0.7.6 was prepared (the published page was user_guide/tutorials/urdf_parser); it redirects because README files link to it. Merged into the URDFParser reference page; the three sections keep their ids.",
+   "anchors": {
+    "inspecting-a-robot-model-with-urdfparser": "api_reference/urdf#urdfparser"
+   },
+   "unpublished": true
+  },
+  {
+   "old": "user_guide/python/verified_inputs",
+   "new": "user_guide/python/coordinate_conventions",
+   "kind": "merged",
+   "note": "Path used only while 0.7.6 was prepared (the published page was user_guide/tutorials/verified_inputs); it redirects because README files link to it. Merged into Conventions; the sections keep their ids.",
+   "anchors": {
+    "an-integrator-diagnostic": "user_guide/python/coordinate_conventions#an-integrator-diagnostic",
+    "constructing-a-regressor-parameter-vector": "user_guide/python/coordinate_conventions#constructing-a-regressor-parameter-vector",
+    "cpu-checked-input-examples": "user_guide/python/coordinate_conventions#cpu-checked-input-examples",
+    "fixed-and-floating-input-packing": "user_guide/python/coordinate_conventions#fixed-and-floating-input-packing"
+   },
+   "unpublished": true
   }
  ]
 }

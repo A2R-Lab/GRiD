@@ -177,7 +177,7 @@ depends on them. ``gravity`` is the signed gravitational acceleration, default
        (:doc:`runtime_model_parameters`).
 
 A method that was not built into the robot (``algorithm_list``) raises an
-error that names it. :doc:`../../api_reference/backend_coverage` lists
+error that names it. :doc:`../../api_reference/cuda_support_status` lists
 availability by backend and joint type.
 
 Precision

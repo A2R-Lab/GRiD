@@ -114,7 +114,7 @@ The `RBDReference README <https://github.com/A2R-Lab/RBDReference#readme>`_
 lists every method family and the standalone installation. Signatures and
 the per-pass helpers are in ``RBDReference.py`` and its topic mixins. A
 method in the reference is not necessarily available on a GPU handle; check
-:doc:`backend_coverage`.
+:ref:`python-backend-interfaces`.
 
 The reference needs NumPy, SymPy and URDFParser. The Pinocchio-backed
 validation and the second-order extensions need more; follow the repository
