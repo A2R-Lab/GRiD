@@ -3,7 +3,7 @@ Validation and receipts
 
 GPU correctness is recorded in a signed receipt, so that a merge can be
 gated on CPU-only CI without re-running GPU tests. This page is the one
-description of that system in the documentation. ``RELEASING.md`` holds the
+description of that system in the documentation. ``docs/RELEASING.md`` holds the
 release procedure, and ``test/TESTING_STRATEGY.md`` describes how the
 equivalence tests are designed (``RBDReference`` against Pinocchio, then
 generated CUDA against ``RBDReference``).
@@ -186,7 +186,7 @@ option reports cores, memory and pool budget without compiling, and
 ``--compile-slots``, ``--build-jobs`` and ``--memory-cap`` adjust the
 bounded-overlap and adaptive profiles. The adaptive profile sizes itself to
 the machine and, with ``--shard-jobs``, runs several GPU shards at once;
-``RELEASING.md`` gives its admission rules. Check free memory and disk
+``docs/RELEASING.md`` gives its admission rules. Check free memory and disk
 before a run. A pool size that worked before is no guarantee for a cold
 cache or a larger robot.
 

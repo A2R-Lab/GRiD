@@ -37,7 +37,7 @@ GRiD has three stages. Each may be ahead of the next.
 |---|---|---|
 | `dev` | a reviewed pull request | the CPU lane, the packaging jobs and the docs build pass |
 | `main` | a maintainer merges `dev` | the GPU suite passes on the maintainers' primary GPU; the signed receipt `gpu-proof.json` matches the source |
-| PyPI | a maintainer tags `main` | a fresh full receipt with no carried shards, and the installed-artifact gates of [`RELEASING.md`](../RELEASING.md) |
+| PyPI | a maintainer tags `main` | a fresh full receipt with no carried shards, and the installed-artifact gates of [`docs/RELEASING.md`](../docs/RELEASING.md) |
 
 Open pull requests against `dev`. You do not need a GPU or a receipt for a
 pull request into `dev`: historical receipts are checked for validity, while

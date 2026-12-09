@@ -9,7 +9,7 @@ Platforms and toolchain
 The primary architecture is tested for every release, a minor-tier
 architecture for each X.Y.0 and a major-tier architecture for each X.0.0. A
 provisional contributor receipt does not add a supported platform.
-``RELEASING.md`` holds the policy.
+``docs/RELEASING.md`` holds the policy.
 
 * A robot library is compiled for the ``sm_XX`` of the GPU that registers it,
   or for ``cuda_arch=``. Loading it on another architecture is refused at

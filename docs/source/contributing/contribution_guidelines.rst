@@ -76,7 +76,7 @@ need:
 
 The script computes ``PKG_CONFIG_PATH`` for the extension build from the
 ``pin`` wheel, so no manual configuration is required. The release checks that
-maintainers run are in ``RELEASING.md``.
+maintainers run are in ``docs/RELEASING.md``.
 
 Branches and receipts
 ---------------------
@@ -109,7 +109,7 @@ the clean-checkout requirement.
 Before ``main`` moves, a maintainer refreshes ``gpu-proof.json``. A release
 needs one fresh full pass. The receipt system, its two policies and the
 commands are on :doc:`cuda_validation`; the release procedure is
-``RELEASING.md``.
+``docs/RELEASING.md``.
 
 Code and tests
 --------------
