@@ -209,8 +209,8 @@ single pass. Both are correct on either base type. The reference dispatcher
 ``rbd.idsva_so`` selects the body-frame variant for a fixed base and the
 world-frame variant for a floating base. The generator makes the same
 selection, and also routes a fixed-base robot to the world-frame variant when
-it has a ball joint or many degrees of freedom (``NV_FIXED_WORLD_THRESHOLD``
-in ``grid_codegen``). The host wrapper ``grid::idsva_so<T>()`` calls the
+it has a ball joint or ``nv >= NV_FIXED_WORLD_THRESHOLD`` (20, in
+``grid_codegen``). The host wrapper ``grid::idsva_so<T>()`` calls the
 selected kernel.
 The release measurements report the dispatched path only; they do not rank
 the two variants in general.

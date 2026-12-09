@@ -239,9 +239,10 @@ functions take the tier or a placement and a caller-provided
   ``s_d2eeTemp`` slot (the 2*16*num_ees*n² part) follows the tier; the rest
   stays in shared memory at every tier.
 * ``idsva_so_device<T, RESOURCE_TIER>(s_idsva_so, s_q, s_qd, s_qdd,
-  d_robotModel, gravity, d_workspace)``. It calls the body-frame inner for a
-  fixed base and the world-frame inner for a floating base, selected at
-  generation time. The inner scratch follows the tier.
+  d_robotModel, gravity, d_workspace)``. It calls the world-frame inner for a
+  floating base, for any robot with a spherical joint and for a fixed base
+  with ``nv >= NV_FIXED_WORLD_THRESHOLD`` (20), and the body-frame inner
+  otherwise, selected at generation time (:ref:`dynamics-idsva`). The inner scratch follows the tier.
 
 Example::
 

@@ -60,7 +60,9 @@ Dynamics and derivatives
 
 ``gravity`` and ``f_ext`` are keyword-only where a method takes them.
 ``idsva_so`` calls the body-frame implementation for a fixed base and the
-world-frame implementation for a floating base; see :ref:`dynamics-idsva`.
+world-frame implementation for a floating base. The generated code also uses
+the world-frame kernel for any robot with a spherical joint and for a fixed
+base with 20 or more degrees of freedom; see :ref:`dynamics-idsva`.
 
 Kinematics, centroidal quantities and energy
 ------------------------------------------------

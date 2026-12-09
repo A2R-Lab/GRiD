@@ -74,7 +74,9 @@ The report has 13 rows per cell.
      - second order; three rows
 
 The ``idsva_so`` row reports the variant the generator selected for that
-cell (see :ref:`dynamics-idsva`). The standalone variant that is the same
+cell: world-frame for a floating base, for any robot with a spherical joint
+and for a fixed base with ``nv >= NV_FIXED_WORLD_THRESHOLD`` (20), body-frame
+otherwise (see :ref:`dynamics-idsva`). The standalone variant that is the same
 kernel as the dispatcher's selection is not timed twice, so the four
 second-order algorithms give three rows.
 
