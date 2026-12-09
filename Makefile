@@ -51,7 +51,7 @@ test-cpu:
 
 # The example lanes (GPU): every script in a fresh process, then every notebook in a fresh kernel.
 test-examples:
-	$(PY) -m pytest -q test/python_wrappers/test_examples_gallery.py test/python_wrappers/test_first_result_examples.py
+	$(PY) -m pytest -q test/python_wrappers/test_examples_gallery.py test/python_wrappers/test_examples_gallery_new.py test/python_wrappers/test_first_result_examples.py
 
 test-notebooks:
 	$(PY) -m pytest -q --nbval-lax examples/notebooks/
