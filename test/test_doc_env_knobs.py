@@ -6,7 +6,7 @@ from pathlib import Path
 
 from grid_codegen import env_knobs
 
-DOC = Path(__file__).resolve().parents[1] / "docs/source/user_guide/tutorials/python_wrappers.rst"
+DOC = Path(__file__).resolve().parents[1] / "docs/source/user_guide/getting_started/building_and_caching.rst"
 
 
 def test_python_wrappers_page_lists_every_cache_key_knob():

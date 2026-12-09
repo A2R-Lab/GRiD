@@ -42,7 +42,7 @@ Use ``backend="jax"`` or ``backend="torch"`` for the other interfaces. The
 adapters share the content-addressed registration cache. A subsequent
 registration with unchanged inputs reuses its compiled library; changed model,
 generator, toolkit or framework ABI inputs can require a new build. See
-:doc:`fast_robot_setup` for cache loading and subset selection.
+:doc:`building_and_caching` for cache loading and subset selection.
 
 Header-only use (CUDA power users)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -63,9 +63,9 @@ kernel. No per-robot ``.so``, no NumPy/JAX/PyTorch and no Python at runtime.
 ``python -m grid_codegen.nvcc_flags`` (or ``grid-generate --print-nvcc-flags``)
 prints the nvcc flags the Python wrapper and the tests compile generated
 headers with (``-std=c++17 -O3 -ftz=true -prec-div=false -prec-sqrt=false
--fmad=true``); see :doc:`../tutorials/codegen`.
+-fmad=true``); see :doc:`../cuda/codegen`.
 
-See :doc:`../tutorials/codegen` for a minimal kernel and the validated
+See :doc:`../cuda/codegen` for a minimal kernel and the validated
 example under ``examples/cuda/``.
 
 Source installation (development)
@@ -199,7 +199,7 @@ recipes below are starting points for your own image and are not tested in CI. P
 your toolkit and target compute capability (``nvcc`` and the CUDA headers must
 be in the image; the GPU driver comes from the host). Robot CUDA is compiled
 at ``register_robot`` time, so warm the cache in the image build with
-``grid_rbd.precompile`` (see :doc:`fast_robot_setup`) if production must never
+``grid_rbd.precompile`` (see :doc:`building_and_caching`) if production must never
 pay the one-time ``nvcc`` cost.
 
 PyPI install (runtime + CLI only):

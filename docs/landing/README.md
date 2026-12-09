@@ -6,8 +6,8 @@ Building the website does not trigger GPU runs or collect benchmark data.
 ## Build and review locally
 
 The build recipe is kept in one place — the *Documentation* section of
-`docs/source/contribution_guidelines.rst` (rendered at
-`/GRiD/docs/contribution_guidelines.html`). It is exactly what the GitHub Pages
+`docs/source/contributing/contribution_guidelines.rst` (rendered at
+`/GRiD/docs/contributing/contribution_guidelines.html`). It is exactly what the GitHub Pages
 workflow (`.github/workflows/gh-pages.yml`) runs, from the repository root; a
 developer install already has the docs dependencies (`docs/requirements.txt`):
 

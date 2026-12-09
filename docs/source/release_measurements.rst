@@ -272,7 +272,7 @@ small JAX differences with that in mind.
 The fused control step
 ----------------------
 
-The deep tutorial (:doc:`user_guide/tutorials/fused_cuda_control_step`) fuses a
+The deep tutorial (:doc:`user_guide/cuda/fused_cuda_control_step`) fuses a
 computed-torque control step for iiwa14, a PD term, ``grid::inverse_dynamics_device``
 and an Euler step, into one kernel with one block per state, and checks it
 against the same step through the generated host function. On the RTX 5090

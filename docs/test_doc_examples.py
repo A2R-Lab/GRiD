@@ -23,7 +23,7 @@ PIP_PIN = r"^\s*(?:python -m )?pip install ['\"]?grid-rbd==([^'\"\s]+)"
 
 INSTALL_PINS = {
     "README.md": PIP_PIN,
-    "docs/source/user_guide/getting_started/fast_robot_setup.rst": PIP_PIN,
+    "docs/source/user_guide/cuda/collisions.rst": PIP_PIN,
     "install/environment.yml": r"^\s*-\s+grid-rbd(?:\[[^\]]+\])?==([^\s#]+)",
     "install/docker/Dockerfile": r"^ARG GRID_RBD_VERSION=([^\s#]+)",
 }
@@ -48,7 +48,7 @@ def test_backend_inventory_matches_class_definitions():
         tree = ast.parse((ROOT / path).read_text())
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == name)
         methods.append({n.name for n in cls.body if isinstance(n, ast.FunctionDef)})
-    page = ROOT / "docs/source/user_guide/tutorials/backend_coverage.rst"
+    page = ROOT / "docs/source/api_reference/backend_coverage.rst"
     table = page.read_text().split("   :widths: 55, 15, 15, 15\n\n", 1)[1].split("\n\n", 1)[0]
     rows = list(csv.reader(table.splitlines(), skipinitialspace=True))
     assert len(rows) == 39  # Guard against accidentally testing an empty/truncated table.
@@ -130,7 +130,7 @@ def test_fused_control_step_example_registers_per_algorithm():
     assert os.access(script, os.X_OK)
     for flag in ("--batch", "--repeats", "--json", "GRID_CUDA_ARCH"):
         assert flag in script.read_text(), flag
-    page = (ROOT / "docs/source/user_guide/tutorials/fused_cuda_control_step.rst").read_text()
+    page = (ROOT / "docs/source/user_guide/cuda/fused_cuda_control_step.rst").read_text()
     assert "examples/cuda/fused_control_step" in page
 
 
@@ -145,7 +145,7 @@ def test_jax_ik_example_uses_only_jax_and_grid_rbd():
             imported.add(node.module.split(".")[0])
     assert {"jax", "grid_rbd"} <= imported
     assert imported <= {"jax", "grid_rbd", "argparse", "sys", "pathlib", "__future__"}, imported
-    page = (ROOT / "docs/source/user_guide/tutorials/jax_ik_gradient_descent.rst").read_text()
+    page = (ROOT / "docs/source/user_guide/python/jax_ik_gradient_descent.rst").read_text()
     assert "examples/jax/ik_gradient_descent.py" in page
 
 

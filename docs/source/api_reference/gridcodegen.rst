@@ -3,7 +3,7 @@ GRiD's code generator
 
 The in-tree ``grid_codegen`` package emits robot-specific CUDA C++ headers
 and wrapper entry points. Start with the :doc:`generation tutorial
-<../user_guide/tutorials/codegen>` for runnable examples.
+<../user_guide/cuda/codegen>` for runnable examples.
 
 Python entry points
 -------------------
@@ -16,7 +16,7 @@ call ``gen_all_code(...)``. Common options are:
   i.e. ``grid.cuh`` for the default namespace).
 * ``codegen_profile`` / ``algorithm_list``: select algorithms to emit by
   name or by profile; the profile names are tabulated on the
-  :doc:`generation tutorial <../user_guide/tutorials/codegen>`.
+  :doc:`generation tutorial <../user_guide/cuda/codegen>`.
 * ``enable_mujoco_kernels``: include or omit MuJoCo-convention twins.
 * ``runtime_inertia``, ``runtime_transform``, ``runtime_joint_dynamics`` and
   ``runtime_armature``: enable the corresponding runtime model updates (the
@@ -33,14 +33,14 @@ default), ``FRICTION_MODEL`` (``"sign"`` by default, or ``"tanh"`` for the
 smooth Coulomb term ``friction*tanh(qd/w)`` with its first and second
 derivatives) and ``FRICTION_WIDTH`` (the tanh width ``w``, 0.03 rad/s by
 default, one scalar or one value per velocity slot). The full signatures live in
-``grid_codegen/GRiDCodeGenerator.py``. See :doc:`../user_guide/concepts/codegen_architecture`
+``grid_codegen/GRiDCodeGenerator.py``. See :doc:`../contributing/codegen_architecture`
 for emission profiles and dependencies.
 
 Generated CUDA layers
 ---------------------
 
 Every algorithm is emitted in three layers (the
-:doc:`codegen architecture <../user_guide/concepts/codegen_architecture>`
+:doc:`codegen architecture <../contributing/codegen_architecture>`
 page has the mechanics); signatures and scratch requirements vary by
 operation and resource tier:
 
@@ -55,9 +55,9 @@ scratch) exist underneath ``*_device`` for composition; they are callable
 but are not a separate public layer.
 
 Consult the generated header and :doc:`input/output ABI
-<../user_guide/concepts/input_output_abi>` before allocating buffers. Public
+<../user_guide/python/input_output_abi>` before allocating buffers. Public
 Python shapes are not the same as the native packed buffer layouts.
-:doc:`../user_guide/concepts/resource_tier_system` describes shared-memory
+:doc:`../user_guide/cuda/resource_tier_system` describes shared-memory
 and global-workspace requirements.
 
 Extending and validating the generator
@@ -65,9 +65,9 @@ Extending and validating the generator
 
 Algorithm emitters live under ``grid_codegen/algorithms/``; shared emission
 helpers live under ``grid_codegen/helpers/``. Use the
-:doc:`algorithm contribution guide <../user_guide/tutorials/adding_an_algorithm>`
+:doc:`algorithm contribution guide <../contributing/adding_an_algorithm>`
 for the current emitter conventions and tests.
 
 CPU reference values come from :doc:`RBDReference <rbd>`, not generator
 ``test_*`` methods. GPU validation is described in
-:doc:`../user_guide/tutorials/cuda_validation`.
+:doc:`../contributing/cuda_validation`.

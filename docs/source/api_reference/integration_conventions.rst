@@ -132,7 +132,7 @@ with a fixed base. Multistage step Hessians remain unsupported. The NumPy/CUDA
 second-order surface does not imply a JAX/Torch Hessian handle method. Existing
 floating-plus-spherical and resource-tier restrictions remain separate; metadata
 coverage alone does not establish plant support. The workspace binder in
-:doc:`workspace_composition` has a narrower scope than the lower-level plant.
+:doc:`../user_guide/cuda/workspace_composition` has a narrower scope than the lower-level plant.
 
 Thread-local generated primitives
 ---------------------------------

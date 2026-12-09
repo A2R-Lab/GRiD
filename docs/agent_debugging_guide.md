@@ -844,7 +844,7 @@ are. So prefer MORE parallelism (more threads/blocks) even for single-block accu
 work serial to "save" SM occupancy. Justify every serial block.
 
 **The three structural parallelism levers — AUDIT every algorithm against all three (canonical doc:
-`docs/source/user_guide/concepts/parallelism_patterns.rst`; status table: `docs/open-tasks/archive/parallelism_audit.md`).
+`docs/source/contributing/parallelism_patterns.rst`; status table: `docs/open-tasks/archive/parallelism_audit.md`).
 A serial block with no P1/P2/P3 justification is a bug to file, not a style choice:**
 - **P1 — Depth/BFS-level batching of tree recursions.** Bodies at the same tree DEPTH are independent;
   emit the recursion as a serial loop over LEVELS (O(depth)) and fan all bodies in a level across
@@ -1063,7 +1063,7 @@ A serial block with no P1/P2/P3 justification is a bug to file, not a style choi
   with `GPU_KEY=`), writes the override JSON via `grid_assets/autotune_to_launch_config.py`, then you re-codegen +
   rebuild to pick it up, and optionally PR the JSON (`grid_assets/launch_configs/README.md`) to crowdsource the matrix.
   Run it on a QUIET GPU (timing must be isolated). Full workflow:
-  `docs/source/user_guide/tutorials/benchmarks.rst` ("Autotune launch config for your robot / GPU").
+  `docs/source/user_guide/performance/tuning.rst` ("Autotune launch config for your robot / GPU").
 
 ---
 
@@ -1178,7 +1178,7 @@ A serial block with no P1/P2/P3 justification is a bug to file, not a style choi
   reframe `J·G⁻¹`), `congruence` (`G·X·Gᵀ`). The `ω×v` trap recurs anywhere a quantity is "evaluated at
   qacc_mjx=0" or reads qd: `nonlinear_effects` (=`G·ID(q,qd,−ω×v)`, naive covector off by 32.7),
   `dccrba` dh/dq (needs `+A·_cross_cols(v_lin,−1)`, naive off by 23.6), the hdot/gradient families. The
-  full convention map (formula + class + verified error per function) is the *Convention map* section of `docs/source/user_guide/concepts/mjx_convention.rst` (promoted 09-23 from the gitignored ledger).
+  full convention map (formula + class + verified error per function) is the *Convention map* section of `docs/source/user_guide/python/mjx_convention.rst` (promoted 09-23 from the gitignored ledger).
 - **Test the HOST-WRAPPER BATCH path, not just the single-timestep device fn (2026-06-08).** The
   floating nq-vs-nv matrix-buffer stride bug (Minv/M/dc_du/df_du host malloc+copy at nq² while the
   kernel writes nv²) corrupted only BATCHED floating (`init_gridData<T,B>`, B>1, slot k>0) — silent

@@ -12,7 +12,7 @@ disagree, the glossary is authoritative and the page is corrected.
       (everything in smem), then the spill rungs (``TIER_LITE`` /
       ``TIER_MINIMAL``) that move progressively more scratch to the global
       ``d_workspace``. Selected per algorithm per robot at codegen time
-      (:doc:`concepts/resource_tier_system`), dispatched via the
+      (:doc:`cuda/resource_tier_system`), dispatched via the
       ``RESOURCE_TIER`` template parameter. This is what "tier" means when
       unqualified.
 
@@ -36,7 +36,7 @@ disagree, the glossary is authoritative and the page is corrected.
       computational core; the ``__device__`` orchestrator owning scratch
       placement; the ``__global__`` batch entry point; the host wrapper that
       performs the host-device copies. See
-      :doc:`concepts/codegen_architecture`.
+      :doc:`../contributing/codegen_architecture`.
 
    mjx / twin / pin
       *pin* = Pinocchio-convention (GRiD-native) kernels and I/O. *mjx* =

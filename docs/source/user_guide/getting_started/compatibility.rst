@@ -134,7 +134,7 @@ ran under a different version. Concurrent asynchronous calls on one context
 share its scratch buffers, so each context carries one ordered pipeline; use a
 context per pipeline, as execution is not fully asynchronous. Ownership,
 ``workspace_slots``, versioning and the synchronisation points are specified in
-:doc:`../concepts/runtime_contexts`.
+:doc:`../python/runtime_contexts`.
 
 Captured CUDA graphs (torch)
 ----------------------------
@@ -154,19 +154,19 @@ One rule set per operand class is enforced natively on all three surfaces
 batch). Configuration inputs have width ``nq``; velocities, accelerations and
 generalized forces have width ``nv``, and floating and spherical quaternions
 make these widths different. What each surface coerces, refuses or elides is
-specified in :doc:`../concepts/operand_validation`; layouts are in
-:doc:`../concepts/input_output_abi`.
+specified in :doc:`../../api_reference/operand_validation`; layouts are in
+:doc:`../python/input_output_abi`.
 
 Native interface stability
 --------------------------
 
 * Public generated surfaces are the ones documented on the API reference
   pages and the CUDA tutorials: the kernel and ``*_device`` entry points named
-  in :doc:`../tutorials/cuda_support_status`, the ``grid::model`` metadata and
+  in :doc:`../../api_reference/cuda_support_status`, the ``grid::model`` metadata and
   transform helpers of :doc:`../../api_reference/model_coordinates`, the
   configuration primitives of :doc:`../../api_reference/integration_conventions`
   and the ``grid_plant`` workspace views of
-  :doc:`../../api_reference/workspace_composition`. Neither an underscore nor
+  :doc:`../cuda/workspace_composition`. Neither an underscore nor
   an ``inline`` spelling decides this: a generated function absent from those
   pages is an implementation detail that a later release may rename or
   remove. (``init_gridData_checked`` gained an optional trailing allocator-pool
@@ -202,7 +202,7 @@ Differentiation
   install a new runtime model).
 * Second-order tensors are values (``idsva_so`` / ``fdsva_so``), not
   autograd-composable operators. Per-method and per-joint-type restrictions
-  are collected on :doc:`../tutorials/backend_coverage`.
+  are collected on :doc:`../../api_reference/backend_coverage`.
 
 Build cost
 ----------

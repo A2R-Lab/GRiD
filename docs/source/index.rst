@@ -14,8 +14,15 @@ algebra), `RBDReference <https://github.com/A2R-Lab/RBDReference>`_ (the
 Pinocchio-validated numpy oracle every kernel is tested against) and
 `URDFParser <https://github.com/A2R-Lab/URDFParser>`_.
 
+.. _library-overview:
+
+RBDReference supplies NumPy reference algorithms for dynamics, kinematics, derivatives, state integration and optimization costs.
+URDFParser builds the robot model consumed by the reference and generator: joint ordering, motion subspaces, spatial inertias, transforms and limits.
+The generator emits ``grid.cuh`` and derives wrapper entry points from a shared ABI specification.
+`GLASS <https://a2r-lab.org/GLASS/>`__ supplies device-side linear and spatial algebra, including dot products, matrix-vector products and matrix-matrix products.
+
 Collision routines use the generated CUDA interface; see
-:doc:`the collision workflow <user_guide/tutorials/collisions>` for geometry
+:doc:`the collision workflow <user_guide/cuda/collisions>` for geometry
 coverage and integration. Start with the installation guide and the examples
 below, or visit the `project homepage <../>`_ for an overview.
 
@@ -30,7 +37,7 @@ model, the API and the generated code carry over, the binary does not.
    :gutter: 3
 
    .. grid-item-card:: numpy
-      :link: user_guide/tutorials/python_wrappers
+      :link: user_guide/python/robot_handle
       :link-type: doc
 
       ``load_robot(urdf)`` returns a handle with more than 20 batched
@@ -45,14 +52,14 @@ model, the API and the generated code carry over, the binary does not.
       gradient kernels rather than finite differences.
 
    .. grid-item-card:: torch
-      :link: user_guide/tutorials/python_wrappers
+      :link: user_guide/python/jax_and_pytorch
       :link-type: doc
 
       ``backend="torch"`` gives autograd-aware ops on the current CUDA
       stream, plus CUDA-graph capture for fixed-batch replay.
 
    .. grid-item-card:: header-only CUDA
-      :link: user_guide/tutorials/codegen
+      :link: user_guide/cuda/codegen
       :link-type: doc
 
       ``grid-generate robot.urdf`` writes one self-contained ``grid.cuh``
@@ -61,7 +68,7 @@ model, the API and the generated code carry over, the binary does not.
 
 Complete, copy-paste examples for the Python surfaces are in the
 :ref:`quickstart <landing-quickstart>` below; the header-only path is on
-:doc:`user_guide/tutorials/codegen`.
+:doc:`user_guide/cuda/codegen`.
 
 What you get per robot
 ----------------------
@@ -85,8 +92,8 @@ What you get per robot
   derivatives on fixed and floating bases (``handle.mujoco.<op>``).
 
 The test suites compare generated CUDA with CPU references and record GPU
-results in signed receipts. See :doc:`validation <user_guide/tutorials/cuda_validation>`
-for the test workflow and :doc:`backend coverage <user_guide/tutorials/backend_coverage>`
+results in signed receipts. See :doc:`validation <contributing/cuda_validation>`
+for the test workflow and :doc:`backend coverage <api_reference/backend_coverage>`
 for operation-specific support.
 
 Performance and release measurements
@@ -97,7 +104,7 @@ collection: three robots, fifteen operations and batch sizes 16 to 1024, with
 GRiD through every surface beside Pinocchio, MJX, MuJoCo Warp, MuJoCo CPU, BARD
 and Frax. It states the protocol, every cell's validation status and the cases
 GRiD loses.
-The :doc:`benchmarks page <user_guide/tutorials/benchmarks>` retains dated
+The :doc:`benchmarks page <contributing/benchmarks>` retains dated
 development experiments and harness guidance; those results are not release
 evidence.
 
@@ -194,7 +201,7 @@ Go deeper
       benchmarking and debugging.
 
    .. grid-item-card:: Concepts
-      :link: user_guide/concepts/index
+      :link: user_guide/algorithms/index
       :link-type: doc
 
       Design principles, the codegen architecture, resource tiers, runtime
@@ -211,14 +218,14 @@ Go deeper
       the code generator.
 
    .. grid-item-card:: Benchmarks
-      :link: user_guide/tutorials/benchmarks
+      :link: contributing/benchmarks
       :link-type: doc
 
       Competitive and historical sweeps, the with-memory comparison, and
       how to re-measure on your hardware.
 
    .. grid-item-card:: Validation and CI
-      :link: user_guide/tutorials/cuda_validation
+      :link: contributing/cuda_validation
       :link-type: doc
 
       The CUDA-vs-numpy equivalence suite, the signed GPU receipt and the
@@ -254,8 +261,8 @@ research, cite the original paper and record the software commit or release:
    :caption: Get started
 
    user_guide/getting_started/installation
-   user_guide/getting_started/fast_robot_setup
-   user_guide/getting_started/library_overview
+   user_guide/getting_started/first_result
+   user_guide/getting_started/building_and_caching
    user_guide/getting_started/compatibility
    user_guide/getting_started/migrating_to_0_7
    user_guide/getting_started/migrating_to_0_7_6
@@ -263,30 +270,69 @@ research, cite the original paper and record the software commit or release:
 
 .. toctree::
    :hidden:
-   :caption: Examples
+   :caption: Python guide
 
-   user_guide/tutorials/index
-
-.. toctree::
-   :hidden:
-   :caption: Concepts
-
-   user_guide/concepts/index
-
-.. toctree::
-   :hidden:
-   :caption: API Reference
-
-   api_reference/index
+   user_guide/python/robot_handle
+   user_guide/python/differentiation
+   user_guide/python/jax_and_pytorch
+   user_guide/python/coordinate_conventions
+   user_guide/python/verified_inputs
+   user_guide/python/input_output_abi
+   user_guide/python/mjx_convention
+   user_guide/python/external_forces
+   user_guide/python/runtime_model_parameters
+   user_guide/python/runtime_contexts
+   user_guide/python/jax_ik_gradient_descent
 
 .. toctree::
    :hidden:
-   :caption: Performance and validation
+   :caption: Algorithms
+
+   user_guide/algorithms/index
+
+.. toctree::
+   :hidden:
+   :caption: Header-only CUDA
+
+   user_guide/cuda/codegen
+   user_guide/cuda/fused_cuda_control_step
+   user_guide/cuda/collisions
+   user_guide/cuda/resource_tier_system
+   user_guide/cuda/library_safe_initialization
+   user_guide/cuda/workspace_composition
+
+.. toctree::
+   :hidden:
+   :caption: Performance
 
    release_measurements
+   user_guide/performance/tuning
 
 .. toctree::
    :hidden:
-   :caption: Project info
+   :caption: Reference
 
-   contribution_guidelines
+   api_reference/index
+   api_reference/grid_rbd
+   api_reference/rbd
+   api_reference/python_algorithms
+   api_reference/urdf
+   api_reference/urdf_parser
+   api_reference/gridcodegen
+   api_reference/model_coordinates
+   api_reference/integration_conventions
+   api_reference/operand_validation
+   api_reference/backend_coverage
+   api_reference/cuda_support_status
+
+.. toctree::
+   :hidden:
+   :caption: Contributing
+
+   contributing/contribution_guidelines
+   contributing/design_principles
+   contributing/codegen_architecture
+   contributing/parallelism_patterns
+   contributing/adding_an_algorithm
+   contributing/cuda_validation
+   contributing/benchmarks

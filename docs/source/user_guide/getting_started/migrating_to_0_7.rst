@@ -89,7 +89,7 @@ its own links passes the two values explicitly:
    auto margins = grid_collision::make_collision_margins<float>(0.02f, std::nullopt, 0.0f);
 
 The host factory rejects non-finite or negative values. See
-:doc:`../tutorials/collisions`.
+:doc:`../cuda/collisions`.
 
 6. Dimensions
 -------------
@@ -125,7 +125,7 @@ A view establishes capacity and alignment only; the enclosing kernel's static
 plus dynamic shared memory must still be admitted against the device limit by
 the caller. The Hessian view covers fixed-base ``nq == nv`` models with Euler
 and semi-implicit Euler; other configurations keep using the tiered kernels.
-See :doc:`../../api_reference/workspace_composition`.
+See :doc:`../cuda/workspace_composition`.
 
 9. Validate
 -----------

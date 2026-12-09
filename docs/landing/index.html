@@ -37,14 +37,14 @@
       <article class="card"><h3>Joint types</h3><ul><li>Revolute and continuous, prismatic, fixed</li><li>Floating base (free-flyer) and fixed base</li><li>Mimic joints, including chained mimics</li><li>Arbitrary (skew) joint axes</li><li>Helical, planar, and translation joints</li><li>Spherical (ball) joints</li><li>Optional joint damping and friction</li></ul></article>
       <article class="card"><h3>Algorithms</h3><ul><li>Inverse dynamics (RNEA), forward dynamics (ABA and via the mass-matrix inverse), mass matrix (CRBA)</li><li>Analytical gradients and Hessians of inverse and forward dynamics</li><li>End-effector pose, Jacobian, and Hessian; frame Jacobians in local, world, or local-world-aligned coordinates</li><li>Centroidal momentum matrix and its derivatives; Coriolis matrix; gravity and bias terms</li><li>External forces and their gradients; inertial-parameter regressors and parameter gradients</li><li>Time integrators with gradients, Euler and semi-implicit Euler step Hessians, and a trajectory-optimization plant layer</li><li>Two-tier collision checking on spherized geometry</li></ul></article>
     </div>
-    <p class="note">Joint support is operation-specific; see <a href="docs/user_guide/tutorials/cuda_support_status.html">support and restrictions</a> and the <a href="docs/user_guide/getting_started/library_overview.html">library overview</a>.</p>
+    <p class="note">Joint support is operation-specific; see <a href="docs/api_reference/cuda_support_status.html">support and restrictions</a> and the <a href="docs/index.html#library-overview">library overview</a>.</p>
   </section>
 
   <section id="approach">
     <div class="eyebrow">From model to computation</div><h2>Your robot model becomes reusable GPU code.</h2>
     <figure class="workflow">
       <ol class="flow"><li><span class="step">01</span><strong>Describe your robot</strong><span>URDF, geometry, and the operations you need</span></li><li><span class="step">02</span><strong>Generate and compile</strong><span>Robot-specific CUDA and a cache per GPU architecture</span></li><li><span class="step">03</span><strong>Build your application</strong><span>NumPy · JAX · PyTorch · CUDA C++</span></li></ol>
-      <figcaption><a href="docs/user_guide/tutorials/cuda_support_status.html">Browse supported operations</a></figcaption>
+      <figcaption><a href="docs/api_reference/cuda_support_status.html">Browse supported operations</a></figcaption>
     </figure>
   </section>
 
@@ -68,16 +68,16 @@
     <div class="grid">
       <div class="card"><h3>Try the go2 model</h3>
       <p>Inspect the robot’s 52 preview spheres on CPU. Compute the minimum self-clearance for two poses on the GPU. Check the result in NumPy using the baked sphere cover and world centres.</p>
-      <p><a class="button primary" href="docs/user_guide/getting_started/fast_robot_setup.html#go2-first-run">Run the go2 quickstart</a></p>
+      <p><a class="button primary" href="docs/user_guide/cuda/collisions.html#go2-first-run">Run the go2 quickstart</a></p>
       <p class="note">The walkthrough includes the URDF, Python script and CUDA source. The GPU step needs a supported NVIDIA GPU and CUDA toolkit.</p></div>
       <div class="card"><h3>Header-only CUDA</h3><p>Generate one self-contained <code>grid.cuh</code> and <code>#include</code> it in your own kernels, for example to fuse dynamics, derivatives and collisions into an MPC, RL or controls kernel. This path needs only the generator and <code>nvcc</code>: no per-robot <code>.so</code> and no Python at runtime.</p>
       <pre><code>pip install grid-rbd
 grid-generate robot.urdf -o grid.cuh        # -f floating base, --algorithm-list to trim
 nvcc -arch=sm_90 $(python -m grid_codegen.nvcc_flags) my_kernel.cu   # the header vendors its GLASS linear algebra</code></pre>
       <p class="note"><code>python -m grid_codegen.nvcc_flags</code> prints the flags the Python wrapper and the tests compile with.</p>
-      <p class="note">Minimal kernel and build script: <a href="https://github.com/A2R-Lab/GRiD/tree/main/examples/cuda">examples/cuda/</a>. Deep tutorial: <a href="docs/user_guide/tutorials/fused_cuda_control_step.html">fuse dynamics into your own kernel</a>.</p></div>
+      <p class="note">Minimal kernel and build script: <a href="https://github.com/A2R-Lab/GRiD/tree/main/examples/cuda">examples/cuda/</a>. Deep tutorial: <a href="docs/user_guide/cuda/fused_cuda_control_step.html">fuse dynamics into your own kernel</a>.</p></div>
     </div>
-    <div class="links start-links"><a class="button" href="docs/user_guide/getting_started/installation.html">Installation and source setup</a><a class="button" href="docs/user_guide/tutorials/python_wrappers.html">Python backends</a><a class="button" href="docs/user_guide/tutorials/jax_ik_gradient_descent.html">JAX inverse kinematics</a><a class="button" href="docs/user_guide/tutorials/collisions.html">Collision codegen</a></div>
+    <div class="links start-links"><a class="button" href="docs/user_guide/getting_started/installation.html">Installation and source setup</a><a class="button" href="docs/user_guide/python/robot_handle.html">Python backends</a><a class="button" href="docs/user_guide/python/jax_ik_gradient_descent.html">JAX inverse kinematics</a><a class="button" href="docs/user_guide/cuda/collisions.html">Collision codegen</a></div>
     <details><summary>Platform and interface scope</summary><p>The published benchmarks used an RTX 5090. The hardware receipt table gives the tested releases and environments for the RTX 5090 and Jetson Orin. Generated code can be rebuilt for each target GPU architecture.</p><p>See <a href="docs/user_guide/getting_started/compatibility.html">compatibility and known limitations</a> for joint types, operation coverage, runtime contexts, differentiation, and graph-capture restrictions.</p></details>
   </section>
 

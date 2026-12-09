@@ -57,7 +57,7 @@ Dynamics and derivatives
 ``idsva_so`` selects the body-frame implementation for fixed-base models
 and the world-frame implementation for floating-base models. This dispatch
 is not a universal performance ranking. See
-:doc:`../user_guide/concepts/algorithms/idsva`.
+:ref:`dynamics-idsva`.
 
 Kinematics, centroidal quantities and energy
 ------------------------------------------------
@@ -75,7 +75,7 @@ Kinematics, centroidal quantities and energy
   momentum. ``dccrba(q)`` differentiates the matrix;
   ``cmm_time_variation(q, qd)`` returns its time derivative.
 * Gravity, nonlinear effects, Coriolis matrix, energy and inertial-parameter
-  regressors are described in :doc:`../user_guide/concepts/algorithms/centroidal_and_bias`.
+  regressors are described in :doc:`../user_guide/algorithms/centroidal_and_bias`.
 
 State operations and plant
 --------------------------
@@ -84,7 +84,7 @@ State operations and plant
 q_to)`` returns a tangent error. ``integrator(q, qd, u, dt, integrator_type=...)``
 supports Euler, semi-implicit Euler, constant acceleration, midpoint, Heun
 (``trapezoidal``), and RK4. See
-:doc:`../user_guide/concepts/algorithms/integrators_and_plant` for orders, supported
+:doc:`../user_guide/algorithms/integrators_and_plant` for orders, supported
 derivatives and plant costs.
 
 Source and validation
@@ -94,7 +94,7 @@ The `RBDReference README <https://github.com/A2R-Lab/RBDReference#readme>`_
 lists the full method families and standalone installation instructions.
 Signatures and per-pass helpers are in ``RBDReference.py`` and its topic
 mixins. Reference availability does not imply support on every GPU surface;
-check :doc:`../user_guide/tutorials/backend_coverage`.
+check :doc:`backend_coverage`.
 
-For tests and numerical checks, see :doc:`../user_guide/tutorials/cuda_validation`
+For tests and numerical checks, see :doc:`../contributing/cuda_validation`
 and ``external/RBDReference/tests/README.md``.

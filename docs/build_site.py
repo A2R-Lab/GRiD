@@ -13,16 +13,17 @@ from urllib.parse import quote
 # Pages on the old public site whose source paths changed before this redesign.
 LEGACY_ROUTES = {
     "user_guide/landing_page.html": "index.html",
-    "user_guide/concepts/grid_methedology.html": "user_guide/concepts/codegen_architecture.html",
-    "user_guide/concepts/algorithms/rnea.html": "user_guide/concepts/algorithms/inverse_dynamics.html",
+    "user_guide/concepts/grid_methedology.html": "contributing/codegen_architecture.html",
+    "user_guide/concepts/algorithms/rnea.html": "user_guide/algorithms/dynamics.html#dynamics-inverse-dynamics",
     "faq.html": "how_do_i.html",
-    "todo_list.html": "contribution_guidelines.html",
+    "todo_list.html": "contributing/contribution_guidelines.html",
     # 2026-10-13 website consolidation (pages merged or retired off the site).
-    "sphinx_edit_guide.html": "contribution_guidelines.html#documentation",
+    # Destinations are final: a page that moves again is updated here, never chained.
+    "sphinx_edit_guide.html": "contributing/contribution_guidelines.html#documentation",
     "user_guide/getting_started/docker_setup.html": "user_guide/getting_started/installation.html#containers",
-    "user_guide/concepts/cublasdx_removal_design.html": "user_guide/concepts/codegen_architecture.html",
-    "user_guide/concepts/resource_tier_design_notes.html": "user_guide/concepts/resource_tier_system.html#design-rationale",
-    "user_guide/concepts/resource_tier_changelog.html": "user_guide/concepts/resource_tier_system.html",
+    "user_guide/concepts/cublasdx_removal_design.html": "contributing/codegen_architecture.html",
+    "user_guide/concepts/resource_tier_design_notes.html": "user_guide/cuda/resource_tier_system.html#design-rationale",
+    "user_guide/concepts/resource_tier_changelog.html": "user_guide/cuda/resource_tier_system.html",
 }
 
 MOVES_FILE = Path(__file__).resolve().with_name("site_moves.json")

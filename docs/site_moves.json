@@ -1,4 +1,355 @@
 {
  "note": "Pages of the published site that moved, merged, split or were dropped. docs/build_site.py writes a redirect at the old path for each entry, docs/check_site.py checks the entries against docs/site_inventory.json. Paths are Sphinx document names under docs/source.",
- "moves": []
+ "moves": [
+  {
+   "old": "api_reference/workspace_composition",
+   "new": "user_guide/cuda/workspace_composition",
+   "kind": "moved",
+   "note": "To Header-only CUDA."
+  },
+  {
+   "old": "contribution_guidelines",
+   "new": "contributing/contribution_guidelines",
+   "kind": "moved",
+   "note": "To Contributing."
+  },
+  {
+   "old": "user_guide/concepts/algorithms/aba",
+   "new": "user_guide/algorithms/dynamics#dynamics-aba",
+   "kind": "merged",
+   "note": "Merged into the Dynamics page as a subsection.",
+   "anchors": {
+    "implementation": "user_guide/algorithms/dynamics#aba-implementation",
+    "in-grid": "user_guide/algorithms/dynamics#aba-in-grid",
+    "overview": "user_guide/algorithms/dynamics#aba-overview",
+    "see-also": "user_guide/algorithms/dynamics#aba-see-also",
+    "signature": "user_guide/algorithms/dynamics#aba-signature"
+   }
+  },
+  {
+   "old": "user_guide/concepts/algorithms/centroidal_and_bias",
+   "new": "user_guide/algorithms/centroidal_and_bias",
+   "kind": "moved",
+   "note": "To Algorithms."
+  },
+  {
+   "old": "user_guide/concepts/algorithms/crba",
+   "new": "user_guide/algorithms/dynamics#dynamics-crba",
+   "kind": "merged",
+   "note": "Merged into the Dynamics page as a subsection.",
+   "anchors": {
+    "implementation": "user_guide/algorithms/dynamics#crba-implementation",
+    "in-grid": "user_guide/algorithms/dynamics#crba-in-grid",
+    "overview": "user_guide/algorithms/dynamics#crba-overview",
+    "see-also": "user_guide/algorithms/dynamics#crba-see-also",
+    "signature": "user_guide/algorithms/dynamics#crba-signature"
+   }
+  },
+  {
+   "old": "user_guide/concepts/algorithms/fdsva_so",
+   "new": "user_guide/algorithms/dynamics#dynamics-fdsva-so",
+   "kind": "merged",
+   "note": "Merged into the Dynamics page as a subsection.",
+   "anchors": {
+    "example-usage": "user_guide/algorithms/dynamics#fdsva-so-example-usage",
+    "implementation": "user_guide/algorithms/dynamics#fdsva-so-implementation",
+    "overview": "user_guide/algorithms/dynamics#fdsva-so-overview",
+    "performance-characteristics": "user_guide/algorithms/dynamics#fdsva-so-performance-characteristics",
+    "see-also": "user_guide/algorithms/dynamics#fdsva-so-see-also",
+    "shared-memory-spill-ladder": "user_guide/algorithms/dynamics#fdsva-so-shared-memory-spill-ladder"
+   }
+  },
+  {
+   "old": "user_guide/concepts/algorithms/frame_jacobian",
+   "new": "user_guide/algorithms/frame_jacobian",
+   "kind": "moved",
+   "note": "To Algorithms."
+  },
+  {
+   "old": "user_guide/concepts/algorithms/idsva",
+   "new": "user_guide/algorithms/dynamics#dynamics-idsva",
+   "kind": "merged",
+   "note": "Merged into the Dynamics page as a subsection.",
+   "anchors": {
+    "dispatcher": "user_guide/algorithms/dynamics#idsva-dispatcher",
+    "example-usage": "user_guide/algorithms/dynamics#idsva-example-usage",
+    "implementation": "user_guide/algorithms/dynamics#idsva-implementation",
+    "overview": "user_guide/algorithms/dynamics#idsva-overview",
+    "performance-characteristics": "user_guide/algorithms/dynamics#idsva-performance-characteristics",
+    "see-also": "user_guide/algorithms/dynamics#idsva-see-also"
+   }
+  },
+  {
+   "old": "user_guide/concepts/algorithms/index",
+   "new": "user_guide/algorithms/index",
+   "kind": "moved",
+   "note": "To Algorithms."
+  },
+  {
+   "old": "user_guide/concepts/algorithms/integrators_and_plant",
+   "new": "user_guide/algorithms/integrators_and_plant",
+   "kind": "moved",
+   "note": "To Algorithms."
+  },
+  {
+   "old": "user_guide/concepts/algorithms/inverse_dynamics",
+   "new": "user_guide/algorithms/dynamics#dynamics-inverse-dynamics",
+   "kind": "merged",
+   "note": "Merged into the Dynamics page as a subsection.",
+   "anchors": {
+    "implementation": "user_guide/algorithms/dynamics#inverse-dynamics-implementation",
+    "in-grid": "user_guide/algorithms/dynamics#inverse-dynamics-in-grid",
+    "overview": "user_guide/algorithms/dynamics#inverse-dynamics-overview",
+    "see-also": "user_guide/algorithms/dynamics#inverse-dynamics-see-also",
+    "signature": "user_guide/algorithms/dynamics#inverse-dynamics-signature"
+   }
+  },
+  {
+   "old": "user_guide/concepts/algorithms/kinematics",
+   "new": "user_guide/algorithms/kinematics",
+   "kind": "moved",
+   "note": "To Algorithms."
+  },
+  {
+   "old": "user_guide/concepts/algorithms/minv",
+   "new": "user_guide/algorithms/dynamics#dynamics-minv",
+   "kind": "merged",
+   "note": "Merged into the Dynamics page as a subsection.",
+   "anchors": {
+    "implementation": "user_guide/algorithms/dynamics#minv-implementation",
+    "in-grid": "user_guide/algorithms/dynamics#minv-in-grid",
+    "overview": "user_guide/algorithms/dynamics#minv-overview",
+    "see-also": "user_guide/algorithms/dynamics#minv-see-also",
+    "signature": "user_guide/algorithms/dynamics#minv-signature"
+   }
+  },
+  {
+   "old": "user_guide/concepts/closed_loops",
+   "new": "user_guide/algorithms/closed_loops",
+   "kind": "moved",
+   "note": "To Algorithms."
+  },
+  {
+   "old": "user_guide/concepts/codegen_architecture",
+   "new": "contributing/codegen_architecture",
+   "kind": "moved",
+   "note": "To Contributing."
+  },
+  {
+   "old": "user_guide/concepts/coordinate_conventions",
+   "new": "user_guide/python/coordinate_conventions",
+   "kind": "moved",
+   "note": "To Python guide."
+  },
+  {
+   "old": "user_guide/concepts/design_principles",
+   "new": "contributing/design_principles",
+   "kind": "moved",
+   "note": "To Contributing."
+  },
+  {
+   "old": "user_guide/concepts/index",
+   "new": "index#grid-documentation",
+   "kind": "dropped",
+   "note": "Retired; a toctree shell whose pages are listed in the documentation index.",
+   "anchors": {
+    "concepts": "index#grid-documentation"
+   }
+  },
+  {
+   "old": "user_guide/concepts/input_output_abi",
+   "new": "user_guide/python/input_output_abi",
+   "kind": "moved",
+   "note": "To Python guide."
+  },
+  {
+   "old": "user_guide/concepts/library_safe_initialization",
+   "new": "user_guide/cuda/library_safe_initialization",
+   "kind": "moved",
+   "note": "To Header-only CUDA."
+  },
+  {
+   "old": "user_guide/concepts/mjx_convention",
+   "new": "user_guide/python/mjx_convention",
+   "kind": "moved",
+   "note": "To Python guide."
+  },
+  {
+   "old": "user_guide/concepts/operand_validation",
+   "new": "api_reference/operand_validation",
+   "kind": "moved",
+   "note": "To Reference."
+  },
+  {
+   "old": "user_guide/concepts/parallelism_patterns",
+   "new": "contributing/parallelism_patterns",
+   "kind": "moved",
+   "note": "To Contributing."
+  },
+  {
+   "old": "user_guide/concepts/resource_tier_system",
+   "new": "user_guide/cuda/resource_tier_system",
+   "kind": "moved",
+   "note": "To Header-only CUDA."
+  },
+  {
+   "old": "user_guide/concepts/runtime_contexts",
+   "new": "user_guide/python/runtime_contexts",
+   "kind": "moved",
+   "note": "To Python guide."
+  },
+  {
+   "old": "user_guide/getting_started/fast_robot_setup",
+   "new": "user_guide/getting_started/building_and_caching",
+   "kind": "split",
+   "note": "Build calls, cache, build times and warming to Building and caching; the load_robot passage to First result; the go2 self-clearance walkthrough to Collisions.",
+   "anchors": {
+    "fast-robot-setup": "user_guide/getting_started/building_and_caching#building-and-caching",
+    "from-a-bundled-robot-to-self-clearance": "user_guide/cuda/collisions#from-a-bundled-robot-to-self-clearance",
+    "go2-first-run": "user_guide/cuda/collisions#go2-first-run",
+    "the-three-line-path": "user_guide/getting_started/first_result#the-three-line-path"
+   }
+  },
+  {
+   "old": "user_guide/getting_started/library_overview",
+   "new": "index#library-overview",
+   "kind": "dropped",
+   "note": "Retired; one sentence for each of RBDReference, URDFParser, the generator and GLASS moved to the documentation index.",
+   "anchors": {
+    "contents": "index#library-overview",
+    "i-rbdreference": "index#library-overview",
+    "id1": "index#library-overview",
+    "id10": "index#library-overview",
+    "id2": "index#library-overview",
+    "id3": "index#library-overview",
+    "id4": "index#library-overview",
+    "id5": "index#library-overview",
+    "id6": "index#library-overview",
+    "id7": "index#library-overview",
+    "id8": "index#library-overview",
+    "id9": "index#library-overview",
+    "ii-urdfparser": "index#library-overview",
+    "iii-grid-s-code-generator-and-bindings": "index#library-overview",
+    "iv-glass": "index#library-overview",
+    "library-overview": "index#library-overview",
+    "v-validation-tooling": "index#library-overview"
+   }
+  },
+  {
+   "old": "user_guide/tutorials/adding_an_algorithm",
+   "new": "contributing/adding_an_algorithm",
+   "kind": "moved",
+   "note": "To Contributing."
+  },
+  {
+   "old": "user_guide/tutorials/backend_coverage",
+   "new": "api_reference/backend_coverage",
+   "kind": "moved",
+   "note": "To Reference."
+  },
+  {
+   "old": "user_guide/tutorials/benchmarks",
+   "new": "contributing/benchmarks",
+   "kind": "split",
+   "note": "Benchmark harness to Contributing; the three autotuning sections to Performance, \"Tuning for your GPU\".",
+   "anchors": {
+    "autotune-launch-config": "user_guide/performance/tuning#autotune-launch-config",
+    "autotune-launch-config-for-your-robot-gpu": "user_guide/performance/tuning#autotune-launch-config-for-your-robot-gpu",
+    "per-host-autotuning-recommended-for-production": "user_guide/performance/tuning#per-host-autotuning-recommended-for-production",
+    "re-baking-launch-configs-refresh-launch-configs-sh": "user_guide/performance/tuning#re-baking-launch-configs-refresh-launch-configs-sh"
+   }
+  },
+  {
+   "old": "user_guide/tutorials/codegen",
+   "new": "user_guide/cuda/codegen",
+   "kind": "moved",
+   "note": "To Header-only CUDA."
+  },
+  {
+   "old": "user_guide/tutorials/collisions",
+   "new": "user_guide/cuda/collisions",
+   "kind": "moved",
+   "note": "To Header-only CUDA; gains the go2 self-clearance walkthrough from fast_robot_setup."
+  },
+  {
+   "old": "user_guide/tutorials/cuda_support_status",
+   "new": "api_reference/cuda_support_status",
+   "kind": "moved",
+   "note": "To Reference."
+  },
+  {
+   "old": "user_guide/tutorials/cuda_validation",
+   "new": "contributing/cuda_validation",
+   "kind": "moved",
+   "note": "To Contributing."
+  },
+  {
+   "old": "user_guide/tutorials/fused_cuda_control_step",
+   "new": "user_guide/cuda/fused_cuda_control_step",
+   "kind": "moved",
+   "note": "To Header-only CUDA."
+  },
+  {
+   "old": "user_guide/tutorials/index",
+   "new": "index#grid-documentation",
+   "kind": "dropped",
+   "note": "Retired; a toctree shell whose pages are listed in the documentation index.",
+   "anchors": {
+    "contributing-to-grid": "index#grid-documentation",
+    "tutorials": "index#grid-documentation",
+    "using-grid": "index#grid-documentation"
+   }
+  },
+  {
+   "old": "user_guide/tutorials/jax_ik_gradient_descent",
+   "new": "user_guide/python/jax_ik_gradient_descent",
+   "kind": "moved",
+   "note": "To Python guide."
+  },
+  {
+   "old": "user_guide/tutorials/python_algorithms",
+   "new": "api_reference/python_algorithms",
+   "kind": "moved",
+   "note": "To Reference."
+  },
+  {
+   "old": "user_guide/tutorials/python_wrappers",
+   "new": "user_guide/python/robot_handle",
+   "kind": "split",
+   "note": "Split by section into the robot handle, Differentiation, JAX and PyTorch, External forces, contacts, tools and Runtime model parameters; its build-cost and cache sections joined Building and caching.",
+   "anchors": {
+    "armature-identification": "user_guide/python/runtime_model_parameters#armature-identification",
+    "build-cost-on-large-floating-base-robots": "user_guide/getting_started/building_and_caching#build-cost-on-large-floating-base-robots",
+    "cache-layout": "user_guide/getting_started/building_and_caching#cache-layout",
+    "compile-on-first-use": "user_guide/getting_started/building_and_caching#compile-on-first-use",
+    "compiler-include-paths-and-wrapper-reuse": "user_guide/getting_started/building_and_caching#compiler-include-paths-and-wrapper-reuse",
+    "contact-frames-and-welded-tools": "user_guide/python/external_forces#contact-frames-and-welded-tools",
+    "dimensions-layouts-and-differentiability": "user_guide/python/robot_handle#dimensions-and-layouts",
+    "external-forces-f-ext": "user_guide/python/external_forces#external-forces-f-ext",
+    "garbage-collection": "user_guide/getting_started/building_and_caching#garbage-collection",
+    "gradient-semantics": "user_guide/python/differentiation#gradient-semantics",
+    "host-round-trips-numpy-allocate-once-reuse": "user_guide/python/jax_and_pytorch#host-round-trips-numpy-allocate-once-reuse",
+    "jax-ffi-grid-rbd-jax": "user_guide/python/jax_and_pytorch#jax-ffi-grid-rbd-jax",
+    "jax-ffi-quickstart": "user_guide/python/jax_and_pytorch#jax-ffi-quickstart",
+    "python-wrappers-grid-rbd": "user_guide/python/robot_handle#the-robot-handle",
+    "pytorch-backend-backend-torch": "user_guide/python/jax_and_pytorch#pytorch-backend-backend-torch",
+    "rotor-armature": "user_guide/python/runtime_model_parameters#rotor-armature",
+    "runtime-geometry-limits": "user_guide/python/runtime_model_parameters#runtime-geometry-limits",
+    "shared-runtime-lifetime": "user_guide/python/jax_and_pytorch#shared-runtime-lifetime",
+    "wrapper-compiler-environment": "user_guide/getting_started/building_and_caching#wrapper-compiler-environment"
+   }
+  },
+  {
+   "old": "user_guide/tutorials/urdf_parser",
+   "new": "api_reference/urdf_parser",
+   "kind": "moved",
+   "note": "To Reference."
+  },
+  {
+   "old": "user_guide/tutorials/verified_inputs",
+   "new": "user_guide/python/verified_inputs",
+   "kind": "moved",
+   "note": "To Python guide."
+  }
+ ]
 }

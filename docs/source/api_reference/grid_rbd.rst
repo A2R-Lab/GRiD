@@ -5,8 +5,8 @@ The ``grid-rbd`` package is the surface most users call: it turns a
 URDF into a cached per-robot ``.so`` and hands back a batched handle on the
 numpy, JAX, or PyTorch backend.
 
-See :doc:`../user_guide/tutorials/backend_coverage` for a source-checked
-method inventory and :doc:`../user_guide/tutorials/verified_inputs` for
+See :doc:`backend_coverage` for a source-checked
+method inventory and :doc:`../user_guide/python/verified_inputs` for
 CPU-tested packing and inertial-parameter examples.
 
 .. code:: python
@@ -19,7 +19,7 @@ CPU-tested packing and inertial-parameter examples.
    hj = register_robot("iiwa", "path/to/iiwa14.urdf", backend="jax")
    ht = register_robot("iiwa", "path/to/iiwa14.urdf", backend="torch")
 
-See :doc:`../user_guide/tutorials/python_wrappers` for the guided tour and
+See :doc:`../user_guide/python/robot_handle` for the guided tour and
 ``bindings/examples/AGENT_INTEGRATION_GUIDE.md`` for the agent-facing
 lifecycle notes.
 
@@ -34,7 +34,7 @@ prepared-artifact identity.
 Coordinate conventions
 ----------------------
 
-See :doc:`../user_guide/concepts/coordinate_conventions` for the conventions
+See :doc:`../user_guide/python/coordinate_conventions` for the conventions
 of GRiD, Pinocchio and MuJoCo and the maps between them.
 
 .. autoclass:: grid_rbd.conventions.PinocchioMap
@@ -123,7 +123,7 @@ Step Hessian
    world-fixed ``xfrc_applied`` load acting at the body centres of mass or at
    ``point`` (:ref:`world-fixed-loads`). The
    generated artifact must include its ``fdsva_so`` dependency. See
-   :doc:`../user_guide/concepts/algorithms/integrators_and_plant`.
+   :doc:`../user_guide/algorithms/integrators_and_plant`.
 
 JAX and torch handles
 ---------------------
@@ -137,7 +137,7 @@ the NumPy handle composes on the host run through that handle on concrete
 arrays. Supported differentiable operations use ``custom_vjp`` /
 ``autograd.Function``; explicit Hessian outputs do not imply support for
 nested higher-order autodiff. Their modules import ``jax`` / ``torch`` at load time, so they are
-documented in the guided tour (:doc:`../user_guide/tutorials/python_wrappers`)
+documented in the guided tour (:doc:`../user_guide/python/robot_handle`)
 rather than autodoc'd here; the docstrings in
 ``bindings/grid_rbd/jax/__init__.py`` and ``bindings/grid_rbd/torch/__init__.py``
 are the authoritative per-method reference.
