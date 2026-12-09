@@ -1,5 +1,44 @@
 {
- "note": "Pages of the published site that moved, merged, split or were dropped. docs/build_site.py writes a redirect at the old path for each entry, docs/check_site.py checks the entries against docs/site_inventory.json. Paths are Sphinx document names under docs/source.",
+ "note": "Pages of the published site that moved, merged, split or were dropped, and the pages created for them. docs/build_site.py writes a redirect at the old path for each entry of \"moves\", docs/check_site.py checks the entries against docs/site_inventory.json, and docs/MOVES_0_7_6.md is written from this file (python docs/build_site.py --write-ledger). Paths are Sphinx document names under docs/source.",
+ "release": "0.7.6",
+ "created": [
+  {
+   "page": "user_guide/getting_started/first_result",
+   "note": "Stub: the load_robot passage of fast_robot_setup. Content pending the decision on how a wheel user obtains the iiwa14 model."
+  },
+  {
+   "page": "user_guide/getting_started/building_and_caching",
+   "note": "The build, cache, build-time and warming sections of fast_robot_setup, followed by the build-cost and cache sections of python_wrappers. The two descriptions are not reconciled yet."
+  },
+  {
+   "page": "user_guide/python/robot_handle",
+   "note": "From python_wrappers: introduction, install, register-then-run, method surface, precision, dimensions, end-effector targets, grid_plant methods."
+  },
+  {
+   "page": "user_guide/python/differentiation",
+   "note": "From python_wrappers: the differentiable-method table and its rules, and \"Gradient semantics\"."
+  },
+  {
+   "page": "user_guide/python/jax_and_pytorch",
+   "note": "From python_wrappers: host round trips, the JAX FFI, the PyTorch backend, shared runtime lifetime."
+  },
+  {
+   "page": "user_guide/python/external_forces",
+   "note": "From python_wrappers: \"External forces (f_ext)\" and \"Contact frames and welded tools\"."
+  },
+  {
+   "page": "user_guide/python/runtime_model_parameters",
+   "note": "From python_wrappers: joint damping and friction, rotor armature, armature identification, runtime geometry limits."
+  },
+  {
+   "page": "user_guide/algorithms/dynamics",
+   "note": "The six core algorithm pages (inverse_dynamics, aba, crba, minv, idsva, fdsva_so), one after the other as subsections."
+  },
+  {
+   "page": "user_guide/performance/tuning",
+   "note": "From benchmarks: per-host autotuning, launch-config autotuning and re-baking."
+  }
+ ],
  "moves": [
   {
    "old": "api_reference/workspace_composition",

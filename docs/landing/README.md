@@ -49,6 +49,11 @@ peers or packaging, and deploys only on pushes to `main`. Old HTML URLs redirect
 to the corresponding `/docs/` page, preserving query strings and fragments.
 Explicit aliases cover the old user-guide landing page and renamed/retired pages;
 anchors on retired pages may no longer have a matching section.
+A page that leaves `docs/source` gets an entry in `docs/site_moves.json`: the assembler
+writes a redirect at its old path under the legacy root and under `/docs/`, and sends each old
+section anchor to the page that holds the section now. `docs/check_site.py` follows every path and
+anchor recorded in `docs/site_inventory.json` to an existing section, and `docs/MOVES_0_7_6.md`
+is the ledger written from the same file (`python docs/build_site.py --write-ledger`).
 
 Styling follows GLASS / GATO / Nerfies under CC BY-SA 4.0, with attribution in the
 footer. Fonts use local system stacks so the cover needs no third-party assets.

@@ -1,0 +1,67 @@
+# Documentation pages moved, merged, split or dropped in 0.7.6
+
+Written by `python docs/build_site.py --write-ledger` from `docs/site_moves.json`; edit that file,
+not this one. `docs/test_site.py` fails when the two differ. The assembler writes a redirect for every
+row at the old path, under the legacy root and under `/docs/`, and `docs/check_site.py` follows every
+path and anchor of the site as it was published (`docs/site_inventory.json`) to an existing section.
+Paths are relative to `docs/source/`.
+
+41 pages: 29 moved, 3 split, 6 merged, 3 dropped. 9 pages were created to receive them.
+
+| Old page | What happened | Now at | Sections that went to another page | Note |
+|---|---|---|---|---|
+| `api_reference/workspace_composition.rst` | moved | `user_guide/cuda/workspace_composition.rst` | none | To Header-only CUDA. |
+| `contribution_guidelines.rst` | moved | `contributing/contribution_guidelines.rst` | none | To Contributing. |
+| `user_guide/concepts/algorithms/centroidal_and_bias.rst` | moved | `user_guide/algorithms/centroidal_and_bias.rst` | none | To Algorithms. |
+| `user_guide/concepts/algorithms/frame_jacobian.rst` | moved | `user_guide/algorithms/frame_jacobian.rst` | none | To Algorithms. |
+| `user_guide/concepts/algorithms/index.rst` | moved | `user_guide/algorithms/index.rst` | none | To Algorithms. |
+| `user_guide/concepts/algorithms/integrators_and_plant.rst` | moved | `user_guide/algorithms/integrators_and_plant.rst` | none | To Algorithms. |
+| `user_guide/concepts/algorithms/kinematics.rst` | moved | `user_guide/algorithms/kinematics.rst` | none | To Algorithms. |
+| `user_guide/concepts/closed_loops.rst` | moved | `user_guide/algorithms/closed_loops.rst` | none | To Algorithms. |
+| `user_guide/concepts/codegen_architecture.rst` | moved | `contributing/codegen_architecture.rst` | none | To Contributing. |
+| `user_guide/concepts/coordinate_conventions.rst` | moved | `user_guide/python/coordinate_conventions.rst` | none | To Python guide. |
+| `user_guide/concepts/design_principles.rst` | moved | `contributing/design_principles.rst` | none | To Contributing. |
+| `user_guide/concepts/input_output_abi.rst` | moved | `user_guide/python/input_output_abi.rst` | none | To Python guide. |
+| `user_guide/concepts/library_safe_initialization.rst` | moved | `user_guide/cuda/library_safe_initialization.rst` | none | To Header-only CUDA. |
+| `user_guide/concepts/mjx_convention.rst` | moved | `user_guide/python/mjx_convention.rst` | none | To Python guide. |
+| `user_guide/concepts/operand_validation.rst` | moved | `api_reference/operand_validation.rst` | none | To Reference. |
+| `user_guide/concepts/parallelism_patterns.rst` | moved | `contributing/parallelism_patterns.rst` | none | To Contributing. |
+| `user_guide/concepts/resource_tier_system.rst` | moved | `user_guide/cuda/resource_tier_system.rst` | none | To Header-only CUDA. |
+| `user_guide/concepts/runtime_contexts.rst` | moved | `user_guide/python/runtime_contexts.rst` | none | To Python guide. |
+| `user_guide/tutorials/adding_an_algorithm.rst` | moved | `contributing/adding_an_algorithm.rst` | none | To Contributing. |
+| `user_guide/tutorials/backend_coverage.rst` | moved | `api_reference/backend_coverage.rst` | none | To Reference. |
+| `user_guide/tutorials/codegen.rst` | moved | `user_guide/cuda/codegen.rst` | none | To Header-only CUDA. |
+| `user_guide/tutorials/collisions.rst` | moved | `user_guide/cuda/collisions.rst` | none | To Header-only CUDA; gains the go2 self-clearance walkthrough from fast_robot_setup. |
+| `user_guide/tutorials/cuda_support_status.rst` | moved | `api_reference/cuda_support_status.rst` | none | To Reference. |
+| `user_guide/tutorials/cuda_validation.rst` | moved | `contributing/cuda_validation.rst` | none | To Contributing. |
+| `user_guide/tutorials/fused_cuda_control_step.rst` | moved | `user_guide/cuda/fused_cuda_control_step.rst` | none | To Header-only CUDA. |
+| `user_guide/tutorials/jax_ik_gradient_descent.rst` | moved | `user_guide/python/jax_ik_gradient_descent.rst` | none | To Python guide. |
+| `user_guide/tutorials/python_algorithms.rst` | moved | `api_reference/python_algorithms.rst` | none | To Reference. |
+| `user_guide/tutorials/urdf_parser.rst` | moved | `api_reference/urdf_parser.rst` | none | To Reference. |
+| `user_guide/tutorials/verified_inputs.rst` | moved | `user_guide/python/verified_inputs.rst` | none | To Python guide. |
+| `user_guide/getting_started/fast_robot_setup.rst` | split | `user_guide/getting_started/building_and_caching.rst` | `user_guide/cuda/collisions.rst`, `user_guide/getting_started/first_result.rst` | Build calls, cache, build times and warming to Building and caching; the load_robot passage to First result; the go2 self-clearance walkthrough to Collisions. |
+| `user_guide/tutorials/benchmarks.rst` | split | `contributing/benchmarks.rst` | `user_guide/performance/tuning.rst` | Benchmark harness to Contributing; the three autotuning sections to Performance, "Tuning for your GPU". |
+| `user_guide/tutorials/python_wrappers.rst` | split | `user_guide/python/robot_handle.rst` | `user_guide/getting_started/building_and_caching.rst`, `user_guide/python/differentiation.rst`, `user_guide/python/external_forces.rst`, `user_guide/python/jax_and_pytorch.rst`, `user_guide/python/runtime_model_parameters.rst` | Split by section into the robot handle, Differentiation, JAX and PyTorch, External forces, contacts, tools and Runtime model parameters; its build-cost and cache sections joined Building and caching. |
+| `user_guide/concepts/algorithms/aba.rst` | merged | `user_guide/algorithms/dynamics.rst` (`#dynamics-aba`) | none | Merged into the Dynamics page as a subsection. |
+| `user_guide/concepts/algorithms/crba.rst` | merged | `user_guide/algorithms/dynamics.rst` (`#dynamics-crba`) | none | Merged into the Dynamics page as a subsection. |
+| `user_guide/concepts/algorithms/fdsva_so.rst` | merged | `user_guide/algorithms/dynamics.rst` (`#dynamics-fdsva-so`) | none | Merged into the Dynamics page as a subsection. |
+| `user_guide/concepts/algorithms/idsva.rst` | merged | `user_guide/algorithms/dynamics.rst` (`#dynamics-idsva`) | none | Merged into the Dynamics page as a subsection. |
+| `user_guide/concepts/algorithms/inverse_dynamics.rst` | merged | `user_guide/algorithms/dynamics.rst` (`#dynamics-inverse-dynamics`) | none | Merged into the Dynamics page as a subsection. |
+| `user_guide/concepts/algorithms/minv.rst` | merged | `user_guide/algorithms/dynamics.rst` (`#dynamics-minv`) | none | Merged into the Dynamics page as a subsection. |
+| `user_guide/concepts/index.rst` | dropped | removed; the old URL redirects to `index.rst` (`#grid-documentation`) | none | Retired; a toctree shell whose pages are listed in the documentation index. |
+| `user_guide/getting_started/library_overview.rst` | dropped | removed; the old URL redirects to `index.rst` (`#library-overview`) | none | Retired; one sentence for each of RBDReference, URDFParser, the generator and GLASS moved to the documentation index. |
+| `user_guide/tutorials/index.rst` | dropped | removed; the old URL redirects to `index.rst` (`#grid-documentation`) | none | Retired; a toctree shell whose pages are listed in the documentation index. |
+
+## Pages created
+
+| Page | Content |
+|---|---|
+| `user_guide/getting_started/first_result.rst` | Stub: the load_robot passage of fast_robot_setup. Content pending the decision on how a wheel user obtains the iiwa14 model. |
+| `user_guide/getting_started/building_and_caching.rst` | The build, cache, build-time and warming sections of fast_robot_setup, followed by the build-cost and cache sections of python_wrappers. The two descriptions are not reconciled yet. |
+| `user_guide/python/robot_handle.rst` | From python_wrappers: introduction, install, register-then-run, method surface, precision, dimensions, end-effector targets, grid_plant methods. |
+| `user_guide/python/differentiation.rst` | From python_wrappers: the differentiable-method table and its rules, and "Gradient semantics". |
+| `user_guide/python/jax_and_pytorch.rst` | From python_wrappers: host round trips, the JAX FFI, the PyTorch backend, shared runtime lifetime. |
+| `user_guide/python/external_forces.rst` | From python_wrappers: "External forces (f_ext)" and "Contact frames and welded tools". |
+| `user_guide/python/runtime_model_parameters.rst` | From python_wrappers: joint damping and friction, rotor armature, armature identification, runtime geometry limits. |
+| `user_guide/algorithms/dynamics.rst` | The six core algorithm pages (inverse_dynamics, aba, crba, minv, idsva, fdsva_so), one after the other as subsections. |
+| `user_guide/performance/tuning.rst` | From benchmarks: per-host autotuning, launch-config autotuning and re-baking. |

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from build_site import LEGACY_ROUTES, MOVES_FILE, assemble, load_moves
+from build_site import LEDGER_FILE, LEGACY_ROUTES, MOVES_FILE, assemble, ledger_markdown, load_moves
 from check_site import INVENTORY_FILE, ArticleIds, check, follow, inbound_links
 
 DOCS = Path(__file__).resolve().parent
@@ -222,6 +222,26 @@ class PublishedSiteTests(unittest.TestCase):
         self.assertGreater(len(self.inventory["pages"]), 50)
         self.assertGreater(sum(map(len, self.inventory["pages"].values())), 700)
         check(self.site, moves=self.moves, inventory=self.inventory)
+
+    def test_ledger_is_written_from_the_redirect_data(self):
+        self.assertEqual(LEDGER_FILE.read_text(), ledger_markdown(MOVES_FILE),
+                         "run: python docs/build_site.py --write-ledger")
+
+    def test_ledger_covers_every_page_that_left_and_every_page_created(self):
+        data = json.loads(MOVES_FILE.read_text())
+        source = DOCS / "source"
+        published = {page[:-len(".html")] for page in self.inventory["pages"]
+                     if not page.startswith("_") and page not in ("genindex.html", "search.html", "py-modindex.html")}
+        built = {path.relative_to(source).with_suffix("").as_posix() for path in source.rglob("*.rst")}
+        self.assertEqual({entry["old"] for entry in data["moves"]}, published - built)
+        created = {entry["page"] for entry in data["created"]}
+        arrived = {entry["new"].partition("#")[0] for entry in data["moves"]}
+        self.assertEqual(created | arrived - published, built - published)
+        self.assertFalse(created & published)
+        self.assertEqual(set(self.moves), {entry["old"] + ".html" for entry in data["moves"]})
+        for entry in data["moves"]:
+            self.assertIn(entry["kind"], ("moved", "split", "merged", "dropped"))
+            self.assertTrue(entry["note"])
 
     def arrives(self, start, fragment):
         end = follow(self.site, start, fragment)

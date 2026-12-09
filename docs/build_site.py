@@ -49,6 +49,47 @@ def load_moves(path=MOVES_FILE):
     return moves
 
 
+LEDGER_FILE = Path(__file__).resolve().with_name("MOVES_0_7_6.md")
+KINDS = ("moved", "split", "merged", "dropped")
+
+
+def ledger_markdown(path=MOVES_FILE):
+    """The removals-and-moves ledger a pull request cites, written from the moves data."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    moves = sorted(data["moves"], key=lambda entry: (KINDS.index(entry["kind"]), entry["old"]))
+    count = {kind: sum(entry["kind"] == kind for entry in moves) for kind in KINDS}
+
+    def source(target):
+        name, _, fragment = target.partition("#")
+        return f"`{name}.rst`" + (f" (`#{fragment}`)" if fragment else "")
+
+    lines = [
+        f"# Documentation pages moved, merged, split or dropped in {data['release']}",
+        "",
+        "Written by `python docs/build_site.py --write-ledger` from `docs/site_moves.json`; edit that file,",
+        "not this one. `docs/test_site.py` fails when the two differ. The assembler writes a redirect for every",
+        "row at the old path, under the legacy root and under `/docs/`, and `docs/check_site.py` follows every",
+        "path and anchor of the site as it was published (`docs/site_inventory.json`) to an existing section.",
+        "Paths are relative to `docs/source/`.",
+        "",
+        f"{len(moves)} pages: " + ", ".join(f"{count[kind]} {kind}" for kind in KINDS)
+        + f". {len(data['created'])} pages were created to receive them.",
+        "",
+        "| Old page | What happened | Now at | Sections that went to another page | Note |",
+        "|---|---|---|---|---|",
+    ]
+    for entry in moves:
+        new = entry["new"].partition("#")[0]
+        others = sorted({target.partition("#")[0] for target in entry.get("anchors", {}).values()} - {"", new})
+        gone = entry["kind"] == "dropped"
+        lines.append(f"| `{entry['old']}.rst` | {entry['kind']} | "
+                     + ("removed; the old URL redirects to " if gone else "") + source(entry["new"]) + " | "
+                     + (", ".join(f"`{other}.rst`" for other in others) or "none") + f" | {entry['note']} |")
+    lines += ["", "## Pages created", "", "| Page | Content |", "|---|---|"]
+    lines += [f"| `{entry['page']}.rst` | {entry['note']} |" for entry in data["created"]]
+    return "\n".join(lines) + "\n"
+
+
 def redirect_page(target, anchors=None):
     escaped = html.escape(target, quote=True)
     # json.dumps leaves "</" alone; a target is a relative URL and never holds it.
@@ -144,7 +185,13 @@ def main():
     parser.add_argument("--output", type=Path, default=docs / "build" / "site")
     parser.add_argument("--preview-assets", type=Path,
                         help="Overlay audited local figure/table exports without changing tracked assets")
+    parser.add_argument("--write-ledger", action="store_true",
+                        help=f"Write {LEDGER_FILE.name} from {MOVES_FILE.name} and exit")
     args = parser.parse_args()
+    if args.write_ledger:
+        LEDGER_FILE.write_text(ledger_markdown(), encoding="utf-8")
+        print(f"Ledger: {LEDGER_FILE}")
+        return
     assemble(args.sphinx.resolve(), docs / "landing", args.output.resolve(), args.preview_assets,
              moves=load_moves())
 
