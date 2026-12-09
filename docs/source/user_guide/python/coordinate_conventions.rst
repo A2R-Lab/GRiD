@@ -1,21 +1,123 @@
-Coordinate conventions across libraries
-=======================================
+Conventions
+===========
 
-GRiD, Pinocchio and MuJoCo describe the same robot state with different
-vectors. The physical state is the same. What differs is how each joint type
-stores its configuration, and in which frame the velocity of a moving base is
-expressed. This page states the three conventions side by side, gives the
-maps between them, and records why each library made its choice.
+This page states the widths and layouts of the arrays a handle takes and
+returns, and how GRiD's coordinates relate to those of Pinocchio and MuJoCo.
+:doc:`../../api_reference/model_coordinates` is the reference for joint
+indices and named frames. :doc:`mjx_convention` describes the interfaces that
+take and return MuJoCo's coordinates directly.
 
-GRiD's own layout is specified in :doc:`../../api_reference/model_coordinates`.
-The MuJoCo output convention that GRiD can serve natively is described in
-:doc:`mjx_convention`.
+Widths and layouts
+------------------
+
+Every handle exposes three read-only widths.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 14 22 64
+
+   * - Name
+     - Alias
+     - Meaning
+   * - ``nq``
+     - ``num_joints``
+     - Configuration width: ``q`` is ``(B, nq)``. Fixed base: the joint
+       count. Floating base: ``7 + joints``, ``[p(3), quat xyzw(4), joints]``.
+   * - ``nv``
+     - ``num_vel``
+     - Tangent width: ``qd``, ``qdd`` and ``u`` are ``(B, nv)``, and matrix
+       and gradient outputs are ``nv`` wide (``minv`` is ``(B, nv, nv)``,
+       ``*_gradient`` blocks have ``nv`` columns). Floating base:
+       ``6 + joints``, ``[v_lin(3), omega(3), joints]``, both base parts in
+       the body frame.
+   * - ``nb``
+     - ``num_bodies``
+     - Body count, base included on a floating base: ``f_ext`` is
+       ``(B, nb, 6)`` or ``(B, 6*nb)``, one wrench per body in the link frame.
+
+The rules are the same on the NumPy, JAX and PyTorch handles.
+
+* The batch is axis 0.
+* Velocities, accelerations and generalized forces are passed and returned at
+  ``nv``, as in Pinocchio and MuJoCo. ``inverse_dynamics``,
+  ``forward_dynamics``, ``aba``, ``nonlinear_effects`` and
+  ``generalized_gravity`` return ``(B, nv)``.
+* On a fixed base with scalar joints ``nq == nv``. A floating base has
+  ``nq == nv + 1``, and each spherical joint adds one more.
+* An ``nq``-wide array passed for a velocity on such a robot raises a
+  ``ValueError`` that names the tangent width. Nothing is padded or sliced.
+* A quaternion is ``[x, y, z, w]``; the identity is ``[0, 0, 0, 1]``.
+* The base velocity is ordered ``[linear; angular]``.
+
+:doc:`../../api_reference/operand_validation` lists what each handle coerces
+and refuses. The padded buffer that the generated kernels read is internal to
+the compiled library; only a direct CUDA caller packs it
+(:doc:`input_output_abi`).
+
+.. _fixed-and-floating-input-packing:
+
+Packing inputs
+~~~~~~~~~~~~~~
+
+The example below builds valid inputs for fixed-base iiwa14 (``nq = nv = 7``)
+and floating-base Go2 (``nq = 19``, ``nv = 18``) in the standard convention.
+It sets an identity base quaternion. It is not general to spherical joints or
+to the MuJoCo convention, and the zero joint angles are not guaranteed to be
+free of collision or inside the joint limits.
+
+.. literalinclude:: ../../../examples/model_inputs.py
+   :language: python
+   :pyobject: model_inputs
+
+For a batch of two, Go2's ``q`` is ``(2, 19)``, ``qd`` and ``u`` are
+``(2, 18)`` and the plant state ``x`` is ``(2, 37)``. Torques and
+accelerations are returned as ``(2, 18)``.
+
+.. _constructing-a-regressor-parameter-vector:
+
+Inertial parameter order
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+The regressors use ten parameters per body in the order
+``[m, hx, hy, hz, Ixx, Ixy, Ixz, Iyy, Iyz, Izz]``: mass, first moment and
+inertia about the body origin. Read them from the parser's merged body
+inertias, not from the link order of the original XML. Pinocchio's
+dynamic-parameter vector has another order and must be converted.
+
+.. literalinclude:: ../../../examples/model_inputs.py
+   :language: python
+   :pyobject: inertial_parameters
+
+The example file checks ``Y @ pi == tau`` on a nonzero iiwa14 state with the
+CPU reference (:doc:`../algorithms/centroidal_and_bias`).
+
+.. _cpu-checked-input-examples:
+
+Running the examples
+~~~~~~~~~~~~~~~~~~~~
+
+Both examples need a recursive source checkout and run without CUDA or a GPU.
+From the repository root::
+
+   python docs/examples/model_inputs.py
+   python -m pytest docs/test_doc_examples.py -q
+
+.. _an-integrator-diagnostic:
+
+``python docs/examples/integrator_semantics.py`` runs the CPU reference
+integrator on constant acceleration from rest to time 1, where the exact
+final position is 0.5. Euler's position error for 10, 20, 40 and 80 steps is
+0.05, 0.025, 0.0125 and 0.00625. The reference RK4, midpoint, Heun
+(``trapezoidal``) and ``constant_acceleration`` schemes are exact up to
+roundoff on this problem, not on arbitrary dynamics. The diagnostic isolates
+the update rule. It is not a GPU test, and reference availability does not
+establish GPU support (:doc:`../algorithms/integrators_and_plant`).
 
 Configuration and velocity per joint type
 -----------------------------------------
 
-``nq`` is the number of configuration entries of the joint and ``nv`` the
-number of velocity entries.
+GRiD, Pinocchio and MuJoCo describe the same physical state with different
+vectors. ``nq`` and ``nv`` below are the entries of one joint.
 
 .. list-table::
    :header-rows: 1
@@ -62,7 +164,9 @@ number of velocity entries.
 
 GRiD follows Pinocchio for the quaternion joints and differs from it for the
 two joints that Pinocchio stores as ``(cos, sin)``. GRiD and MuJoCo agree on
-every scalar joint and differ on the floating base.
+every scalar joint and differ on the floating base and on the quaternion
+order. Fixed-base robots built from revolute joints with limits and prismatic
+joints need no conversion in any direction.
 
 The maps
 --------
@@ -71,64 +175,35 @@ Each difference is a map on the configuration and a linear map on the
 velocity. Forces transform by the inverse transpose of the velocity map, and
 each derivative index contracts with the matching factor.
 
-Continuous joint, GRiD to Pinocchio
-   The configuration map is ``theta`` to ``(cos theta, sin theta)``, with
-   Jacobian ``[-sin theta, cos theta]``. The velocity is unchanged. The
-   inverse is ``atan2(sin, cos)``, which returns the angle in
-   ``(-pi, pi]``: the number of turns is not recoverable from Pinocchio's
-   storage.
+.. list-table::
+   :header-rows: 1
+   :widths: 22 39 39
 
-Planar joint, GRiD to Pinocchio
-   The configuration map is ``[px, py, theta]`` to
-   ``[px, py, cos theta, sin theta]``. The translation rates rotate from the
-   parent frame into the body frame:
+   * - From GRiD to
+     - Configuration
+     - Velocity
+   * - Pinocchio, continuous joint
+     - ``theta`` to ``(cos theta, sin theta)``, with Jacobian
+       ``[-sin theta, cos theta]``. The inverse, ``atan2(sin, cos)``, returns
+       an angle in ``(-pi, pi]``: the number of turns is not recoverable.
+     - Unchanged.
+   * - Pinocchio, planar joint
+     - ``[px, py, theta]`` to ``[px, py, cos theta, sin theta]``.
+     - The translation rates rotate from the parent frame into the body
+       frame by ``theta`` (below); ``omega`` is unchanged. The map depends on
+       ``theta``, so accelerations and derivatives pick up its time
+       derivative.
+   * - MuJoCo, floating base
+     - The quaternion is reordered from ``[x, y, z, w]`` to ``[w, x, y, z]``.
+     - ``v_world = R v_body`` with ``R`` the base orientation; ``omega`` is
+       unchanged. On the six base entries this is ``G = blockdiag(R, I)``,
+       which is orthogonal. :doc:`mjx_convention` lists the resulting
+       transform of every output.
 
-   .. code-block:: text
+.. code-block:: text
 
-      [vx_body]   [ cos theta   sin theta ] [vx_parent]
-      [vy_body] = [-sin theta   cos theta ] [vy_parent]
-
-   and ``omega`` is unchanged. The map depends on ``theta``, so
-   accelerations and derivatives pick up its time derivative.
-
-Floating base, GRiD to MuJoCo
-   The quaternion is reordered from ``[x, y, z, w]`` to ``[w, x, y, z]``.
-   The linear velocity rotates from the body frame into the world frame,
-   ``v_world = R v_body`` with ``R`` the base orientation, and the angular
-   velocity is unchanged. On the six base velocity entries this is
-   ``G = blockdiag(R, I)``, which is orthogonal. :doc:`mjx_convention` lists
-   the resulting transform of every GRiD output, including the
-   ``omega x v`` term that the acceleration picks up.
-
-Fixed-base robots built from revolute joints with limits and prismatic
-joints need no conversion in any direction.
-
-The floating step Hessian
--------------------------
-
-For Euler and semi-implicit Euler, let G be the step gradient evaluated at
-the current state and control. In GRiD's native convention, H[o,a,b] is
-the derivative of G[o,b] along tangent direction a. Each gradient uses
-the input tangent basis at its own state and the output tangent basis at
-its own predicted next state. A finite-difference check therefore perturbs
-the configuration by retraction and recomputes the whole step gradient.
-
-Each input axis has three blocks of width nv (configuration tangent, velocity,
-control). Output rows consist of nv position-tangent and nv velocity entries.
-The last two axes have different roles and may be asymmetric on a free base.
-A Hessian of a shooting defect expressed at a fixed reference pose also
-requires derivatives of the change of chart.
-
-GRiD 0.7.3 and earlier versions with this API read the two acceleration
-derivative axes in reverse order in the floating semi-implicit position
-rows. Version 0.7.4 corrects both position lookups. Consumers of generated headers
-must regenerate and rebuild to receive it.
-
-A separate float32 check on a tilted floating iiwa14 with zero base wrench
-at dt = 0.0125 found an absolute velocity-row discrepancy of 1.24e-4
-against a double-precision gradient difference. Two terms in the acceleration
-Hessian partially cancel on that input. This is a measured example rather
-than a bound for other states or robots.
+   [vx_body]   [ cos theta   sin theta ] [vx_parent]
+   [vy_body] = [-sin theta   cos theta ] [vy_parent]
 
 Converting in code
 ------------------
@@ -152,21 +227,19 @@ and no compiler, and it imports neither Pinocchio nor MuJoCo.
 ``PinocchioMap`` pairs the joints of the two models by name, so the libraries
 may order them differently. It pairs a GRiD floating base with a Pinocchio
 free-flyer root and a GRiD planar base with a Pinocchio planar root, and it
-refuses two models that are not the same robot. It provides the
-configuration, velocity, acceleration and generalized force maps in both
-directions, the velocity matrix ``P(q)`` with ``v_pin = P v``, and the
-Jacobian of the configuration map. A handle's ``model_descriptor`` property
-works in place of ``describe_model``.
+refuses two models that are not the same robot. It provides the configuration,
+velocity, acceleration and generalized force maps in both directions, the
+velocity matrix ``P(q)`` with ``v_pin = P v``, and the Jacobian of the
+configuration map. A handle's ``model_descriptor`` property works in place of
+``describe_model``.
 
 For MuJoCo, ``q_to_mujoco``, ``q_from_mujoco``, ``v_to_mujoco`` and
-``v_from_mujoco`` convert the floating base block of one state. Pass ``descriptor=grid_rbd.describe_model(...)`` to either configuration
-helper to reorder spherical joint quaternions as well. Both models must have
-the same independent joints in the same order. Without a descriptor the
-helpers preserve every entry after the free base. To get
-GRiD's outputs in the MuJoCo convention, use ``handle.mujoco`` or
-``output_convention="mujoco"`` instead: the generated kernels have
-MuJoCo-convention twins and need no conversion in user code
-(:doc:`mjx_convention`).
+``v_from_mujoco`` convert the floating base block of one state. Pass
+``descriptor=`` to either configuration helper to reorder the quaternions of
+spherical joints as well; without it every entry after the free base is
+preserved. Both models must have the same independent joints in the same
+order. To get GRiD's outputs in MuJoCo's coordinates, use the MuJoCo
+interfaces instead (:doc:`mjx_convention`).
 
 Two cases are outside these functions. A mimic follower owns no GRiD
 coordinate, so a force cannot be converted from GRiD to a Pinocchio model
@@ -177,59 +250,83 @@ Pinocchio joint.
 Why the conventions differ
 --------------------------
 
-Each choice gives something up.
+.. list-table::
+   :header-rows: 1
+   :widths: 24 38 38
 
-Angle or ``(cos, sin)`` for an unbounded rotation
-   An angle is a minimal coordinate: ``nq = nv``, the state is a plain
-   vector, and a difference of two configurations is a subtraction. It is
-   not unique, since ``theta`` and ``theta + 2 pi`` are the same pose, so an
-   interpolation or a distance has to decide whether to wrap. ``(cos, sin)``
-   is unique and never wraps, which is what Pinocchio's Lie group operations
-   want. It costs an extra entry, a unit-norm constraint that integration
-   must preserve, and a configuration that can no longer be differenced by
-   subtraction. GRiD keeps the angle because its kernels and its users'
-   optimizers treat the scalar joints as a flat vector, and it documents
-   that configuration differences on continuous joints are not wrapped
-   (:doc:`../../api_reference/integration_conventions`).
+   * - Choice
+     - GRiD's side
+     - The other side
+   * - Angle or ``(cos, sin)`` for an unbounded rotation
+     - An angle is minimal: ``nq = nv`` and a difference of configurations
+       is a subtraction. It is not unique, and GRiD does not wrap
+       configuration differences on continuous joints
+       (:doc:`../../api_reference/integration_conventions`).
+     - ``(cos, sin)`` is unique and never wraps, which suits Pinocchio's Lie
+       group operations. It costs an entry and a unit-norm constraint.
+   * - Parent-frame or body-frame planar velocity
+     - GRiD decomposes a planar joint into two prismatic joints and a
+       continuous joint, so its rates are in the parent frame and the scalar
+       kernels are reused. MuJoCo models built from two slides and a hinge do
+       the same.
+     - Pinocchio treats the joint as SE(2) and uses the body velocity.
+   * - Body-frame or world-frame linear velocity of a floating base
+     - With a body-frame velocity the six entries are one twist in one frame
+       and the recursive algorithms need no special case. Pinocchio does the
+       same.
+     - MuJoCo's world-frame linear part makes the position derivative the
+       velocity itself, at the price of a rotation between the stored
+       velocity and the twist the dynamics use.
+   * - Quaternion order
+     - ``[x, y, z, w]`` is the order of Eigen's storage, which Pinocchio
+       inherits, and of ROS messages.
+     - ``[w, x, y, z]`` is the order of the mathematical notation, which
+       MuJoCo uses.
 
-Body-frame or parent-frame planar velocity
-   Pinocchio treats the planar joint as the group SE(2) and uses the body
-   velocity, as it does for every joint. GRiD decomposes a planar joint into
-   two prismatic joints and a continuous joint, so its rates are those of
-   the scalar joints, which are expressed in the parent frame. The
-   decomposition reuses the scalar joint kernels unchanged. MuJoCo models
-   built from two slides and a hinge make the same choice.
+Neither quaternion order has a numerical advantage. The mistake is silent,
+since a misordered unit quaternion is still a unit quaternion. GRiD keeps its
+conventions and converts at the boundary.
 
-World-frame or body-frame linear velocity of a floating base
-   With body-frame velocity the base is an ordinary joint of the spatial
-   algebra: the six entries are one twist in one frame, and the recursive
-   algorithms need no special case. Pinocchio and GRiD do this. MuJoCo
-   stores the linear part in the world frame, so the position derivative is
-   the velocity itself and integrating the position is an addition. The
-   price is a rotation between the stored velocity and the twist the
-   dynamics use.
+The floating step Hessian
+-------------------------
 
-Quaternion order
-   ``[x, y, z, w]`` is the order of Eigen's coefficient storage, which
-   Pinocchio inherits, and of ROS messages. ``[w, x, y, z]`` is the order
-   of the mathematical notation, which MuJoCo uses. Neither has a numerical
-   advantage. The conversion is a relabel and the mistake it invites is
-   silent, since a misordered unit quaternion is still a unit quaternion.
+For Euler and semi-implicit Euler, let ``G`` be the step gradient at the
+current state and control. ``plant_step_hessian`` returns ``H[o, a, b]``, the
+derivative of ``G[o, b]`` along tangent direction ``a``. Each gradient uses
+the input tangent basis at its own state and the output tangent basis at its
+own predicted next state, so a finite-difference check perturbs the
+configuration by retraction and recomputes the whole step gradient. The last
+two axes have different roles and may be asymmetric on a free base.
+:doc:`../../api_reference/integration_conventions` gives the full definition.
 
-GRiD's position is to keep its conventions and convert at the boundary. Its
-choices are the ones that keep every scalar joint minimal and every base
-velocity a twist, and changing them would move every output of the library.
+A float32 check on a tilted floating iiwa14 with zero base wrench at
+``dt = 0.0125`` found an absolute discrepancy of 1.24e-4 in the velocity rows
+against a double-precision difference of gradients. Two terms of the
+acceleration Hessian partly cancel on that input. This is one measured
+example, not a bound for other states or robots.
 
 Inspecting the fitted geometry
 ------------------------------
 
-For a fixed-base tree of revolute, continuous or prismatic joints, use :func:`grid_rbd.conventions.built_geometry` with a source URDF
-in well-formed XML. Pass ``artifact=prepared`` with a
-:class:`grid_rbd._artifacts.ConsumerArtifact` to read the public (finest) sphere
-tier directly from its validated generated header. The source URDF must match
-the recorded SHA256. A pre-spherized cover has no fitted spacing.
-Alternatively, ``preview_sphere_resolution_m=0.05`` fits a source preview.
-The returned ``sphere_source`` distinguishes those two cases.
+:func:`grid_rbd.conventions.built_geometry` reads the geometry GRiD built for
+a fixed-base tree of revolute, continuous or prismatic joints, from a source
+URDF in well-formed XML. Linear mimic joints are supported. The result holds
+the model descriptor, a placement for every retained joint and welded frame,
+and one list of fitted sphere centres and radii in the retained link frames.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 36 64
+
+   * - Argument
+     - Source of the spheres (reported as ``sphere_source``)
+   * - ``artifact=prepared``
+     - The finest sphere tier of a
+       :class:`grid_rbd._artifacts.ConsumerArtifact`, read from its validated
+       generated header. The source URDF must match the recorded SHA256. A
+       pre-spherized cover has no fitted spacing.
+   * - ``preview_sphere_resolution_m=0.05``
+     - A preview fitted from the source.
 
 .. code-block:: python
 
@@ -239,30 +336,25 @@ The returned ``sphere_source`` distinguishes those two cases.
    prepared = load_artifact("my_consumer", "gen3")
    view = built_geometry("gen3.urdf", artifact=prepared)
 
-Linear mimic joints are supported. The companion contains the existing
-model descriptor, a placement for every retained joint and welded frame, and
-one list of fitted sphere centres and radii in the retained link frames.
-
 For each placement, the origin report gives the translation difference in
-metres and the relative rotation angle in radians. Both compare the path from
+metres and the relative rotation angle in radians, both along the path from
 the same retained parent at zero displacement. A welded chain therefore
 contributes its full transform on both sides.
 
-:func:`grid_rbd.conventions.kinematic_urdf` writes this nominal geometry as
-a URDF string for pose and clearance checks. The export contains joint axes,
-joint limits and fitted collision spheres. It omits inertials, visuals and
-actuation. The generator drops base-link spheres, so the export omits them.
-Use this export with other tools. Reimporting a composed fixed chain into
-GRiD can snap a rotation again if it lands within the parser's 1e-5 grid
-tolerance. Provide the original URDF and its collision mesh files when fitting
-spheres. Run ``docs/examples/gen3_clearance.py path/to/gen3.urdf`` with
-Pinocchio to compare the same cover at source and baked placements.
+:func:`grid_rbd.conventions.kinematic_urdf` writes this geometry as a URDF
+string for pose and clearance checks in other tools. The export holds joint
+axes, joint limits and fitted collision spheres. It omits inertials, visuals and
+actuation. It also omits base-link spheres, because the generator drops them. Importing a
+composed fixed chain back into GRiD can snap a rotation again if it lands
+within the parser's 1e-5 tolerance. Provide the original URDF and its
+collision meshes when fitting spheres.
 
-To reproduce the mesh example with an installed wheel, download the
+``docs/examples/gen3_clearance.py`` compares one cover at source and baked
+placements with Pinocchio. With an installed wheel, download the
 :download:`clearance script <../../../examples/gen3_clearance.py>` and the
 :download:`Gen3 URDF <../../../../grid_assets/robots/gen3.urdf>` into one
 directory. The pinned Kinova checkout supplies the meshes. With Pinocchio and
-the COLLADA reader (pycollada) installed, run from the download directory::
+pycollada installed, run from that directory::
 
     git clone https://github.com/Kinovarobotics/ros2_kortex.git /tmp/ros2_kortex
     git -C /tmp/ros2_kortex checkout ca433b079d672100cb1d42ee27049da548c08e2c
@@ -270,9 +362,9 @@ the COLLADA reader (pycollada) installed, run from the download directory::
         --kortex-description /tmp/ros2_kortex/kortex_description
 
 The example rewrites the mesh locations in a temporary copy and fits a source
-preview. To compare the cover shipped inside an existing artifact, use the
-exact XML file from preparation and the registered consumer and artifact names.
-For a Gen3 artifact registered as ``geometry/gen3`` in a private cache::
+preview. To compare the cover inside an existing artifact, pass the exact XML
+file from preparation and the registered consumer and artifact names. For a
+Gen3 artifact registered as ``geometry/gen3`` in a private cache::
 
     GRID_RBD_CACHE_DIR=/path/to/cache python gen3_clearance.py \
         /path/to/prepared-input.urdf --artifact geometry gen3
@@ -285,6 +377,7 @@ The placement comparison can also run during generation::
         --report-origins --warn-origin-rad 0.000005 -o /tmp/gen3.cuh
 
 The report lists each joint's translation and rotation differences relative to
-its retained parent. Warning limits are optional and independent. Use
---warn-origin-m for translation in metres. A zero limit warns on every strictly
-positive difference. Generation uses the same transforms at every limit.
+its retained parent. The warning limits are optional and independent;
+``--warn-origin-m`` is the translation limit in metres. A zero limit warns on
+every strictly positive difference. Generation uses the same transforms at
+every limit.

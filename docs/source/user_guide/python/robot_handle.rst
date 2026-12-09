@@ -288,46 +288,6 @@ already spill fully at fp32 are left unregistered and raise when called), and
 ``register_robot`` emits one warning per process when it is selected. Full
 fp64 support is on the roadmap.
 
-Dimensions and layouts
-----------------------
-
-Every handle exposes three read-only widths (the legacy names remain as
-aliases):
-
-.. list-table::
-   :header-rows: 1
-   :widths: 14 22 64
-
-   * - Name
-     - Legacy alias
-     - Meaning
-   * - ``nq``
-     - ``num_joints``
-     - Configuration width: ``q`` is ``(B, nq)``. Fixed base: the joint
-       count. Floating base: ``7 + joints``, ``[p(3), quat xyzw(4), joints]``.
-   * - ``nv``
-     - ``num_vel``
-     - Tangent width: matrix and gradient outputs are ``nv``-wide
-       (``minv`` is ``(B, nv, nv)``, ``*_gradient`` blocks are ``nv`` columns).
-       Floating base: ``6 + joints``, ``[v_lin(3), omega(3), joints]`` in the
-       pinocchio ``LOCAL`` convention (``output_convention="mujoco"`` flips the
-       root block, see :doc:`mjx_convention`).
-   * - ``nb``
-     - ``num_bodies``
-     - Body count (base included on a floating base): ``f_ext`` is
-       ``(B, nb, 6)`` or ``(B, 6*nb)``, one wrench per body in the link frame.
-
-Velocity-space inputs and dynamics vector outputs are nv-wide. ``qd``,
-``qdd`` and ``u`` are passed at the tangent width ``nv`` on every surface
-(NumPy, JAX, PyTorch and the C ABI), and ``inverse_dynamics``,
-``forward_dynamics``, ``aba``, ``nonlinear_effects`` and
-``generalized_gravity`` return ``(B, nv)``. This is the Pinocchio and MuJoCo
-convention; on a scalar-joint fixed base ``nq == nv`` and nothing changes. An
-``nq``-wide padded array on a floating-base robot raises a ``ValueError``
-naming the tangent width rather than being sliced silently. The kernels'
-padded staging layout (:doc:`input_output_abi`) is internal to
-the compiled wrapper.
-
 End-effector target selection
 -----------------------------
 

@@ -37,6 +37,10 @@
   {
    "page": "user_guide/performance/tuning",
    "note": "From benchmarks: per-host autotuning, launch-config autotuning and re-baking."
+  },
+  {
+   "page": "user_guide/python/verified_inputs",
+   "note": "Pointer page: its content merged into Conventions. Kept because the toctree and three pages outside this pass link to it; remove it with those links."
   }
  ],
  "moves": [
@@ -178,7 +182,10 @@
    "old": "user_guide/concepts/coordinate_conventions",
    "new": "user_guide/python/coordinate_conventions",
    "kind": "moved",
-   "note": "To Python guide."
+   "note": "To Python guide as the Conventions page; it absorbed the dimensions table of python_wrappers, verified_inputs and the handle-facing part of input_output_abi.",
+   "anchors": {
+    "coordinate-conventions-across-libraries": "user_guide/python/coordinate_conventions#conventions"
+   }
   },
   {
    "old": "user_guide/concepts/design_principles",
@@ -199,7 +206,7 @@
    "old": "user_guide/concepts/input_output_abi",
    "new": "user_guide/python/input_output_abi",
    "kind": "moved",
-   "note": "To Python guide."
+   "note": "To Python guide, trimmed to the raw kernel buffer; the handle-facing rules are on Conventions."
   },
   {
    "old": "user_guide/concepts/library_safe_initialization",
@@ -366,7 +373,7 @@
     "compile-on-first-use": "user_guide/getting_started/building_and_caching#compile-on-first-use",
     "compiler-include-paths-and-wrapper-reuse": "user_guide/getting_started/building_and_caching#compiler-include-paths-and-wrapper-reuse",
     "contact-frames-and-welded-tools": "user_guide/python/external_forces#contact-frames-and-welded-tools",
-    "dimensions-layouts-and-differentiability": "user_guide/python/robot_handle#dimensions-and-layouts",
+    "dimensions-layouts-and-differentiability": "user_guide/python/coordinate_conventions#widths-and-layouts",
     "external-forces-f-ext": "user_guide/python/external_forces#external-forces-f-ext",
     "garbage-collection": "user_guide/getting_started/building_and_caching#garbage-collection",
     "gradient-semantics": "user_guide/python/differentiation#gradient-semantics",
@@ -389,9 +396,15 @@
   },
   {
    "old": "user_guide/tutorials/verified_inputs",
-   "new": "user_guide/python/verified_inputs",
-   "kind": "moved",
-   "note": "To Python guide."
+   "new": "user_guide/python/coordinate_conventions",
+   "kind": "merged",
+   "note": "Merged into Conventions. A pointer page remains at user_guide/python/verified_inputs until the pages that link to it are updated.",
+   "anchors": {
+    "an-integrator-diagnostic": "user_guide/python/coordinate_conventions#an-integrator-diagnostic",
+    "constructing-a-regressor-parameter-vector": "user_guide/python/coordinate_conventions#constructing-a-regressor-parameter-vector",
+    "cpu-checked-input-examples": "user_guide/python/coordinate_conventions#cpu-checked-input-examples",
+    "fixed-and-floating-input-packing": "user_guide/python/coordinate_conventions#fixed-and-floating-input-packing"
+   }
   }
  ]
 }

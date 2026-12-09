@@ -6,7 +6,7 @@ row at the old path, under the legacy root and under `/docs/`, and `docs/check_s
 path and anchor of the site as it was published (`docs/site_inventory.json`) to an existing section.
 Paths are relative to `docs/source/`.
 
-41 pages: 29 moved, 3 split, 6 merged, 3 dropped. 9 pages were created to receive them.
+41 pages: 28 moved, 3 split, 7 merged, 3 dropped. 10 pages were created to receive them.
 
 | Old page | What happened | Now at | Sections that went to another page | Note |
 |---|---|---|---|---|
@@ -19,9 +19,9 @@ Paths are relative to `docs/source/`.
 | `user_guide/concepts/algorithms/kinematics.rst` | moved | `user_guide/algorithms/kinematics.rst` | none | To Algorithms. |
 | `user_guide/concepts/closed_loops.rst` | moved | `user_guide/algorithms/closed_loops.rst` | none | To Algorithms. |
 | `user_guide/concepts/codegen_architecture.rst` | moved | `contributing/codegen_architecture.rst` | none | To Contributing. |
-| `user_guide/concepts/coordinate_conventions.rst` | moved | `user_guide/python/coordinate_conventions.rst` | none | To Python guide. |
+| `user_guide/concepts/coordinate_conventions.rst` | moved | `user_guide/python/coordinate_conventions.rst` | none | To Python guide as the Conventions page; it absorbed the dimensions table of python_wrappers, verified_inputs and the handle-facing part of input_output_abi. |
 | `user_guide/concepts/design_principles.rst` | moved | `contributing/design_principles.rst` | none | To Contributing. |
-| `user_guide/concepts/input_output_abi.rst` | moved | `user_guide/python/input_output_abi.rst` | none | To Python guide. |
+| `user_guide/concepts/input_output_abi.rst` | moved | `user_guide/python/input_output_abi.rst` | none | To Python guide, trimmed to the raw kernel buffer; the handle-facing rules are on Conventions. |
 | `user_guide/concepts/library_safe_initialization.rst` | moved | `user_guide/cuda/library_safe_initialization.rst` | none | To Header-only CUDA. |
 | `user_guide/concepts/mjx_convention.rst` | moved | `user_guide/python/mjx_convention.rst` | none | To Python guide, rewritten as the MuJoCo interfaces page; it now also holds the world-fixed load contract from migrating_to_0_7_6. |
 | `user_guide/concepts/operand_validation.rst` | moved | `api_reference/operand_validation.rst` | none | To Reference. |
@@ -38,16 +38,16 @@ Paths are relative to `docs/source/`.
 | `user_guide/tutorials/jax_ik_gradient_descent.rst` | moved | `user_guide/python/jax_ik_gradient_descent.rst` | none | To Python guide. |
 | `user_guide/tutorials/python_algorithms.rst` | moved | `api_reference/python_algorithms.rst` | none | To Reference. |
 | `user_guide/tutorials/urdf_parser.rst` | moved | `api_reference/urdf_parser.rst` | none | To Reference. |
-| `user_guide/tutorials/verified_inputs.rst` | moved | `user_guide/python/verified_inputs.rst` | none | To Python guide. |
 | `user_guide/getting_started/fast_robot_setup.rst` | split | `user_guide/getting_started/building_and_caching.rst` | `user_guide/cuda/collisions.rst`, `user_guide/getting_started/first_result.rst` | Build calls, cache, build times and warming to Building and caching; the load_robot passage to First result; the go2 self-clearance walkthrough to Collisions. |
 | `user_guide/tutorials/benchmarks.rst` | split | `contributing/benchmarks.rst` | `user_guide/performance/tuning.rst` | Benchmark harness to Contributing; the three autotuning sections to Performance, "Tuning for your GPU". |
-| `user_guide/tutorials/python_wrappers.rst` | split | `user_guide/python/robot_handle.rst` | `user_guide/getting_started/building_and_caching.rst`, `user_guide/python/differentiation.rst`, `user_guide/python/external_forces.rst`, `user_guide/python/jax_and_pytorch.rst`, `user_guide/python/runtime_model_parameters.rst` | Split by section into the robot handle, Differentiation, JAX and PyTorch, External forces, contacts, tools and Runtime model parameters; its build-cost and cache sections joined Building and caching. |
+| `user_guide/tutorials/python_wrappers.rst` | split | `user_guide/python/robot_handle.rst` | `user_guide/getting_started/building_and_caching.rst`, `user_guide/python/coordinate_conventions.rst`, `user_guide/python/differentiation.rst`, `user_guide/python/external_forces.rst`, `user_guide/python/jax_and_pytorch.rst`, `user_guide/python/runtime_model_parameters.rst` | Split by section into the robot handle, Differentiation, JAX and PyTorch, External forces, contacts, tools and Runtime model parameters; its build-cost and cache sections joined Building and caching. |
 | `user_guide/concepts/algorithms/aba.rst` | merged | `user_guide/algorithms/dynamics.rst` (`#dynamics-aba`) | none | Merged into the Dynamics page as a subsection. |
 | `user_guide/concepts/algorithms/crba.rst` | merged | `user_guide/algorithms/dynamics.rst` (`#dynamics-crba`) | none | Merged into the Dynamics page as a subsection. |
 | `user_guide/concepts/algorithms/fdsva_so.rst` | merged | `user_guide/algorithms/dynamics.rst` (`#dynamics-fdsva-so`) | none | Merged into the Dynamics page as a subsection. |
 | `user_guide/concepts/algorithms/idsva.rst` | merged | `user_guide/algorithms/dynamics.rst` (`#dynamics-idsva`) | none | Merged into the Dynamics page as a subsection. |
 | `user_guide/concepts/algorithms/inverse_dynamics.rst` | merged | `user_guide/algorithms/dynamics.rst` (`#dynamics-inverse-dynamics`) | none | Merged into the Dynamics page as a subsection. |
 | `user_guide/concepts/algorithms/minv.rst` | merged | `user_guide/algorithms/dynamics.rst` (`#dynamics-minv`) | none | Merged into the Dynamics page as a subsection. |
+| `user_guide/tutorials/verified_inputs.rst` | merged | `user_guide/python/coordinate_conventions.rst` | none | Merged into Conventions. A pointer page remains at user_guide/python/verified_inputs until the pages that link to it are updated. |
 | `user_guide/concepts/index.rst` | dropped | removed; the old URL redirects to `index.rst` (`#grid-documentation`) | none | Retired; a toctree shell whose pages are listed in the documentation index. |
 | `user_guide/getting_started/library_overview.rst` | dropped | removed; the old URL redirects to `index.rst` (`#library-overview`) | none | Retired; one sentence for each of RBDReference, URDFParser, the generator and GLASS moved to the documentation index. |
 | `user_guide/tutorials/index.rst` | dropped | removed; the old URL redirects to `index.rst` (`#grid-documentation`) | none | Retired; a toctree shell whose pages are listed in the documentation index. |
@@ -65,3 +65,4 @@ Paths are relative to `docs/source/`.
 | `user_guide/python/runtime_model_parameters.rst` | From python_wrappers: joint damping and friction, rotor armature, armature identification, runtime geometry limits. |
 | `user_guide/algorithms/dynamics.rst` | The six core algorithm pages (inverse_dynamics, aba, crba, minv, idsva, fdsva_so), one after the other as subsections. |
 | `user_guide/performance/tuning.rst` | From benchmarks: per-host autotuning, launch-config autotuning and re-baking. |
+| `user_guide/python/verified_inputs.rst` | Pointer page: its content merged into Conventions. Kept because the toctree and three pages outside this pass link to it; remove it with those links. |
