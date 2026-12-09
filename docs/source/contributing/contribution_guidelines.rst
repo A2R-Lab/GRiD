@@ -5,6 +5,24 @@ Open an issue to discuss substantial changes, then submit a focused pull
 request with the motivation, implementation and validation results.
 Be considerate and respectful in discussions and reviews.
 
+.. _maintain-and-release:
+
+Maintain and release
+--------------------
+
+Three documents cover maintaining GRiD and releasing it:
+
+* The release runbook,
+  `docs/RELEASING.md <https://github.com/A2R-Lab/GRiD/blob/main/docs/RELEASING.md>`__,
+  holds the receipt admission rules, pause and resume, the installed-artifact
+  gates and the publication steps.
+* :doc:`cuda_validation` describes the test suites, the signed GPU receipt
+  and its two policies.
+* This page and
+  `.github/CONTRIBUTING.md <https://github.com/A2R-Lab/GRiD/blob/main/.github/CONTRIBUTING.md>`__
+  give the branch stages, the pull request rules and the provisional
+  receipt.
+
 .. _source-install-for-contributors:
 
 Source install for contributors

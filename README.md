@@ -93,6 +93,7 @@ A Docker image with grid-rbd, `jax[cuda12]`, a cu128 torch wheel and the generat
 | Benchmark harness, bench-only troubleshooting (e.g. `--ptxas-opt-level`) | [benchmarks](https://a2r-lab.org/GRiD/docs/contributing/benchmarks.html) |
 | Release measurements and their method | [release measurements](https://a2r-lab.org/GRiD/docs/release_measurements.html) |
 | Contributing, adding an algorithm | [contribution guidelines](https://a2r-lab.org/GRiD/docs/contributing/contribution_guidelines.html) · [adding an algorithm](https://a2r-lab.org/GRiD/docs/contributing/adding_an_algorithm.html) · [CONTRIBUTING.md](https://github.com/A2R-Lab/GRiD/blob/main/.github/CONTRIBUTING.md) |
+| Maintain and release | [release runbook](https://github.com/A2R-Lab/GRiD/blob/main/docs/RELEASING.md) · [CUDA validation](https://a2r-lab.org/GRiD/docs/contributing/cuda_validation.html) · [contribution guidelines](https://a2r-lab.org/GRiD/docs/contributing/contribution_guidelines.html#maintain-and-release) |
 
 ## Repo map
 
