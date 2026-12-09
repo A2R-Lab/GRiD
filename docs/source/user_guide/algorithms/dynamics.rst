@@ -205,10 +205,13 @@ returns arrays of the right shape.
 Two variants compute the same tensors in different frames.
 ``idsva_so_body_frame`` propagates in the body frame with several forward and
 backward sweeps. ``idsva_so_world_frame`` propagates in the world frame in a
-single pass. Both are correct on either base type. The dispatcher
-``idsva_so`` selects the body-frame variant for a fixed base and the
-world-frame variant for a floating base. The generated header contains both
-kernels, and the host wrapper ``grid::idsva_so<T>()`` calls the selected one.
+single pass. Both are correct on either base type. The reference dispatcher
+``rbd.idsva_so`` selects the body-frame variant for a fixed base and the
+world-frame variant for a floating base. The generator makes the same
+selection, and also routes a fixed-base robot to the world-frame variant when
+it has a ball joint or many degrees of freedom (``NV_FIXED_WORLD_THRESHOLD``
+in ``grid_codegen``). The host wrapper ``grid::idsva_so<T>()`` calls the
+selected kernel.
 The release measurements report the dispatched path only; they do not rank
 the two variants in general.
 
