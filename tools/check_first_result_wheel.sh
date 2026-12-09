@@ -9,11 +9,13 @@
 # ship examples/, and the documentation shows these two files literally.
 #
 #   bash tools/check_first_result_wheel.sh --work DIR [--wheel WHEEL --sdist SDIST]
-#                                          [--python PATH] [--no-build-isolation] [--keep]
+#                                          [--python PATH] [--build-python PATH]
+#                                          [--no-build-isolation] [--keep]
 #
 # --work DIR             work directory outside the checkout (created; must be empty or absent)
 # --wheel, --sdist       test existing archives instead of building
-# --python PATH          interpreter for the throwaway venv (default: the checkout's .venv)
+# --python PATH          interpreter for the throwaway venv (default: the build interpreter)
+# --build-python PATH    interpreter with the `build` package (default: the checkout's .venv)
 # --no-build-isolation   build with the checkout's .venv packages instead of an isolated
 #                        build environment (no index access for the build requirements)
 # --keep                 keep the venv after a PASS
@@ -40,7 +42,7 @@ while [ $# -gt 0 ]; do
     --build-python) BUILD_PY="$2"; shift 2 ;;
     --no-build-isolation) ISOLATION=(--no-isolation); shift ;;
     --keep) KEEP=1; shift ;;
-    -h|--help) sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "ERROR: unknown argument $1" >&2; exit 2 ;;
   esac
 done
