@@ -69,7 +69,8 @@ def load_retired(path=MOVES_FILE):
 
 RETIRED_SCRIPT = ('<script>(function () {{ var m = {anchors}; function go() {{ var h = location.hash.slice(1); '
                   'try {{ h = decodeURIComponent(h); }} catch (e) {{}} '
-                  'if (Object.prototype.hasOwnProperty.call(m, h)) location.replace(m[h]); }} '
+                  'if (Object.prototype.hasOwnProperty.call(m, h)) {{ var t = m[h], i = t.indexOf("#"); '
+                  'location.replace(i < 0 ? t + location.search : t.slice(0, i) + location.search + t.slice(i)); }} }} '
                   'go(); window.addEventListener("hashchange", go); }})();</script>')
 
 
@@ -80,7 +81,8 @@ def retire_anchors(text, page, anchors, has_id):
     front of the element that carries the new id, so the old fragment scrolls to
     the same place without a script. An id whose section went to another page
     becomes an empty span at the top of the article, and a script forwards that
-    fragment to the new page; without scripts the reader stays on the old page.
+    fragment to the new page, keeping the query string as the moved-page
+    redirects do; without scripts the reader stays on the old page.
     """
     def element(anchor):
         return re.search(r'<[a-z][^<>]*\bid="' + re.escape(anchor) + r'"[^<>]*>', text)

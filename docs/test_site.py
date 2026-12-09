@@ -229,6 +229,33 @@ class SiteTests(unittest.TestCase):
         # the Sphinx build itself is not modified
         self.assertNotIn("old-name", (self.sphinx / "guide/topic.html").read_text())
 
+    def test_every_redirect_form_keeps_the_query_string(self):
+        query = "?from=guide"
+        moves = {"guide/old.html": ("guide/topic.html#section", {"went": "index.html#section"})}
+        assemble(self.sphinx, self.landing, self.output, moves=moves, retired=self.RETIRED)
+        check(self.output, moves=moves, retired=self.RETIRED)
+        # a retired section on another page, from the built page and from its legacy-root redirect
+        for start in ("guide/topic.html", "docs/guide/topic.html"):
+            self.assertEqual(follow(self.output, start, "left", query), ("docs/index.html", "section", query))
+        # a moved page and a moved section, at both published paths
+        for start in ("guide/old.html", "docs/guide/old.html"):
+            self.assertEqual(follow(self.output, start, None, query), ("docs/guide/topic.html", "section", query))
+            self.assertEqual(follow(self.output, start, "went", query), ("docs/index.html", "section", query))
+        # without a query the result keeps its two-item form
+        self.assertEqual(follow(self.output, "docs/guide/topic.html", "left"), ("docs/index.html", "section"))
+        page = self.output / "docs/guide/topic.html"
+        text = page.read_text()
+        self.assertIn('var t = m[h], i = t.indexOf("#"); '
+                      "location.replace(i < 0 ? t + location.search : t.slice(0, i) + location.search + t.slice(i));",
+                      text)
+        # the script as it was: the fragment is still forwarded and the query is lost
+        page.write_text(text.replace(
+            '{ var t = m[h], i = t.indexOf("#"); location.replace(i < 0 ? t + location.search : '
+            "t.slice(0, i) + location.search + t.slice(i)); }", "location.replace(m[h]);"))
+        self.assertEqual(follow(self.output, "docs/guide/topic.html", "left", query), ("docs/index.html", "section", ""))
+        with self.assertRaisesRegex(SystemExit, "drops the query string: guide/topic.html#left"):
+            check(self.output, moves=moves, retired=self.RETIRED)
+
     def test_retired_anchor_dropped_from_the_page_detected(self):
         assemble(self.sphinx, self.landing, self.output, retired=self.RETIRED)
         page = self.output / "docs/guide/topic.html"

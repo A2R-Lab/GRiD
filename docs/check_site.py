@@ -102,12 +102,18 @@ def inventory(root, repo):
     return {"pages": pages, "inbound_links": inbound_links(repo)}
 
 
-def follow(root, path, fragment=None):
-    """Where a browser ends up from ``path#fragment``: the redirect pages' own rule.
+def follow(root, path, fragment=None, query=None):
+    """Where a browser ends up from ``path?query#fragment``: the redirect pages' own rule.
 
     Returns the site-relative path and fragment of the first page that is not a
-    redirect, or ``None`` when a hop is missing or the chain does not end.
+    redirect, or ``None`` when a hop is missing or the chain does not end. With
+    ``query`` (a string that starts with ``?``) the result has a third item, the
+    query string the browser still holds: a hop keeps it only when its script
+    splices ``location.search`` into the destination, and drops it otherwise.
     """
+    def result():
+        return (path, fragment) if query is None else (path, fragment, query)
+
     for _ in range(4):
         page = root / path
         if not page.is_file():
@@ -118,11 +124,15 @@ def follow(root, path, fragment=None):
             forward = FORWARD.search(text)
             target = json.loads(forward.group(1)).get(fragment) if forward and fragment else None
             if target is None:
-                return path, fragment
+                return result()
+            if query and "location.search" not in text[forward.start():text.index("</script>", forward.start())]:
+                query = ""
             target, _, fragment = target.partition("#")
             path = posixpath.normpath(posixpath.join(posixpath.dirname(path), unquote(target)))
             continue
         target, anchors = json.loads(redirect.group(1)), json.loads(redirect.group(2))
+        if query and "location.search" not in text[redirect.start():text.index("</script>", redirect.start())]:
+            query = ""
         moved = fragment in anchors
         if moved:
             target = anchors[fragment]
@@ -153,6 +163,8 @@ def check_retired(root, retired, ids):
                     errors.append(f"Retired anchor is not at its section: {page}#{old} -> #{fragment}")
             elif follow(root, "docs/" + page, old) != ("docs/" + name, fragment):
                 errors.append(f"Retired anchor is not forwarded: {page}#{old} -> {target}")
+            elif follow(root, "docs/" + page, old, "?from=guide") != ("docs/" + name, fragment, "?from=guide"):
+                errors.append(f"Retired anchor drops the query string: {page}#{old} -> {target}")
             elif fragment not in ids(root / "docs" / name):
                 errors.append(f"Retired anchor has no section at {target}: {page}#{old}")
     return errors
