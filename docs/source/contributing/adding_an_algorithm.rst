@@ -1,22 +1,15 @@
-Adding a New Algorithm
-======================
+.. raw:: html
 
-This guide covers adding a new rigid-body dynamics algorithm to GRiD, end
-to end. It walks through the canonical pattern using ``fdsva_so``
-(second-order forward dynamics) as the worked example. Pair it with the
-conceptual docs:
+   <span id="adding-a-new-algorithm"></span>
 
-* :doc:`design_principles`: why the codegen looks the way
-  it does (smart inners, thin wrappers, inner-owns-placement, the spill
-  ladder).
-* :doc:`codegen_architecture`: the four emission layers
-  (``_inner`` / ``_device`` / ``_kernel`` / host) and their composition
-  contract.
-* :doc:`../user_guide/cuda/resource_tier_system`: per-tier dispatch and
-  selective spill.
+Adding an algorithm
+===================
 
-An algorithm that follows the recipe below plugs into the existing
-tier-spill / equivalence / bench infrastructure with no special-casing.
+This page is the procedure for adding a rigid body dynamics algorithm to
+GRiD, with ``fdsva_so`` (second-order forward dynamics) as the worked
+example. The rules it applies are on :doc:`design_principles`, the emission
+layers on :doc:`codegen_architecture`, and the tiers on
+:doc:`../user_guide/cuda/resource_tier_system`.
 
 Generator functions
 -------------------
@@ -63,20 +56,14 @@ emitter functions. The functions are:
        top-level driver ``GRiDCodeGenerator.gen_all_code`` calls this
        for every registered algorithm.
 
-Each algorithm also adds one ``AlgoDescriptor`` row to ``algo_registry.py``.
-The descriptor table holds the per-algo metadata, and that one row drives
-the ``GridAlgo`` enum, the launch-config symbol map, and the
-``KERNEL_ATTR_MANIFEST`` / mjx manifest heads. If the algorithm gets a
-Python binding, also add one ``AbiSpec`` row to ``grid_codegen/abi_specs.py``
-and regenerate the wrapper's generated regions (``.venv/bin/python -m
-grid_codegen.wrapper_body_gen``): the C-ABI bodies, the kernel_max_threads
-branch table, and the mjx twins are all emitted from that table between
-``BEGIN/END GENERATED`` markers in ``wrapper_template.cu``. Do not hand-edit
-inside them; the ``--check`` drift gate in
-``test/test_wrapper_generated_block.py`` fails CI on such edits. The arena/tier
-math lives in ``grid_codegen/_constants_arena.py``, not in
-``GRiDCodeGenerator.py``. See :doc:`codegen_architecture` for
-both tables.
+Each algorithm also adds one ``AlgoDescriptor`` row to ``algo_registry.py``
+and, if it has a Python binding, one ``AbiSpec`` row to
+``grid_codegen/abi_specs.py``, followed by a regeneration of the wrapper's
+generated regions (``.venv/bin/python -m grid_codegen.wrapper_body_gen``).
+Do not edit inside the ``BEGIN/END GENERATED`` markers; the ``--check`` gate
+in ``test/test_wrapper_generated_block.py`` fails CI on such edits. The
+arena and tier arithmetic is in ``grid_codegen/_constants_arena.py``. Both
+tables are described on :doc:`codegen_architecture`.
 
 Step-by-step recipe (worked example: ``fdsva_so``)
 --------------------------------------------------
@@ -170,9 +157,7 @@ Step-by-step recipe (worked example: ``fdsva_so``)
       # ... IDSVA-SO sub-inners ...
       self.gen_fdsva_so_contract_function_call()
 
-   The XImats load is paid once here; every sub-inner gets it for free.
-   That is the reason the ``_inner`` / ``_device`` split exists; see
-   :doc:`codegen_architecture`.
+   The ``XImats`` load is paid once here and shared by every sub-inner.
 
 #. Write the kernel (``gen_X_kernel``).
 
@@ -219,15 +204,13 @@ Step-by-step recipe (worked example: ``fdsva_so``)
 
 #. Add the host wrapper and the descriptor-table row.
 
-   ``gen_X_host`` mirrors any other host wrapper. Add one
-   ``AlgoDescriptor`` row (and its ``ALGO_REGISTRY`` entry) in
-   ``grid_codegen/algo_registry.py``: the descriptor row carries the
-   algorithm's irregular metadata (autotune keys, ``gate_attr``,
-   ``bytes_macro`` overrides) and drives the ``GridAlgo`` enum, the
-   launch-config symbol map, and the kernel-attr / mjx manifests from a
-   one place, while the registry wires the algorithm into the bench,
-   equivalence runner, and per-algo TUs. The
-   ``test/test_algo_descriptor_parity.py`` net locks the table to the
+   ``gen_X_host`` follows the other host wrappers. Add one
+   ``AlgoDescriptor`` row and its ``ALGO_REGISTRY`` entry in
+   ``grid_codegen/algo_registry.py``. The descriptor row holds the
+   algorithm's metadata (autotune keys, ``gate_attr``, ``bytes_macro``
+   overrides). The registry entry adds the algorithm to the benchmark, the
+   equivalence runner and the per-algorithm translation units.
+   ``test/test_algo_descriptor_parity.py`` checks the table against the
    generated output.
 
 #. Add a CUDA equivalence test.
@@ -271,32 +254,17 @@ Step-by-step recipe (worked example: ``fdsva_so``)
 Common pitfalls
 ---------------
 
-* A caller-side ``s_temp`` repoint or alias. Placement is the inner's
-  job. A kernel that reassigns ``s_temp`` from outside is the bug class
-  the inner-owns-placement design prevents (see the anti-patterns list
-  at the bottom of :doc:`design_principles`).
-* A null ``s_temp`` passed to a load helper. In whole-arena spill rungs the
-  smem ``s_temp`` slot is ``nullptr``; the ``XImats`` / ``XmatsHom``
-  load helper dereferences it for sincos scratch. Always repoint
-  ``s_temp`` to ``d_workspace`` before the first helper call.
-* A single-valued ``SHARED``-pick macro used as a per-rung flag. Macros like
-  ``GRID_X_USES_SPILL`` equal the ``SHARED`` pick. Using one as the inner's
-  template arg under ``if constexpr (RESOURCE_TIER == ...)`` gives the
-  non-``SHARED`` tier the wrong flag, so it tries to write the full band
-  into a selective-sized arena and overruns shared memory on big robots.
-  Pass the actual per-rung value as a literal.
-* A single-thread Gauss-Jordan inverse. This was a real performance
-  hotspot in ``aba`` / ``minv`` floating-base root invert. Use
-  ``glass::invertMatrix_dense`` (block-cooperative). An algorithm that
-  needs an inverse / factor should reach for GLASS first.
-* A spill rung that changes numerics. Spill rung 0..N−1 only relocates
-  code and must be numerically identical to the unspilled path; the only
-  difference is where a pointer points. A spilled tier that produces
-  different numbers has a bug.
-* Hardcoded assumptions about block size. Use the
-  ``gen_add_parallel_loop`` helper, which emits a block-stride loop;
-  any block size that fits is correct. Do not assume ``blockDim.x ==
-  MAX_PERF_LEVEL_THREADS``.
+The placement errors (a caller that repoints ``s_temp``, a null ``s_temp``
+passed to a load helper, a single-valued macro used as a per-rung flag, a
+spill rung that changes the numbers) are listed once, under the anti-patterns
+on :doc:`design_principles`. Two more apply to a new algorithm:
+
+* A single-thread Gauss-Jordan inverse. Use ``glass::invertMatrix_dense``,
+  which is block-cooperative. An algorithm that needs an inverse or a
+  factorization should use GLASS first.
+* An assumed block size. Use ``gen_add_parallel_loop``, which emits a
+  block-stride loop that is correct at any block size. Do not assume
+  ``blockDim.x == MAX_PERF_LEVEL_THREADS``.
 
 Code-generation helpers
 -----------------------
@@ -311,8 +279,7 @@ Most useful helpers (in ``grid_codegen/helpers/``):
 * ``gen_add_sync()``: emit ``__syncthreads()``.
 * ``gen_add_serial_ops()``: wrap the next block
   in an ``if (threadIdx.x == 0 && threadIdx.y == 0)`` (use sparingly;
-  this is the bottleneck class to avoid, see *Single-thread Gauss-
-  Jordan inverse* above).
+  serial work is the bottleneck class to avoid).
 * ``gen_add_func_doc(func_desc, notes=[], params=[], return_val=None)``:
   emit a Doxygen-style header.
 * ``gen_kernel_load_inputs(name, amount, name2=None, amount2=1, name3=None,
@@ -331,8 +298,7 @@ Most useful helpers (in ``grid_codegen/helpers/``):
   thin wrappers around ``glass::gemm`` / ``glass::gemv``. Always
   prefer these over hand-written loops.
 
-The signatures above are the ones in ``grid_codegen/helpers/`` and
-``grid_codegen/algorithms/`` today; there is no thread-group argument.
+The helpers take no thread-group argument.
 
 Submitting the algorithm
 ------------------------
@@ -356,5 +322,4 @@ repository) with:
 
 Reviewers check three things: the inner owns its placement, the kernel size
 matches the per-tier macro, and the CUDA test passes at ``SHARED`` and at a
-forced spilled tier. When all three hold, the algorithm is on the spill
-ladder and tier-aware composing kernels can build on it directly.
+forced spilled tier.
