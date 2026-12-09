@@ -46,6 +46,11 @@ from Pinocchio's ``toDynamicParameters`` (which places ``Iyy`` before
 See :ref:`constructing-a-regressor-parameter-vector` for a CPU-tested
 parameter-vector construction and regressor identity check.
 
+With ``pi`` the stacked parameter vector, the energy regressors satisfy
+``KE = y_KE . pi + 0.5 * sum(armature * qd**2)`` and ``PE = y_PE . pi``. Rotor
+armature adds the second term of the kinetic energy and no columns to
+``y_KE``.
+
 ``q`` is ``(B, h.nq)`` and ``qd``, ``qdd`` are ``(B, h.nv)``. ``dccrba`` is
 indexed ``dA[b, row, column, tangent_direction]``. Name the operations in
 ``algorithm_list`` when loading the model
