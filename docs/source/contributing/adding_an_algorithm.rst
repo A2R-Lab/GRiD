@@ -352,7 +352,7 @@ repository) with:
 #. A bench entry in ``run.py`` to have the algorithm timed in the
    standard sweep.
 #. Documentation updates (algorithm description in
-   ``docs/source/user_guide/concepts/algorithms/``).
+   ``docs/source/user_guide/algorithms/``).
 
 Reviewers check three things: the inner owns its placement, the kernel size
 matches the per-tier macro, and the CUDA test passes at ``SHARED`` and at a

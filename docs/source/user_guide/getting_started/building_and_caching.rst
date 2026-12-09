@@ -52,7 +52,7 @@ script can be written as "get or build". A first build announces itself with a
 one-line ``WARNING`` estimating the build, silenced by ``GRID_RBD_QUIET=1``,
 and ``python -m grid_rbd.gc_cache`` reports (``--execute`` deletes) store
 entries no name binds any more; the *Compile on first use* and *Garbage
-collection* sections of :doc:`../python/robot_handle` have the detail.
+collection* sections of :doc:`building_and_caching` have the detail.
 Without a URDF, ``get_robot(name)`` raises ``RobotNotRegisteredError`` if absent, and
 ``StaleRobotError`` when the registered build cannot be loaded by this
 ``grid_rbd`` (built from another wrapper, torch/jax ABI or GPU arch, or before
@@ -73,7 +73,7 @@ by default, overridden by ``$GRID_RBD_CACHE_DIR`` or ``cache_dir=`` on any
 entry point. Inside it, a ``manifest.json`` maps names to keys and each build
 lives under ``store/<cache_key>/`` (the generated ``grid.cuh``, the compiled
 ``robot.so``, build metadata and log); see the *Cache layout* section of
-:doc:`../python/robot_handle` for the full tree.
+:doc:`building_and_caching` for the full tree.
 
 The store is content-keyed in two stages. A stage-1 input key is a
 SHA-256 over the URDF bytes + the canonicalized option dict + the
@@ -233,7 +233,7 @@ RAM-safe big-robot builds
 Large floating-base robots are dominated by the MuJoCo-convention ("mjx")
 kernel twins that GRiD also emits on floating, non-mimic robots; the
 *Build cost on large floating-base robots* section of
-:doc:`../python/robot_handle` has the detail. Three levers keep
+:doc:`building_and_caching` has the detail. Three levers keep
 the build tractable:
 
 1. Skip the mjx twins when MuJoCo-convention outputs are not needed:
