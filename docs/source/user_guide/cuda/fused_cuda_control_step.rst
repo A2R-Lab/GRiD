@@ -1,25 +1,21 @@
 Fuse dynamics into your own kernel
 ==================================
 
-The header-only entry point exists so that GRiD's dynamics can run inside a
-kernel you own, next to your own control or optimisation math, without a
-launch or a host round trip between the stages. This page builds one such
-kernel: a computed-torque control step over a batch of joint states, with
-GRiD's inverse dynamics called from inside it. The same step is then computed
-through the generated host function, one stage at a time, so the two paths can
-be checked against each other and timed. The complete source is
-``examples/cuda/fused_control_step/`` in the repository: ``fused_control_step.cu``
-and ``build_and_time.sh``.
+This page builds a kernel that calls GRiD's inverse dynamics next to
+application code: a computed-torque control step over a batch of joint
+states, with no launch or host round trip between its stages. The same step
+is then computed through the generated host function, so that the two paths
+can be compared and timed. The source is
+``examples/cuda/fused_control_step/``: ``fused_control_step.cu`` and
+``build_and_time.sh``.
 
 The control step
 ----------------
 
 One control step for a batch of ``B`` states of a fixed-base arm has three
-stages. Stage 1 forms the commanded acceleration from the desired trajectory
-and a PD term on the tracking error. Stage 2 is inverse dynamics, the torque
-that realises the commanded acceleration. Stage 3 predicts the next state with
-one Euler step at the commanded acceleration, which is the state the arm
-reaches when the model is exact.
+stages: the commanded acceleration from the desired trajectory and a PD term
+on the tracking error; inverse dynamics, the torque that realises that
+acceleration; and one Euler step at the commanded acceleration.
 
 .. math::
 
@@ -28,9 +24,8 @@ reaches when the model is exact.
    q_{next} &= q + \Delta t\, \dot q, \qquad \dot q_{next} = \dot q + \Delta t\, \ddot q_{cmd}
 
 Stage 2 is GRiD's RNEA. Stages 1 and 3 are elementwise and belong to the
-application. In a layered design each stage is a separate launch or a host
-loop; in the fused design all three run in one block on shared-memory
-operands.
+application. In the fused design all three run in one block on
+shared-memory operands.
 
 Generate the header
 -------------------
@@ -48,16 +43,15 @@ restricted to that algorithm (``examples/cuda/gen_iiwa14_header.py``, which
    GRiDCodeGenerator(robot, FILE_NAMESPACE="grid").gen_all_code(
        algorithm_list=["inverse_dynamics"], output_path="grid.cuh")
 
-The ``grid-generate`` CLI produces the same header outside a checkout
-(:doc:`codegen`). The header is self-contained; ``nvcc`` is the only tool the
-build needs.
+``grid-generate`` produces the same header outside a checkout
+(:doc:`codegen`).
 
 Write the kernel
 ----------------
 
-Stages 1 and 3 are block-cooperative helpers. Every thread handles a strided
-subset of the joints, which is the same loop shape GRiD's own kernels use, so
-the helpers are correct at any block size:
+Stages 1 and 3 are block-cooperative helpers. Each thread handles a strided
+subset of the joints, as in GRiD's own kernels, so the helpers are correct
+at any block size:
 
 .. code-block:: cuda
 
@@ -80,13 +74,12 @@ the helpers are correct at any block size:
        }
    }
 
-The kernel follows GRiD's one-block-per-problem layout: block ``k`` handles
-state ``k``, with a grid-stride loop so the kernel is correct when the batch
-exceeds the grid. Inside the loop the three stages run back to back on
-shared-memory vectors, separated by ``__syncthreads()``. Stage 2 is the
-generated ``grid::inverse_dynamics_device<T>``, which takes shared-memory
-inputs and outputs, allocates its own scratch from the dynamic shared-memory
-arena, and returns with the torques in ``s_tau``:
+Block ``k`` handles state ``k``, with a grid-stride loop so that the kernel
+is correct when the batch exceeds the grid. The three stages run in sequence
+on shared-memory vectors, separated by ``__syncthreads()``. Stage 2 is the
+generated ``grid::inverse_dynamics_device<T>``. It takes shared-memory
+inputs and outputs, takes its scratch from the dynamic shared-memory arena,
+and returns the torques in ``s_tau``:
 
 .. code-block:: cuda
 
@@ -128,21 +121,17 @@ arena, and returns with the torques in ``s_tau``:
        }
    }
 
-The commanded acceleration never leaves shared memory: stage 1 writes
-``s_qdd_cmd``, stage 2 reads it as the RNEA's ``qdd`` input, and stage 3 reads
-it again. Only the three results are written to global memory, and they stay
-on the device for the next step of whatever pipeline owns the kernel.
+The commanded acceleration ``s_qdd_cmd`` stays in shared memory. Only the
+three results are written to global memory, where they remain on the device.
 
 Initialise and launch
 ---------------------
 
-Before the first launch the host creates the header's streams and registers
-the dynamic shared-memory attribute of the one generated kernel this program
-launches (the host-layer path below). The per-algorithm twin is the right
-spelling: a translation unit compiles every kernel it takes the address of,
-and ``grid::init_grid<T>()`` takes the address of all of them. The fused
-kernel is not in the header, so its arena is registered by hand, sized by the
-``_device`` routine's macro:
+The host creates the header's streams and registers the dynamic
+shared-memory attribute of the one generated kernel this program launches
+(for the layered path below), using the per-algorithm form described on
+:doc:`codegen`. The fused kernel is not in the header, so its arena is
+registered by hand with the size of the ``_device`` routine:
 
 .. code-block:: cuda
 
@@ -166,12 +155,11 @@ One launch covers the whole batch. ``threads`` is capped at
 The layered path
 ----------------
 
-The same step through the generated host function keeps GRiD's layers intact.
 ``grid::inverse_dynamics<T, USE_QDD_FLAG, USE_COMPRESSED_MEM>`` reads its
 inputs from the host side of a ``gridData``, copies them to the device,
-launches the generated ``inverse_dynamics_kernel``, synchronises, and copies
-the torques back into ``hd_data->h_c``. Stages 1 and 3 run as host loops
-around it:
+launches the generated ``inverse_dynamics_kernel``, synchronises and copies
+the torques back into ``hd_data->h_c``. Stages 1 and 3 are host loops around
+it:
 
 .. code-block:: cuda
 
@@ -203,21 +191,16 @@ comes from ``grid::init_gridData<T>(B)`` and is released by
 Why fusion is faster
 --------------------
 
-The layered step crosses the host boundary twice per stage boundary. The host
-function copies two input arrays in, launches one kernel, synchronises the
-device after the copies, after the kernel and after the copy back, and the
-host loops before and after it run at host speed on data that was on the
-device a moment earlier. Each of those boundaries is a fixed cost that does
-not shrink with the batch, so at the batch sizes GRiD targets (tens to
-hundreds of states) they dominate a 7-DoF RNEA.
+The layered step copies two input arrays in, launches one kernel,
+synchronises after the copies, after the kernel and after the copy back, and
+runs the two host loops on data that was on the device. Each of these is a
+fixed cost that does not shrink with the batch. At batches of tens to
+hundreds of states they dominate a 7-DoF RNEA.
 
-The fused step has one launch and no copies. The intermediate ``s_qdd_cmd``
-exists only in shared memory, the inputs were already resident, and the
-outputs stay resident. What remains is the kernel's own time, which is where
-the batch parallelism applies. This is the payoff of the header-only
-entry point, and the reason the generated ``_device`` routines take
-shared-memory operands rather than device pointers: they are designed to be
-called from inside a kernel that already holds the state.
+The fused step has one launch and no copies. The inputs are resident, the
+intermediate exists only in shared memory, and the outputs stay resident.
+The ``_device`` routines take shared-memory operands for this reason: they
+are called from a kernel that already holds the state.
 
 Build, check and time
 ---------------------
@@ -229,16 +212,17 @@ From the repository root:
    bash examples/cuda/fused_control_step/build_and_time.sh --batch 256 --repeats 200
 
 The script generates the header, compiles ``fused_control_step.cu`` with
-``nvcc -arch=sm_XX`` and the shared flag list printed by
-``python -m grid_codegen.nvcc_flags`` (the architecture from ``GRID_CUDA_ARCH``,
-else ``nvidia-smi``, else the generator's default; see
-``grid_codegen/cuda_env.py``), and runs the binary. The binary first computes
-the step both ways on the same deterministic batch and compares the three
-outputs state by state; the worst relative error must be below 1e-4 (both
-paths run the same single-precision RNEA, so the observed error is at the
-rounding level) or the process exits non-zero. It then times each path as the
-median of ``--repeats`` cudaEvent-timed runs after a warm-up. The output has
-the form:
+``nvcc -arch=sm_XX`` and the flag list from ``python -m
+grid_codegen.nvcc_flags``, and runs the binary. The architecture comes from
+``GRID_CUDA_ARCH``, else ``nvidia-smi``, else the generator's default
+(``grid_codegen/cuda_env.py``).
+
+The binary computes the step both ways on the same deterministic batch and
+compares the three outputs state by state. The process exits non-zero unless
+the worst relative error is below 1e-4. Both paths run the same
+single-precision RNEA, so the observed error is at the rounding level. It
+then times each path as the median of ``--repeats`` cudaEvent-timed runs
+after a warm-up:
 
 .. code-block:: text
 
@@ -251,23 +235,34 @@ the form:
 collect. ``--header PATH`` builds against an existing header and skips the
 Python generation step.
 
-On our RTX 5090 (sm_120) at batch 256 the fused kernel takes 7.65 µs and the
-layered path 28.70 µs, medians of 200 runs on an idle GPU, a ratio of 3.75×;
-:doc:`../../release_measurements` records the provenance. A number taken on a
-shared or busy device is not comparable to it.
+On an RTX 5090 (sm_120) at batch 256 with 128 threads per block, the fused
+kernel takes 7.65 µs and the layered path 28.70 µs, a ratio of 3.75×
+(medians of 200 runs on an idle GPU, 16 October 2026).
+:doc:`../../release_measurements` records the provenance. A number taken on
+a shared or busy device is not comparable.
 
 Adapting the kernel
 -------------------
 
-A different robot changes the URDF in the generation step and nothing in the
-kernel, because every size comes from the header's constants. A floating base
-changes the input widths (``q`` is ``NUM_POS`` wide, velocities and torques
-``NUM_VEL`` wide) and the load helpers; ``examples/cuda/README.md`` points at
-the floating-base pattern. A different algorithm changes the ``_device`` call
-and the arena macro, which share the algorithm's name
-(``grid::<ALGO>_DEVICE_DYNAMIC_SHARED_MEM_BYTES<T>()``); grep the generated
-header for the exact signature, since buffer order differs by algorithm. To
-share one ``XImats`` load between several algorithms in the same kernel, use
-the ``_inner`` layer with caller-placed scratch, described in
-``examples/cuda/wrapper_types.md`` and
-:doc:`../../contributing/codegen_architecture`.
+.. list-table::
+   :header-rows: 1
+   :widths: 24 76
+
+   * - Change
+     - What to edit
+   * - Robot
+     - The URDF in the generation step. Every size in the kernel comes from
+       the header's constants.
+   * - Floating base
+     - The input widths (``q`` is ``NUM_POS`` wide; velocities and torques
+       are ``NUM_VEL`` wide) and the load helpers.
+       ``examples/cuda/README.md`` points at the floating-base pattern.
+   * - Algorithm
+     - The ``_device`` call and the arena macro
+       ``grid::<ALGO>_DEVICE_DYNAMIC_SHARED_MEM_BYTES<T>()``. Read the exact
+       signature in the generated header, since buffer order differs by
+       algorithm.
+   * - Several algorithms sharing one ``XImats`` load
+     - Use the ``_inner`` layer with caller-placed scratch
+       (``examples/cuda/wrapper_types.md``,
+       :doc:`../../contributing/codegen_architecture`).
