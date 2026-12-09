@@ -21,7 +21,7 @@ CPU-tested packing and inertial-parameter examples.
    ht = register_robot("iiwa", "path/to/iiwa14.urdf", backend="torch")
 
 See :doc:`../user_guide/python/robot_handle` for the guided tour and
-``bindings/examples/AGENT_INTEGRATION_GUIDE.md`` for the agent-facing
+``docs/AGENT_INTEGRATION_GUIDE.md`` for the agent-facing
 lifecycle notes.
 
 Model inspection

@@ -29,9 +29,10 @@ numpy oracle in `RBDReference` (validated against Pinocchio) and the generated C
   algebra, Pinocchio-validated reference dynamics, URDF parsing). **Four separate peer products** with
   GRiD, all under `A2R-Lab`; grouped here so the top level stays about GRiD itself.
 - `bindings/` — the `grid-rbd` Python package: `register_robot(...)` → numpy / jax / torch handles.
-  Agent-facing API tour: `bindings/examples/AGENT_INTEGRATION_GUIDE.md`.
-- `examples/` — start here: `examples/notebooks/` (Python-wrapper walkthroughs, the "start here" track;
-  see `examples/README.md`), `examples/codegen/` + `examples/cuda/` (generate + validate walkthroughs).
+  Agent-facing API tour: `docs/AGENT_INTEGRATION_GUIDE.md`.
+- `examples/` — the one examples root: `examples/notebooks/` (Python-wrapper walkthroughs, the "start here" track;
+  see `examples/README.md`), `examples/python/` (runnable gallery scripts), `examples/codegen/` + `examples/cuda/`
+  (generate + validate walkthroughs). Debugging printers live in `tools/`; benchmark workloads in `test/benchmarks/`.
 - `test/` — pytest suites (see markers below); `test/cuda_equivalents/` (CUDA equivalence runners),
   `test/python_wrappers/` (jax/torch), `test/benchmarks/` (timing harness + orchestration scripts).
 - `docs/source/` — Sphinx docs (published to https://a2r-lab.org/GRiD/).

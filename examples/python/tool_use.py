@@ -13,7 +13,7 @@ A rigidly-welded tool (a gripper, drill, or carried object) has exactly two effe
 (mid-chain or a leaf), and only a tool that ADDS a joint (an articulated gripper) or a
 two-finger CLOSED-LOOP grasp needs special handling (see E5) -- a rigid tool never does.
 
-Run:  python bindings/examples/tool_use.py [--urdf PATH]
+Run:  python examples/python/tool_use.py [--urdf PATH]
 Needs: pip install -e .  .  nvcc on PATH  .  an iiwa14 URDF
 """
 from __future__ import annotations

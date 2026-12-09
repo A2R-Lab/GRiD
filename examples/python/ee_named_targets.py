@@ -19,7 +19,7 @@ Two routes:
      ee_offsets:     None (frame origin) | one [x,y,z] (or [x,y,z,1]) per selected frame.
      Great for OSC / task-space control where the target/offset changes online without a rebuild.
 
-Run:  python bindings/examples/ee_named_targets.py --urdf PATH --ee-joint JOINT_NAME [--batch 8]
+Run:  python examples/python/ee_named_targets.py --urdf PATH --ee-joint JOINT_NAME [--batch 8]
 Needs: pip install -e .   ·   nvcc on PATH   ·   a URDF + a fixed-joint EE/tool name
 
 NOTE: the EE joint name is robot-specific (it is a <joint> name in YOUR URDF). Pass it with

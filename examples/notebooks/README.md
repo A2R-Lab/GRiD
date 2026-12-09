@@ -25,7 +25,7 @@ or the GPU receipt.
 | 06 | [`06_jax_backend`](06_jax_backend.ipynb) | The JAX backend (`grid_rbd.jax`): `jax.jit` over dynamics, the native batch axis (vmap-equivalent), GRiD's analytic gradient kernels jitted + FD-validated, `idsva_so` vs the numpy handle. Needs the `[jax]` extra. |
 | 07 | [`07_inline_cuda`](07_inline_cuda.ipynb) | Inline CUDA: generate `grid.cuh`, write a kernel that calls `grid::inverse_dynamics_device`, compile with `nvcc` in-notebook, run, and validate vs `RBDReference`. The tutorial version of [`../cuda/`](../cuda/). |
 
-These notebooks (with the runnable scripts in `bindings/examples/`) are the
+These notebooks (with the runnable scripts in [`../python/`](../python/)) are the
 "Easy: Python wrappers" entry point. The "Power user: header-only CUDA" entry
 point lives under [`../codegen/`](../codegen/) and [`../cuda/`](../cuda/);
 notebook 07 is the inline tutorial version of the latter. See the

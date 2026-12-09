@@ -19,7 +19,7 @@ The classic inertial-parameter pipeline, end to end on the GPU surface:
      inverse_dynamics_wrt_params flows the analytic dc/dpi = Y through
      jax.grad — gradient-based sysID / adaptive control without FD.
 
-Run:  .venv/bin/python bindings/examples/system_identification.py [--urdf PATH]
+Run:  .venv/bin/python examples/python/system_identification.py [--urdf PATH]
 """
 import argparse
 from pathlib import Path

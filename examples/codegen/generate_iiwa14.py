@@ -45,7 +45,7 @@ def main():
     print()
     print("Next steps:")
     print("  1. Compile a CUDA program against the generated header")
-    print("  2. Use examples/codegen/print_grid.py to compile and run the built-in print kernel")
+    print("  2. Use tools/print_grid.py to compile and run the built-in print kernel")
     print("  3. Run `pytest -m cuda_equivalence` (or SPLIT=1 test/run_gpu_proof.sh) for CUDA equivalence")
 
 

@@ -1,6 +1,7 @@
 """CPU-only checks for documented interfaces and runnable input examples."""
 import ast
 import csv
+import importlib.util
 import os
 import re
 from pathlib import Path
@@ -14,11 +15,20 @@ except ModuleNotFoundError:  # Python 3.10
 import numpy as np
 import pytest
 
-from examples import go2_self_clearance
 from examples.integrator_semantics import position_error
 from examples.model_inputs import inertial_parameters, model_inputs, regressor_residual
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load_script(path):
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+go2_self_clearance = _load_script(ROOT / "examples/python/go2_self_clearance.py")
 PIP_PIN = r"^\s*(?:python -m )?pip install ['\"]?grid-rbd==([^'\"\s]+)"
 
 INSTALL_PINS = {
@@ -277,7 +287,7 @@ def test_fused_control_step_example_registers_per_algorithm():
 
 
 def test_jax_ik_example_uses_only_jax_and_grid_rbd():
-    path = ROOT / "examples/jax/ik_gradient_descent.py"
+    path = ROOT / "examples/python/ik_gradient_descent.py"
     tree = ast.parse(path.read_text())
     imported = set()
     for node in ast.walk(tree):
@@ -288,7 +298,7 @@ def test_jax_ik_example_uses_only_jax_and_grid_rbd():
     assert {"jax", "grid_rbd"} <= imported
     assert imported <= {"jax", "grid_rbd", "argparse", "sys", "pathlib", "__future__"}, imported
     page = (ROOT / "docs/source/user_guide/python/jax_ik_gradient_descent.rst").read_text()
-    assert "examples/jax/ik_gradient_descent.py" in page
+    assert "examples/python/ik_gradient_descent.py" in page
 
 
 def test_reference_integrator_constant_acceleration():

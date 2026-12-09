@@ -273,7 +273,7 @@ batched = jax.vmap(step)(qb, qdb, ub)            # batch with no Python loop
   finite-difference.
 - For a resident rollout, put a GRiD call inside `jax.lax.scan` so a whole K-step MPC/rollout
   horizon is one GPU program and the state is carried device-to-device. See
-  [`jax_gpu_resident.py`](../../test/benchmarks/jax_gpu_resident.py) for a timed comparison vs the host-roundtrip
+  [`jax_gpu_resident.py`](../test/benchmarks/jax_gpu_resident.py) for a timed comparison vs the host-roundtrip
   anti-pattern (often 10×+).
 - `donate_argnums=` lets XLA reuse an input buffer in place.
 - To get numpy at the end, `gj.to_host(outputs)` (array or pytree) moves through XLA's
@@ -294,7 +294,7 @@ out = g(q_new, qd_new, u_new)                    # memcpy-in + replay + memcpy-o
 
 `capture()` collapses dozens of per-kernel launches into a single graph replay, a large win
 in tight MPC / RL loops where launch overhead dominates. See
-[`torch_cuda_graphs.py`](../../test/benchmarks/torch_cuda_graphs.py).
+[`torch_cuda_graphs.py`](../test/benchmarks/torch_cuda_graphs.py).
 
 Host round trips follow the same allocate-once pattern. `.cpu()` on a big output is a pageable staged copy.
 Allocate page-locked mirrors once (`host = gt.pinned_host_like(g.static_out)`) and reuse them with
@@ -414,7 +414,7 @@ Fetch the baked table from `handle.inertia_params` / `handle.transform_params`, 
 back. Passing the baked values back is byte-identical to a plain build. Each flag re-keys the
 cache (the mutable `.so` coexists with the baked one). This is the entry point for
 system identification, payload changes, domain randomization, and kinematic calibration; see
-[`runtime_params.py`](runtime_params.py).
+[`runtime_params.py`](../examples/python/runtime_params.py).
 
 ```python
 h = grid_rbd.register_robot("arm", urdf, runtime_inertia=True)
@@ -426,7 +426,7 @@ h.set_inertia_params(I)               # every later forward_dynamics uses it —
 ## Named end-effector targets
 
 The EE kernels target leaf links by default. To target a specific frame (tool flange, TCP,
-sensor), select it by joint name. There are two routes; see [`ee_named_targets.py`](ee_named_targets.py).
+sensor), select it by joint name. There are two routes; see [`ee_named_targets.py`](../examples/python/ee_named_targets.py).
 
 - Baked (codegen, jittable, all surfaces): `register_robot(..., ee_joint_names=["tool_joint"])`.
   `ee_joint_names` is in the cache key, so distinct targets land in distinct entries. The named
@@ -535,29 +535,29 @@ activations and terms. See `examples/cuda/wrapper_types.md`.
 | big-robot SO builds are heavy (10s of GB RAM, minutes) | use `algorithm_list=` to build only what you need, and prebuild offline |
 
 ## Runnable examples in this folder
-- [`quickstart_iiwa14.py`](quickstart_iiwa14.py): register + call every method (numpy).
-- [`jax_gpu_resident.py`](../../test/benchmarks/jax_gpu_resident.py): residency, jit/vmap/grad, `lax.scan` rollout,
+- [`quickstart_iiwa14.py`](../examples/python/quickstart_iiwa14.py): register + call every method (numpy).
+- [`jax_gpu_resident.py`](../test/benchmarks/jax_gpu_resident.py): residency, jit/vmap/grad, `lax.scan` rollout,
   donate, dlpack. The reference for the JAX fast path.
-- [`jax_gpu_resident_go2.py`](../../test/benchmarks/jax_gpu_resident_go2.py): the floating-base twin (go2, nq=19/nv=18):
+- [`jax_gpu_resident_go2.py`](../test/benchmarks/jax_gpu_resident_go2.py): the floating-base twin (go2, nq=19/nv=18):
   same demos plus GRiD's own `integrator` kernel inside the scan for the on-manifold base retract.
-- [`torch_cuda_graphs.py`](../../test/benchmarks/torch_cuda_graphs.py): CUDA tensors, autograd, CUDA-Graphs replay
+- [`torch_cuda_graphs.py`](../test/benchmarks/torch_cuda_graphs.py): CUDA tensors, autograd, CUDA-Graphs replay
   (the graph win is CPU-submit cost, ~13 us eager vs ~2 us replay; wall time is ~break-even).
-- [`torch_cuda_graphs_go2.py`](../../test/benchmarks/torch_cuda_graphs_go2.py): the floating-base twin.
-- [`derivatives.py`](derivatives.py): analytic first-order (`inverse/forward_dynamics_gradient`
+- [`torch_cuda_graphs_go2.py`](../test/benchmarks/torch_cuda_graphs_go2.py): the floating-base twin.
+- [`derivatives.py`](../examples/python/derivatives.py): analytic first-order (`inverse/forward_dynamics_gradient`
   = id_du/fd_du, `end_effector_pose_gradient`) + second-order (`idsva_so`/`fdsva_so`) tensors,
   and the `jit`/`vmap`/`grad` autodiff idioms that pull the same Jacobians through a cost.
-- [`runtime_params.py`](runtime_params.py): `set_inertia_params` (runtime_inertia) +
+- [`runtime_params.py`](../examples/python/runtime_params.py): `set_inertia_params` (runtime_inertia) +
   `set_transform_params` (runtime_transform): sysID / payload / domain-rand / calibration,
   no recompile (numpy).
-- [`ee_named_targets.py`](ee_named_targets.py): named EE frames: baked `ee_joint_names=`
+- [`ee_named_targets.py`](../examples/python/ee_named_targets.py): named EE frames: baked `ee_joint_names=`
   (value + gradient + hessian) and the runtime `end_effector_pose[_gradient]_runtime` frame/offset.
-- [`tool_use.py`](tool_use.py): weld a rigid tool/payload at runtime (`attach_tool`/`detach_tool`),
+- [`tool_use.py`](../examples/python/tool_use.py): weld a rigid tool/payload at runtime (`attach_tool`/`detach_tool`),
   no recompile: payload inertia + a full SE(3) tool-tip frame, attach anywhere, gripping + closed-loop
   recipes, payload-hypothesis sweep.
-- [`multi_contact_fext.py`](multi_contact_fext.py): multi-contact stance forces: register go2 with
+- [`multi_contact_fext.py`](../examples/python/multi_contact_fext.py): multi-contact stance forces: register go2 with
   `contact_frames=[four feet]`, map per-foot world-aligned wrenches to joint-local `f_ext` in one
   `contact_fext` call, feed the result to `inverse_dynamics`/`forward_dynamics` as `f_ext=`.
-- [`system_identification.py`](system_identification.py): least-squares inertial-parameter fit with
+- [`system_identification.py`](../examples/python/system_identification.py): least-squares inertial-parameter fit with
   the joint-torque regressor (`tau = Y·π`), verified in torque space, pushed back into the running
   model via `set_inertia_params`, plus the differentiable outer loop (`inverse_dynamics_wrt_params`
   under `jax.grad`).

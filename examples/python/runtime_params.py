@@ -20,7 +20,7 @@ yet — register_robot raises a clear error if you ask). Both are byte-identical
 when you pass the baked values straight back. Each re-keys the cache, so the runtime-mutable .so
 coexists with the plain one.
 
-Run:  python bindings/examples/runtime_params.py [--urdf PATH]
+Run:  python examples/python/runtime_params.py [--urdf PATH]
 Needs: pip install -e .   ·   nvcc on PATH   ·   an iiwa14 URDF
 """
 from __future__ import annotations

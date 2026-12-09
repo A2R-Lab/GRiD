@@ -179,11 +179,11 @@ gravity: its contribution is already in ``Y_inertia``. This unconstrained
 least-squares fit does not enforce physical inertias or nonnegative armature,
 and excitation and parameter dependencies can make the design rank deficient.
 
-``examples/armature_identification.py``, in the source repository and not in
+``examples/python/armature_identification.py``, in the source repository and not in
 the wheel, keeps link inertias known, reports singular values and held-out
 torque error, and rejects an unexcited negative control on synthetic,
 noise-free data. Run
-``python examples/armature_identification.py /path/to/robot.urdf`` from a
+``python examples/python/armature_identification.py /path/to/robot.urdf`` from a
 checkout; add ``--floating-base`` for a floating model.
 
 Runtime geometry limits

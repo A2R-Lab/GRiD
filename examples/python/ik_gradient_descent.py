@@ -11,7 +11,7 @@ optimiser library is involved.
 The targets are end-effector positions of known joint configurations, so each
 one is reachable and the final error is a direct measure of convergence.
 
-    .venv/bin/python examples/jax/ik_gradient_descent.py [--steps 300] [--batch 8]
+    .venv/bin/python examples/python/ik_gradient_descent.py [--steps 300] [--batch 8]
 
 Needs ``pip install "grid-rbd[jax]"`` with a CUDA jax wheel, nvcc on PATH and
 a GPU. The first call compiles the iiwa14 ``.so`` once (the cold/warm table on

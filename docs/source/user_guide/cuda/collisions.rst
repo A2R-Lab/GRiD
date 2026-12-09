@@ -372,8 +372,8 @@ From a bundled robot to self-clearance
 --------------------------------------
 
 This walkthrough computes the self-clearance of the bundled go2 at two
-poses. Download the :download:`Python script <../../../examples/go2_self_clearance.py>`,
-:download:`CUDA source <../../../examples/go2_self_clearance.cu>`,
+poses. Download the :download:`Python script <../../../../examples/python/go2_self_clearance.py>`,
+:download:`CUDA source <../../../../examples/python/go2_self_clearance.cu>`,
 and :download:`go2.urdf <../../../../grid_assets/robots/go2.urdf>` into the same
 directory. This example fixes the base and uses only primitive geometry.
 

@@ -10,7 +10,7 @@ Demonstrates the register-then-run UX:
        arrays. Every method is batched on axis 0.
 
 Run with:
-    python bindings/examples/quickstart_iiwa14.py
+    python examples/python/quickstart_iiwa14.py
 
 Requires:
     pip install -e .   # in your virtualenv

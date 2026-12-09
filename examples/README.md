@@ -12,9 +12,8 @@ your own kernels). Pick a track by how you intend to use GRiD.
 | entry point | track | dir | "I want to…" |
 |-------------|-------|-----|--------------|
 | Easy: Python wrappers | Python bindings | [`notebooks/`](notebooks/) | call GRiD dynamics from Python (numpy / torch / JAX), batched on the GPU. Start here. |
-| Easy: Python wrappers | Runnable scripts | [`../bindings/examples/`](../bindings/examples/) | task-shaped, runnable binding scripts (GPU residency, tools/payloads, multi-contact, sysID, named EE targets, runtime params) |
+| Easy: Python wrappers | Runnable scripts | [`python/`](python/) | task-shaped scripts: tools and payloads, system identification, named end-effector targets, runtime parameters, inverse kinematics with plain JAX, go2 self-clearance |
 | Easy: Python wrappers | First result | [`first_result_iiwa14.py`](first_result_iiwa14.py), [`first_result_go2.py`](first_result_go2.py) | run forward dynamics on a model shipped in the wheel (`grid_rbd.example_urdf`), fixed and floating base, in twenty lines |
-| Easy: Python wrappers | Plain-JAX optimisation | [`jax/`](jax/) | run `jax.grad` through GRiD and write the optimiser myself (inverse kinematics by gradient descent, no optimiser library) |
 | Power user: header-only CUDA | Codegen | [`codegen/`](codegen/) | generate a `grid.cuh` from a URDF and drop it into my own C++/CUDA project |
 | Power user: header-only CUDA | Hand-written CUDA | [`cuda/`](cuda/) | write my own CUDA kernel that `#include`s the generated header |
 
@@ -31,26 +30,15 @@ no exception was raised. This is the recommended starting point.
 
 See [`notebooks/README.md`](notebooks/README.md) for the index and setup.
 
-## `../bindings/examples/`: runnable binding scripts
+## `python/`: runnable scripts
 
 Task-shaped scripts on the same `grid_rbd` surface the notebooks teach. Each
-one is a runnable `.py` with a workflow narrative: GPU-resident JAX/torch
-pipelines with CUDA graphs, welded tools/payloads, multi-contact stance
-forces, least-squares system identification, named end-effector targets,
-runtime parameter mutation. They are indexed in
-[`../bindings/examples/AGENT_INTEGRATION_GUIDE.md`](../bindings/examples/AGENT_INTEGRATION_GUIDE.md)
-under "Runnable examples".
-
-## `jax/`: gradient descent through GRiD with plain JAX
-
-`jax/ik_gradient_descent.py` solves inverse kinematics for the iiwa14 by
-gradient descent on the end-effector position error, with `jax.grad` running
-through `robot.end_effector_pose` on the JAX handle. GRiD supplies the
-differentiable primitive (the forward and its analytic Jacobian as FFI
-calls); `jax.grad`, `jax.jit` and `jax.lax.fori_loop` supply the rest, and
-the update rule is written out by hand. It needs `grid-rbd[jax]`, a CUDA jax
-wheel and a GPU, runs in seconds on a cached build, and asserts the final
-error. The tutorial page on the site walks through it.
+one is a runnable `.py` that ends on a check. `python/ik_gradient_descent.py`
+solves inverse kinematics for the iiwa14 by gradient descent with `jax.grad`
+running through `robot.end_effector_pose`; the tutorial page on the site
+walks through it. `python/go2_self_clearance.py` and its `.cu` source are the
+files the go2 quickstart downloads. The agent-facing API tour is
+[`../docs/AGENT_INTEGRATION_GUIDE.md`](../docs/AGENT_INTEGRATION_GUIDE.md).
 
 ## `codegen/`: generate `grid.cuh` for your own project
 

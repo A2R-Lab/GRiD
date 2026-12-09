@@ -53,7 +53,7 @@ For your own robot, `grid_rbd.load_robot(urdf)` exposes the compiled CUDA throug
 See [the robot handle](https://a2r-lab.org/GRiD/docs/user_guide/python/robot_handle.html) and
 [installation](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/installation.html).
 Deep tutorial: [gradient descent through GRiD with plain JAX](https://a2r-lab.org/GRiD/docs/user_guide/python/jax_ik_gradient_descent.html)
-(`examples/jax/ik_gradient_descent.py`).
+(`examples/python/ik_gradient_descent.py`).
 
 ### Header-only CUDA
 Generate one self-contained `grid.cuh` and `#include` it in your own kernels. This path needs only the generator and

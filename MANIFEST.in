@@ -21,6 +21,5 @@ prune external/RBDReference/tests
 prune external/RBDReference/docs
 prune external/RBDReference/equivalents
 prune bindings/tests
-prune bindings/examples
 prune tools
 exclude gpu-proof.json CLAUDE.md

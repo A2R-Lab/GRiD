@@ -17,7 +17,7 @@ two ways to reach them and this file shows both:
      that contracts your cotangent with the SAME analytic Jacobian. You write physics + cost;
      grad does the chain rule with no finite differencing.
 
-Run:  python bindings/examples/derivatives.py [--urdf PATH] [--batch 64]
+Run:  python examples/python/derivatives.py [--urdf PATH] [--batch 64]
 Needs: pip install -e .[jax]   ·   nvcc on PATH   ·   an iiwa14 URDF
 """
 from __future__ import annotations
