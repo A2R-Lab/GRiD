@@ -573,7 +573,13 @@ def _build_notice_start(name: str, meta: dict, gen_dir: Path, cache_dir: Path,
     from ._compile import _build_jobs
     nv = int(meta.get("num_vel", meta.get("NUM_VEL", 0)) or 0)
     units = len(list(gen_dir.glob("wrapper_*.cu")))
-    size = "6 to 10 min for a humanoid" if nv >= 20 else "typically 1–3 min for an arm or quadruped"
+    if nv >= 20:
+        size = "6 to 10 min for a humanoid"
+    elif meta.get("floating_base"):
+        # A floating base also builds the MuJoCo-convention kernels.
+        size = "typically 3 to 12 min for a floating-base robot, longer on few cores"
+    else:
+        size = "typically 1 to 3 min for a fixed-base arm"
     if untracked_inputs:
         build = "a fresh nvcc build"
         reuse = f"Registration rebuilds because of untracked compiler inputs ({', '.join(untracked_inputs)})"

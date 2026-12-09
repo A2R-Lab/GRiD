@@ -1016,7 +1016,7 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
                              "const int JOINT_FRICTION_MODEL_TANH = 1;",
                              ] if self._jd_tanh_active() else []) + [ \
                              "const int Q_QD_U_STRIDE = " + str(3 * self.robot.get_num_pos()) + ";", \
-                             "// h_q_qd_u / h_q_qd_qdd input ABI (PUBLISHED — docs: user_guide/concepts/input_output_abi):", \
+                             "// h_q_qd_u / h_q_qd_qdd input ABI (PUBLISHED — docs: user_guide/cuda/input_output_abi):", \
                              "// three NUM_POS-wide slots per timestep (stride Q_QD_U_STRIDE = 3*NUM_POS):", \
                              "//   q at +GRID_Q_OFFSET | qd at +GRID_QD_OFFSET | u (or qdd) at +GRID_U_OFFSET.", \
                              "// qd/u/qdd are passed at nq width; floating base: nv live values in the LEADING", \

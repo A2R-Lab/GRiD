@@ -456,7 +456,8 @@ differentiable inputs of each method.
 * "concrete arrays only": the method is composed on the host. On JAX a traced
   input raises ``NotImplementedError``, so the method is not available under
   ``jax.jit``, ``jax.grad`` or ``jax.vmap``. On PyTorch an input that
-  requires a gradient raises ``NotImplementedError``; detach it.
+  requires a gradient raises ``NotImplementedError``; detach it or call
+  under ``torch.no_grad()``.
 * The differentiable value methods take a link-frame ``f_ext`` and
   differentiate in it. ``nonlinear_effects`` and ``plant_step`` are
   forward-only without a load and are covered on
