@@ -124,6 +124,10 @@ static int grid_ctx_create_locked(GridCtx **out, const grid::grid_device_pool_t 
         // never uninitialised memory, whatever a kernel might read.
         e = cudaMemset(c->data->d_q_qd_u, 0, (size_t)3 * grid::NUM_JOINTS * kMaxBatch * sizeof(T));
         if (e == cudaSuccess) e = cudaMemset(c->data->d_qdd, 0, (size_t)grid::NUM_JOINTS * kMaxBatch * sizeof(T));
+        // cudaMemset on device memory returns before the fill completes. It is queued on the
+        // default stream, and a caller's non-blocking stream (XLA's) is not ordered after it:
+        // without this wait the fill can land on top of the first call's input copies.
+        if (e == cudaSuccess) e = cudaStreamSynchronize(0);
         if (e != cudaSuccess) failed_op = "staging memset";
     }
     if (e != cudaSuccess) {

@@ -1846,6 +1846,8 @@ def gen_init_gridData(self):
                   "    // copy to d_f_ext to apply external forces.", \
                   "    gpuErrchk(cudaMalloc((void**)&hd_data->d_f_ext, 6*NUM_BODIES*NUM_TIMESTEPS*sizeof(T)));", \
                   "    gpuErrchk(cudaMemset(hd_data->d_f_ext, 0, 6*NUM_BODIES*NUM_TIMESTEPS*sizeof(T)));", \
+                  "    // the fill is queued on the default stream; wait so a non-blocking caller stream cannot race it", \
+                  "    gpuErrchk(cudaStreamSynchronize(0));", \
                   "    hd_data->h_f_ext = (T *)calloc(6*NUM_BODIES*NUM_TIMESTEPS, sizeof(T));", \
                   "}", \
                   "if (needs_dynamics) {", \
