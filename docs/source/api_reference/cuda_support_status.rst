@@ -1,7 +1,3 @@
-.. raw:: html
-
-   <span id="cuda-support-status"></span>
-
 Support matrix
 ==============
 
@@ -345,11 +341,6 @@ Differences between the handles
 The configurations measured or validated for a release are on the
 :doc:`release measurements <../release_measurements>` and its linked receipts.
 
-.. raw:: html
-
-   <span id="fixed-base-robots"></span>
-   <span id="floating-base-robots"></span>
-
 Shared-Memory Fallbacks
 -----------------------
 
@@ -367,10 +358,6 @@ deployment GPU supports that much dynamic shared memory. Before a launch the
 runtime compares the request with the device limit. The selection depends on
 robot dimensions, base type and topology, never on a robot's name.
 
-.. raw:: html
-
-   <span id="known-caveats"></span>
-
 Known limits
 ------------
 
@@ -387,10 +374,6 @@ Known limits
 * The best tier depends on register pressure and occupancy. Measure on the
   target GPU. The tier names are ``TIER_SHARED``, ``TIER_LITE`` and
   ``TIER_MINIMAL``; ``TIER_PERF`` is not accepted.
-
-.. raw:: html
-
-   <span id="algorithm-catalog"></span>
 
 Sources of the algorithms
 -------------------------

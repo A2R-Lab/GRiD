@@ -1,5 +1,5 @@
 {
- "note": "Pages of the published site that moved, merged, split or were dropped, and the pages created for them. docs/build_site.py writes a redirect at the old path for each entry of \"moves\", docs/check_site.py checks the entries against docs/site_inventory.json, and docs/MOVES_0_7_6.md is written from this file (python docs/build_site.py --write-ledger). Paths are Sphinx document names under docs/source. An entry with \"unpublished\": true is a path that was never on the published site and exists in this file only so that links written during the release still resolve.",
+ "note": "Pages of the published site that moved, merged, split or were dropped, and the pages created for them. docs/build_site.py writes a redirect at the old path for each entry of \"moves\", docs/check_site.py checks the entries against docs/site_inventory.json, and docs/MOVES_0_7_6.md is written from this file (python docs/build_site.py --write-ledger). Paths are Sphinx document names under docs/source. An entry with \"unpublished\": true is a path that was never on the published site and exists in this file only so that links written during the release still resolve. \"retired_anchors\" lists section ids that left a page which is still built (page, old id, new page#id); the assembler keeps each id on the page and docs/check_site.py checks it.",
  "release": "0.7.6",
  "created": [
   {
@@ -69,7 +69,12 @@
    "old": "user_guide/concepts/algorithms/centroidal_and_bias",
    "new": "user_guide/algorithms/centroidal_and_bias",
    "kind": "moved",
-   "note": "To Algorithms."
+   "note": "To Algorithms.",
+   "anchors": {
+    "implementation": "user_guide/algorithms/centroidal_and_bias#notes",
+    "in-grid": "user_guide/algorithms/centroidal_and_bias#notes",
+    "see-also": "user_guide/algorithms/centroidal_and_bias#bias-terms-centroidal-quantities-and-energy"
+   }
   },
   {
    "old": "user_guide/concepts/algorithms/crba",
@@ -102,7 +107,12 @@
    "old": "user_guide/concepts/algorithms/frame_jacobian",
    "new": "user_guide/algorithms/frame_jacobian",
    "kind": "moved",
-   "note": "To Algorithms."
+   "note": "To Algorithms.",
+   "anchors": {
+    "implementation": "user_guide/algorithms/frame_jacobian#generated-cuda",
+    "see-also": "user_guide/algorithms/frame_jacobian#frame-jacobian-general-frame-geometric-jacobian",
+    "validation-pinocchio-oracle": "user_guide/algorithms/frame_jacobian#derivatives"
+   }
   },
   {
    "old": "user_guide/concepts/algorithms/idsva",
@@ -128,7 +138,12 @@
    "old": "user_guide/concepts/algorithms/integrators_and_plant",
    "new": "user_guide/algorithms/integrators_and_plant",
    "kind": "moved",
-   "note": "To Algorithms."
+   "note": "To Algorithms.",
+   "anchors": {
+    "implementation": "user_guide/algorithms/integrators_and_plant#what-the-step-computes",
+    "in-grid": "user_guide/algorithms/integrators_and_plant#what-the-step-computes",
+    "see-also": "user_guide/algorithms/integrators_and_plant#tracking-on-quaternion-models"
+   }
   },
   {
    "old": "user_guide/concepts/algorithms/inverse_dynamics",
@@ -147,7 +162,12 @@
    "old": "user_guide/concepts/algorithms/kinematics",
    "new": "user_guide/algorithms/kinematics",
    "kind": "moved",
-   "note": "To Algorithms."
+   "note": "To Algorithms.",
+   "anchors": {
+    "implementation": "user_guide/algorithms/kinematics#conventions-and-variants",
+    "in-grid": "user_guide/algorithms/kinematics#conventions-and-variants",
+    "see-also": "user_guide/algorithms/kinematics#kinematics-end-effector-pose-jacobian-hessian"
+   }
   },
   {
    "old": "user_guide/concepts/algorithms/minv",
@@ -189,7 +209,12 @@
    "old": "user_guide/concepts/design_principles",
    "new": "contributing/design_principles",
    "kind": "moved",
-   "note": "To Contributing."
+   "note": "To Contributing.",
+   "anchors": {
+    "adding-or-modifying-an-algorithm": "contributing/design_principles#validation",
+    "further-reading": "contributing/design_principles#diagnostic-tools",
+    "summary": "contributing/design_principles#audience-and-entry-points"
+   }
   },
   {
    "old": "user_guide/concepts/index",
@@ -204,7 +229,10 @@
    "old": "user_guide/concepts/input_output_abi",
    "new": "user_guide/cuda/input_output_abi",
    "kind": "moved",
-   "note": "To Header-only CUDA, trimmed to the raw kernel buffer; the handle-facing rules are on Conventions."
+   "note": "To Header-only CUDA, trimmed to the raw kernel buffer; the handle-facing rules are on Conventions.",
+   "anchors": {
+    "protection-by-surface": "user_guide/cuda/input_output_abi#stability"
+   }
   },
   {
    "old": "user_guide/concepts/library_safe_initialization",
@@ -218,7 +246,11 @@
    "kind": "moved",
    "note": "To Python guide, rewritten as the MuJoCo interfaces page; it now also holds the world-fixed load contract from migrating_to_0_7_6.",
    "anchors": {
-    "the-mujoco-mjx-output-convention": "user_guide/python/mjx_convention#mujoco-interfaces"
+    "convention-map-per-function": "user_guide/python/mjx_convention#transform-of-each-output",
+    "the-mujoco-mjx-output-convention": "user_guide/python/mjx_convention#mujoco-interfaces",
+    "the-two-raw-differences": "user_guide/python/mjx_convention#what-differs-under-the-mujoco-convention",
+    "three-ways-to-request-it": "user_guide/python/mjx_convention#requesting-the-convention",
+    "value-and-derivative-transforms": "user_guide/python/mjx_convention#transform-of-each-output"
    }
   },
   {
@@ -237,7 +269,16 @@
    "old": "user_guide/concepts/resource_tier_system",
    "new": "user_guide/cuda/resource_tier_system",
    "kind": "moved",
-   "note": "To Header-only CUDA."
+   "note": "To Header-only CUDA.",
+   "anchors": {
+    "a-separate-lite-smem-target": "user_guide/cuda/resource_tier_system#design-rationale",
+    "audience-and-entry-points": "user_guide/cuda/resource_tier_system#design-rationale",
+    "definition": "user_guide/cuda/resource_tier_system#tiers",
+    "no-tier-knob-on-the-python-surface": "user_guide/cuda/resource_tier_system#design-rationale",
+    "one-body-per-algorithm": "user_guide/cuda/resource_tier_system#design-rationale",
+    "references": "user_guide/cuda/resource_tier_system#design-rationale",
+    "relation-to-block-size": "user_guide/cuda/resource_tier_system#design-rationale"
+   }
   },
   {
    "old": "user_guide/concepts/runtime_contexts",
@@ -251,6 +292,7 @@
    "kind": "split",
    "note": "Build calls, cache, build times and warming to Building and caching; the load_robot passage to First result; the go2 self-clearance walkthrough to Collisions.",
    "anchors": {
+    "cache-anatomy": "user_guide/getting_started/building_and_caching#cache-layout",
     "fast-robot-setup": "user_guide/getting_started/building_and_caching#building-and-caching",
     "from-a-bundled-robot-to-self-clearance": "user_guide/cuda/collisions#from-a-bundled-robot-to-self-clearance",
     "go2-first-run": "user_guide/cuda/collisions#go2-first-run",
@@ -286,7 +328,10 @@
    "old": "user_guide/tutorials/adding_an_algorithm",
    "new": "contributing/adding_an_algorithm",
    "kind": "moved",
-   "note": "To Contributing."
+   "note": "To Contributing.",
+   "anchors": {
+    "adding-a-new-algorithm": "contributing/adding_an_algorithm#adding-an-algorithm"
+   }
   },
   {
    "old": "user_guide/tutorials/backend_coverage",
@@ -308,7 +353,8 @@
     "autotune-launch-config": "user_guide/performance/tuning#autotune-launch-config",
     "autotune-launch-config-for-your-robot-gpu": "user_guide/performance/tuning#autotune-launch-config-for-your-robot-gpu",
     "per-host-autotuning-recommended-for-production": "user_guide/performance/tuning#per-host-autotuning-recommended-for-production",
-    "re-baking-launch-configs-refresh-launch-configs-sh": "user_guide/performance/tuning#re-baking-launch-configs-refresh-launch-configs-sh"
+    "re-baking-launch-configs-refresh-launch-configs-sh": "user_guide/performance/tuning#re-baking-launch-configs-refresh-launch-configs-sh",
+    "see-also": "contributing/benchmarks#benchmarks"
    }
   },
   {
@@ -327,13 +373,23 @@
    "old": "user_guide/tutorials/cuda_support_status",
    "new": "api_reference/cuda_support_status",
    "kind": "moved",
-   "note": "To Reference."
+   "note": "To Reference.",
+   "anchors": {
+    "algorithm-catalog": "api_reference/cuda_support_status#sources-of-the-algorithms",
+    "cuda-support-status": "api_reference/cuda_support_status#support-matrix",
+    "fixed-base-robots": "api_reference/cuda_support_status#shared-memory-fallbacks",
+    "floating-base-robots": "api_reference/cuda_support_status#shared-memory-fallbacks",
+    "known-caveats": "api_reference/cuda_support_status#known-limits"
+   }
   },
   {
    "old": "user_guide/tutorials/cuda_validation",
    "new": "contributing/cuda_validation",
    "kind": "moved",
-   "note": "To Contributing."
+   "note": "To Contributing.",
+   "anchors": {
+    "cuda-validation-and-performance-reporting": "contributing/cuda_validation#validation-and-receipts"
+   }
   },
   {
    "old": "user_guide/tutorials/fused_cuda_control_step",
@@ -461,6 +517,93 @@
     "fixed-and-floating-input-packing": "user_guide/python/coordinate_conventions#fixed-and-floating-input-packing"
    },
    "unpublished": true
+  }
+ ],
+ "retired_anchors": [
+  {
+   "page": "user_guide/getting_started/compatibility",
+   "anchor": "runtime-contexts",
+   "new": "user_guide/getting_started/compatibility#known-limitations"
+  },
+  {
+   "page": "user_guide/getting_started/compatibility",
+   "anchor": "captured-cuda-graphs-torch",
+   "new": "user_guide/getting_started/compatibility#known-limitations"
+  },
+  {
+   "page": "user_guide/getting_started/compatibility",
+   "anchor": "operands",
+   "new": "user_guide/getting_started/compatibility#known-limitations"
+  },
+  {
+   "page": "user_guide/getting_started/compatibility",
+   "anchor": "differentiation",
+   "new": "user_guide/getting_started/compatibility#known-limitations"
+  },
+  {
+   "page": "user_guide/getting_started/compatibility",
+   "anchor": "build-cost",
+   "new": "user_guide/getting_started/compatibility#known-limitations"
+  },
+  {
+   "page": "user_guide/getting_started/installation",
+   "anchor": "runtime-requirements",
+   "new": "user_guide/getting_started/installation#requirements"
+  },
+  {
+   "page": "user_guide/getting_started/installation",
+   "anchor": "header-only-use-cuda-power-users",
+   "new": "user_guide/getting_started/installation#header-only-use"
+  },
+  {
+   "page": "user_guide/getting_started/installation",
+   "anchor": "docker-image",
+   "new": "user_guide/getting_started/installation#containers"
+  },
+  {
+   "page": "user_guide/getting_started/installation",
+   "anchor": "conda-environment",
+   "new": "user_guide/getting_started/installation#conda-and-uv"
+  },
+  {
+   "page": "user_guide/getting_started/installation",
+   "anchor": "uv",
+   "new": "user_guide/getting_started/installation#conda-and-uv"
+  },
+  {
+   "page": "user_guide/getting_started/installation",
+   "anchor": "source-installation-development",
+   "new": "user_guide/getting_started/installation#source-install-for-contributors"
+  },
+  {
+   "page": "user_guide/getting_started/installation",
+   "anchor": "install-cuda-dependencies",
+   "new": "user_guide/getting_started/installation#requirements"
+  },
+  {
+   "page": "user_guide/getting_started/installation",
+   "anchor": "download-and-install-cuda",
+   "new": "user_guide/getting_started/installation#requirements"
+  },
+  {
+   "page": "user_guide/getting_started/installation",
+   "anchor": "add-the-following-to-bashrc",
+   "new": "user_guide/getting_started/installation#requirements"
+  },
+  {
+   "page": "user_guide/getting_started/installation",
+   "anchor": "release-check",
+   "new": "user_guide/getting_started/installation#source-install-for-contributors"
+  },
+  {
+   "page": "user_guide/getting_started/migrating_to_0_7_6",
+   "anchor": "world-fixed-loads",
+   "new": "user_guide/python/mjx_convention#world-fixed-loads"
+  },
+  {
+   "page": "user_guide/getting_started/migrating_to_0_7_6",
+   "anchor": "world-fixed-loads-on-the-three-handles",
+   "new": "user_guide/python/mjx_convention#what-takes-a-world-fixed-load"
   }
  ]
 }

@@ -6,6 +6,7 @@ No GPU is used. Requires a Sphinx HTML build and a fresh output directory.
 import argparse
 import html
 import json
+import re
 import shutil
 from pathlib import Path
 from urllib.parse import quote
@@ -49,6 +50,64 @@ def load_moves(path=MOVES_FILE):
     return moves
 
 
+def load_retired(path=MOVES_FILE):
+    """Read the retired anchors as ``{page.html: {old id: new.html#id}}``.
+
+    A retired anchor is a section id that left a page which is still built. No
+    redirect page stands at that path, so the assembler keeps the id on the page
+    itself (see ``retire_anchors``).
+    """
+    retired = {}
+    for entry in json.loads(Path(path).read_text(encoding="utf-8")).get("retired_anchors", ()):
+        name, _, fragment = entry["new"].partition("#")
+        if not fragment:
+            raise ValueError(f"Retired anchor needs a destination id: {entry['page']}#{entry['anchor']}")
+        retired.setdefault(entry["page"] + ".html", {})[entry["anchor"]] = (
+            (name or entry["page"]) + ".html#" + fragment)
+    return retired
+
+
+RETIRED_SCRIPT = ('<script>(function () {{ var m = {anchors}; function go() {{ var h = location.hash.slice(1); '
+                  'try {{ h = decodeURIComponent(h); }} catch (e) {{}} '
+                  'if (Object.prototype.hasOwnProperty.call(m, h)) location.replace(m[h]); }} '
+                  'go(); window.addEventListener("hashchange", go); }})();</script>')
+
+
+def retire_anchors(text, page, anchors, has_id):
+    """Keep the retired ids of one built page alive in its HTML.
+
+    An id whose section is still on the page becomes an empty span directly in
+    front of the element that carries the new id, so the old fragment scrolls to
+    the same place without a script. An id whose section went to another page
+    becomes an empty span at the top of the article, and a script forwards that
+    fragment to the new page; without scripts the reader stays on the old page.
+    """
+    def element(anchor):
+        return re.search(r'<[a-z][^<>]*\bid="' + re.escape(anchor) + r'"[^<>]*>', text)
+
+    forwarded = {}
+    for old, target in sorted(anchors.items()):
+        name, _, fragment = target.partition("#")
+        if element(old):
+            raise ValueError(f"Retired anchor is still an id of its page: {page}#{old}")
+        if not has_id(name, fragment):
+            raise ValueError(f"Missing retired anchor destination: {page}#{old} -> {target}")
+        if name == page:
+            at = element(fragment).start()
+            text = text[:at] + f'<span id="{html.escape(old, quote=True)}"></span>' + text[at:]
+        else:
+            up = "../" * (len(Path(page).parts) - 1)
+            forwarded[old] = up + quote(target, safe="/#")
+    if forwarded:
+        top = re.search(r'<article\b[^<>]*\bbd-article\b[^<>]*>', text) or re.search(r'<body\b[^<>]*>', text)
+        if not top:
+            raise ValueError(f"No article to hold retired anchors: {page}")
+        spans = "".join(f'<span id="{html.escape(old, quote=True)}"></span>' for old in forwarded)
+        script = RETIRED_SCRIPT.format(anchors=json.dumps(forwarded, sort_keys=True))
+        text = text[:top.end()] + spans + script + text[top.end():]
+    return text
+
+
 LEDGER_FILE = Path(__file__).resolve().with_name("MOVES_0_7_6.md")
 KINDS = ("moved", "split", "merged", "dropped")
 
@@ -89,6 +148,16 @@ def ledger_markdown(path=MOVES_FILE):
                      + (", ".join(f"`{other}.rst`" for other in others) or "none") + f" | {entry['note']} |")
     lines += ["", "## Pages created", "", "| Page | Content |", "|---|---|"]
     lines += [f"| `{entry['page']}.rst` | {entry['note']} |" for entry in data["created"]]
+    retired = sorted(data.get("retired_anchors", ()), key=lambda entry: (entry["page"], entry["anchor"]))
+    if retired:
+        lines += ["", "## Section anchors retired on pages that stayed", "",
+                  "The page is still built, so no redirect stands at its path. The assembler keeps each old id on",
+                  "the page: in front of the section that replaced it, or, when the section went to another page,",
+                  "at the top of the page with a script that forwards the fragment.", "",
+                  "| Page | Old anchor | Now at |", "|---|---|---|"]
+        lines += [f"| `{entry['page']}.rst` | `#{entry['anchor']}` | "
+                  + source((entry["new"].partition("#")[0] or entry["page"]) + "#" + entry["new"].partition("#")[2])
+                  + " |" for entry in retired]
     return "\n".join(lines) + "\n"
 
 
@@ -109,8 +178,9 @@ else location.replace(i < 0 ? t + location.search + location.hash : t.slice(0, i
 '''
 
 
-def assemble(sphinx, landing, output, preview_assets=None, moves=None):
+def assemble(sphinx, landing, output, preview_assets=None, moves=None, retired=None):
     moves = moves or {}
+    retired = retired or {}
     if not (sphinx / "index.html").is_file():
         raise ValueError(f"Missing Sphinx HTML build: {sphinx}")
     if output.exists():
@@ -134,6 +204,9 @@ def assemble(sphinx, landing, output, preview_assets=None, moves=None):
         for target in (new, *anchors.values()):
             if not (sphinx / target.split("#", 1)[0]).is_file():
                 raise ValueError(f"Missing moved page destination: {old} -> {target}")
+    for page in retired:
+        if not (sphinx / page).is_file():
+            raise ValueError(f"Retired anchor on a page that is not built (use the move's anchors): {page}")
     # Keep legacy assets/downloads available as well as the new /docs paths.
     shutil.copytree(sphinx, output, ignore=shutil.ignore_patterns(".doctrees"))
     shutil.copytree(sphinx, output / "docs", ignore=shutil.ignore_patterns(".doctrees"))
@@ -157,6 +230,13 @@ def assemble(sphinx, landing, output, preview_assets=None, moves=None):
                 prefix + quote(new, safe="/#"),
                 {anchor: prefix + quote(target, safe="/#") for anchor, target in anchors.items()}),
                 encoding="utf-8")
+    for page, anchors in retired.items():
+        # The copy at the legacy root is a redirect by now; only /docs holds the page.
+        built = output / "docs" / page
+        built.write_text(retire_anchors(
+            built.read_text(encoding="utf-8"), page, anchors,
+            lambda name, fragment: (sphinx / name).is_file()
+            and f'id="{fragment}"' in (sphinx / name).read_text(encoding="utf-8")), encoding="utf-8")
     shutil.copytree(landing, output / "landing",
                     ignore=shutil.ignore_patterns("README.md", "index.html"))
     shutil.copyfile(landing / "index.html", output / "index.html")
@@ -195,7 +275,7 @@ def main():
         print(f"Ledger: {LEDGER_FILE}")
         return
     assemble(args.sphinx.resolve(), docs / "landing", args.output.resolve(), args.preview_assets,
-             moves=load_moves())
+             moves=load_moves(), retired=load_retired())
 
 
 if __name__ == "__main__":

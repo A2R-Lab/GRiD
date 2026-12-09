@@ -7,10 +7,6 @@ emission layers) and :doc:`../user_guide/cuda/resource_tier_system` (tiers,
 placement parameters and the exposed constants). The procedure for a new
 algorithm is :doc:`adding_an_algorithm`.
 
-.. raw:: html
-
-   <span id="summary"></span>
-
 Audience and entry points
 -------------------------
 
@@ -235,10 +231,6 @@ The FDSVA-SO ladder
        ``pool_global`` arena still exceeds the target (humanoids with nv
        near 80), so smaller robots keep the same ladder.
 
-.. raw:: html
-
-   <span id="adding-or-modifying-an-algorithm"></span>
-
 Validation
 ----------
 
@@ -278,10 +270,6 @@ Anti-patterns
   shared-memory out-of-bounds write on large robots.
 * An arena sized for one rung with the inner flag of another.
 * An assumed 227 KB shared-memory limit.
-
-.. raw:: html
-
-   <span id="further-reading"></span>
 
 Diagnostic tools
 ----------------

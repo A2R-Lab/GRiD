@@ -10,10 +10,6 @@ the launch profile in ``grid_assets/launch_configs/<robot>/<gpu>.json`` (see
 :doc:`../performance/tuning`). An untuned robot or algorithm uses
 ``TIER_SHARED``.
 
-.. raw:: html
-
-   <span id="definition"></span>
-
 Tiers
 -----
 
@@ -266,15 +262,6 @@ Example::
            /* d_workspace */ workspace, // global mem
            gravity);
    }
-
-.. raw:: html
-
-   <span id="references"></span>
-   <span id="audience-and-entry-points"></span>
-   <span id="one-body-per-algorithm"></span>
-   <span id="no-tier-knob-on-the-python-surface"></span>
-   <span id="a-separate-lite-smem-target"></span>
-   <span id="relation-to-block-size"></span>
 
 Design rationale
 ----------------

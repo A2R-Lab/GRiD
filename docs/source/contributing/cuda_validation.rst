@@ -1,7 +1,3 @@
-.. raw:: html
-
-   <span id="cuda-validation-and-performance-reporting"></span>
-
 Validation and receipts
 =======================
 

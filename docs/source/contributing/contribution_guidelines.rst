@@ -142,7 +142,10 @@ cover page under ``docs/landing/``:
   ``docs/source/api_reference/index.rst``.
 * Add a new page to the nearest ``.. toctree::`` so Sphinx includes it. When a
   page moves or is merged, add its old path to ``docs/site_moves.json``
-  (read by ``docs/build_site.py``) so published links keep working.
+  (read by ``docs/build_site.py``) so published links keep working. When a
+  section is renamed or leaves a page that stays, add its old id to
+  ``retired_anchors`` in the same file; the assembler keeps the id on the
+  page. Do not write ``raw:: html`` anchor spans in a page.
 * The navigation logo is ``docs/source/_static/a2r_lab.png`` (configured in
   ``docs/source/conf.py``); theme assets such as the favicon and
   ``custom.css`` live under ``docs/source/_static/``. Put figures next to the

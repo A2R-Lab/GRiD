@@ -69,3 +69,29 @@ Paths are relative to `docs/source/`.
 | `user_guide/python/runtime_model_parameters.rst` | From python_wrappers: joint damping and friction, rotor armature, armature identification, runtime geometry limits. |
 | `user_guide/algorithms/dynamics.rst` | The six core algorithm pages (inverse_dynamics, aba, crba, minv, idsva, fdsva_so), one after the other as subsections. |
 | `user_guide/performance/tuning.rst` | From benchmarks: per-host autotuning, launch-config autotuning and re-baking. |
+
+## Section anchors retired on pages that stayed
+
+The page is still built, so no redirect stands at its path. The assembler keeps each old id on
+the page: in front of the section that replaced it, or, when the section went to another page,
+at the top of the page with a script that forwards the fragment.
+
+| Page | Old anchor | Now at |
+|---|---|---|
+| `user_guide/getting_started/compatibility.rst` | `#build-cost` | `user_guide/getting_started/compatibility.rst` (`#known-limitations`) |
+| `user_guide/getting_started/compatibility.rst` | `#captured-cuda-graphs-torch` | `user_guide/getting_started/compatibility.rst` (`#known-limitations`) |
+| `user_guide/getting_started/compatibility.rst` | `#differentiation` | `user_guide/getting_started/compatibility.rst` (`#known-limitations`) |
+| `user_guide/getting_started/compatibility.rst` | `#operands` | `user_guide/getting_started/compatibility.rst` (`#known-limitations`) |
+| `user_guide/getting_started/compatibility.rst` | `#runtime-contexts` | `user_guide/getting_started/compatibility.rst` (`#known-limitations`) |
+| `user_guide/getting_started/installation.rst` | `#add-the-following-to-bashrc` | `user_guide/getting_started/installation.rst` (`#requirements`) |
+| `user_guide/getting_started/installation.rst` | `#conda-environment` | `user_guide/getting_started/installation.rst` (`#conda-and-uv`) |
+| `user_guide/getting_started/installation.rst` | `#docker-image` | `user_guide/getting_started/installation.rst` (`#containers`) |
+| `user_guide/getting_started/installation.rst` | `#download-and-install-cuda` | `user_guide/getting_started/installation.rst` (`#requirements`) |
+| `user_guide/getting_started/installation.rst` | `#header-only-use-cuda-power-users` | `user_guide/getting_started/installation.rst` (`#header-only-use`) |
+| `user_guide/getting_started/installation.rst` | `#install-cuda-dependencies` | `user_guide/getting_started/installation.rst` (`#requirements`) |
+| `user_guide/getting_started/installation.rst` | `#release-check` | `user_guide/getting_started/installation.rst` (`#source-install-for-contributors`) |
+| `user_guide/getting_started/installation.rst` | `#runtime-requirements` | `user_guide/getting_started/installation.rst` (`#requirements`) |
+| `user_guide/getting_started/installation.rst` | `#source-installation-development` | `user_guide/getting_started/installation.rst` (`#source-install-for-contributors`) |
+| `user_guide/getting_started/installation.rst` | `#uv` | `user_guide/getting_started/installation.rst` (`#conda-and-uv`) |
+| `user_guide/getting_started/migrating_to_0_7_6.rst` | `#world-fixed-loads` | `user_guide/python/mjx_convention.rst` (`#world-fixed-loads`) |
+| `user_guide/getting_started/migrating_to_0_7_6.rst` | `#world-fixed-loads-on-the-three-handles` | `user_guide/python/mjx_convention.rst` (`#what-takes-a-world-fixed-load`) |

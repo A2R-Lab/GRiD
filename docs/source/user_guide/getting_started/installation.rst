@@ -30,10 +30,6 @@ entry and a migration step (:doc:`compatibility`).
 Continue with :doc:`first_result`. :doc:`building_and_caching` covers the
 build calls and the cache.
 
-.. raw:: html
-
-   <span id="runtime-requirements"></span>
-
 Requirements
 ~~~~~~~~~~~~
 
@@ -72,10 +68,6 @@ the installed torch's ATen headers demand, which is C++20 from torch 2.14 on.
 That build needs an ``nvcc`` and a host compiler that accept C++20 (CUDA 12 or
 later, ``g++ >= 10``). ``GRID_RBD_CXX_STD`` forces the standard.
 
-.. raw:: html
-
-   <span id="header-only-use-cuda-power-users"></span>
-
 Header-only use
 ~~~~~~~~~~~~~~~
 
@@ -95,10 +87,6 @@ prints the flags the Python package and the tests compile generated headers
 with: ``-std=c++17 -O3 -ftz=true -prec-div=false -prec-sqrt=false -fmad=true``.
 :doc:`../cuda/codegen` has a minimal kernel and the validated example under
 ``examples/cuda/``.
-
-.. raw:: html
-
-   <span id="docker-image"></span>
 
 Containers
 ~~~~~~~~~~
@@ -160,10 +148,6 @@ a starting point and is not tested in CI.
    docker build -t grid:dev .
    docker run --rm -it --gpus all grid:dev
 
-.. raw:: html
-
-   <span id="conda-environment"></span><span id="uv"></span>
-
 Conda and uv
 ~~~~~~~~~~~~
 
@@ -202,14 +186,6 @@ the commit IDs and hashes with::
 Third-party licenses are under ``grid_codegen/_data/licenses``. User URDF files
 and the meshes they reference remain user-supplied. The checkout's example
 robots and the optional foam checkout are not bundled.
-
-.. raw:: html
-
-   <span id="source-installation-development"></span>
-   <span id="install-cuda-dependencies"></span>
-   <span id="download-and-install-cuda"></span>
-   <span id="add-the-following-to-bashrc"></span>
-   <span id="release-check"></span>
 
 Source install for contributors
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

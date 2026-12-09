@@ -1,12 +1,14 @@
 """CPU-only regression tests for website assembly and legacy URL handling."""
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from build_site import LEDGER_FILE, LEGACY_ROUTES, MOVES_FILE, assemble, ledger_markdown, load_moves
+from build_site import (LEDGER_FILE, LEGACY_ROUTES, MOVES_FILE, assemble, ledger_markdown, load_moves,
+                        load_retired)
 from check_site import INVENTORY_FILE, ArticleIds, check, follow, inbound_links
 
 DOCS = Path(__file__).resolve().parent
@@ -203,6 +205,66 @@ class SiteTests(unittest.TestCase):
             "guide/topic.html#top", {"went": "index.html#section", "renamed": "guide/topic.html#section"})})
 
 
+    # A page that is still built: its section "old-name" was renamed "section",
+    # and its section "left" went to the page "index".
+    RETIRED = {"guide/topic.html": {"old-name": "guide/topic.html#section", "left": "index.html#section"}}
+
+    def test_retired_anchor_stays_an_id_of_its_page(self):
+        inventory = {"pages": {"guide/topic.html": ["section", "old-name", "left"]}}
+        self.assemble()
+        with self.assertRaisesRegex(SystemExit, "no section at docs/guide/topic.html#old-name"):
+            check(self.output, inventory=inventory)
+        shutil.rmtree(self.output)
+        assemble(self.sphinx, self.landing, self.output, retired=self.RETIRED)
+        check(self.output, inventory=inventory, retired=self.RETIRED)
+        text = (self.output / "docs/guide/topic.html").read_text()
+        # the renamed section: the old id sits directly in front of the element with the new id
+        self.assertIn('<span id="old-name"></span><body id="section">', text)
+        # the section that left: the id is on the page and its fragment is forwarded
+        self.assertIn('<span id="left"></span><script>(function () { var m = {"left": "../index.html#section"};', text)
+        for start in ("guide/topic.html", "docs/guide/topic.html"):
+            self.assertEqual(follow(self.output, start, "left"), ("docs/index.html", "section"))
+            self.assertEqual(follow(self.output, start, "old-name"), ("docs/guide/topic.html", "old-name"))
+            self.assertEqual(follow(self.output, start, "section"), ("docs/guide/topic.html", "section"))
+        # the Sphinx build itself is not modified
+        self.assertNotIn("old-name", (self.sphinx / "guide/topic.html").read_text())
+
+    def test_retired_anchor_dropped_from_the_page_detected(self):
+        assemble(self.sphinx, self.landing, self.output, retired=self.RETIRED)
+        page = self.output / "docs/guide/topic.html"
+        text = page.read_text()
+        page.write_text(text.replace('<span id="old-name"></span>', ""))
+        with self.assertRaisesRegex(SystemExit, "no longer an id of its page: guide/topic.html#old-name"):
+            check(self.output, retired=self.RETIRED)
+        page.write_text(text.replace('<span id="old-name"></span>', "") + '<span id="old-name"></span>')
+        with self.assertRaisesRegex(SystemExit, "not at its section: guide/topic.html#old-name"):
+            check(self.output, retired=self.RETIRED)
+        page.write_text(text.replace('"../index.html#section"', '"../index.html#absent"'))
+        with self.assertRaisesRegex(SystemExit, "not forwarded: guide/topic.html#left"):
+            check(self.output, retired=self.RETIRED)
+
+    def test_bad_retired_anchor_rejected(self):
+        for retired, message in (
+                ({"guide/old.html": {"gone": "index.html#section"}}, "page that is not built"),
+                ({"guide/topic.html": {"gone": "index.html#absent"}}, "Missing retired anchor destination"),
+                ({"guide/topic.html": {"gone": "guide/absent.html#section"}}, "Missing retired anchor destination"),
+                ({"guide/topic.html": {"section": "index.html#section"}}, "still an id of its page")):
+            with self.assertRaisesRegex(ValueError, message):
+                assemble(self.sphinx, self.landing, self.output, retired=retired)
+            shutil.rmtree(self.output, ignore_errors=True)
+
+    def test_retired_anchors_load_document_names(self):
+        ledger = self.root / "moves.json"
+        ledger.write_text(json.dumps({"moves": [], "retired_anchors": [
+            {"page": "guide/topic", "anchor": "old-name", "new": "#section"},
+            {"page": "guide/topic", "anchor": "left", "new": "index#section"}]}))
+        self.assertEqual(load_retired(ledger), self.RETIRED)
+        ledger.write_text(json.dumps({"moves": [], "retired_anchors": [
+            {"page": "guide/topic", "anchor": "left", "new": "index"}]}))
+        with self.assertRaisesRegex(ValueError, "needs a destination id"):
+            load_retired(ledger)
+
+
 class PublishedSiteTests(unittest.TestCase):
     """The real site, built and assembled as the Pages workflow does (no GPU)."""
 
@@ -216,12 +278,25 @@ class PublishedSiteTests(unittest.TestCase):
         cls.site = root / "site"
         cls.moves = load_moves(MOVES_FILE)
         cls.inventory = json.loads(INVENTORY_FILE.read_text())
-        assemble(root / "html", DOCS / "landing", cls.site, moves=cls.moves)
+        cls.retired = load_retired(MOVES_FILE)
+        assemble(root / "html", DOCS / "landing", cls.site, moves=cls.moves, retired=cls.retired)
 
     def test_every_published_path_and_anchor_resolves_in_both_forms(self):
         self.assertGreater(len(self.inventory["pages"]), 50)
         self.assertGreater(sum(map(len, self.inventory["pages"].values())), 700)
-        check(self.site, moves=self.moves, inventory=self.inventory)
+        check(self.site, moves=self.moves, inventory=self.inventory, retired=self.retired)
+
+    def test_retired_anchors_are_published_ids_of_pages_still_built(self):
+        self.assertTrue(self.retired)
+        for page, anchors in self.retired.items():
+            self.assertFalse(set(anchors) - set(self.inventory["pages"][page]), page)
+        # a section that left a page which stayed: both published forms reach its new home
+        old = "user_guide/getting_started/migrating_to_0_7_6.html"
+        for start in (old, "docs/" + old):
+            self.assertEqual(self.arrives(start, "world-fixed-loads"), "docs/user_guide/python/mjx_convention.html")
+        # the source pages carry no hand-written anchor spans
+        for path in (DOCS / "source").rglob("*.rst"):
+            self.assertNotIn('<span id="', path.read_text(), path.name)
 
     def test_ledger_is_written_from_the_redirect_data(self):
         self.assertEqual(LEDGER_FILE.read_text(), ledger_markdown(MOVES_FILE),

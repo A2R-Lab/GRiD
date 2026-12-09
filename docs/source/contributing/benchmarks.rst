@@ -238,6 +238,3 @@ They are never edited by hand.
 ``manifest.json`` lists every file in that directory with its hash, and
 ``docs/check_site.py`` refuses a site whose assets differ from it.
 
-.. raw:: html
-
-   <span id="see-also"></span>

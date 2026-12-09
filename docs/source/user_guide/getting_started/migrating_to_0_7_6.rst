@@ -129,11 +129,6 @@ that passed it a flat force compared against the unforced answer. The
 reference no longer accepts ``f_ext=[]`` or a list with ``None`` entries; pass
 ``None`` for no force.
 
-.. raw:: html
-
-   <span id="world-fixed-loads"></span>
-   <span id="world-fixed-loads-on-the-three-handles"></span>
-
 .. warning::
 
    On the MuJoCo interfaces (``handle.mujoco``, or a handle registered with

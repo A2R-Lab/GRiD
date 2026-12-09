@@ -64,17 +64,11 @@ manifest.
 The toolchain that built an entry (``nvcc``, host compiler, GLASS content) does
 not block a load: a shipped cache loads on a machine that never had it.
 
-.. raw:: html
-
-   <span id="compile-on-first-use"></span>
+.. _compile-on-first-use:
 
 A first build prints one ``WARNING`` on the ``grid_rbd`` logger with the robot,
 the unit count and cores, a rough expected duration and the cache location,
 and a second line with the elapsed time. ``GRID_RBD_QUIET=1`` silences both.
-
-.. raw:: html
-
-   <span id="cache-anatomy"></span>
 
 Cache layout
 ------------
@@ -240,9 +234,7 @@ How the launch profile baked into a build is chosen is described under
 Build times
 -----------
 
-.. raw:: html
-
-   <span id="cold-and-warm-build-times"></span>
+.. _cold-and-warm-build-times:
 
 The library is compiled as a core unit and one unit per algorithm family, in
 parallel, and linked on the host. Wall time is bounded by the slowest family
@@ -312,9 +304,7 @@ Jetson, size ``max_batch_size`` and ``algorithm_list`` to what you run.
 Large floating-base robots
 --------------------------
 
-.. raw:: html
-
-   <span id="ram-safe-big-robot-builds"></span>
+.. _ram-safe-big-robot-builds:
 
 On a floating-base robot without mimic joints, skew joint axes or ball joints
 GRiD emits two variants of each kernel: the standard one and a MuJoCo-convention twin
@@ -376,9 +366,7 @@ library is cached under the option dictionary.
 Warming the cache
 -----------------
 
-.. raw:: html
-
-   <span id="non-interactive-warming-for-ci-and-scripts"></span>
+.. _non-interactive-warming-for-ci-and-scripts:
 
 ``precompile`` fills the cache without constructing a handle, and can warm each
 backend's artifacts on the shared library:

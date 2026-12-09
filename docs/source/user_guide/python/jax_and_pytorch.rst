@@ -11,9 +11,7 @@ pass; every other method is forward-only.
 JAX
 ---
 
-.. raw:: html
-
-   <span id="jax-ffi-grid-rbd-jax"></span>
+.. _jax-ffi-grid-rbd-jax:
 
 Install the ``jax`` extra and a CUDA build of jax
 (:doc:`../getting_started/installation`).
@@ -37,9 +35,7 @@ the same named blocks as on the NumPy handle.
 PyTorch
 -------
 
-.. raw:: html
-
-   <span id="pytorch-backend-backend-torch"></span>
+.. _pytorch-backend-backend-torch:
 
 ``register_robot(..., backend="torch")`` returns a ``TorchRobotHandle`` whose
 methods return ``torch.Tensor``. The torch operators are compiled into the

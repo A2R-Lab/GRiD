@@ -48,9 +48,7 @@ library and returns a handle bound to it, on the numpy, jax and torch handles.
        The explicit cap beats ``GRID_WORKSPACE_TIMESTEP_SLOTS``, which beats
        the automatic fit. A batch above the cap is processed in strides.
 
-.. raw:: html
-
-   <span id="identity-rules"></span>
+.. _identity-rules:
 
 Context ids are 64-bit and salted per loaded library.
 

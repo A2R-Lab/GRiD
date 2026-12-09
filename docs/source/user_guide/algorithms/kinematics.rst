@@ -34,11 +34,6 @@ They are not Pinocchio's spatial frame Jacobian, which is on
 :doc:`frame_jacobian`. RPY coordinates have chart singularities, so their
 derivatives are not a globally nonsingular orientation representation.
 
-.. raw:: html
-
-   <span id="implementation"></span>
-   <span id="in-grid"></span>
-
 Conventions and variants
 ------------------------
 
@@ -101,10 +96,6 @@ The runtime-target operations must be named in ``algorithm_list``; a runtime
 target does not add an operation to an existing artifact. Close the handle
 when finished. Registration and the list of built operations are on
 :doc:`../python/robot_handle`.
-
-.. raw:: html
-
-   <span id="see-also"></span>
 
 Related pages: :doc:`frame_jacobian` for the geometric Jacobian of any frame,
 :doc:`integrators_and_plant` for the end-effector position cost, and the

@@ -63,10 +63,6 @@ permutes it internally into the ``[angular; linear]`` spatial order.
 Only the input slots are padded. Mass matrices, ``Minv`` and the dynamics
 gradients are ``NUM_VEL`` wide.
 
-.. raw:: html
-
-   <span id="protection-by-surface"></span>
-
 Stability
 ---------
 

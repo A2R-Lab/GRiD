@@ -58,10 +58,6 @@ Signature
    dv_dq, da_dq, da_dqd, da_dqdd = rbd.frame_acceleration_derivatives(q, qd, qdd, frame_name,
                                                                       reference_frame="LOCAL_WORLD_ALIGNED")
 
-.. raw:: html
-
-   <span id="validation-pinocchio-oracle"></span>
-
 Derivatives
 -----------
 
@@ -87,10 +83,6 @@ spatial accelerations and :math:`\times` the motion cross product. Then
 since every column at or below :math:`j` has :math:`\partial A_k /
 \partial q_j = A_j \times A_k`. The root's own columns are included, which
 gives the local tangent chart.
-
-.. raw:: html
-
-   <span id="implementation"></span>
 
 Generated CUDA
 --------------
@@ -154,10 +146,6 @@ The JAX and PyTorch handles have the same seven methods with the same
 arguments, forward only. ``h.osc_inertia`` takes no target or frame
 argument; its CUDA device function does. Do not use an undamped
 operational-space inverse at a singular task configuration.
-
-.. raw:: html
-
-   <span id="see-also"></span>
 
 Related: :ref:`dynamics-crba` and :ref:`dynamics-minv` for :math:`M` and
 :math:`M^{-1}`.

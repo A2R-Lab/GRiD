@@ -1,7 +1,3 @@
-.. raw:: html
-
-   <span id="adding-a-new-algorithm"></span>
-
 Adding an algorithm
 ===================
 

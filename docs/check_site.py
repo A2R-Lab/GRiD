@@ -18,10 +18,12 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from build_site import LEGACY_ROUTES, load_moves
+from build_site import LEGACY_ROUTES, load_moves, load_retired
 
 INVENTORY_FILE = Path(__file__).resolve().with_name("site_inventory.json")
 REDIRECT = re.compile(r'<script>var t = (".*?"), m = (\{.*?\}), h = location\.hash')
+# A built page that forwards the fragments of sections which went to another page.
+FORWARD = re.compile(r'<script>\(function \(\) \{ var m = (\{.*?\}); function go\(\)')
 
 
 class Links(HTMLParser):
@@ -110,9 +112,16 @@ def follow(root, path, fragment=None):
         page = root / path
         if not page.is_file():
             return None
-        redirect = REDIRECT.search(page.read_text(encoding="utf-8"))
+        text = page.read_text(encoding="utf-8")
+        redirect = REDIRECT.search(text)
         if not redirect:
-            return path, fragment
+            forward = FORWARD.search(text)
+            target = json.loads(forward.group(1)).get(fragment) if forward and fragment else None
+            if target is None:
+                return path, fragment
+            target, _, fragment = target.partition("#")
+            path = posixpath.normpath(posixpath.join(posixpath.dirname(path), unquote(target)))
+            continue
         target, anchors = json.loads(redirect.group(1)), json.loads(redirect.group(2))
         moved = fragment in anchors
         if moved:
@@ -124,13 +133,39 @@ def follow(root, path, fragment=None):
     return None
 
 
-def check_inventory(root, inventory, moves, ids):
+def check_retired(root, retired, ids):
+    """Every retired anchor is still an id of its page and leads to the section that replaced it."""
+    errors = []
+    for page, anchors in retired.items():
+        built = root / "docs" / page
+        if not built.is_file():
+            errors.append(f"Retired anchor on a missing page: {page}")
+            continue
+        text = built.read_text(encoding="utf-8")
+        for old, target in anchors.items():
+            name, _, fragment = target.partition("#")
+            if old not in ids(built):
+                errors.append(f"Retired anchor is no longer an id of its page: {page}#{old}")
+            elif name == page:
+                # Same page: the old id must sit directly in front of the element with the new id.
+                if not re.search(r'<span id="' + re.escape(old) + r'"></span>(?:<span id="[^"]*"></span>)*'
+                                 r'<[a-z][^<>]*\bid="' + re.escape(fragment) + '"', text):
+                    errors.append(f"Retired anchor is not at its section: {page}#{old} -> #{fragment}")
+            elif follow(root, "docs/" + page, old) != ("docs/" + name, fragment):
+                errors.append(f"Retired anchor is not forwarded: {page}#{old} -> {target}")
+            elif fragment not in ids(root / "docs" / name):
+                errors.append(f"Retired anchor has no section at {target}: {page}#{old}")
+    return errors
+
+
+def check_inventory(root, inventory, moves, ids, retired=None):
     """Every URL of the inventoried site still reaches a page, and every anchor a section.
 
     Both published forms are followed: the legacy root (``/page.html``) and
     ``/docs/page.html``. A moved page must arrive where the moves ledger says.
     """
     errors = []
+    retired = retired or {}
 
     def arrive(start, fragment, expected=None):
         url = start + ("#" + fragment if fragment else "")
@@ -154,7 +189,7 @@ def check_inventory(root, inventory, moves, ids):
                 continue
             arrive(start, None, "docs/" + new.partition("#")[0])
             for anchor in anchors:
-                target = moved_anchors.get(anchor, new).partition("#")[0]
+                target = moved_anchors.get(anchor, retired.get(page, {}).get(anchor, new)).partition("#")[0]
                 arrive(start, anchor, "docs/" + target)
     for link in inventory.get("inbound_links", ()):
         path, _, fragment = link["target"].partition("#")
@@ -164,8 +199,9 @@ def check_inventory(root, inventory, moves, ids):
     return errors
 
 
-def check(root, allow_preview=False, moves=None, inventory=None):
+def check(root, allow_preview=False, moves=None, inventory=None, retired=None):
     moves = moves or {}
+    retired = retired or {}
     if allow_preview and not (root / 'LOCAL_PREVIEW.txt').is_file():
         raise SystemExit('Preview validation requires a locally assembled preview marker')
     errors = []
@@ -225,8 +261,9 @@ def check(root, allow_preview=False, moves=None, inventory=None):
                 if follow(root, start, anchor) != ("docs/" + target.partition("#")[0],
                                                    target.partition("#")[2] or None):
                     errors.append(f"Wrong redirect for moved anchor: {start}#{anchor}")
+    errors += check_retired(root, retired, lambda page: parse(page).ids)
     if inventory is not None:
-        errors += check_inventory(root, inventory, moves, lambda page: parse(page).ids)
+        errors += check_inventory(root, inventory, moves, lambda page: parse(page).ids, retired)
     if errors:
         raise SystemExit("\n".join(errors))
     assets = root / "docs/_static/release"
@@ -239,7 +276,7 @@ def check(root, allow_preview=False, moves=None, inventory=None):
             if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
                 raise SystemExit(f"Release figure asset hash mismatch: {name}")
     print(f"PASS: {len(pages)} pages; local links/assets and anchors, {len(routes)} redirects, "
-          f"{len(moves)} moved pages"
+          f"{len(moves)} moved pages, {sum(map(len, retired.values()))} retired anchors"
           + (f"; {len(inventory['pages'])} published paths and "
              f"{sum(map(len, inventory['pages'].values()))} anchors still resolve" if inventory else ""))
 
@@ -261,5 +298,5 @@ if __name__ == "__main__":
         print(f"Inventory: {len(data['pages'])} pages, {sum(map(len, data['pages'].values()))} anchors, "
               f"{len(data['inbound_links'])} in-repo links -> {args.write_inventory}")
         raise SystemExit(0)
-    check(args.root.resolve(), args.allow_preview, moves=load_moves(),
+    check(args.root.resolve(), args.allow_preview, moves=load_moves(), retired=load_retired(),
           inventory=json.loads(INVENTORY_FILE.read_text(encoding="utf-8")))

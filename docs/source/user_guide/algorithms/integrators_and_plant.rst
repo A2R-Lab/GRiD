@@ -131,11 +131,6 @@ curvature of the residual, so it is not the exact Hessian at a nonzero
 residual. In the MuJoCo convention the derivatives include the configuration
 dependence of the velocity-frame conversion.
 
-.. raw:: html
-
-   <span id="implementation"></span>
-   <span id="in-grid"></span>
-
 What the step computes
 ----------------------
 
@@ -273,10 +268,6 @@ costs require ``com`` and ``ccrba``. CUDA callers of the momentum cost
 supply a ``dccrba`` arena sized for the tier and a workspace slot for
 spills. After registration, check which operations the handle has
 (:doc:`../python/robot_handle`).
-
-.. raw:: html
-
-   <span id="see-also"></span>
 
 Tracking on quaternion models
 -----------------------------

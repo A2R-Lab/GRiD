@@ -51,11 +51,6 @@ indexed ``dA[b, row, column, tangent_direction]``. Name the operations in
 ``algorithm_list`` when loading the model
 (:doc:`../python/robot_handle`).
 
-.. raw:: html
-
-   <span id="implementation"></span>
-   <span id="in-grid"></span>
-
 Notes
 -----
 
@@ -84,10 +79,6 @@ C++ is smallest, because host-device copies are a large share of a cheap
 operation. For the centroidal momentum matrix, Pinocchio's standard API is
 faster than GRiD's host call on the floating-base robots at every measured
 batch size. That timing does not identify the cause.
-
-.. raw:: html
-
-   <span id="see-also"></span>
 
 Related: :ref:`dynamics-inverse-dynamics`, and :doc:`integrators_and_plant`
 for the centre-of-mass and momentum costs.

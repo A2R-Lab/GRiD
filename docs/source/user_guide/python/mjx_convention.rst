@@ -8,10 +8,6 @@ changes under the MuJoCo convention and what a world-fixed load means there.
 The derivation of every transform is in
 ``external/RBDReference/equivalents/mujoco_convention.md``.
 
-.. raw:: html
-
-   <span id="three-ways-to-request-it"></span>
-
 Requesting the convention
 -------------------------
 
@@ -30,10 +26,8 @@ Requesting the convention
      - The same default, set at registration. Here it also turns
        ``use_joint_dynamics`` on by default (see the table below).
 
-.. raw:: html
-
-   <span id="how-grid-serves-it-native-kernel-twins"></span>
-   <span id="build-cost-and-opting-out"></span>
+.. _how-grid-serves-it-native-kernel-twins:
+.. _build-cost-and-opting-out:
 
 On a floating base the convention is served by a MuJoCo twin of each kernel,
 with the input conversion and the output transform inside the kernel. The
@@ -49,10 +43,6 @@ registration.
 
 A fixed-base robot never gets twins and accepts ``output_convention="mujoco"``,
 so generic code can set it for every robot.
-
-.. raw:: html
-
-   <span id="the-two-raw-differences"></span>
 
 What differs under the MuJoCo convention
 ----------------------------------------
@@ -120,11 +110,6 @@ renormalize it.
 ``grid_rbd.conventions`` converts single states between the two layouts
 (:doc:`coordinate_conventions`).
 
-.. raw:: html
-
-   <span id="value-and-derivative-transforms"></span>
-   <span id="convention-map-per-function"></span>
-
 Transform of each output
 ------------------------
 
@@ -190,9 +175,7 @@ carries the ``omega x v`` coupling: ``nonlinear_effects``, ``dccrba`` and the
 gradients do. ``generalized_gravity`` and
 ``forward_dynamics_parameter_gradient`` do not.
 
-.. raw:: html
-
-   <span id="the-parity-contract"></span>
+.. _the-parity-contract:
 
 The transforms are defined in
 ``RBDReference/equivalents/mujoco_convention.py``. They are validated against
@@ -273,10 +256,6 @@ keeps those links separate applies the load elsewhere. For that case every
 method that takes a world-fixed load, and both conversions, take ``point=``:
 one link-frame point per body, ``(NB, 3)``, or one table per sample,
 ``(B, NB, 3)``, for example ``model.body_ipos`` of the matching bodies.
-
-.. raw:: html
-
-   <span id="world-fixed-loads-on-the-three-handles"></span>
 
 What takes a world-fixed load
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

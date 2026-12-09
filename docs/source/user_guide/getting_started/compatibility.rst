@@ -107,12 +107,6 @@ for those three Python versions and the CPU test lane on 3.10 and 3.13 run on
 CPU only. The Orin receipt is the one run of ``jax-cuda13-plugin`` and a cu130
 torch wheel, on aarch64.
 
-.. raw:: html
-
-   <span id="runtime-contexts"></span><span id="captured-cuda-graphs-torch"></span>
-   <span id="operands"></span><span id="differentiation"></span>
-   <span id="build-cost"></span>
-
 Known limitations
 -----------------
 
