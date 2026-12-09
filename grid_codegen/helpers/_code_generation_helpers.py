@@ -26,6 +26,22 @@ def robot_has_mimic_joints(self):
     """
     return any(getattr(j, "is_mimic", False) for j in self.robot.joints)
 
+def gen_vaf_band_size(self, width):
+    """Element count of a caller-placed s_vaf band (v, a and f, six scalars each).
+
+    inverse_dynamics_inner indexes the band by body. A robot with follower
+    joints has more bodies than coordinates, so its band holds 18 per body;
+    any other robot keeps 18 per `width` (the coordinate count the wrapper
+    already carried, never smaller than its body count). The kernels carve the
+    band with this count and the device documentation prints the same count."""
+    return 18 * (self.robot.get_num_joints() if self.robot_has_mimic_joints() else width)
+
+def gen_vaf_band_doc(self, width, width_name):
+    """The size clause of a caller-placed s_vaf band: its symbolic form in the
+    header's constants and the count gen_vaf_band_size carves."""
+    label = "18*NUM_BODIES" if self.robot_has_mimic_joints() else "18*" + width_name
+    return "size " + label + " = " + str(self.gen_vaf_band_size(width))
+
 def _v_slot_cpp(self, jid):
     """Return the (single) reduced velocity-space slot index for body ``jid``.
 

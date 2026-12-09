@@ -327,9 +327,9 @@ def gen_forward_dynamics_gradient_device(self, use_qdd_Minv_input = False):
     else:
         func_params.append("s_u is the vector of input torques")
     func_params += [
-        "s_vaf is the id intermediate band (caller places); size 18*NUM_JOINTS = " + str(18*n),
+        "s_vaf is the id intermediate band (caller places); " + self.gen_vaf_band_doc(n, "NUM_VEL"),
         "s_dc_du is the inverse_dynamics_gradient output band (caller places); size 2*NUM_VEL*NUM_VEL = " + str(2*n*n),
-        "s_qdd is the joint-accel scratch (caller places); size NUM_JOINTS = " + str(n),
+        "s_qdd is the joint-accel scratch (caller places); size NUM_VEL = " + str(n),
         "s_Minv is the mass-matrix scratch (caller places); size NUM_VEL*NUM_VEL = " + str(n*n),
         "s_temp is the shared scratch pool (used when SCRATCH_IN_SMEM)",
         "d_workspace is the global scratch pool (used when !SCRATCH_IN_SMEM)",
@@ -423,7 +423,7 @@ def _emit_forward_dynamics_gradient_kernel_body_for_flags(self, nq, nv, use_sele
     # s_vaf is body-indexed (NB bodies, stride 6). For a MIMIC robot (fixed base)
     # NB > nv, so size 18*NB to keep the ID inner's writes from overflowing into
     # s_qdd/s_Minv. Non-mimic keeps 18*nv (byte-identical; floating nv > NB).
-    _vaf_cnt = 18 * (self.robot.get_num_joints() if self.robot_has_mimic_joints() else nv)
+    _vaf_cnt = self.gen_vaf_band_size(nv)
     # OUTPUT-spill rung (use_output_spill): the s_dc_du (2*nv*nv id-gradient band) and
     # s_Minv (nv*nv mass matrix) write-once OUTPUT buffers are dropped from the smem
     # arena and repointed to the L2-pinned SO band (crba/fdsva_so style), shrinking the

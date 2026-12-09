@@ -56,7 +56,7 @@ def gen_kinetic_energy_regressor_inner(self):
 
     func_params = [
         "s_y_ke is the output kinetic-energy regressor, length 10*NUM_BODIES = " + str(10 * NB),
-        "s_vaf is scratch of size 18*NUM_JOINTS = " + str(18 * n) + " (RNEA v|a|f; only v consumed)",
+        "s_vaf is scratch of size 18*NUM_BODIES = " + str(18 * n) + " (RNEA v|a|f; only v consumed)",
         "s_q is the vector of joint positions",
         "s_qd is the vector of joint velocities",
         "s_temp is helper shared memory of size " + str(self.gen_kinetic_energy_regressor_inner_temp_mem_size()),

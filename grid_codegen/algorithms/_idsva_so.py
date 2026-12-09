@@ -1425,7 +1425,7 @@ def gen_idsva_so_body_frame_floating_reference_inner(self):
                    "s_q is the vector of joint positions", \
                    "s_qd is the vector of joint velocities", \
                    "s_qdd is the vector of joint accelerations", \
-                   "s_temp is a pointer to helper shared memory of size  = " + \
+                   "s_temp is a pointer to helper shared memory of size " + \
                             str(self.gen_idsva_so_body_frame_inner_temp_mem_size()), \
                    "gravity is the gravity constant"]
     func_def_start = "void idsva_so_body_frame_inner(T *s_idsva_so, const T *s_q, const T *s_qd, const T *s_qdd, "
@@ -1872,7 +1872,7 @@ def gen_idsva_so_body_frame_inner(self):
                    "s_q is the vector of joint positions", \
                    "s_qd is the vector of joint velocities", \
                    "s_qdd is the vector of joint accelerations", \
-                   "s_temp is the shared scratch pool (used when SCRATCH_IN_SMEM) of size  = " + \
+                   "s_temp is the shared scratch pool (used when SCRATCH_IN_SMEM) of size " + \
                             str(self.gen_idsva_so_body_frame_inner_temp_mem_size()), \
                    "d_workspace is the global scratch pool: routes the whole s_temp arena (when !SCRATCH_IN_SMEM) or just the cold BC slab (when !BC_IN_SMEM)", \
                    "gravity is the gravity constant"]
@@ -3227,7 +3227,7 @@ def gen_idsva_so_world_frame_inner(self):
         "s_q is the vector of joint positions",
         "s_qd is the vector of joint velocities",
         "s_qdd is the vector of joint accelerations",
-        "s_temp is a pointer to helper shared memory of size = " + str(self.gen_idsva_so_world_frame_temp_mem_size()),
+        "s_temp is a pointer to helper shared memory of size " + str(self.gen_idsva_so_world_frame_temp_mem_size()),
         "d_workspace is a pointer to per-timestep global-memory scratch (unused at TIER_SHARED; cold buffers spill here at LITE/MINIMAL)",
         "d_robotModel holds XImats/topology; the inner owns the load_update_XImats call (inner-owns-placement)",
         "gravity is the gravity constant",

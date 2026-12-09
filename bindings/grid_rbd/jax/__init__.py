@@ -1282,9 +1282,10 @@ class JaxRobotHandle(BaseDelegateMixin):
     def end_effector_pose_gradient(self, q, *, _convention=None):
         """End-effector pose Jacobian d/dv (TANGENT space, pinocchio convention).
 
-        Returns (B, 6*NUM_EES, NV). Floating-base now produces the spatial
-        Jacobian (omega; v) base block, not the older non-standard quaternion
-        derivative columns. Fixed-base shape is unchanged (NV == NJ).
+        Returns (B, 6*NUM_EES, NV). On a floating base the first six columns
+        are the base velocity ``[v; omega]`` (linear 0:3, angular 3:6), the
+        order of ``qd``, not derivatives in the quaternion components.
+        Fixed-base shape is unchanged (NV == NJ).
 
         The kernel writes a column-major (6, NEE*NV) buffer per timestep;
         we mirror the plain wrapper's reshape/transpose to the row-major

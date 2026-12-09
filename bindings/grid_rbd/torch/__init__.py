@@ -136,18 +136,30 @@ FORWARD_ONLY_METHODS = {
 _GUARDED_IN_BODY = frozenset({"nonlinear_effects", "plant_step"})
 
 
+def _live_gradient_input(args=(), kwargs=None):
+    """The position (an index into ``args`` or a key of ``kwargs``) of the first
+    tensor input that is part of a differentiated computation, or None.
+
+    An input counts only when grad mode is enabled and it requires a gradient.
+    Under ``torch.no_grad()`` nothing is recorded, so nothing counts: that is
+    the documented way to take a value alone. Every refusal of a path with no
+    backward pass asks this one question."""
+    import torch
+    if not torch.is_grad_enabled():
+        return None
+    for position, value in (*enumerate(args), *(kwargs or {}).items()):
+        if torch.is_tensor(value) and value.requires_grad:
+            return position
+    return None
+
+
 def _refuse_gradient(name, fn, args, kwargs):
     """Raise when a forward-only method is called inside a differentiated
     computation: grad mode enabled and a tensor input that requires a gradient.
     ``args`` are the arguments after ``self``. Nothing is refused under
     ``torch.no_grad()`` or on detached inputs."""
-    import torch
-    if not torch.is_grad_enabled():
-        return
-    for position, value in (*enumerate(args), *kwargs.items()):
-        if torch.is_tensor(value) and value.requires_grad:
-            break
-    else:
+    position = _live_gradient_input(args, kwargs)
+    if position is None:
         return
     if isinstance(position, int):
         parameters = list(inspect.signature(fn).parameters)[1:]
@@ -769,10 +781,11 @@ class TorchRobotHandle(BaseDelegateMixin):
     def _concrete(self, key, *arrays):
         torch = _require_torch()
         tensors = [None if a is None else torch.as_tensor(a) for a in arrays]
-        if any(t is not None and t.requires_grad for t in tensors):
+        if _live_gradient_input(tensors) is not None:
             raise NotImplementedError(
                 f"{key} is composed on the host from several kernels under this load, as on the numpy "
-                "handle, so it has no backward pass: detach the inputs. The value methods "
+                "handle, so it has no backward pass: detach the inputs or call it under torch.no_grad(). "
+                "The value methods "
                 "(inverse_dynamics, forward_dynamics, aba, integrator, plant_step) are autograd-aware.")
         return [None if t is None else t.detach().cpu().numpy() for t in tensors]
 
@@ -873,7 +886,7 @@ class TorchRobotHandle(BaseDelegateMixin):
         return self._world_force_fn().apply(q, rows, points)
 
     def _world_step_multistage(self, key, q, qd, u, dt, name, gravity, rows, points):
-        if points is not None or any(t.requires_grad for t in (q, qd, u, rows)):
+        if points is not None or _live_gradient_input((q, qd, u, rows)) is not None:
             # the stage-wise kernel converts at the baked points and has no backward
             # pass: take the same recurrence from this surface's operators
             return self._world_step_composed(key, q, qd, u, dt, name, gravity, rows, points)
@@ -902,10 +915,13 @@ class TorchRobotHandle(BaseDelegateMixin):
         backward launches only the kernels of the inputs that require a gradient
         and raises, naming the kernel, when the build lacks one.
 
-        ``f_ext`` (optional): per-body external forces, a CUDA float32 tensor
-        ``(B, 6*num_bodies)``, body-major, each ``[angular; linear]`` in the
-        body's local frame (subtracted from the per-body force; matches the
-        numpy handle and ``RBDReference.inverse_dynamics(..., f_ext=...)``).
+        ``f_ext`` (optional): per-body external forces, a CUDA tensor in the
+        handle dtype, ``(B, num_bodies, 6)`` or ``(B, 6*num_bodies)``, body-major,
+        each ``[angular; linear]`` in the body's local frame (subtracted from the
+        per-body force; matches the numpy handle and
+        ``RBDReference.inverse_dynamics(..., f_ext=...)``). One load, given
+        without the batch dimension or with a batch of one, is broadcast to
+        every sample.
 
         With ``output_convention="mujoco"`` (floating base) inputs/outputs are
         MuJoCo-convention and the autograd VJP uses the mjx-convention Jacobian.
@@ -1060,21 +1076,21 @@ class TorchRobotHandle(BaseDelegateMixin):
     def nonlinear_effects(self, q, qd, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None):
         """Nonlinear (bias) effects c(q,qd) = RNEA(q, qd, 0). Returns (B, NV).
         Forward only: ``inverse_dynamics(q, qd)`` returns the same bias and is
-        differentiable. Under a world-fixed load a ``q`` or ``qd`` that requires a
-        gradient raises, because the result would carry the gradient of the
-        applied force alone.
+        differentiable. Under a world-fixed load, with grad mode enabled, a ``q``
+        or ``qd`` that requires a gradient raises, because the result would carry
+        the gradient of the applied force alone; under ``torch.no_grad()`` the
+        value is returned.
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention and the returned bias matches MuJoCo's ``qfrc_bias``."""
         if self._world_load("nonlinear_effects", f_ext, wrench_convention, _convention, point):
-            torch = _require_torch()
-            if any(torch.is_tensor(t) and t.requires_grad for t in (q, qd)):
+            if _live_gradient_input((q, qd)) is not None:
                 # The bias kernel has no backward pass and the applied force has one:
                 # their difference would carry the force term of the gradient alone.
                 raise NotImplementedError(
                     "nonlinear_effects has no backward pass in q or qd. inverse_dynamics(q, qd) returns "
                     "the same bias and is differentiable; to differentiate in the load alone, detach q "
-                    "and qd.")
+                    "and qd. To take the value alone, call it under torch.no_grad().")
             return self._world_value("nonlinear_effects", (q, qd), gravity, f_ext, point, _convention)
         _refuse_gradient("nonlinear_effects", TorchRobotHandle.nonlinear_effects, (q, qd), {"f_ext": f_ext})
         self._refuse_mjx_f_ext("nonlinear_effects", f_ext, _convention)
@@ -1249,6 +1265,8 @@ class TorchRobotHandle(BaseDelegateMixin):
 
     def end_effector_pose_gradient(self, q, *, _convention=None):
         """EE pose Jacobian d/dv (B, 6*NEE, NV), pinocchio tangent convention.
+        On a floating base the first six columns are the base velocity
+        ``[v; omega]`` (linear 0:3, angular 3:6), the order of ``qd``.
 
         With ``output_convention="mujoco"`` (floating base) the base-velocity
         Jacobian columns are reframed to the mjx free-joint tangent (J·G^-1)."""

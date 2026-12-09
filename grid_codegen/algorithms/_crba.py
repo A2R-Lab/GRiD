@@ -350,7 +350,7 @@ def gen_crba_inner(self):
     func_params = [ "s_q is the vector of joint positions", \
                     "s_M is a pointer to the matrix of inertia" \
                     "s_XI is the pointer to the transformation and inertia matricies ", \
-                    "s_temp is the (shared) scratch; size CRBA_INNER_SMEM_BYTES<T, TEMP_IN_SMEM>() (the 140*NJ band when TEMP_IN_SMEM, else 0)", \
+                    "s_temp is the (shared) scratch; size CRBA_INNER_SMEM_BYTES<T, TEMP_IN_SMEM>() (= " + str(self.gen_crba_inner_temp_mem_size()) + " elements of T when TEMP_IN_SMEM, else 0)", \
                     "d_workspace is the global scratch; size CRBA_INNER_WORKSPACE_BYTES<T, TEMP_IN_SMEM>() (the band when !TEMP_IN_SMEM, else 0). Pass nullptr when TEMP_IN_SMEM"]
     func_notes = ["Inner-controlled placement: TEMP_IN_SMEM selects where the scratch band lives (s_temp vs d_workspace). Decided at the top; caller sizes both arenas from CRBA_INNER_*_BYTES."]
     func_def_start = "void crba_inner("
@@ -548,7 +548,7 @@ def gen_crba_inner_floating(self):
     func_params = [ "s_q is the vector of joint positions", \
                     "s_M is a pointer to the matrix of inertia", \
                     "s_XI is the pointer to the transformation and inertia matricies", \
-                    "s_temp is the (shared) scratch; size CRBA_INNER_SMEM_BYTES<T, TEMP_IN_SMEM>() (the band when TEMP_IN_SMEM, else 0)", \
+                    "s_temp is the (shared) scratch; size CRBA_INNER_SMEM_BYTES<T, TEMP_IN_SMEM>() (= " + str(self.gen_crba_inner_temp_mem_size()) + " elements of T when TEMP_IN_SMEM, else 0)", \
                     "d_workspace is the global scratch; size CRBA_INNER_WORKSPACE_BYTES<T, TEMP_IN_SMEM>() (the band when !TEMP_IN_SMEM, else 0). Pass nullptr when TEMP_IN_SMEM"]
     func_notes = ["Floating-base CRBA keeps composite inertias in body order and writes a public-order NUM_VEL x NUM_VEL mass matrix.",
                   "Inner-controlled placement: TEMP_IN_SMEM selects where the scratch band lives (s_temp vs d_workspace). Decided at the top; caller sizes both arenas from CRBA_INNER_*_BYTES."]

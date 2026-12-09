@@ -69,7 +69,8 @@ def test_mimic_scratch_regions_hold_the_callees_writes(tmp_path, name):
     # the fixed-base mimic crba_inner keeps one composite inertia per body in its scratch
     assert generator.gen_crba_inner_temp_mem_size() >= 36 * bodies
     assert generator.gen_minv_inner_no_F_size() >= generator.gen_crba_inner_temp_mem_size()
-    inner = re.search(r'void minv_inner\(.*?\n    \}\n', header, re.S).group(0)
+    # the definition, not its entry in the interface index of the opening comment
+    inner = re.search(r'void minv_inner\(.*?\n    \}\n', header[header.index('*/'):], re.S).group(0)
     assert 'crba_inner<T, true>(s_M_reduced, s_q, s_XImats, s_topology_helpers, s_temp, nullptr' in inner
     # s_F starts where the region handed to crba_inner ends
     assert int(re.search(r's_F = &s_temp\[(\d+)\]', inner).group(1)) >= 36 * bodies

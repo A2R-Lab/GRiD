@@ -415,7 +415,12 @@ def register_robot(
         the baked damping and friction option. An explicit ``use_joint_dynamics``
         overrides that choice. Later changes to the handle's IO convention
         or use of its per-call ``mujoco`` view preserve the baked physics.
-        Fixed-base robots share the same coordinates in both conventions.
+        On a fixed base without ball joints the two conventions share the same
+        coordinates, and ``"mujoco"`` still changes three things: an ``f_ext`` is
+        read as MuJoCo ``xfrc_applied`` rows, fixed in the world at each body
+        centre of mass, unless the call passes
+        ``wrench_convention="grid_link_origin"``; the quaternion of every ball
+        joint is ``wxyz``; and ``use_joint_dynamics`` defaults to ``True``.
     assume_unit_quaternions : bool, optional
         Default ``False``: the generated code normalises the quaternion of the floating
         base and of every spherical joint wherever it is read, so a quaternion that has
@@ -432,10 +437,11 @@ def register_robot(
         was 28x its pin kernel raw; block-parallelizing the epilogue cut it to 2.42x pin on
         go2-floating), so pin-only builds g1 in ~33 min at ~11 GB peak. Use it if you
         do not need the MuJoCo output convention (GATO / PDDP second-order DDP, or
-        anything reading Pinocchio-convention derivatives). No-op on fixed-base and
-        mimic robots, which never get mjx twins. On a FLOATING base it is mutually
-        exclusive with ``output_convention="mujoco"`` (that needs the twins); on a fixed
-        base ``output_convention="mujoco"`` is itself a no-op, so the two compose freely.
+        anything reading Pinocchio-convention derivatives). No-op on a fixed base and
+        on a robot with a mimic joint, a skew joint axis or a ball joint, which never
+        get mjx twins. On a FLOATING base it is mutually exclusive with
+        ``output_convention="mujoco"`` (that needs the twins). A fixed base needs no
+        twins under ``output_convention="mujoco"``, so the two compose freely there.
         Codegen-affecting: it participates in the ``.so`` cache key only when ``False``,
         so existing caches stay valid.
 
@@ -449,10 +455,11 @@ def register_robot(
     if output_convention not in ("pinocchio", "mujoco"):
         raise ValueError(
             f"output_convention must be 'pinocchio' or 'mujoco'; got {output_convention!r}")
-    # mjx and pinocchio COINCIDE on a fixed base (no free-flyer): output_convention="mujoco"
-    # is a provable byte-identical no-op there (handle._mjx_active gates on floating_base), so
-    # accept it silently -- generic code that registers every robot with
-    # output_convention="mujoco" then works on fixed AND floating robots alike (same interface).
+    # A fixed base has no free-flyer, so its kernels need no mjx twin
+    # (handle._mjx_active gates on floating_base) and output_convention="mujoco" is accepted
+    # there: generic code that registers every robot with it works on fixed and floating
+    # robots alike. It is not a no-op: it selects the world-fixed f_ext layout, the wxyz
+    # ball-joint quaternion and the use_joint_dynamics default (see the docstring).
     # The mjx kernels/symbols are only needed (and only emitted) on a FLOATING base, so the
     # enable_mujoco_kernels compatibility guard below applies only there.
     if floating_base and planar_base:
@@ -1042,6 +1049,52 @@ def precompile(
     return results
 
 
+_EXAMPLE_MODELS = ("iiwa14", "go2")
+
+
+def example_urdf(name: str) -> str:
+    """Return the path of an example robot model shipped with the package.
+
+    Two models are included so that a first run needs no checkout and no
+    download: ``"iiwa14"``, a seven-joint arm for a fixed base, and ``"go2"``,
+    a twelve-joint quadruped for ``floating_base=True``. The result is the
+    path of a URDF file inside the installed package, ready for
+    :py:func:`load_robot`::
+
+        robot = grid_rbd.load_robot(grid_rbd.example_urdf("iiwa14"))
+
+    The files are unchanged copies of their upstream models, without meshes;
+    dynamics and kinematics do not read meshes. Their licenses are in
+    ``THIRD_PARTY_LICENSES`` in the same directory.
+
+    Parameters
+    ----------
+    name : str
+        ``"iiwa14"`` or ``"go2"``.
+
+    Returns
+    -------
+    str
+        Filesystem path of the URDF.
+
+    Raises
+    ------
+    ValueError
+        If ``name`` is not one of the shipped models.
+    """
+    if name not in _EXAMPLE_MODELS:
+        raise ValueError(
+            f"unknown example model {name!r}; the models shipped with grid_rbd are "
+            + ", ".join(repr(model) for model in _EXAMPLE_MODELS))
+    from importlib import resources
+    path = resources.files(__name__) / "example_models" / f"{name}.urdf"
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"the example model {name!r} is missing from this installation of grid_rbd ({path}); "
+            "reinstall the package")
+    return str(path)
+
+
 def load_robot(
     urdf_path: str | None = None,
     *,
@@ -1052,46 +1105,46 @@ def load_robot(
     cache_dir: str | Path | None = None,
     **opts: Any,
 ):
-    """One-call convenience: load a URDF and return a ready-to-use handle.
+    """Load a URDF and return a handle that is ready to use.
 
-    This is the frictionless entry point — no name ceremony, no two-call
-    precompile→get_robot dance. It is a THIN wrapper over
+    The shortest way in: one call, with no name to choose and no separate
+    precompile and ``get_robot`` steps. It is a thin wrapper over
     :py:func:`register_robot`:
 
-      1. Derives a stable, content-addressed ``name`` from the URDF bytes (so
-         the caller never types a name, and re-loading the SAME urdf returns the
-         SAME cached robot — no recompile). Override with ``name=`` if you want a
-         human-friendly handle.
-      2. Calls ``register_robot`` (which is itself idempotent on the cache key —
-         a matching ``.so`` is reused, no nvcc).
-      3. Returns a handle on the requested ``backend``: ``"numpy"`` → the pybind
-         :class:`RobotHandle`, ``"jax"`` → a ``grid_rbd.jax`` handle, ``"torch"``
-         → a ``grid_rbd.torch`` handle.
+      1. It derives a stable ``name`` from the URDF bytes, so the caller never
+         types one and loading the same URDF again returns the same cached
+         robot without recompiling. Pass ``name=`` for a readable one.
+      2. It calls ``register_robot``, which reuses a compiled ``.so`` whose
+         cache key matches and does not run ``nvcc`` again.
+      3. It returns a handle on the requested ``backend``: the pybind
+         :class:`RobotHandle` for ``"numpy"``, a ``grid_rbd.jax`` handle for
+         ``"jax"``, a ``grid_rbd.torch`` handle for ``"torch"``.
 
     Parameters
     ----------
     urdf_path : str | None
         Path to the robot URDF. Mutually exclusive with ``urdf_string``.
     backend : str
-        ``"numpy"`` (default) / ``"jax"`` / ``"torch"``.
+        ``"numpy"`` (default), ``"jax"`` or ``"torch"``.
     floating_base : bool
-        Treat the robot as floating-base (default fixed). Folded into the
-        derived name, so the fixed and floating loads of one URDF get distinct,
-        stable handles (they already compile to distinct cache entries).
+        Treat the robot as floating-base (default fixed). The choice is part
+        of the derived name, so the fixed and floating loads of one URDF get
+        distinct, stable handles (they already compile to distinct cache entries).
     urdf_string : str | None
         Inline URDF text instead of a file. Mutually exclusive with ``urdf_path``.
     name : str | None
-        Override the auto-derived handle name. Default ``None`` ⇒
-        ``f"{stem}_{floating|planar|fixed}_{sha256(urdf)[:12]}"`` (collision-resistant:
-        a 48-bit content hash + the base flag).
+        Override the derived handle name. The default, ``None``, gives
+        ``f"{stem}_{floating|planar|fixed}_{sha256(urdf)[:12]}"``: the base
+        flag and a 48-bit hash of the URDF contents.
     cache_dir : str | Path | None
         Cache root override (see :py:func:`register_robot`).
     **opts
         Any other :py:func:`register_robot` keyword (``ee_joint_names``,
         ``max_batch_size``, ``runtime_inertia``, ``runtime_transform``,
         ``output_convention``, ``algorithm_list``, ``dtype``, ``force_rebuild``,
-        ``cuda_arch``, …) — passed straight through. ``backend``-incompatible
-        options raise the same clear error ``register_robot`` already gives.
+        ``cuda_arch`` and the rest), passed through unchanged. An option the
+        chosen ``backend`` does not support raises the error ``register_robot``
+        gives for it.
 
     Returns
     -------
@@ -1161,6 +1214,7 @@ __all__ = [
     "StaleRobotError",
     "register_robot",
     "load_robot",
+    "example_urdf",
     "get_robot",
     "list_registered",
     "precompile",

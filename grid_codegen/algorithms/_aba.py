@@ -171,8 +171,8 @@ def gen_aba_inner_floating(self):
                 "s_q is the vector of joint positions", \
                 "s_qd is the vector of joint velocities", \
                 "s_tau is the vector of generalized forces", \
-                "s_temp is the (shared) scratch; size ABA_INNER_SMEM_BYTES<T, TEMP_IN_SMEM>() (the band when TEMP_IN_SMEM, else 0)", \
-                "d_workspace is the global scratch. !TEMP_IN_SMEM: the whole band (ABA_INNER_WORKSPACE_BYTES). TEMP_IN_SMEM && !COLD_IN_SMEM: the cold slab d_cold (ABA_INNER_COLD_BYTES = vcross 36*NJ + fb* root tail 138, packed back-to-back). Pass nullptr at PERF (TEMP_IN_SMEM && COLD_IN_SMEM).", \
+                "s_temp is the (shared) scratch; size ABA_INNER_SMEM_BYTES<T, TEMP_IN_SMEM>() (= " + str(self.gen_aba_inner_temp_mem_size()) + " elements of T when TEMP_IN_SMEM, else 0)", \
+                "d_workspace is the global scratch. !TEMP_IN_SMEM: the whole band (ABA_INNER_WORKSPACE_BYTES). TEMP_IN_SMEM && !COLD_IN_SMEM: the cold slab d_cold (ABA_INNER_COLD_BYTES = " + str(self.gen_aba_inner_cold_mem_size()) + " elements of T). Pass nullptr at PERF (TEMP_IN_SMEM && COLD_IN_SMEM).", \
                 "gravity is the gravity constant"]
     func_def_start = "void aba_inner("
     func_def_middle = "T *s_qdd, T *s_va, const T *s_q, const T *s_qd, const T *s_tau, "
@@ -523,12 +523,12 @@ def gen_aba_inner(self):
     n_bfs_levels = self.robot.get_max_bfs_level() + 1 # starts at 0
 	# construct the boilerplate and function definition
     func_params = ["s_qdd is the vector of joint accelerations", \
-                "s_va is a pointer to shared memory of size 2*6*NUM_JOINTS = " + str(12*n), \
+                "s_va is a pointer to shared memory of size 2*6*NUM_BODIES = " + str(12*n), \
                 "s_q is the vector of joint positions", \
                 "s_qd is the vector of joint velocities", \
                 "s_tau is the vector of joint torques", \
-                "s_temp is the (shared) scratch; size ABA_INNER_SMEM_BYTES<T, TEMP_IN_SMEM>() (the 140*NJ+ band when TEMP_IN_SMEM, else 0)", \
-                "d_workspace is the global scratch. !TEMP_IN_SMEM: the whole band (ABA_INNER_WORKSPACE_BYTES). TEMP_IN_SMEM && !COLD_IN_SMEM: the cold slab d_cold (ABA_INNER_COLD_BYTES = the [98*NJ,140*NJ) tempMat slab). Pass nullptr at PERF (TEMP_IN_SMEM && COLD_IN_SMEM).", \
+                "s_temp is the (shared) scratch; size ABA_INNER_SMEM_BYTES<T, TEMP_IN_SMEM>() (= " + str(self.gen_aba_inner_temp_mem_size()) + " elements of T when TEMP_IN_SMEM, else 0)", \
+                "d_workspace is the global scratch. !TEMP_IN_SMEM: the whole band (ABA_INNER_WORKSPACE_BYTES). TEMP_IN_SMEM && !COLD_IN_SMEM: the cold slab d_cold (ABA_INNER_COLD_BYTES = " + str(self.gen_aba_inner_cold_mem_size()) + " elements of T). Pass nullptr at PERF (TEMP_IN_SMEM && COLD_IN_SMEM).", \
                 "gravity is the gravity constant"]
     func_def_start = "void aba_inner("
     func_def_middle = "T *s_qdd, T *s_va, const T *s_q, const T *s_qd, const T *s_tau, "

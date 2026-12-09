@@ -15,7 +15,7 @@ readme = "README.md"
 # is 3.9-compatible but there is no reason to ship the split floor.
 requires-python = ">=3.10"
 license = "MIT"
-license-files = ["LICENSE*"]
+license-files = ["LICENSE*", "bindings/grid_rbd/example_models/THIRD_PARTY_LICENSES"]
 authors = [
     {name = "A2R Lab"},
 ]
@@ -107,7 +107,10 @@ namespaces = false
 [tool.setuptools.package-data]
 # py.typed (PEP 561): ship inline type annotations so consumers' type checkers /
 # IDEs honor them (grid_rbd is a typed package, no separate .pyi).
-grid_rbd = ["wrapper_template.cu", "wrapper_common.cuh", "py.typed"]
+# example_models: the two robot descriptions behind grid_rbd.example_urdf, byte-identical
+# to grid_assets/robots (test/test_example_models.py), with their upstream notices.
+grid_rbd = ["wrapper_template.cu", "wrapper_common.cuh", "py.typed",
+            "example_models/*.urdf", "example_models/THIRD_PARTY_LICENSES"]
 "grid_rbd.jax" = ["py.typed"]
 "grid_rbd.torch" = ["py.typed"]
 grid_codegen = ["collision/*.cuh", "collision/assets/*.urdf", "_data/**/*", "_data/provenance.json"]
@@ -152,6 +155,7 @@ fingerprint_paths = [
     "test/receipt_integrity.py", "test/gpu-proof-tests.txt", "test/run_validation.py",
     "tools/check_installed_package.py", "tools/check_installed_numerics.py",
     "bindings/examples/consumer_artifact_migration.py",
+    "examples/first_result_iiwa14.py", "examples/first_result_go2.py",
     "bindings/tests/test_mujoco_kernel.py",
     # 2026-10-14 audit: executed by every GPU import / consulted by the verifier.
     "test/__init__.py", "test/gpu-proof-policy.yaml", "test/gpu-proof-policy-release.yaml",

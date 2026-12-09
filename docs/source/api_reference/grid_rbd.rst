@@ -57,6 +57,8 @@ Registration
 
 .. autofunction:: grid_rbd.load_robot
 
+.. autofunction:: grid_rbd.example_urdf
+
 .. autofunction:: grid_rbd.get_robot
 
 Cache tools
