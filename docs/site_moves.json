@@ -378,12 +378,14 @@
     "garbage-collection": "user_guide/getting_started/building_and_caching#garbage-collection",
     "gradient-semantics": "user_guide/python/differentiation#gradient-semantics",
     "host-round-trips-numpy-allocate-once-reuse": "user_guide/python/jax_and_pytorch#host-round-trips-numpy-allocate-once-reuse",
+    "install": "user_guide/getting_started/installation#install-from-pypi",
     "jax-ffi-grid-rbd-jax": "user_guide/python/jax_and_pytorch#jax-ffi-grid-rbd-jax",
     "jax-ffi-quickstart": "user_guide/python/jax_and_pytorch#jax-ffi-quickstart",
     "python-wrappers-grid-rbd": "user_guide/python/robot_handle#the-robot-handle",
     "pytorch-backend-backend-torch": "user_guide/python/jax_and_pytorch#pytorch-backend-backend-torch",
     "rotor-armature": "user_guide/python/runtime_model_parameters#rotor-armature",
     "runtime-geometry-limits": "user_guide/python/runtime_model_parameters#runtime-geometry-limits",
+    "see-also": "user_guide/python/robot_handle#the-robot-handle",
     "shared-runtime-lifetime": "user_guide/python/jax_and_pytorch#shared-runtime-lifetime",
     "wrapper-compiler-environment": "user_guide/getting_started/building_and_caching#wrapper-compiler-environment"
    }

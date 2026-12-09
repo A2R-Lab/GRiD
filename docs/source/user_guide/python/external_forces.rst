@@ -4,52 +4,138 @@ External forces, contacts, tools
 External forces (``f_ext``)
 ---------------------------
 
-Per-body external forces are an opt-in feature of the underlying CUDA
-codegen and the ``RBDReference`` oracle (link frame, subtracted from the
-per-body force; ``None`` reproduces the no-force path). The generated host
-wrappers carry the ``d_f_ext`` argument, and an ``f_ext=`` kwarg is exposed
-on the ``RobotHandle`` methods whose result depends on it:
-``inverse_dynamics``, ``forward_dynamics``, ``aba`` and their gradients,
-``nonlinear_effects``, ``idsva_so``, ``fdsva_so``, the ``integrator`` and
-``plant_step`` families and the parameter gradients. The same methods take
-``wrench_convention`` and ``point``; on the MuJoCo interfaces ``f_ext`` is
-MuJoCo's ``xfrc_applied`` by default.
+``f_ext`` is one wrench per body, in that body's link frame about the link
+origin, ordered ``[angular; linear]`` and held constant in the link frame. It
+is keyword-only, and ``None`` (the default) means no force.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Shape
+     - Meaning
+   * - ``(B, NB, 6)`` or ``(B, 6*NB)``
+     - One force per batch row.
+   * - ``(NB, 6)`` or ``(6*NB,)``
+     - One force applied to every row.
+   * - Any other shape
+     - Raises.
+
+The methods that take ``f_ext`` are ``inverse_dynamics``,
+``forward_dynamics``, ``aba`` and their gradients, ``nonlinear_effects``,
+``idsva_so``, ``fdsva_so``, the ``integrator`` and ``plant_step`` families and
+the parameter gradients. The CPU reference ``RBDReference`` takes the same
+argument with the same layout.
+
+.. warning::
+
+   On the MuJoCo interfaces (``handle.mujoco`` or
+   ``output_convention="mujoco"``) ``f_ext`` is MuJoCo's ``xfrc_applied`` by
+   default: ``[force; torque]`` rows in world axes, held fixed in the world.
+   The same methods take ``wrench_convention`` and ``point`` to select the
+   meaning and the point of application (:ref:`world-fixed-loads`).
+
+Force methods
+-------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 22 38
+
+   * - Method
+     - Returns
+     - Notes
+   * - ``f_ext_gradient(q)``
+     - dict of blocks
+     - Derivatives of the dynamics in a link-frame load: ``dtau_dfext``
+       and ``dqdd_dfext``, ``(B, NV, 6*NB)``; ``did_du_dfext_dq``,
+       ``did_du_dfext_dqd`` and the mixed block ``dqdd_dfext_dq``,
+       ``(B, NV, 6*NB, NV)``. Composed on the host from the dynamics kernels
+       at unit loads.
+   * - ``contact_fext(q, f_c)``
+     - ``(B, 6*NB)``
+     - World-aligned wrenches at the registered contact frames, mapped to
+       link-frame ``f_ext``. Needs ``contact_frames=[...]`` at registration.
+   * - ``tool_fext(q, wrench)``
+     - ``(B, 6*NB)``
+     - A world-aligned wrench at the tool tip, mapped to link-frame
+       ``f_ext``. Needs ``enable_tool=True``.
+   * - ``attach_tool(joint, mass=..., ...)`` / ``detach_tool()``
+     - varies / none
+     - Welds a tool or payload to a joint at run time and removes it. Needs
+       ``enable_tool=True``.
+   * - ``xfrc_to_link_wrench(q, xfrc, point=None)`` /
+       ``link_wrench_to_xfrc(q, f_ext, point=None)``
+     - ``(B, NB, 6)``
+     - ``xfrc_applied`` rows converted to link-frame ``f_ext`` at ``q`` on
+       the GPU, and the inverse.
+   * - ``project_body_names()`` /
+       ``xfrc_from_mujoco(mujoco_body_names, xfrc_applied)`` /
+       ``xfrc_to_mujoco(mujoco_body_names, xfrc)``
+     - names / ``(NB, 6)`` / ``(nbody, 6)``
+     - The link name of each ``xfrc`` row, and a raw ``data.xfrc_applied``
+       reordered to those rows by name and back.
+   * - ``xfrc_gradient(q, point=None)``
+     - dict of blocks
+     - ``dtau_dxfrc``, ``dqdd_dxfrc`` and ``dqdd_dxfrc_dq`` for a world-fixed
+       load, on the MuJoCo interfaces.
+   * - ``world_wrench_jacobian(q, point=None)``
+     - ``(B, NV, 6*NB)``
+     - Generalized force of world-fixed rows per unit row.
+   * - ``world_wrench_gradient(q, xfrc, point=None)``
+     - ``(B, NV, NV)``
+     - Its configuration derivative for given rows.
+   * - ``world_wrench_hessian(q, xfrc, point=None)``
+     - ``(B, NV, NV, NV)``
+     - The derivative of that gradient. Not symmetric in its last two indices
+       on a robot with spherical joints or a floating base.
+
+The last five rows are specified under :ref:`world-fixed-loads`.
+:doc:`differentiation` covers ``jax.grad`` and PyTorch ``backward`` in
+``f_ext``.
 
 Contact frames and welded tools
 -------------------------------
 
-``register_robot(contact_frames=[...])`` takes a list of fixed-joint names
-and bakes the contact family into the build: the handle gains the
-``contact_fext`` method (per-contact-frame world-aligned wrenches to
-joint-local ``f_ext``) and a ``contact_frames`` property. The kwarg
-re-keys the ``.so`` cache, so contact and non-contact builds coexist. It
-is accepted by every backend's ``register_robot`` (NumPy, JAX, PyTorch)
-and composes with a subset ``algorithm_list``; e.g.
-``algorithm_list=["inverse_dynamics", "forward_dynamics"]`` plus
-``contact_frames=[...]`` builds only the dynamics cores and the contact
-family (the ``bindings/examples/multi_contact_fext.py`` recipe).
+``register_robot(contact_frames=[...])`` takes a list of fixed-joint names and
+bakes the contact family into the build. The handle gains ``contact_fext`` and
+a ``contact_frames`` property. The option is part of the cache key, so builds
+with and without contacts coexist. It is accepted on the three backends and
+composes with ``algorithm_list``:
+``algorithm_list=["inverse_dynamics", "forward_dynamics"]`` with
+``contact_frames=[...]`` builds only the dynamics and the contact family
+(``bindings/examples/multi_contact_fext.py``).
 
-The baked contact set also exposes its origins to CUDA/plant consumers:
-``grid::contact_frame_positions_device`` (the
-``3*NUM_CONTACT_FRAMES`` world positions of the points ``f_ext_body`` takes
-the wrench about, registration order) and
-``grid::contact_frame_positions_gradient_device`` (``3 x NUM_VEL`` per
-frame, layout ``[3*NUM_VEL*f + 3*vi + row]``, floating tangent
-``[v_lin; omega; joints]``), with the caller-scratch wrappers
-``grid_plant::contact_frame_positions[_gradient](…, s_scratch, …)`` sized by
-``CONTACT_FRAME_POSITIONS[_GRADIENT]_DYNAMIC_SHARED_MEM_COUNT``. They ride
-the multi-target emitters, so a dynamics-only ``algorithm_list`` still gets
-them. There is no Python method yet; the device/plant layer is the consumer.
-The same caller-scratch pair exists for the default multi-target batch (the
-``multi_target_batch`` option / collision spheres):
-``grid_plant::multi_target_position[_gradient](…, s_scratch, …)`` with
-``s_scratch`` sized by the constexpr
-``MULTI_TARGET_POSITION[_GRADIENT]_DYNAMIC_SHARED_MEM_BYTES<T>()``. This is
-the raw evaluator a consumer's own FK carve would otherwise have to compose.
+``register_robot(enable_tool=True)`` enables ``attach_tool``, ``detach_tool``
+and ``tool_fext``. It turns on the runtime inertia table and the runtime
+contact surface, so attaching a tool does not recompile.
+``bindings/examples/tool_use.py`` has the full recipe.
 
-``register_robot(enable_tool=True)`` enables the runtime welded-tool
-surface (``attach_tool`` / ``detach_tool`` / ``tool_fext``) by turning
-on the runtime inertia table + runtime contact surface, all with no
-recompile at attach time. See
-``bindings/examples/AGENT_INTEGRATION_GUIDE.md`` and
-``bindings/examples/tool_use.py`` for the full recipes.
+Native consumers
+~~~~~~~~~~~~~~~~
+
+The baked contact set is also available to CUDA callers. There is no Python
+method for these.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 50 50
+
+   * - Function
+     - Output
+   * - ``grid::contact_frame_positions_device``
+     - The ``3*NUM_CONTACT_FRAMES`` world positions of the points
+       ``f_ext_body`` takes the wrench about, in registration order.
+   * - ``grid::contact_frame_positions_gradient_device``
+     - ``3 x NUM_VEL`` per frame, layout ``[3*NUM_VEL*f + 3*vi + row]``, in
+       the floating tangent ``[v_lin; omega; joints]``.
+   * - ``grid_plant::contact_frame_positions[_gradient](…, s_scratch, …)``
+     - The same with caller scratch, sized by
+       ``CONTACT_FRAME_POSITIONS[_GRADIENT]_DYNAMIC_SHARED_MEM_COUNT``.
+   * - ``grid_plant::multi_target_position[_gradient](…, s_scratch, …)``
+     - The same pair for the default multi-target batch (the
+       ``multi_target_batch`` option and collision spheres), with scratch
+       sized by ``MULTI_TARGET_POSITION[_GRADIENT]_DYNAMIC_SHARED_MEM_BYTES<T>()``.
+
+These functions are emitted with the multi-target code, so a build with a
+dynamics-only ``algorithm_list`` still has them.
