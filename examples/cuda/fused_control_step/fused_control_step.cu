@@ -20,7 +20,7 @@
 // numbers belong to a quiet GPU; the correctness check is valid anywhere.
 //
 // Header: generated with algorithm_list=["inverse_dynamics"] by
-// examples/cuda/gen_iiwa14_header.py (build_and_time.sh runs it). The same
+// `grid-generate ... --algorithm-list inverse_dynamics` (build_and_time.sh runs it). The same
 // code works for any fixed-base robot header; a floating base changes the
 // input widths (see examples/cuda/README.md, "Adapting to another robot").
 // =============================================================================

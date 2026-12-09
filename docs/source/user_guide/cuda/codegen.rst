@@ -237,7 +237,7 @@ compiles the same header, are on
 ``_device`` call and the ``_inner`` call with explicit workspace, and
 ``build_and_validate.sh``, which generates the header, builds, runs and
 checks the output against the reference. The notebook
-``examples/notebooks/07_inline_cuda.ipynb`` is the same walkthrough. Each
+``examples/notebooks/08_inline_cuda.ipynb`` is the same walkthrough. Each
 ``_device`` routine's dynamic shared-memory requirement is
 ``grid::<ALGO>_DEVICE_DYNAMIC_SHARED_MEM_BYTES<T>()``.
 

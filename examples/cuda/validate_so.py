@@ -3,7 +3,7 @@
 
 The example prints the flat 4*NV^3 tensor; this reconstructs the SAME fold the
 CUDA equivalence harness uses (the four NVxNVxNV blocks back-to-back, C-order):
-    [ d2tau_dq | d2tau_dvdq | d2tau_dqd | dM_dq ]
+    [ d2tau_dqdq | d2tau_dvdq | d2tau_dvdv | dM_dq ]
 and diffs block by block against RBDReference.equivalents.
 
     .venv/bin/python examples/cuda/validate_so.py < so_output.txt
@@ -20,7 +20,7 @@ from URDFParser import URDFParser
 from RBDReference import RBDReference
 
 GRAVITY = -9.81
-BLOCK_NAMES = ("d2tau_dq", "d2tau_dvdq", "d2tau_dqd", "dM_dq")
+BLOCK_NAMES = ("d2tau_dqdq", "d2tau_dvdq", "d2tau_dvdv", "dM_dq")
 
 
 def parse_block(text: str) -> np.ndarray:
@@ -46,7 +46,7 @@ def main() -> int:
     qdd = np.array([0.02 * (i + 1) for i in range(n)])
 
     ref_model = RBDReference(robot)
-    # (d2tau_dq, d2tau_dvdq, d2tau_dqd, dM_dq), each NVxNVxNV
+    # (d2tau_dqdq, d2tau_dvdq, d2tau_dvdv, dM_dq), each NVxNVxNV
     blocks = ref_model.idsva_so_body_frame(q, qd, qdd, gravity=GRAVITY)
     ref = np.concatenate([np.asarray(b, dtype=np.float64).reshape(-1) for b in blocks])
 
