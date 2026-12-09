@@ -68,7 +68,7 @@ class ArticleIds(HTMLParser):
 SITE_URL = re.compile(r"https?://a2r-lab\.org/GRiD/([A-Za-z0-9_./%-]+\.html(?:#[A-Za-z0-9_.:%-]+)?)")
 COVER_HREF = re.compile(r'href="(docs/[^"#?]+\.html(?:#[^"]+)?)"')
 # Files outside the Sphinx sources that link into the published site.
-INBOUND_SOURCES = ("README.md", ".github/CONTRIBUTING.md", "CLAUDE.md", "bindings/README.md", "bindings/examples",
+INBOUND_SOURCES = ("README.md", ".github/CONTRIBUTING.md", "CLAUDE.md", "bindings/README.md", "docs/AGENT_INTEGRATION_GUIDE.md",
                    "examples", "docs/landing/index.html", "docs/examples", "grid_assets", "test")
 
 

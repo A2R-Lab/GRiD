@@ -462,7 +462,7 @@ Tuning and analysis tools beside the runners:
 - `autotune_tier_matrix.py`: per-tier forced-probe matrix sweep; writes the launch config's `matrix` block
 - `bake_by_n_bucket.py`: batch-switch bake (`ffi_bases_by_n`); `autotune_bake_from_logs.py`: re-bake surface overlays from sweep logs
 - `collect_kernel_limits.py`: kernel limit collection (min_smem join for the matrix tool)
-- `gpu_resident_timing.py`: GPU-resident/no-transfer timing
+- `gpu_resident_timing.py`: GPU-resident/no-transfer timing; drives the workloads `jax_gpu_resident.py`, `torch_cuda_graphs.py` and their `_go2.py` twins as subprocesses and parses their timing lines
 - `analyze_competitive.py` / `plot_benchmarks.py` / `run_competitive_gpu_baselines.sh`: competitive pipeline
 - `run_tier_sweep_phased.sh`: phased tier sweep driver
 - `timing_night.sh`: the resumable overnight release timing run (gap cells, re-collection, microbench, report)

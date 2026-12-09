@@ -12,7 +12,7 @@
 PY := .venv/bin/python
 RECEIPT_BUDGET ?= 30
 
-.PHONY: help gen gen-check build test-cpu test-gpu test-fp64 receipt-refresh receipt-pr verify verify-all release-check clean-pycache
+.PHONY: help gen gen-check build test-cpu test-examples test-notebooks test-gpu test-fp64 receipt-refresh receipt-pr verify verify-all release-check clean-pycache
 
 help:
 	@echo "GRiD targets:"
@@ -48,6 +48,13 @@ CPU_TESTS = test/test_*.py test/benchmarks/test_*.py test/cuda_equivalents/test_
 
 test-cpu:
 	$(PY) -m pytest -q $(CPU_TESTS)
+
+# The example lanes (GPU): every script in a fresh process, then every notebook in a fresh kernel.
+test-examples:
+	$(PY) -m pytest -q test/python_wrappers/test_examples_gallery.py test/python_wrappers/test_first_result_examples.py
+
+test-notebooks:
+	$(PY) -m pytest -q --nbval-lax examples/notebooks/
 
 # Full GPU receipt pass (SPLIT = crash-isolated shards; see test/run_gpu_proof.sh --help).
 test-gpu:

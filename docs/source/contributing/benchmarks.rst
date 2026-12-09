@@ -142,8 +142,8 @@ GPU-resident pipelines (no-transfer timing)
 -------------------------------------------
 
 The JAX and PyTorch handles can keep a control or rollout loop on the GPU.
-``test/benchmarks/gpu_resident_timing.py`` times two example pairs:
-``bindings/examples/jax_gpu_resident.py`` and ``torch_cuda_graphs.py`` for
+``test/benchmarks/gpu_resident_timing.py`` times two workload pairs beside it:
+``jax_gpu_resident.py`` and ``torch_cuda_graphs.py`` for
 iiwa14, and their ``_go2.py`` twins for floating-base go2. Run it on a quiet
 GPU; results go to the local benchmark archive.
 

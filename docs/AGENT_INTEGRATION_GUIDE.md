@@ -213,8 +213,8 @@ Expand nvcc option files into the explicit flag lists rather than passing
 `--options-file`, `-optf` or `@file`; hidden compiler selections/dependencies in
 those files are not supported by this consumer build path.
 
-For an executable migration example, run `consumer_artifact_migration.py` from
-this directory with `--urdf /absolute/robot.urdf --work /tmp/new-probe --cuda-arch 120`
+For an executable migration check, run `test/python_wrappers/consumer_artifact_migration.py`
+with `--urdf /absolute/robot.urdf --work /tmp/new-probe --cuda-arch 120`
 (select your actual architecture). It requires pybind11 as a consumer build
 dependency, builds explicit native exports and a declared Python extension,
 then checks pointer reuse and prepared loading. It is a build/load contract
@@ -272,8 +272,9 @@ batched = jax.vmap(step)(qb, qdb, ub)            # batch with no Python loop
 - Gradients are GRiD's analytic Jacobians (a matvec FFI call), not autodiff or
   finite-difference.
 - For a resident rollout, put a GRiD call inside `jax.lax.scan` so a whole K-step MPC/rollout
-  horizon is one GPU program and the state is carried device-to-device. See
-  [`jax_gpu_resident.py`](jax_gpu_resident.py) for a timed comparison vs the host-roundtrip
+  horizon is one GPU program and the state is carried device-to-device. Notebook
+  [`04_jax_backend`](../examples/notebooks/04_jax_backend.ipynb) shows the rollout, and
+  [`jax_gpu_resident.py`](../test/benchmarks/jax_gpu_resident.py) times it against the host-roundtrip
   anti-pattern (often 10×+).
 - `donate_argnums=` lets XLA reuse an input buffer in place.
 - To get numpy at the end, `gj.to_host(outputs)` (array or pytree) moves through XLA's
@@ -294,7 +295,8 @@ out = g(q_new, qd_new, u_new)                    # memcpy-in + replay + memcpy-o
 
 `capture()` collapses dozens of per-kernel launches into a single graph replay, a large win
 in tight MPC / RL loops where launch overhead dominates. See
-[`torch_cuda_graphs.py`](torch_cuda_graphs.py).
+[`torch_cuda_graphs.py`](../examples/python/torch_cuda_graphs.py); the timing harness is
+[`test/benchmarks/torch_cuda_graphs.py`](../test/benchmarks/torch_cuda_graphs.py).
 
 Host round trips follow the same allocate-once pattern. `.cpu()` on a big output is a pageable staged copy.
 Allocate page-locked mirrors once (`host = gt.pinned_host_like(g.static_out)`) and reuse them with
@@ -414,7 +416,7 @@ Fetch the baked table from `handle.inertia_params` / `handle.transform_params`, 
 back. Passing the baked values back is byte-identical to a plain build. Each flag re-keys the
 cache (the mutable `.so` coexists with the baked one). This is the entry point for
 system identification, payload changes, domain randomization, and kinematic calibration; see
-[`runtime_params.py`](runtime_params.py).
+[`runtime_params.py`](../examples/python/runtime_params.py).
 
 ```python
 h = grid_rbd.register_robot("arm", urdf, runtime_inertia=True)
@@ -426,12 +428,13 @@ h.set_inertia_params(I)               # every later forward_dynamics uses it —
 ## Named end-effector targets
 
 The EE kernels target leaf links by default. To target a specific frame (tool flange, TCP,
-sensor), select it by joint name. There are two routes; see [`ee_named_targets.py`](ee_named_targets.py).
+sensor), select it by joint name. There are two routes; see [`named_ee_targets.py`](../examples/python/named_ee_targets.py).
 
 - Baked (codegen, jittable, all surfaces): `register_robot(..., ee_joint_names=["tool_joint"])`.
   `ee_joint_names` is in the cache key, so distinct targets land in distinct entries. The named
   target flows through `end_effector_pose`, `_gradient` and `_hessian`.
-- Runtime (all backends): one compiled robot, choose the frame and an offset point per call.
+- Runtime (all backends): one compiled robot, choose a moving joint's frame and an offset point in it per call.
+  A fixed frame such as a flange is its parent joint plus the fixed offset.
   `end_effector_pose_runtime(q, ee_joint_names=..., ee_offsets=...)` returns `(B, NUM_EE, 6)` and
   `end_effector_pose_gradient_runtime(...)` returns `(B, NUM_EE, 6, NV)`. `ee_joint_names` is `None`
   (all leaves) / a name / a list; `ee_offsets` is `None` (origin) / one `[x,y,z]` per frame. This
@@ -513,7 +516,7 @@ activations and terms. See `examples/cuda/wrapper_types.md`.
 - Match input dtype to the surface: fp32 for jax/torch (an fp64 array forces a copy).
 - Do not convert to `np.asarray` / `.cpu()` between GRiD calls in a hot loop. That is a
   D2H+H2D round-trip per step and erases the GPU advantage (see the timed anti-pattern in
-  `jax_gpu_resident.py`).
+  `test/benchmarks/jax_gpu_resident.py`).
 - Do not rebuild per run; `precompile` once and reuse the cache.
 - When embedding the generated header directly in C++, use the nonterminating
   `init_robotModel_checked` / `init_joint_limits_checked` / `free_robotModel_checked`
@@ -534,33 +537,34 @@ activations and terms. See `examples/cuda/wrapper_types.md`.
 | torch `capture()` during stream capture | `capture()` runs a mandatory off-graph warmup for one-time device setup (the >48 KB dynamic-smem opt-in) before recording; do not call methods cold inside your own `torch.cuda.graph` context |
 | big-robot SO builds are heavy (10s of GB RAM, minutes) | use `algorithm_list=` to build only what you need, and prebuild offline |
 
-## Runnable examples in this folder
-- [`quickstart_iiwa14.py`](quickstart_iiwa14.py): register + call every method (numpy).
-- [`jax_gpu_resident.py`](jax_gpu_resident.py): residency, jit/vmap/grad, `lax.scan` rollout,
-  donate, dlpack. The reference for the JAX fast path.
-- [`jax_gpu_resident_go2.py`](jax_gpu_resident_go2.py): the floating-base twin (go2, nq=19/nv=18):
-  same demos plus GRiD's own `integrator` kernel inside the scan for the on-manifold base retract.
-- [`torch_cuda_graphs.py`](torch_cuda_graphs.py): CUDA tensors, autograd, CUDA-Graphs replay
-  (the graph win is CPU-submit cost, ~13 us eager vs ~2 us replay; wall time is ~break-even).
-- [`torch_cuda_graphs_go2.py`](torch_cuda_graphs_go2.py): the floating-base twin.
-- [`derivatives.py`](derivatives.py): analytic first-order (`inverse/forward_dynamics_gradient`
-  = id_du/fd_du, `end_effector_pose_gradient`) + second-order (`idsva_so`/`fdsva_so`) tensors,
-  and the `jit`/`vmap`/`grad` autodiff idioms that pull the same Jacobians through a cost.
-- [`runtime_params.py`](runtime_params.py): `set_inertia_params` (runtime_inertia) +
-  `set_transform_params` (runtime_transform): sysID / payload / domain-rand / calibration,
-  no recompile (numpy).
-- [`ee_named_targets.py`](ee_named_targets.py): named EE frames: baked `ee_joint_names=`
-  (value + gradient + hessian) and the runtime `end_effector_pose[_gradient]_runtime` frame/offset.
-- [`tool_use.py`](tool_use.py): weld a rigid tool/payload at runtime (`attach_tool`/`detach_tool`),
-  no recompile: payload inertia + a full SE(3) tool-tip frame, attach anywhere, gripping + closed-loop
-  recipes, payload-hypothesis sweep.
-- [`multi_contact_fext.py`](multi_contact_fext.py): multi-contact stance forces: register go2 with
-  `contact_frames=[four feet]`, map per-foot world-aligned wrenches to joint-local `f_ext` in one
-  `contact_fext` call, feed the result to `inverse_dynamics`/`forward_dynamics` as `f_ext=`.
-- [`system_identification.py`](system_identification.py): least-squares inertial-parameter fit with
-  the joint-torque regressor (`tau = Y·π`), verified in torque space, pushed back into the running
-  model via `set_inertia_params`, plus the differentiable outer loop (`inverse_dynamics_wrt_params`
-  under `jax.grad`).
+## Runnable examples
+
+The start-here track is the notebooks in [`examples/notebooks/`](../examples/notebooks/README.md):
+quickstart, kinematics, analytic derivatives, JAX, PyTorch, floating base, trajectory-optimization
+building blocks, and a hand-written CUDA kernel. The scripts in `examples/python/` each cover one task
+and end on a check:
+
+- [`named_ee_targets.py`](../examples/python/named_ee_targets.py): named end-effector frames, per call
+  with `end_effector_pose[_gradient]_runtime` and at build time with `ee_joint_names=`.
+- [`tool_payload.py`](../examples/python/tool_payload.py): weld a payload with `attach_tool`, read the tool tip,
+  apply a tip wrench with `tool_fext`, with no recompile.
+- [`runtime_params.py`](../examples/python/runtime_params.py): `set_inertia_params` and `set_transform_params`
+  for domain randomization and calibration, with no recompile.
+- [`system_identification.py`](../examples/python/system_identification.py): least-squares fit of the inertial
+  parameters with the joint-torque regressor, installed with `set_inertia_params` and checked on held-out states.
+- [`armature_identification.py`](../examples/python/armature_identification.py): recover a known rotor
+  armature from torque data, with the rank and sign guards a fit needs.
+- [`torch_cuda_graphs.py`](../examples/python/torch_cuda_graphs.py): CUDA tensors, autograd, and CUDA graph
+  capture and replay.
+- [`ik_gradient_descent.py`](../examples/python/ik_gradient_descent.py): inverse kinematics by `jax.grad`
+  through `end_effector_pose`.
+- [`multi_contact_fext.py`](../examples/python/multi_contact_fext.py): go2 with `contact_frames=[four feet]`,
+  per-foot world-aligned wrenches mapped to `f_ext` by `contact_fext`.
+- [`go2_self_clearance.py`](../examples/python/go2_self_clearance.py): a native CUDA consumer built with
+  `build_artifact`, checked against NumPy.
+
+The timed GPU-residency workloads (`jax_gpu_resident.py`, `torch_cuda_graphs.py` and their go2 twins) are in
+`test/benchmarks/`.
 
 ## Welded tools / payloads (`attach_tool`, no recompile)
 

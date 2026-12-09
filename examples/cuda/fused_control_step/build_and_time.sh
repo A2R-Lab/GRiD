@@ -48,17 +48,18 @@ arch_digits() {
 }
 ARCH="sm_$(arch_digits)"
 
-if [ -z "$HEADER" ]; then
-    HEADER="$EX_DIR/grid.cuh"
-    echo ">> [1/3] generating $HEADER (inverse_dynamics only)"
-    "$PY" examples/cuda/gen_iiwa14_header.py --output "$HEADER" >/dev/null
-else
-    echo ">> [1/3] using header $HEADER"
-fi
-
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 BIN="$TMP/fused_control_step"
+
+if [ -z "$HEADER" ]; then
+    if [ -e "$EX_DIR/grid.cuh" ]; then echo "remove the stale $EX_DIR/grid.cuh and run again" >&2; exit 2; fi
+    HEADER="$TMP/grid.cuh"
+    echo ">> [1/3] generating $HEADER (inverse_dynamics only)"
+    "$PY" -m grid_codegen.cli grid_assets/robots/iiwa14.urdf --algorithm-list inverse_dynamics -o "$HEADER" >/dev/null
+else
+    echo ">> [1/3] using header $HEADER"
+fi
 
 # The nvcc flags GRiD compiles generated headers with (the Python wrapper and
 # the tests use the same list). Print them with: python -m grid_codegen.nvcc_flags

@@ -5,7 +5,7 @@ This page solves inverse kinematics for the iiwa14 by gradient descent on the
 end-effector position error, with ``jax.grad`` running through GRiD's
 end-effector kinematics. It needs ``pip install "grid-rbd[jax]"``, a CUDA
 ``jax`` wheel, ``nvcc`` on the path and a GPU, and no optimiser library. The
-complete script is ``examples/jax/ik_gradient_descent.py`` in the repository.
+complete script is ``examples/python/ik_gradient_descent.py`` in the repository.
 
 What GRiD provides and what JAX provides
 -----------------------------------------
@@ -100,7 +100,7 @@ Run it
 
 .. code-block:: shell
 
-   .venv/bin/python examples/jax/ik_gradient_descent.py --steps 300 --batch 8
+   .venv/bin/python examples/python/ik_gradient_descent.py --steps 300 --batch 8
 
 The inputs are fixed, so repeated runs agree to rounding. A JAX backward pass
 carries no byte-level guarantee (:ref:`repeatability`). The step size is the
@@ -115,5 +115,5 @@ The same structure extends to dynamics. ``robot.forward_dynamics`` and
 ``robot.inverse_dynamics`` carry analytic backward passes as well
 (:doc:`differentiation`), so a short trajectory-optimisation loop replaces
 ``end_effector_pose`` with a rollout and the position error with a running
-cost. ``bindings/examples/jax_gpu_resident.py`` shows the rollout under
+cost. ``examples/notebooks/04_jax_backend.ipynb`` shows a rollout under
 ``jax.lax.scan``.

@@ -132,7 +132,7 @@ See :doc:`../cuda/workspace_composition`.
 
 Run your own regression on the rebuilt artifacts, compare a handful of
 outputs against the 0.6 deployment, and exercise the prepared path in a
-process without a compiler before switching production. The example
-``bindings/examples/consumer_artifact_migration.py`` builds a native library
+process without a compiler before switching production. The contract script
+``test/python_wrappers/consumer_artifact_migration.py`` builds a native library
 and a declared extension, reuses them, and loads them again from a fresh
 process that cannot see the sources or the toolchain.

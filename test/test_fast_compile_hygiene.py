@@ -33,7 +33,6 @@ _REPO = pathlib.Path(__file__).resolve().parents[1]
 _SCAN_DIRS = [
     _REPO / "test" / "python_wrappers",
     _REPO / "bindings" / "tests",
-    _REPO / "bindings" / "examples",
     _REPO / "examples",
 ]
 

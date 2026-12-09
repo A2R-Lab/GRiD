@@ -7,15 +7,14 @@
 // reach for the generated `_host` wrapper -- it owns the gridData bookkeeping,
 // the host<->device memcpy, the L2-pinned d_workspace, and the launch. This is
 // the recommended way to run idsva_so (the analytical second-order inverse
-// dynamics: d2tau/dq, d2tau/dvdq, d2tau/dqd, dM/dq).
+// dynamics: d2tau_dqdq, d2tau_dvdq, d2tau_dvdv, dM_dq).
 //
 // Generate the header (note the body-frame token for fixed base):
-//   GRiDCodeGenerator(robot, FILE_NAMESPACE="grid").gen_all_code(
-//       algorithm_list=["idsva_so_body_frame"], output_path="grid.cuh")
+//   grid-generate grid_assets/robots/iiwa14.urdf --algorithm-list idsva_so_body_frame -o grid_so.cuh
 //
 // The flat output tensor grid::SECOND_ORDER_TENSOR_SIZE (= 4*NV^3) packs the four
 // NVxNVxNV blocks back-to-back in this order (C/row-major within each block):
-//   [ d2tau_dq | d2tau_dvdq | d2tau_dqd | dM_dq ]
+//   [ d2tau_dqdq | d2tau_dvdq | d2tau_dvdv | dM_dq ]
 // validate_so.py reconstructs exactly this fold from RBDReference.
 // =============================================================================
 #include <cstdio>

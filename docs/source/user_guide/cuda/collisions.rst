@@ -27,8 +27,7 @@ environment and the required scratch.
 and covering spheres elsewhere. It is a different approximation; label it
 separately in a comparison.
 
-``examples/codegen/generate_collision.py`` shows the two-tier flow from
-Python. Geometry types are in
+``examples/codegen/README.md`` lists the two-tier command. Geometry types are in
 ``grid_codegen/collision/grid_collision_geometry.cuh``, and scratch layouts
 and device calls in ``grid_codegen/collision/HANDOFF.md``.
 
@@ -372,8 +371,8 @@ From a bundled robot to self-clearance
 --------------------------------------
 
 This walkthrough computes the self-clearance of the bundled go2 at two
-poses. Download the :download:`Python script <../../../examples/go2_self_clearance.py>`,
-:download:`CUDA source <../../../examples/go2_self_clearance.cu>`,
+poses. Download the :download:`Python script <../../../../examples/python/go2_self_clearance.py>`,
+:download:`CUDA source <../../../../examples/python/go2_self_clearance.cu>`,
 and :download:`go2.urdf <../../../../grid_assets/robots/go2.urdf>` into the same
 directory. This example fixes the base and uses only primitive geometry.
 

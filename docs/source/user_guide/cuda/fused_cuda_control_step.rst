@@ -31,19 +31,13 @@ Generate the header
 -------------------
 
 The example needs only ``inverse_dynamics``, so it generates a header
-restricted to that algorithm (``examples/cuda/gen_iiwa14_header.py``, which
-``build_and_time.sh`` runs for you):
+restricted to that algorithm. ``build_and_time.sh`` runs this command for you:
 
-.. code-block:: python
+.. code-block:: bash
 
-   from URDFParser import URDFParser
-   from grid_codegen import GRiDCodeGenerator
+   grid-generate grid_assets/robots/iiwa14.urdf --algorithm-list inverse_dynamics -o grid.cuh
 
-   robot = URDFParser().parse("grid_assets/robots/iiwa14.urdf", floating_base=False)
-   GRiDCodeGenerator(robot, FILE_NAMESPACE="grid").gen_all_code(
-       algorithm_list=["inverse_dynamics"], output_path="grid.cuh")
-
-``grid-generate`` produces the same header outside a checkout
+``grid-generate`` is installed with the package and works outside a checkout
 (:doc:`codegen`).
 
 Write the kernel

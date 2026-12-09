@@ -81,10 +81,12 @@ def test_cpu_lane_file_list_matches_the_makefile():
 
 
 def test_consumer_migration_example_is_fingerprinted():
-    path = "bindings/examples/consumer_artifact_migration.py"
+    path = "test/python_wrappers/consumer_artifact_migration.py"
+    assert (rss.REPO_ROOT / path).is_file()
     assert path in rss.wrapper_fingerprint_paths("test_consumer_artifact")
-    assert path in (rss.REPO_ROOT / "pyproject.toml").read_text()
-    assert path in (rss.REPO_ROOT / "test/gpu-proof-policy-release.yaml").read_text()
+    # The script sits inside a directory that the receipt scope and the release policy list whole.
+    assert '"test/python_wrappers"' in (rss.REPO_ROOT / "pyproject.toml").read_text()
+    assert "  - test/python_wrappers\n" in (rss.REPO_ROOT / "test/gpu-proof-policy-release.yaml").read_text()
 
 
 @pytest.mark.parametrize("module,runner", [

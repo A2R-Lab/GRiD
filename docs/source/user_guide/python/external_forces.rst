@@ -110,12 +110,12 @@ with and without contacts coexist. It is accepted on the three backends and
 composes with ``algorithm_list``:
 ``algorithm_list=["inverse_dynamics", "forward_dynamics"]`` with
 ``contact_frames=[...]`` builds only the dynamics and the contact family
-(``bindings/examples/multi_contact_fext.py``).
+(``examples/python/multi_contact_fext.py``).
 
 ``register_robot(enable_tool=True)`` enables ``attach_tool``, ``detach_tool``
 and ``tool_fext``. It turns on the runtime inertia table and the runtime
 contact surface, so attaching a tool does not recompile.
-``bindings/examples/tool_use.py`` has the full recipe.
+``examples/python/tool_use.py`` has the full recipe.
 
 The baked contact set is also available to CUDA callers:
 :ref:`native-contact-frame-positions`.

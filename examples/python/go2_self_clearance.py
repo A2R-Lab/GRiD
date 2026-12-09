@@ -5,7 +5,7 @@ from itertools import combinations
 from pathlib import Path
 
 import numpy as np
-from grid_rbd import build_artifact
+from grid_rbd import build_artifact, example_urdf
 from grid_rbd.conventions import built_geometry
 
 
@@ -62,7 +62,8 @@ def main(urdf, *, preview_only=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("urdf")
+    parser.add_argument("urdf", nargs="?", default=example_urdf("go2"),
+                        help="go2 URDF (default: the copy shipped in the wheel)")
     parser.add_argument("--preview-only", action="store_true", help="Inspect the sphere cover on CPU and exit")
     args = parser.parse_args()
     main(args.urdf, preview_only=args.preview_only)

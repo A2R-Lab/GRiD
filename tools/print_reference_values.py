@@ -4,7 +4,7 @@
 Useful for debugging and validating GRiD CUDA output against ground truth.
 
 Usage:
-    python examples/codegen/print_reference_values.py PATH_TO_URDF [-t FIXED_TARGET_NAMES] [-n NAMESPACE] [-d] [-f]
+    python tools/print_reference_values.py PATH_TO_URDF [-t FIXED_TARGET_NAMES] [-n NAMESPACE] [-d] [-f]
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from grid_codegen.cli import parseInputs, validateRobot
 
 # The repo's test/ package must shadow the stdlib `test` package regardless of
 # how this script is invoked (test/helpers.py is not part of the installed dist).
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test.helpers import initializeValues
 
 
@@ -54,13 +54,14 @@ def main():
         crba = reference.crba(q)
         print("crba\n", crba)
 
-    dc_du = reference.inverse_dynamics_gradient(q, qd, qdd)
-    print("dc/dq with qdd\n", dc_du)
-    print("dc/dqd with qdd\n", dc_du)
+    # One n x 2n matrix: the q block, then the qd block.
+    dc_du = np.asarray(reference.inverse_dynamics_gradient(q, qd, qdd))
+    print("dc/dq with qdd\n", dc_du[:, :n])
+    print("dc/dqd with qdd\n", dc_du[:, n:])
 
     df_du = np.matmul(-Minv, dc_du)
-    print("df/dq\n", df_du)
-    print("df/dqd\n", df_du)
+    print("df/dq\n", df_du[:, :n])
+    print("df/dqd\n", df_du[:, n:])
 
     dqdd_dq, dqdd_dqd = reference.forward_dynamics_gradient(q, qd, u)
     print("dqdd_dq")
@@ -90,13 +91,10 @@ def main():
     # fixed-base, world-frame for floating-base). Both variants are
     # mathematically equivalent; the dispatcher picks the faster one
     # for the robot's base type.
-    d2tau_dq, d2tau_dvdq, d2tau_dqd, dM_dq = reference.idsva_so(
-        q, qd, np.zeros(len(qd))
-    )
-    print(f'\nd2tau_dq:\n{d2tau_dq}')
-    print(f'\nd2tau_dvdq:\n{d2tau_dvdq}')
-    print(f'\nd2tau_dqd:\n{d2tau_dqd}')
-    print(f'\ndM_dq:\n{dM_dq}')
+    # The reference returns the four blocks in the order of the names below.
+    so = reference.idsva_so(q, qd, np.zeros(len(qd)))
+    for name, block in zip(("d2tau_dqdq", "d2tau_dvdq", "d2tau_dvdv", "dM_dq"), so):
+        print(f'\n{name}:\n{block}')
 
     # Second-order forward dynamics
     fdsva_so_out = reference.fdsva_so(q, qd, u)

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """GPU-resident wrapper timing harness (overnight leg C, 2026-07-29; go2 legs 2026-08-01).
 
-Drives the GPU-residency examples as subprocesses across batch sizes and persists their
+Drives the GPU-residency workloads beside this file as subprocesses across batch sizes and persists their
 timing lines as JSON:
 
-  * bindings/examples/jax_gpu_resident.py       -> resident (lax.scan) vs host-roundtrip rollout (ms)
-  * bindings/examples/torch_cuda_graphs.py      -> eager vs CUDA-graph replay forward_dynamics (us)
-  * bindings/examples/jax_gpu_resident_go2.py   -> go2-FLOATING twin (quaternion state, nv != nq)
-  * bindings/examples/torch_cuda_graphs_go2.py  -> go2-FLOATING twin
+  * test/benchmarks/jax_gpu_resident.py       -> resident (lax.scan) vs host-roundtrip rollout (ms)
+  * test/benchmarks/torch_cuda_graphs.py      -> eager vs CUDA-graph replay forward_dynamics (us)
+  * test/benchmarks/jax_gpu_resident_go2.py   -> go2-FLOATING twin (quaternion state, nv != nq)
+  * test/benchmarks/torch_cuda_graphs_go2.py  -> go2-FLOATING twin
 
 torch legs (2026-08-01 fix): graph_replay_us is the REPLAY-ONLY wall time (repeated
 identical launches — apples-to-apples with the eager loop). The old harness timed
@@ -35,7 +35,7 @@ from datetime import datetime
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-EXAMPLES = REPO_ROOT / "bindings" / "examples"
+EXAMPLES = Path(__file__).resolve().parent
 
 # [6] 50-step rollout (B=256):  RESIDENT (lax.scan)   12.34 ms   vs   host-roundtrip-per-step   345.67 ms   ->  28.0x faster...
 _JAX_RE = re.compile(
