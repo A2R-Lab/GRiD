@@ -223,6 +223,7 @@ seconds of regeneration, never an nvcc rebuild.
 
 ## Deeper reading
 
-`docs/source/user_guide/concepts/{design_principles,codegen_architecture,resource_tier_system}.rst`
+`docs/source/contributing/{design_principles,codegen_architecture}.rst` and
+`docs/source/user_guide/cuda/resource_tier_system.rst`
 for the codegen architecture (the `*_inner`/`*_device`/`*_kernel`/host layer stack, the shared-memory
 tier/spill system) and `docs/agent_debugging_guide.md` for the accumulated bug classes.

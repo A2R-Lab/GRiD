@@ -318,7 +318,7 @@ export GRID_PRE_GLASS_WORKTREE=../GRiD-A2R-pre-glass
 .venv/bin/python test/benchmarks/run_multi_version.py \
     --robots iiwa14 --bases fixed
 
-# Full sweep (~1.5 hours on an RTX 5090 per docs/source/user_guide/tutorials/benchmarks.rst;
+# Full sweep (~1.5 hours on an RTX 5090 per docs/source/contributing/benchmarks.rst;
 # dominated by the g1 pinocchio cppadcg compile):
 .venv/bin/python test/benchmarks/run_multi_version.py
 

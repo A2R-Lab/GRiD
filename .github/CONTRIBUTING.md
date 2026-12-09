@@ -2,7 +2,7 @@
 
 The contributor guide (code and test expectations, the docs build pipeline,
 licensing) is the site page
-[Contributing to GRiD](https://a2r-lab.org/GRiD/docs/contribution_guidelines.html)
+[Contributing to GRiD](https://a2r-lab.org/GRiD/docs/contributing/contribution_guidelines.html)
 (source: [`docs/source/contributing/contribution_guidelines.rst`](../docs/source/contributing/contribution_guidelines.rst)).
 This file covers only the GitHub-side mechanics.
 
@@ -18,7 +18,7 @@ Add a backend extra (`pip install -e ".[jax]"` / `".[torch]"` / `".[all]"`) for
 the Python-wrapper surface; `bash install/developer_install.sh` adds the
 developer tooling (Pinocchio, docs, comparators). Tests, the signed
 `gpu-proof.json` receipt and the receipt CI job are documented in the
-[CUDA validation guide](https://a2r-lab.org/GRiD/docs/user_guide/tutorials/cuda_validation.html).
+[CUDA validation guide](https://a2r-lab.org/GRiD/docs/contributing/cuda_validation.html).
 
 ## Issues
 
@@ -100,7 +100,7 @@ bash install/base_install.sh && source .venv/bin/activate
 - Do not edit `gpu-proof.json` or hardware receipts under `receipts/`
   (the only contributor exception is `receipts/provisional.json`). The receipt
   is refreshed by a maintainer when `dev` is merged into `main`; the
-  [CUDA validation guide](https://a2r-lab.org/GRiD/docs/user_guide/tutorials/cuda_validation.html)
+  [CUDA validation guide](https://a2r-lab.org/GRiD/docs/contributing/cuda_validation.html)
   explains the refresh.
 - Peer libraries (`GLASS`, `RBDReference`, `URDFParser`) change in their own
   repositories; a GRiD PR then bumps the submodule pin to a commit available

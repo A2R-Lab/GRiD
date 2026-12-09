@@ -98,7 +98,7 @@ Defining `CPATH`, `C_INCLUDE_PATH` or `CPLUS_INCLUDE_PATH`, even as an empty
 string, makes wrapper registration rebuild every unit. A new header in one of
 those directories can change the binary while the variable keeps the same value.
 Use `grid_rbd.build_plan` to see the reason and `get_robot(name)` to use an
-already registered library. [Wrapper cache and compiler environment](https://a2r-lab.org/GRiD/docs/user_guide/tutorials/python_wrappers.html#wrapper-compiler-environment)
+already registered library. [Wrapper cache and compiler environment](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/building_and_caching.html#wrapper-compiler-environment)
 
 ### Consumer artifacts: your kernels against our header, under the store's rules
 
@@ -139,7 +139,7 @@ drops pairs with negative clearance at every sampled pose, for all future
 evaluations. Sampling can miss a pose where a pair separates. The optional
 `overlap_margin_m` reports how often pairs fall below the margin and does
 not select exclusions. Inspect `excluded_pairs` and `spheres_without_active_partner`
-in the report. [Sphere overlap and no-partner results](https://a2r-lab.org/GRiD/docs/user_guide/tutorials/collisions.html#inspect-a-sphere-cover-before-choosing-a-self-clearance-margin)
+in the report. [Sphere overlap and no-partner results](https://a2r-lab.org/GRiD/docs/user_guide/cuda/collisions.html#inspect-a-sphere-cover-before-choosing-a-self-clearance-margin)
 
 The identity covers the URDF, the codegen options and the codegen tree, the sources and
 headers by content, resolved source paths (including `__FILE__` expansions),
@@ -363,8 +363,8 @@ time, one compiled robot serves all).
 | `tool_fext(q, wrench)` | `(B,6·NB)` | maps a world-aligned tool-tip wrench to joint-local `f_ext`; needs `enable_tool=True` |
 | `contact_fext(q, f_c)` | `(B,6·NB)` | maps per-contact-frame wrenches to joint-local `f_ext`; needs `register_robot(contact_frames=[...])` |
 
-The canonical per-backend surface list is
-`docs/source/user_guide/tutorials/python_wrappers.rst`.
+The canonical per-backend surface list is the section "Methods by Python
+handle" of `docs/source/api_reference/cuda_support_status.rst`.
 
 Properties: `num_joints`, `num_vel`, `num_ees`, `num_bodies`, `floating_base`, `max_batch`,
 `output_convention`, plus the aliases `nq` / `nv` / `nb` (configuration width /

@@ -572,8 +572,10 @@ Per release:
    An upload skipped by `skip-existing` is not evidence that new bytes were tested;
    any hash mismatch blocks the rehearsal even if the workflow is green.
 2. Release: before the freeze, set the `grid-rbd==<version>` install pins in
-   `README.md`, `docs/source/user_guide/getting_started/fast_robot_setup.rst`,
-   `install/environment.yml` and `install/docker/Dockerfile`; the README is the
+   `README.md`, `docs/source/user_guide/cuda/collisions.rst`,
+   `install/environment.yml` and `install/docker/Dockerfile`
+   (`docs/test_doc_examples.py::test_install_pin_matches_package_version`
+   checks the four against `pyproject.toml`); the README is the
    PyPI project page and cannot change after the upload. Push the tag
    `v<version>` at the commit that carries the fresh release receipt. The `receipt` job verifies it, `build` runs, then approve `testpypi`,
    re-check the installed package, and approve `pypi`.
