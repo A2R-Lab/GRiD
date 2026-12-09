@@ -109,13 +109,14 @@ a ``contact_frames`` property. The option is part of the cache key, so builds
 with and without contacts coexist. It is accepted on the three backends and
 composes with ``algorithm_list``:
 ``algorithm_list=["inverse_dynamics", "forward_dynamics"]`` with
-``contact_frames=[...]`` builds only the dynamics and the contact family
-(``examples/python/multi_contact_fext.py``).
+``contact_frames=[...]`` builds only the dynamics and the contact family.
+``examples/notebooks/06_floating_base_contacts.ipynb`` applies a foot force on
+go2 and checks it against the contact Jacobian.
 
 ``register_robot(enable_tool=True)`` enables ``attach_tool``, ``detach_tool``
 and ``tool_fext``. It turns on the runtime inertia table and the runtime
 contact surface, so attaching a tool does not recompile.
-``examples/python/tool_use.py`` has the full recipe.
+``examples/python/tool_payload.py`` attaches a payload and applies a tip wrench.
 
 The baked contact set is also available to CUDA callers:
 :ref:`native-contact-frame-positions`.

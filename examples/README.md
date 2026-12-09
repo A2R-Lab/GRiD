@@ -1,7 +1,7 @@
 # GRiD examples
 
-Everything here runs, and a test lane runs it: `test/python_wrappers/test_examples_gallery.py`
-for the scripts, the notebook lane for the notebooks, and
+Everything here runs, and a test lane runs it: `test/python_wrappers/test_examples_gallery.py` and
+`test_examples_gallery_new.py` for the scripts, the notebook lane for the notebooks, and
 `test/test_examples_inventory.py` to check that no file is left out.
 
 The examples follow the two ways into GRiD that the [site](https://a2r-lab.org/GRiD/)
@@ -21,7 +21,8 @@ included in your own kernels).
 
 Eight short notebooks, each on one idea and each ending on a check a reader
 recognises as physics. They use the iiwa14 and go2 models shipped in the
-wheel, so the whole track costs one build of each. See
+wheel: one build of the iiwa14 for seven of them and one of the go2 with
+its contact frames for notebook 06. See
 [`notebooks/README.md`](notebooks/README.md) for the list and the setup.
 
 ## `python/`: one task per script
@@ -35,7 +36,10 @@ wheel, so the whole track costs one build of each. See
 | [`armature_identification.py`](python/armature_identification.py) | rotor armature recovered from torque data, with the guards a fit needs (advanced) |
 | [`torch_cuda_graphs.py`](python/torch_cuda_graphs.py) | PyTorch tensors on the GPU, autograd, and CUDA graph replay |
 | [`ik_gradient_descent.py`](python/ik_gradient_descent.py) | inverse kinematics by `jax.grad` through `end_effector_pose`; the site has a page on it |
-| [`multi_contact_fext.py`](python/multi_contact_fext.py) | go2 with four foot contact frames and per-foot forces |
+| [`mujoco_convention.py`](python/mujoco_convention.py) | the MuJoCo view of a floating robot: `wxyz` states, `xfrc_applied` loads, and the standard call that matches it |
+| [`joint_dynamics_and_armature.py`](python/joint_dynamics_and_armature.py) | joint damping, friction and rotor armature changed at runtime |
+| [`mimic_and_ball_joints.py`](python/mimic_and_ball_joints.py) | a mimic coupling and a ball joint, loaded from URDF text |
+| [`performance_knobs.py`](python/performance_knobs.py) | capabilities, threads per block, pinned output buffers and a second context |
 | [`go2_self_clearance.py`](python/go2_self_clearance.py) and `.cu` | a native CUDA consumer built from Python; the files the go2 quickstart on the site downloads |
 
 Run any of them with no arguments. Each needs a CUDA GPU, `nvcc` on `PATH` and

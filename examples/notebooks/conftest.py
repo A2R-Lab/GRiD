@@ -25,6 +25,7 @@ REQUIRED = (
     "03_gradients_secondorder.ipynb",
     "04_jax_backend.ipynb",
     "05_autograd_torch.ipynb",
+    "06_floating_base_contacts.ipynb",
     "07_plant_control.ipynb",
     "08_inline_cuda.ipynb",
 )
