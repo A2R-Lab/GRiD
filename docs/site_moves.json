@@ -211,7 +211,10 @@
    "old": "user_guide/concepts/mjx_convention",
    "new": "user_guide/python/mjx_convention",
    "kind": "moved",
-   "note": "To Python guide."
+   "note": "To Python guide, rewritten as the MuJoCo interfaces page; it now also holds the world-fixed load contract from migrating_to_0_7_6.",
+   "anchors": {
+    "the-mujoco-mjx-output-convention": "user_guide/python/mjx_convention#mujoco-interfaces"
+   }
   },
   {
    "old": "user_guide/concepts/operand_validation",

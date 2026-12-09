@@ -23,7 +23,7 @@ Paths are relative to `docs/source/`.
 | `user_guide/concepts/design_principles.rst` | moved | `contributing/design_principles.rst` | none | To Contributing. |
 | `user_guide/concepts/input_output_abi.rst` | moved | `user_guide/python/input_output_abi.rst` | none | To Python guide. |
 | `user_guide/concepts/library_safe_initialization.rst` | moved | `user_guide/cuda/library_safe_initialization.rst` | none | To Header-only CUDA. |
-| `user_guide/concepts/mjx_convention.rst` | moved | `user_guide/python/mjx_convention.rst` | none | To Python guide. |
+| `user_guide/concepts/mjx_convention.rst` | moved | `user_guide/python/mjx_convention.rst` | none | To Python guide, rewritten as the MuJoCo interfaces page; it now also holds the world-fixed load contract from migrating_to_0_7_6. |
 | `user_guide/concepts/operand_validation.rst` | moved | `api_reference/operand_validation.rst` | none | To Reference. |
 | `user_guide/concepts/parallelism_patterns.rst` | moved | `contributing/parallelism_patterns.rst` | none | To Contributing. |
 | `user_guide/concepts/resource_tier_system.rst` | moved | `user_guide/cuda/resource_tier_system.rst` | none | To Header-only CUDA. |
