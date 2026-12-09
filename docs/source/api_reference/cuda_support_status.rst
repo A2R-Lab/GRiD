@@ -465,6 +465,70 @@ differentiable inputs of each method.
 The configurations measured or validated for a release are on the
 :doc:`release measurements <../release_measurements>` and its linked receipts.
 
+.. _repeatability:
+
+Repeatability
+-------------
+
+GRiD does not promise byte-identical results in general. The developer test
+suite asserts byte-level equality for the paths below and for no others.
+Each holds for one built artifact on one GPU, with the same input. All of
+these tests are in the receipt collection ``test/gpu-proof-tests.txt``.
+
+.. list-table:: Where byte-level equality is asserted
+   :header-rows: 1
+   :widths: 34 30 36
+
+   * - Native kernels
+     - Launch configuration
+     - Assertion and test
+   * - ``inverse_dynamics``, ``minv``, ``forward_dynamics``, ``aba``,
+       ``crba``, the two dynamics gradients, ``end_effector_pose`` with its
+       gradient and Hessian
+     - Single precision, the suggested thread count of the robot, clamped
+       per kernel as the host wrappers and the bindings clamp it. Every
+       robot of the test set, fixed and floating base
+     - Two launches print identical output.
+       ``test_cuda_executable_equivalence.py``, the ``threadssuggested``
+       cells
+   * - ``idsva_so`` and ``fdsva_so`` in the second-order runner: the forced
+       fallback on a fixed base and the floating-base diagnostic
+     - Each thread count the test runs
+     - Two launches print identical output.
+       ``test_cuda_second_order_fallback.py``
+   * - ``coriolis_matrix``
+     - The highest thread count of the sweep
+     - Two launches print identical output. ``test_cuda_coriolis.py``
+   * - The frame family (``frame_jacobian``, ``frame_jacobian_dot``,
+       ``frame_velocity``, ``frame_acceleration`` and the two gradients)
+     - 1, 32, 128 and 256 threads on ``iiwa14``, ``go2``, ``gen3`` and
+       ``fr3``, both bases
+     - Identical bits at every count. ``test_cuda_frame_kinematics.py``
+   * - The ``_runtime`` end-effector pose and its gradient
+     - 1, 32, 100 and 256 threads
+     - Identical bits at every count. ``test_cuda_eepose_runtime.py``
+
+The other test modules that call ``thread_sweep``
+(``test/cuda_equivalents/thread_invariance.py``) assert identical bits across
+their thread counts for the models they build, which are small fixtures for
+folded constants, mimic and polynomial coupling and ball joints.
+
+Not covered by a byte-level assertion:
+
+* The JAX and PyTorch backward passes. During the 0.7.6 review, repeated runs
+  of the same JAX backward pass differed by up to ``1.8e-12``. Tests of
+  backward passes compare against a tolerance.
+* The same flagship kernel at two different thread counts. Each count is
+  compared with the reference within tolerance, and the counts are not
+  compared with each other bit for bit.
+* ``dccrba`` and ``cmm_time_variation``. They accumulate with atomic adds,
+  whose order depends on scheduling. Thread counts are compared at the
+  tolerance of the reference comparison.
+* ``osc_inertia``. Its accumulation order and its 6x6 inverse are not fixed,
+  and single-precision results can differ near ``1e-5`` between runs.
+* A different GPU architecture, driver, CUDA toolkit or compiler version, and
+  a rebuilt artifact.
+
 Shared-Memory Fallbacks
 -----------------------
 

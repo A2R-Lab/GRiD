@@ -29,9 +29,14 @@ below, or visit the `project homepage <../>`_ for an overview.
 Every algorithm runs as a single CUDA block per sample with in-block
 parallelism, so a batch of 16 or of 4096 states uses the same kernel design on
 a Jetson or on an RTX 5090. There are no multi-block reductions and no
-cooperative groups; results are bit-deterministic and independent of the
-thread count. Artifacts are built per target architecture (``sm_XX``): the
-model, the API and the generated code carry over, the binary does not.
+cooperative groups. The thread count of a launch is a performance setting,
+and the kernels are tested against the reference at several thread counts.
+Byte-identical results are asserted for a stated set of native kernels and
+launch configurations, listed under :ref:`repeatability`. They are not
+asserted for the JAX and PyTorch backward passes, for every kernel, or
+across GPU architectures. Artifacts are built per target architecture
+(``sm_XX``): the model, the API and the generated code carry over, the
+binary does not.
 
 .. grid:: 1 2 4 4
    :gutter: 3

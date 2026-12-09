@@ -102,8 +102,9 @@ Run it
 
    .venv/bin/python examples/jax/ik_gradient_descent.py --steps 300 --batch 8
 
-The result is deterministic: the inputs are fixed and the kernels sum in a
-fixed order. The step size is the one tuning knob. The error decreases
+The inputs are fixed, so repeated runs agree to rounding. A JAX backward pass
+carries no byte-level guarantee (:ref:`repeatability`). The step size is the
+one tuning knob. The error decreases
 monotonically up to about ``lr = 2`` for these postures and diverges beyond
 that, as plain gradient descent does once the step exceeds the inverse of
 the Jacobian's largest squared singular value. Momentum, a line search or a
