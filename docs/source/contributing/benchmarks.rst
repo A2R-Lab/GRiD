@@ -1,20 +1,16 @@
 Benchmarks
 ==========
 
-.. warning::
-
-   This page includes dated development measurements, not the release
-   benchmark. Some historical reports compare different timing boundaries or
-   model variants; do not reuse their speedups as headlines. The audited
-   release collection is on the :doc:`release measurements <../release_measurements>`
-   page.
-
-GRiD ships a benchmark harness that compares GRiD against CPU and GPU
-baselines (Pinocchio, MJX, Frax, BARD) and against historical GRiD
-reference points. BARD (PyTorch) is timed on both torch CPU and CUDA, so
-it contributes ``bard_cpu`` / ``bard_gpu`` columns to the report. The
-harness lives under
-`test/benchmarks/ <https://github.com/A2R-Lab/GRiD/tree/main/test/benchmarks>`_.
+The benchmark harness under
+`test/benchmarks/ <https://github.com/A2R-Lab/GRiD/tree/main/test/benchmarks>`_
+times GRiD against CPU and GPU baselines (Pinocchio, MJX, Frax, BARD) and
+against earlier GRiD configurations. BARD is timed on both torch CPU and
+CUDA and contributes ``bard_cpu`` and ``bard_gpu`` columns. The audited
+release numbers are on the :doc:`release measurements
+<../release_measurements>`. The numbers on this page are development
+measurements on one RTX 5090 (sm_120). Some use different timing boundaries
+from the release collection, so do not quote their ratios as headline
+results.
 
 Quick start
 -----------
@@ -25,15 +21,14 @@ The full multi-baseline sweep:
 
    .venv/bin/python test/benchmarks/run_benchmarks.py
 
-A single GRiD cell for fast iteration (per-exe path: one TU / exe /
-process per algorithm, RAM-safe and crash-isolated):
+One GRiD cell, with one translation unit, executable and process per
+algorithm:
 
 .. code-block:: shell
 
    .venv/bin/python test/benchmarks/per_algo_bench.py --robot iiwa14 --base fixed
 
-A multi-version comparison sweep (multiple GRiD configurations + baselines)
-producing the canonical markdown report:
+A multi-version sweep that writes the markdown report:
 
 .. code-block:: shell
 
@@ -43,162 +38,153 @@ producing the canonical markdown report:
        --output-dir test/benchmarks/results/comparison_<tag> \
        --report test/benchmarks/benchmark_multi_version_<tag>.md
 
-``test/benchmarks/results/`` is the local benchmark archive (not tracked);
-any output directory works. The full sweep takes ~1.5 hours on an RTX 5090.
-The cuBLASDx-backed ``glass_nvidia`` column was removed before the first PyPI
-release (0.5.0); the historical design record is kept in
-``docs/design_history/`` in the repository and the ``archive/last-cublasdx``
-git tag holds the last comparison data.
+``test/benchmarks/results/`` is the local benchmark archive and is not
+tracked; any output directory works. The full sweep takes about 1.5 hours on
+an RTX 5090. Setup of the baselines is in `test/benchmarks/README.md
+<https://github.com/A2R-Lab/GRiD/blob/main/test/benchmarks/README.md>`_.
 
 Algorithms measured
 -------------------
 
-The bench reports 13 rows per cell.
+The report has 13 rows per cell.
 
-The first-order set has 10 algorithms:
+.. list-table::
+   :header-rows: 1
+   :widths: 34 66
 
-* ``inverse_dynamics``: inverse dynamics (RNEA).
-* ``minv``: direct mass-matrix inverse.
-* ``forward_dynamics``: forward dynamics via ``Minv·(τ − c)``.
-* ``aba``: articulated body algorithm (independent forward dynamics).
-* ``crba``: composite rigid body algorithm (mass matrix).
-* ``inverse_dynamics_gradient``: ∂(inverse_dynamics)/∂(q, qd).
-* ``forward_dynamics_gradient``: ∂(forward_dynamics)/∂(q, qd).
-* ``end_effector_pose``: end-effector pose.
-* ``end_effector_pose_gradient``: end-effector Jacobian.
-* ``end_effector_pose_hessian``: end-effector Hessian (∂²ee/∂q²).
+   * - Row
+     - Operation
+   * - ``inverse_dynamics``
+     - inverse dynamics (RNEA)
+   * - ``minv``
+     - direct mass-matrix inverse
+   * - ``forward_dynamics``
+     - forward dynamics as ``Minv·(τ − c)``
+   * - ``aba``
+     - articulated body algorithm
+   * - ``crba``
+     - mass matrix
+   * - ``inverse_dynamics_gradient``, ``forward_dynamics_gradient``
+     - derivatives with respect to ``(q, qd)``
+   * - ``end_effector_pose``, ``end_effector_pose_gradient``,
+       ``end_effector_pose_hessian``
+     - pose, Jacobian and Hessian
+   * - ``idsva_so``, ``idsva_so_body_frame``, ``idsva_so_world_frame``,
+       ``fdsva_so``
+     - second order; three rows
 
-The second-order set has 4 algorithms, contributing 3 rows per cell:
+The ``idsva_so`` row reports the variant the generator selected for that
+cell (see :ref:`dynamics-idsva`). The standalone variant that is the same
+kernel as the dispatcher's selection is not timed twice, so the four
+second-order algorithms give three rows.
 
-* ``idsva_so``: second-order inverse dynamics, codegen-time-dispatched
-  to ``idsva_so_body_frame`` (fixed-base) or ``idsva_so_world_frame``
-  (floating-base). The dispatcher row reports whichever variant the
-  codegen picked for that cell.
-* ``idsva_so_body_frame``: body-frame propagation, multi-pass.
-* ``idsva_so_world_frame``: world-frame propagation, single-pass.
-* ``fdsva_so``: second-order forward dynamics.
+The ``PER_ALGO_SPECS`` table in ``test/benchmarks/baselines/grid/run.py``
+holds about 42 keys that can be timed the same way: the ``f_ext`` gradients,
+``inverse_dynamics_regressor``, ``forward_dynamics_parameter_gradient``, the
+energy regressors, the integrator family, ``multi_target_position`` and its
+gradient, the runtime end-effector and frame-Jacobian families, the
+centroidal set and the MuJoCo twins.
 
-The two IDSVA-SO variants are mathematically equivalent and ship
-side-by-side so the report shows the body-vs-world crossover. Per cell the
-standalone variant that is bit-identical to the dispatcher's pick is
-deduplicated (its row would time the same kernel twice), so the four
-second-order algorithms contribute 3 rows, 13 rows in all. See
-:ref:`dynamics-idsva` for the dispatch rule details.
+.. _stability-and-compile-flags:
 
-Beyond the 13 core rows, the per-algo harness's ``PER_ALGO_SPECS`` table
-(``test/benchmarks/baselines/grid/run.py``) drives ~42 benchable keys in
-total: the f_ext gradients, ``inverse_dynamics_regressor``,
-``forward_dynamics_parameter_gradient``, the energy regressors, the
-integrator family, ``multi_target_position``/``_gradient``, the runtime-EE
-and frame-Jacobian families, the centroidal set, and the mjx twins. Any of
-those can be timed the same way.
+Compile flags
+~~~~~~~~~~~~~
 
-``GRID_BENCH_EXTRA_NVCC_FLAGS`` is the compile-flag env seam: extra
-``nvcc`` flags for the bench build (used for compile-flag A/Bs). The value
-is folded into the bench's content stamp, so changing the flags
-invalidates the cached binaries instead of reusing a stale build.
+* ``GRID_BENCH_EXTRA_NVCC_FLAGS`` adds ``nvcc`` flags to the bench build. The
+  value is part of the bench's content stamp, so a change rebuilds the
+  binaries.
+* ``--ptxas-opt-level 2`` lowers ptxas from -O3 to -O2, for the rare case
+  where ptxas itself crashes. The default is correct on sm_120; other
+  architectures are untested.
 
 Output schema
 -------------
 
-Each cell produces a JSON file at
-``<output-dir>/<robot>_<base>_grid_<column>.json``. Each row in the JSON
-captures three measurements per algorithm:
+Each cell writes ``<output-dir>/<robot>_<base>_grid_<column>.json`` with
+three measurements per algorithm.
 
-* single-call: wall time for one host-level invocation (one timestep).
-  Anti-LICM machinery prevents the compiler from hoisting the call out of
-  the rep-loop, so this is a real per-call cost, not amortized.
-* N=16 (compute): kernel-only time for a 16-timestep batch
-  (excludes host-to-device / device-to-host transfer).
-* N=256 (compute): kernel-only time for a 256-timestep batch.
+.. list-table::
+   :header-rows: 1
+   :widths: 24 76
 
-Pinocchio numbers are batch with-memory (CPU codegen makes
-compute/transfer inseparable).
+   * - Measurement
+     - Boundary
+   * - single-call
+     - Wall time of one host-level call for one timestep. The harness
+       prevents the compiler from hoisting the call out of the repetition
+       loop.
+   * - N=16 (compute)
+     - Kernel-only time for a batch of 16, without host-device transfers.
+   * - N=256 (compute)
+     - Kernel-only time for a batch of 256.
 
-Stability and compile flags
----------------------------
+Pinocchio numbers are batch times with memory, since a CPU library's results
+are produced in host memory.
 
-A flag exists for working around hardware/toolchain quirks; the
-default is correct on sm_120 (RTX 5090); other architectures are untested:
-
-* ``--ptxas-opt-level 2``: drops ptxas from -O3 to -O2, used when nvcc
-  ptxas itself crashes (rare).
+The three reporting layers are compute-only, C++ with transfers, and through
+the Python bindings (``test/benchmarks/BENCHMARK_METHODOLOGY.md``). The
+with-transfer comparison is asymmetric by construction: a CPU baseline pays
+no output copy, and the GPU column carries the whole PCIe cost on top of
+compute.
 
 Pre-GLASS regression check
 --------------------------
 
-The multi-version harness supports an automatic regression check
-against the pre-GLASS reference commit (``d2c0d18``). Add ``pre_glass``
-to ``--columns`` and the harness will:
-
-#. Create a worktree at ``../GRiD-A2R-pre-glass`` (or
-   ``$GRID_PRE_GLASS_WORKTREE``).
-#. Initialize submodules pinned to their pre-GLASS revisions.
-#. Run the same cell list using that frozen harness.
-
-The ``pre_glass`` column is fixed-base only, because the pre-GLASS bench
-harness predates floating-base support.
+Adding ``pre_glass`` to ``--columns`` compares against the pre-GLASS
+reference commit ``d2c0d18``. The harness creates a worktree at
+``../GRiD-A2R-pre-glass`` (or ``$GRID_PRE_GLASS_WORKTREE``), initializes
+submodules at their revisions for that commit, and runs the same cells with
+that harness. The column is fixed-base only.
 
 GPU-resident pipelines (no-transfer timing)
 -------------------------------------------
 
-GRiD's jax/torch handles can keep an entire control/rollout loop on the GPU:
-inputs, dynamics calls, and downstream math never round-trip through host
-memory. Two example pairs demonstrate and time this
-(``bindings/examples/jax_gpu_resident.py`` / ``torch_cuda_graphs.py`` for the
-iiwa14, and ``..._go2.py`` twins for the floating-base go2), driven by
-``test/benchmarks/gpu_resident_timing.py``.
+The JAX and PyTorch handles can keep a control or rollout loop on the GPU.
+``test/benchmarks/gpu_resident_timing.py`` times two example pairs:
+``bindings/examples/jax_gpu_resident.py`` and ``torch_cuda_graphs.py`` for
+iiwa14, and their ``_go2.py`` twins for floating-base go2. Run it on a quiet
+GPU; results go to the local benchmark archive.
 
-Measured on the RTX 5090 (sm_120; raw results live in the local benchmark
-archive, which is not tracked):
+.. list-table:: RTX 5090 (sm_120); measurement date unqualified
+   :header-rows: 1
+   :widths: 40 60
 
-* JAX resident rollout vs host round-trip (a ``lax.scan`` rollout calling
-  GRiD's dynamics each step): iiwa14 24.3x / 14.5x / 7.3x faster at batch
-  64 / 256 / 1024 (1.5 ms vs 36.6 ms at B=64); go2-floating 6.8x / 6.9x /
-  3.6x (the floating rollout drives GRiD's own ``integrator`` kernel for the
-  on-manifold base retract inside the scan).
-* Torch CUDA graphs: replay wall-time is roughly break-even with eager
-  (0.91-0.99x). The win is in CPU submission cost, ~13 us eager vs ~1.9 us
-  replay (~6.6x), which is what matters when the CPU is the bottleneck
-  feeding a real-time control loop. An earlier reading in which replay was
-  slower than eager came from a harness that timed a per-iteration device
-  copy-in; replay-only and copy-in variants are recorded separately.
-
-Reproduce with ``.venv/bin/python test/benchmarks/gpu_resident_timing.py``
-(quiet GPU; results land in the local benchmark archive, which is not
-tracked).
+   * - Case
+     - Result
+   * - JAX ``lax.scan`` rollout, resident against host round trip, iiwa14
+     - 24.3×, 14.5× and 7.3× faster at batch 64, 256 and 1024 (1.5 ms
+       against 36.6 ms at batch 64)
+   * - Same, go2 floating (the rollout uses GRiD's ``integrator`` kernel for
+       the base retraction)
+     - 6.8×, 6.9× and 3.6×
+   * - PyTorch CUDA graphs, replay against eager
+     - Wall time 0.91 to 0.99× of eager. CPU submission cost is about 13 µs
+       eager against about 1.9 µs replay (about 6.6×). Replay-only and
+       copy-in variants are recorded separately.
 
 Second-order derivatives: transfer cost
 ---------------------------------------
 
-Second-order derivative outputs scale as nv³ per timestep (g1's
-``idsva_so`` at N=256 is a 175.6 MB result batch), so for these algorithms
-the device-to-host copy, not the kernel, is the dominant with-memory cost.
-On the g1 ``idsva_so`` N=256 cell the measured transfer delta was 13.2 ms
-of a 15.2 ms with-mem total (87 %) with pageable host buffers, and is
-still ~80 % of the (much smaller) total after pinning.
+A second-order output has nv³ entries per timestep. g1's ``idsva_so`` at
+N=256 is a 175.6 MB batch, so the device-to-host copy dominates the time
+with transfers. On that cell the transfer was 13.2 ms of a 15.2 ms total
+(87 %) with pageable host buffers, and about 80 % of a smaller total with
+pinned buffers.
 
-Two remedies ship for this:
-
-* Pinned host staging: ``grid_host_alloc`` (``cudaMallocHost``)
-  replaced pageable ``malloc`` for every ``gridData`` host buffer, raising
-  effective D2H bandwidth on large payloads from 13.3 to ~21 GB/s (the
-  box's PCIe-lane ceiling). That alone flipped 8 with-mem cells vs
-  Pinocchio (CPU, 24 threads) (from 11 losses + 2 ties to 5 losses + 8 wins); the
-  per-cell before/after table is in the competitive analysis in the local
-  benchmark archive.
-* Not copying at all: keep the tensor on the GPU (next section).
+Every ``gridData`` host buffer is allocated with ``grid_host_alloc``
+(``cudaMallocHost``). Pinned staging raised the device-to-host bandwidth on
+large payloads from 13.3 to about 21 GB/s, the PCIe limit of the machine.
+The other remedy is to leave the tensor on the GPU.
 
 Staying resident (jax)
 ----------------------
 
-The ``grid_rbd`` jax FFI path is device-in / device-out: under ``jit`` /
-``lax.scan`` composition the nv³ tensor is produced on-device and consumed
-by the next pipeline stage (a Hessian-vector product, a DDP backward pass)
-with zero host transfer. Layer-3 timings (jax FFI, medians of 30 iters
-after warmup, RTX 5090, capture in the local benchmark archive), in
-total-batch µs. *resident* = device-in/device-out, *out_host* = outputs
-pulled to host, *roundtrip* = numpy in, numpy out:
+The JAX FFI path takes device arrays and returns device arrays. Under ``jit``
+or ``lax.scan`` the nv³ tensor is produced and consumed on the device. The
+table gives total-batch microseconds through the JAX FFI (medians of 30
+iterations after warmup, RTX 5090). *resident* is device in and device out,
+*out_host* pulls outputs to the host, and *roundtrip* is NumPy in and NumPy
+out.
 
 ============ ============= ==== ========== ============ =============
 robot        op            B    resident   out_host     roundtrip
@@ -217,46 +203,41 @@ g1           idsva_so      256  2866       35024        34551
 g1           fdsva_so      256  13949      45340        46514
 ============ ============= ==== ========== ============ =============
 
-Reading the table:
 
-* The resident column carries a ~0.4–0.5 ms fixed per-call FFI dispatch
-  overhead (visible as the iiwa14 floor: kernel compute is ~43–72 µs,
-  resident is ~515–530 µs). It is a per-call cost, so it amortizes when
-  the call sits inside a jitted ``scan``/rollout rather than being invoked
-  from python once per step.
-* The resident-vs-out_host gap is pure output transfer, and it grows with
-  nv³·B exactly as predicted: negligible for iiwa14, ~3.8 ms for go2
-  ``idsva_so`` at N=256, ~32 ms for g1.
-* The headline for the largest tensor: g1 ``idsva_so`` N=256
-  resident 2.87 ms vs Pinocchio (CPU, 24 threads) 2.38 ms total, near
-  parity on wall time, while the result is already on the GPU for the
-  next pipeline stage instead of in host memory. If the consumer is on
-  the GPU, resident wins outright; if the result must land in host
-  memory, CPU codegen remains the right tool for this cell.
+* The resident column includes a fixed dispatch cost of 0.4 to 0.5 ms per
+  call. On iiwa14 the kernel takes 43 to 72 µs and the resident call 515 to
+  530 µs. The cost is per call, so a call inside a jitted ``scan`` pays it
+  once.
+* The gap between resident and out_host is output transfer. It grows with
+  nv³·B: negligible for iiwa14, about 3.8 ms for go2 ``idsva_so`` at N=256
+  and about 32 ms for g1.
+* For g1 ``idsva_so`` at N=256 the resident call takes 2.87 ms against
+  2.38 ms for Pinocchio (CPU, 24 threads). If the consumer is on the GPU the
+  resident result needs no transfer. If the result must be in host memory,
+  CPU codegen is the better choice for this cell.
 
-.. note::
+.. _release-figure-regeneration:
 
-   The with-mem comparison is asymmetric in its construction. A CPU
-   baseline pays no output copy: its results are born in host memory,
-   so its with-mem time equals its compute time. The GPU with-mem column
-   therefore carries the entire PCIe cost on top of compute. The
-   three-layer reporting contract (compute-only / C++ with-mem /
-   through-bindings; see ``test/benchmarks/BENCHMARK_METHODOLOGY.md``)
-   keeps that visible: layer 1 is the GPU-resident design point, layer 2
-   isolates transfer, layer 3 is what an adopter pays through the python
-   bindings.
+Regenerating the release figures
+--------------------------------
 
-See also
---------
+The figures on the release measurements page and on the cover are
+``stacked_core``, ``speedup_core``, ``speedup_pinocchio``,
+``speedup_cpu_compute``, ``speedup_gpu_resident``,
+``speedup_gpu_jax_resident``, ``speedup_gpu_full`` and ``wrappers``, each as
+an SVG that the pages link and a PNG thumbnail for the cover and the README.
+They are never edited by hand.
 
-* `test/benchmarks/README.md
-  <https://github.com/A2R-Lab/GRiD/blob/main/test/benchmarks/README.md>`_:
-  full bench-harness reference (Pinocchio / MJX / Frax / BARD setup, etc.).
-* To run a full sweep, use the harness under
-  `test/benchmarks/
-  <https://github.com/A2R-Lab/GRiD/tree/main/test/benchmarks>`_;
-  results are written to the local benchmark archive (not tracked;
-  hardware-specific, e.g. sm_120).
-* :doc:`../api_reference/cuda_support_status`: currently exercised CUDA paths.
-* :ref:`dynamics-idsva` and :ref:`dynamics-fdsva-so`:
-  algorithm details.
+#. ``docs/release_pipeline.py`` rebuilds the report from the pinned captures
+   and writes a preview.
+#. ``docs/plot_release_figures.py <report> --approve`` writes the figures
+   and ``manifest.json`` into ``docs/source/_static/release``.
+#. ``docs/export_release_tables.py --approve`` refreshes the tables and
+   audit files there.
+
+``manifest.json`` lists every file in that directory with its hash, and
+``docs/check_site.py`` refuses a site whose assets differ from it.
+
+.. raw:: html
+
+   <span id="see-also"></span>

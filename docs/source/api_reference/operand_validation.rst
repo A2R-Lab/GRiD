@@ -1,12 +1,9 @@
 Operand validation
 ==================
 
-This page lists what each surface checks before a kernel runs, and where.
-The rules are per operand class, not per method: every input of every
-algorithm belongs to one of the classes below, and each surface applies the
-class rule at one place. A CPU test, ``test/test_operand_validation_table.py``,
-asserts the classification against the ABI table so that a new algorithm
-cannot add an unlisted operand.
+This page lists what each surface checks before a kernel runs. Every input
+of every algorithm belongs to one operand class, and each surface applies
+the rule of that class in one place.
 
 The rule set
 ------------
@@ -68,10 +65,10 @@ The rule set
      - none
      - finiteness, ``dt > 0``
 
-An ``nq``-wide ``qd`` / ``qdd`` / ``u`` on a floating or spherical model (the
-padded layout of releases before 2026-09-26) is refused with a migration hint
-naming ``nv`` on the numpy and JAX surfaces and by the generic last-dimension
-rule on torch. Nothing is padded or sliced for the caller.
+An ``nq``-wide ``qd``, ``qdd`` or ``u`` on a floating or spherical model is
+refused: with a hint that names ``nv`` on the NumPy and JAX surfaces, and by
+the generic last-dimension rule on PyTorch. Nothing is padded or sliced for
+the caller.
 
 Where each surface enforces the rules
 -------------------------------------
@@ -110,13 +107,15 @@ Where each surface enforces the rules
        ``1 <= B <= max_batch``
      - ``ValueError`` (Python), ``XlaRuntimeError`` (native)
 
-The native checks are the contract; the Python checks exist to give the
-friendlier message first. One asymmetry: an empty batch is refused on
-numpy and torch (``batch must be >= 1``), but on JAX it returns an empty
-result, because XLA elides a zero-sized custom call and no handler runs. The
-malformed-input test module (``test/python_wrappers/test_operand_validation.py``)
-drives the configuration and force classes through all three surfaces,
-including the native JAX handler with the Python checks bypassed, plus the
-plant, tool and runtime-offset classes on the surfaces that carry them; the
-CPU table test proves the classification is complete, not that every class
-is exercised on every surface.
+The native checks are the contract. The Python checks run first to give a
+clearer message. An empty batch is refused on NumPy and PyTorch (``batch
+must be >= 1``). On JAX it returns an empty result, because XLA removes a
+zero-sized custom call and no handler runs.
+
+``test/test_operand_validation_table.py`` checks the classification against
+the ABI table, so a new algorithm cannot add an unlisted operand.
+``test/python_wrappers/test_operand_validation.py`` passes malformed inputs
+of the configuration and force classes through all three surfaces, including
+the native JAX handler without the Python checks. The first test proves the
+classification is complete, not that every class is exercised on every
+surface.

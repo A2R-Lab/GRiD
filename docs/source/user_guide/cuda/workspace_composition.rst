@@ -1,46 +1,55 @@
 Composing generated workspaces
 ==============================
 
-Generated ``grid_plant`` views describe storage for device calls inside a caller's
-kernel. They do not allocate memory, launch kernels, initialize numerical inputs
-or choose a CUDA stream. Use ``float`` or ``double`` consistently with the model
-and the caller. A view belongs to the generated header that defines it; neither
-its layout nor its byte count is portable to another model or generation option.
+A generated ``grid_plant`` view describes the storage of a device call made
+inside your own kernel. A view does not allocate memory, launch a kernel,
+initialize numerical inputs or choose a stream. Use ``float`` or ``double``
+consistently with the model. A view belongs to the header that defines it:
+its layout and byte count do not carry over to another model or generation
+option.
 
 Preparation and lifetime
 ------------------------------
 
-Byte and alignment queries are host/device ``constexpr`` functions. The checked
-``bind`` functions are noncollective and return false for null, short or misaligned
-storage without changing the output view. A successful bind establishes capacity
-and alignment only. The caller must supply a real backing allocation of that
-capacity, with disjoint live regions and the appropriate address space.
+Byte and alignment queries are ``constexpr`` on host and device. The checked
+``bind`` functions are not collective. They return false for null, short or
+misaligned storage and leave the output view unchanged. A successful bind
+establishes capacity and alignment only: the caller must supply a real
+allocation of that capacity, with disjoint live regions, in the right
+address space.
 
-Before launching, check the *enclosing* kernel's compiled static shared memory
-plus requested dynamic shared memory against both the target budget and the
-device opt-in limit. Set the kernel's opt-in attribute and respect its thread
-limit. The binders do not perform this admission check: a full-shared view can be
-well formed even when no kernel on the current device can launch it.
+Before a launch, check the enclosing kernel's static shared memory plus its
+requested dynamic shared memory against both the target budget and the
+device opt-in limit, set the kernel's opt-in attribute and respect its
+thread limit. The binders do not make this check. A full-shared view can be
+well formed when no kernel on the device can launch it.
 
-Numerical evaluators are block collective. Every participating thread must take
-the same call path. Fence input staging, output consumption and scratch reuse
-with block synchronization. Do not let concurrent blocks, streams or graph
-replays share a mutable spill slot. Keep the model and all input/output/workspace
-allocations alive until the asynchronous work completes. Read-only model sharing
-does not make concurrent model mutation safe.
+Numerical evaluators are block collective:
+
+* Every participating thread must take the same call path.
+* Separate input staging, output consumption and scratch reuse with block
+  synchronization.
+* Concurrent blocks, streams or graph replays must not share a mutable spill
+  slot.
+* Keep the model and every input, output and workspace allocation alive
+  until the asynchronous work completes. Sharing a model read-only does not
+  make concurrent mutation of it safe.
 
 Caller-owned device pools
 -------------------------
 
-The generated ``grid_device_pool_t`` is an allocation-time slab, separate from
-the per-invocation workspaces below. Its base and allocation cursor must be
-256-byte aligned, as for the allocations it replaces. Subviews of a framework
-buffer do not necessarily satisfy this condition. The allocator refuses a
-misaligned base or cursor with ``cudaErrorInvalidValue``; a short pool or an
-overflowing size request returns ``cudaErrorMemoryAllocation``. Refusal clears
-the returned pointer and leaves the cursor unchanged. The caller owns the slab
-and must keep it alive until all contexts and asynchronous users have finished.
-Rounding allocation sizes alone cannot align a misaligned slab base.
+The generated ``grid_device_pool_t`` is a slab used at allocation time. It
+is separate from the per-call workspaces below.
+
+* Its base and its allocation cursor must be 256-byte aligned. A subview of
+  a framework buffer does not necessarily satisfy this, and rounding
+  allocation sizes cannot align a misaligned base.
+* The allocator refuses a misaligned base or cursor with
+  ``cudaErrorInvalidValue``, and a short pool or an overflowing size with
+  ``cudaErrorMemoryAllocation``. A refusal clears the returned pointer and
+  leaves the cursor unchanged.
+* The caller owns the slab and keeps it alive until all contexts and
+  asynchronous users have finished.
 
 Cost menus
 ----------
@@ -151,8 +160,8 @@ still supplies only a ``T``-aligned pointer and exactly the queried capacity;
 the inner aligns its two matrix banks within that allocation. Do not hard-code
 ``32 * number_of_targets`` elements or round the supplied pointer yourself
 without accounting for the lost capacity. The same rule applies when the pose
-scratch is placed in global workspace. Regenerate consumer headers and rebuild
-their allocations together when updating GRiD.
+scratch is placed in global workspace. When updating GRiD, regenerate consumer
+headers and rebuild their allocations together.
 
 Enclosing plant helpers
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -160,7 +169,7 @@ Enclosing plant helpers
 ``grid_plant::ee_pos``, ``ee_pos_gradient``, ``ee_pos_cost`` and
 ``ee_pos_cost_gradient`` take a complete caller-owned shared arena in
 ``s_scratch``, not just the inner temporary pool. Their public contract remains
-a **16-byte-aligned base**, with capacity in elements of ``T`` of at least
+a 16-byte-aligned base, with capacity in elements of ``T`` of at least
 ``END_EFFECTOR_POSE_DYNAMIC_SHARED_MEM_COUNT`` for the value helpers or
 ``END_EFFECTOR_POSE_GRADIENT_DYNAMIC_SHARED_MEM_COUNT`` for the gradient helpers.
 Their separately supplied inputs and outputs are not included in that capacity.
@@ -168,8 +177,6 @@ Their separately supplied inputs and outputs are not included in that capacity.
 These helpers carve homogeneous transforms, a temporary pool and any topology
 helpers from the arena. Typed slot offsets preserve scalar alignment; they do
 not make every slot 16-byte aligned. The pose inner aligns its own matrix banks
-inside its padded temporary pool. Thus the inner's natural-scalar alignment
-rule does not relax the enclosing arena's contract, and an inner-only byte query
-must not be substituted for an enclosing helper's count. Offset stress tests
-exercise robustness beyond that enclosing contract, not additional supported
-caller alignments. The menu and Hessian arena contracts remain unchanged.
+inside its padded temporary pool. The inner's scalar-alignment rule therefore
+does not relax the enclosing arena's contract, and an inner-only byte query
+must not replace an enclosing helper's count.

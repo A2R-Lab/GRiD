@@ -1,10 +1,12 @@
 URDFParser
 ==========
 
-A small parser library for URDF files. It returns a ``robot`` object that
-exposes links, joints, motion subspaces, spatial inertias and the joint-frame
-transformation matrices that the dynamics algorithms and the code generator
-consume.
+URDFParser reads a URDF file and returns a ``robot`` object with the links,
+joints, motion subspaces, spatial inertias and joint transforms that the
+reference algorithms and the code generator use. ``grid-generate`` and
+``grid_rbd.register_robot`` call it themselves. Call it directly to see what
+the generated code will assume, to work with RBDReference, or to diagnose a
+URDF that fails to parse.
 
 Usage
 -----
@@ -22,10 +24,9 @@ The complete signature is::
          joint_ordering="pinocchio_order", strict_inertial=False,
          reduce_couplings=True, planar_base=False)
 
-Keep ``using_quaternion=True`` for the documented floating-base GRiD paths.
-
-``joint_ordering`` controls how sibling joints under the same parent link are
-ordered in the depth-first walk that assigns joint ids:
+Keep ``using_quaternion=True`` for the documented floating-base paths.
+``joint_ordering`` sets the order of sibling joints in the depth-first walk
+that assigns joint ids:
 
 .. code:: python
 
@@ -33,44 +34,84 @@ ordered in the depth-first walk that assigns joint ids:
    joint_ordering="urdf_order"         # DFS preserving the raw URDF sibling order
    joint_ordering="alphabetical_order" # DFS sorting sibling joints by joint name
 
-A floating base adds a free-flyer root joint. Its layout is pinocchio's:
+A floating base adds a free-flyer root joint with Pinocchio's layout,
 ``q = [x, y, z, qx, qy, qz, qw, joints]`` and ``v = [vx, vy, vz, wx, wy, wz,
-joints]`` on every surface (the parser, RBDReference and the generated code).
+joints]``, on the parser, RBDReference and the generated code.
+
+.. _parse-and-look-around:
+
+Inspecting a model
+~~~~~~~~~~~~~~~~~~
+
+.. code:: python
+
+   from URDFParser import URDFParser
+
+   robot = URDFParser().parse("grid_assets/robots/iiwa14.urdf", floating_base=False)
+
+   robot.get_num_pos(), robot.get_num_vel(), robot.get_num_bodies()
+   [j.get_name() for j in robot.get_joints_ordered_by_id()]   # the input-vector order
+   robot.get_parent_id_array()                                 # tree structure by joint id
+   robot.get_S_by_id(3)                                        # motion subspace of joint 3
+   robot.get_Imat_by_id(3)                                     # spatial inertia of body 3
+   robot.get_Xmat_Func_by_id(3)(0.7)                           # joint transform at q3 = 0.7
+
+For a robot with scalar joints and no mimic joints, joint order is coordinate
+order. For any other model use ``get_joint_index_q(jid)`` and
+``get_joint_index_v(jid)``: a spherical joint occupies several coordinates, a
+planar or translation joint is decomposed, and a mimic body shares its
+driver's coordinate.
+
+Parser coordinates are not the packed CUDA layout. On every handle ``q`` is
+``nq`` wide and velocities, accelerations and torques are ``nv`` wide; see
+:doc:`../user_guide/python/input_output_abi`.
+
+.. _checking-a-model-before-generating-code:
+
+Checks before generating code
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+* Parse once with ``strict_inertial=True``. A moving body without a valid
+  ``<inertial>`` block then raises before any compile.
+* Confirm the joint types with ``robot.get_joints_ordered_by_id()``. A
+  spherical joint makes ``get_num_pos()`` and ``get_num_vel()`` differ.
+* Read the limits with ``get_joint_limits_by_id(jid)``. The Python handles
+  expose the same values as ``joint_pos_limits`` and ``joint_effort_limits``.
 
 Supported joint types
 ---------------------
 
-Revolute, continuous, prismatic, fixed, helical (screw), planar and spherical
-joints are supported, as are mimic joints (chained mimics are flattened when
-the model is resolved; a mimic cycle raises ``MimicResolutionError``). An
-arbitrary ``<axis>`` direction is parsed into a dense 6-vector motion subspace
-``S``; robots with only cardinal axes keep the compact form.
-Planar joints expand into two prismatic joints and one continuous joint;
-``translation`` (alias ``cartesian``) expands into three prismatic joints.
-Fixed joints are merged into the moving-body model. Mimic bodies remain in
-the tree, but their coordinates are tied to the independent driver.
+.. list-table::
+   :header-rows: 1
+   :widths: 24 76
 
-A mimic may also be a polynomial follower, GRiD's reading of the MuJoCo
-joint equality: ``<mimic joint="l" polycoef="c0 c1 c2 c3 c4" q0="..."/>``
-sets ``q = c0 + c1 (q_l - q0) + c2 (q_l - q0)^2 + c3 (q_l - q0)^3 + c4
-(q_l - q0)^4`` (at most four coefficients beyond the constant; trailing
-zeros may be omitted; ``multiplier`` and ``offset`` are excluded, since
-they are the degree-one polynomial, which is stored as a plain mimic). Its
-fold multiplier ``dq/dq_l`` varies with the leader, so the joint's constant
-accessors raise and consumers read ``coupling_alpha(q_l)`` with its first
-and second derivatives; chains through a polynomial follower are not
-supported. ``parse(..., reduce_couplings=False)`` returns the full spanning
-tree, every follower independent, with the couplings on ``robot.couplings``;
-the numpy reference projects that tree onto the independent coordinates for
-such robots. The generated code evaluates the multiplier on the device; the
-algorithms whose folds read it at run time are listed in the changelog, the
-others are refused for a polynomial robot.
+   * - Joint type
+     - Treatment
+   * - Revolute, continuous, prismatic
+     - One coordinate. An arbitrary ``<axis>`` becomes a dense 6-vector
+       motion subspace ``S``; a robot with only cardinal axes keeps the
+       compact form.
+   * - Fixed
+     - Merged into the moving-body model. Its named frame remains available.
+   * - Helical (screw)
+     - One coordinate drives rotation about and translation along one axis,
+       ``S = [axis; pitch·axis]``. The pitch is a ``pitch`` attribute on
+       ``<axis>``, in metres per radian, as in Pinocchio's
+       ``JointModelHelical``.
+   * - Planar
+     - Expanded into two prismatic joints and one continuous joint (next
+       section).
+   * - ``translation`` (alias ``cartesian``)
+     - Expanded into three prismatic joints.
+   * - Spherical
+     - Quaternion position and a 3-wide tangent, so ``NQ != NV``.
+       ``joint_is_spherical(jid)`` and ``robot_has_spherical()`` report it.
+   * - Mimic
+     - The body stays in the tree and its coordinate is tied to the
+       independent driver. Chained mimics are flattened; a cycle raises
+       ``MimicResolutionError``.
 
-Helical (screw) joints are a one-degree-of-freedom joint whose single
-coordinate drives coupled rotation about and translation along the same axis,
-``S = [axis; pitch·axis]``. URDF has no native helical type, so the pitch is
-carried as a ``pitch`` attribute on ``<axis>``, in metres per radian, matching
-Pinocchio's ``JointModelHelical``:
+Closed kinematic loops are not supported by the parser.
 
 .. code:: xml
 
@@ -78,23 +119,34 @@ Pinocchio's ``JointModelHelical``:
      <axis xyz="0 0 1" pitch="0.05"/>
    </joint>
 
-A spherical joint is a second source of ``NQ != NV`` (quaternion position,
-3-wide tangent) in addition to the floating base; ``joint_is_spherical(jid)``
-and ``robot_has_spherical()`` report it. Closed kinematic loops are not
-supported.
+A mimic may also be a polynomial follower, GRiD's reading of the MuJoCo joint
+equality. ``<mimic joint="l" polycoef="c0 c1 c2 c3 c4" q0="..."/>`` sets
+``q = c0 + c1 (q_l - q0) + c2 (q_l - q0)^2 + c3 (q_l - q0)^3 + c4
+(q_l - q0)^4``. At most four coefficients follow the constant, and trailing
+zeros may be omitted. ``multiplier`` and ``offset`` are excluded, since they
+describe the degree-one polynomial, which is stored as a plain mimic. The
+multiplier ``dq/dq_l`` varies with the leader, so the joint's constant
+accessors raise and consumers read ``coupling_alpha(q_l)`` with its first and
+second derivatives. A chain through a polynomial follower is not supported.
+``parse(..., reduce_couplings=False)`` returns the full spanning tree with
+every follower independent and the couplings on ``robot.couplings``; the
+reference projects that tree onto the independent coordinates. The generated
+code evaluates the multiplier on the device. The operations implemented for
+such a robot are on the :ref:`support matrix
+<joint-and-interface-restrictions>`; the others are refused.
 
 Planar joints and the planar base
 ---------------------------------
 
 A URDF ``planar`` joint named ``J`` is decomposed when the file is parsed. It
 becomes three one-coordinate joints, ``J__sub0`` (prismatic), ``J__sub1``
-(prismatic) and ``J__sub2`` (continuous), joined by two massless links named
+(prismatic) and ``J__sub2`` (continuous), joined by two massless links
 ``J__dummy0`` and ``J__dummy1``. The decomposition is exact, and every
-algorithm sees three ordinary scalar joints.
+algorithm sees three scalar joints.
 
-* The coordinates are ``[px, py, theta]`` in that order, with ``nq = nv = 3``.
-  ``px`` and ``py`` are translations along the first and second in-plane axes
-  of the parent frame and ``theta`` is the rotation about the plane normal.
+* The coordinates are ``[px, py, theta]``, with ``nq = nv = 3``. ``px`` and
+  ``py`` are translations along the first and second in-plane axes of the
+  parent frame, and ``theta`` is the rotation about the plane normal.
 * The velocity is ``[d px/dt, d py/dt, d theta/dt]``. The linear part is
   expressed in the parent frame, so it does not rotate with ``theta``.
 * ``<axis>`` is the plane normal and defaults to ``0 0 1``. For a normal along
@@ -119,41 +171,64 @@ with ``G = blockdiag(Rz(theta)^T, 1)``. The accelerations then satisfy
 the mass matrices ``M = G^T M_pin G``. Pinocchio's URDF reader ignores the
 ``<axis>`` of a planar joint and always uses the XY plane.
 
-``parse(..., planar_base=True)`` attaches the root link of the URDF to a
-``world`` link through a planar joint named ``planar_base_joint`` with normal
-``0 0 1`` and identity origin. The result is the same model as a URDF that
-declares that joint: the first three joints are ``planar_base_joint__sub0``,
-``planar_base_joint__sub1`` and ``planar_base_joint__sub2`` and the first three
-coordinates are the base pose ``[px, py, theta]`` in the world frame. A planar
-base is not a floating base. ``robot.floating_base`` stays false, there is no
-quaternion, and no MuJoCo-convention kernels are generated; ``robot.planar_base``
-records that the option was used. ``planar_base`` and ``floating_base`` cannot
-both be set. When the URDF root is already a link named ``world``, it must have
-exactly one child joint and that joint must be fixed; the fixed joint is
-replaced and its origin is kept on the first sub-joint. Any other explicit
-``world`` root raises ``URDFParseError``, as does a URDF that already uses the
-``planar_base_joint`` names.
+``parse(..., planar_base=True)`` attaches the URDF's root link to a ``world``
+link through a planar joint named ``planar_base_joint`` with normal ``0 0 1``
+and identity origin. The first three joints are then
+``planar_base_joint__sub0``, ``__sub1`` and ``__sub2``, and the first three
+coordinates are the base pose ``[px, py, theta]`` in the world frame.
 
-The option is available as ``register_robot(..., planar_base=True)`` on the
-numpy, jax and torch backends, as ``describe_model(..., planar_base=True)``,
-as ``build_artifact(..., planar_base=True)`` and as ``grid-generate -p``
-(``--planar-base``). It enters the build cache key only when set, so a planar
-base build and the fixed-base build of the same URDF are separate cache
+* A planar base is not a floating base. ``robot.floating_base`` stays false,
+  there is no quaternion, and no MuJoCo-convention kernels are generated.
+  ``robot.planar_base`` records that the option was used.
+* ``planar_base`` and ``floating_base`` cannot both be set.
+* When the URDF root is already a link named ``world``, it must have exactly
+  one child joint and that joint must be fixed. The fixed joint is replaced
+  and its origin is kept on the first sub-joint. Any other explicit ``world``
+  root raises ``URDFParseError``, as does a URDF that already uses the
+  ``planar_base_joint`` names.
+
+The option is ``register_robot(..., planar_base=True)`` on the NumPy, JAX and
+PyTorch backends, ``describe_model(..., planar_base=True)``,
+``build_artifact(..., planar_base=True)`` and ``grid-generate -p``
+(``--planar-base``). It enters the build cache key only when set, so a
+planar-base build and the fixed-base build of one URDF are separate cache
 entries. The handle property ``planar_base`` and the generated constant
 ``grid::model::planar_base`` report a planar base found either way; see
 :doc:`model_coordinates`.
+
+.. _where-the-built-model-can-differ-from-the-file:
+
+Where the built model differs from the file
+-------------------------------------------
+
+* Each roll, pitch and yaw component of a joint origin snaps to a multiple of
+  pi/2 when the difference is strictly below 1e-5 radians and the multiple
+  is between -4 and +4 inclusive, zero included. The transform builder also
+  simplifies matrix coefficients at rational tolerance 1e-15. A small
+  rotation can move a point several micrometres at the end of a chain.
+* Welding a fixed joint composes its placement into its descendants and
+  combines the body inertias.
+* The spatial inertia builder simplifies the centre-of-mass skew matrix at
+  rational tolerance 1e-12 and sets entries within 1e-10 of zero to zero. A
+  missing inertial block is treated as massless in the default mode.
+* A scalar-joint axis is normalized. A zero axis is invalid. The intermediate
+  bodies of a planar or translation expansion are massless.
+* After welding, and after a floating base is added, the parser assigns ids
+  again by depth-first traversal. Under the default Pinocchio ordering it
+  sorts siblings by child link name, then by joint name.
 
 Parse options and errors
 ------------------------
 
 * ``strict_inertial=True`` rejects a missing or degenerate ``<inertial>``
-  on a real moving body with a ``URDFParseError``. Root/base and dummy links
-  are exempt; the default keeps parsing and warns.
-* The typed exceptions live in ``errors.py``: ``URDFParseError``,
-  ``UnsupportedJointTypeError`` and ``MimicResolutionError``.
-  Missing files, malformed model fields, and invalid options also raise
-  ``URDFParseError``; wrapped failures preserve their cause in ``__cause__``.
-* Joint limits from the URDF ``<limit>`` tags are available through
+  on a moving body with ``URDFParseError``. Root, base and dummy links are
+  exempt. The default keeps parsing and warns.
+* A parse failure raises; ``parse`` does not return ``None``. The typed
+  exceptions are in ``errors.py``: ``URDFParseError``,
+  ``UnsupportedJointTypeError`` and ``MimicResolutionError``. Missing files,
+  malformed model fields and invalid options raise ``URDFParseError``, and a
+  wrapped failure keeps its cause in ``__cause__``.
+* Joint limits from the ``<limit>`` tags are available through
   ``get_joint_limits_by_id``, ``get_velocity_limit_by_id`` and
   ``get_effort_limit_by_id``.
 * ``get_origin_params_ordered_by_id()`` returns the per-joint

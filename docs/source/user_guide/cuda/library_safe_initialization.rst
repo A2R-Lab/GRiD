@@ -1,15 +1,14 @@
 Library-safe initialization and cleanup
 =======================================
 
-Every generated ``grid.cuh`` builds the per-robot device tables once, on the
+A generated ``grid.cuh`` builds its per-robot device tables once, on the
 host: the spatial transforms and inertias (``d_XImats``), the topology
-helpers, the joint limits and, when opted in, the mutable runtime tables
-(inertia, transform, joint dynamics). The legacy initializers use the
-``gpuErrchk`` policy: on any CUDA error they print, call
-``cudaDeviceReset()`` and ``exit()`` the process. That policy suits a
-benchmark binary and not a library embedded in a Python interpreter or a
-long-lived service. The header therefore also emits a second, nonterminating
-spelling of the same construction and destruction logic.
+helpers, the joint limits and, when enabled, the runtime tables (inertia,
+transform, joint dynamics). There are two forms of every initializer. The
+legacy form follows the ``gpuErrchk`` policy: on a CUDA error it prints,
+calls ``cudaDeviceReset()`` and exits the process. The checked form returns
+the error. Use the checked form in a library, a Python extension or a
+long-lived service.
 
 The contract
 ------------
@@ -30,45 +29,41 @@ The contract
    ...
    e = grid::free_robotModel_checked<float>(model, &failed_op);   // reportable cleanup
 
-* ``init_robotModel_checked`` / ``init_joint_limits_checked`` /
-  ``init_XImats_checked`` / ``init_topology_helpers_checked`` and the
-  ``init_*_params_checked`` runtime-table initializers return ``cudaError_t``,
-  never ``exit``, ``abort`` or ``cudaDeviceReset``. Every owned pointer is
-  null before the first fallible call; construction stops at the first failed
-  operation; every resource acquired by that attempt is released in reverse
-  order; ``*out`` is written on complete success only. Host allocations are
-  checked too (a failed ``calloc`` reports ``cudaErrorMemoryAllocation``);
-  the joint-limit table does not touch the heap.
-* ``failed_op`` (optional) receives a static string naming the operation that
-  failed (``"cudaMalloc(d_XImats)"``, ``"cudaMemcpy(d_robotModel)"``,
-  ``"calloc(h_inertia_params)"``, ...). The primary error is what is
-  returned: a cleanup failure during rollback never overwrites it.
-* ``free_robotModel_checked(model, &failed_op)``: ``nullptr`` is a no-op
-  returning ``cudaSuccess``. The struct is copied back to recover the nested
-  device pointers; if that copy fails, nothing else is touched, the copy error
-  is returned and the nested arrays leak. This is a documented limitation; a
-  failed copy-back means the context is already unusable. Cleanup continues
-  past a failed ``cudaFree`` and returns the first error.
+* ``init_robotModel_checked``, ``init_joint_limits_checked``,
+  ``init_XImats_checked``, ``init_topology_helpers_checked`` and the
+  ``init_*_params_checked`` runtime-table initializers return
+  ``cudaError_t``. They never call ``exit``, ``abort`` or
+  ``cudaDeviceReset``. Construction stops at the first failed operation and
+  releases everything that attempt acquired, in reverse order. ``*out`` is
+  written on complete success only. Host allocations are checked as well: a
+  failed ``calloc`` reports ``cudaErrorMemoryAllocation``.
+* ``failed_op`` (optional) receives a static string that names the failed
+  operation, for example ``"cudaMalloc(d_XImats)"``,
+  ``"cudaMemcpy(d_robotModel)"`` or ``"calloc(h_inertia_params)"``. The
+  returned error is the primary one; a cleanup failure during rollback never
+  replaces it.
+* ``free_robotModel_checked(model, &failed_op)`` accepts ``nullptr`` and
+  returns ``cudaSuccess``. It copies the struct back to recover the nested
+  device pointers. If that copy fails, it returns the copy error, touches
+  nothing else, and the nested arrays leak. Cleanup continues past a failed
+  ``cudaFree`` and returns the first error.
 * A model is bound to the device that was current when it was built.
-  ``free_robotModel_checked`` validates that with
-  ``cudaPointerGetAttributes`` and returns ``cudaErrorInvalidDevice`` (freeing
-  nothing) if another device is current. Ownership is never mixed across
-  devices silently.
-* After a sticky, context-invalidating error (``cudaErrorIllegalAddress`` and
-  the like) every CUDA call fails; the checked functions report that
-  faithfully and clean up best-effort. They do not, and cannot, recover the
-  context.
-* The checked API keeps no shared state: each call reports through its own
-  return value and out-parameters, so concurrent construction of different
-  models on one device is well-defined (CUDA runtime calls are thread-safe).
-  The legacy sticky slot (below) is a single non-atomic process-wide
-  first-error slot and is not part of this contract.
+  ``free_robotModel_checked`` checks this with ``cudaPointerGetAttributes``.
+  If another device is current it returns ``cudaErrorInvalidDevice`` and
+  frees nothing.
+* After a sticky error that invalidates the context
+  (``cudaErrorIllegalAddress`` and similar) every CUDA call fails. The
+  checked functions report the failure and clean up as far as they can. They
+  cannot recover the context.
+* The checked functions keep no shared state, so concurrent construction of
+  different models on one device is well defined. The legacy error slot
+  described below is a single non-atomic slot for the whole process and is
+  outside this contract.
 
 Streams, arena and teardown
 ---------------------------
 
-The same contract covers the rest of the lifecycle, so a whole GRiD instance
-can be brought up and torn down without a single terminating path:
+The same contract covers streams, kernel attributes and the batch arena:
 
 .. code-block:: cpp
 
@@ -85,36 +80,26 @@ can be brought up and torn down without a single terminating path:
    e = grid::close_grid_checked<float>(streams, model, data, &op);
 
 * ``init_grid_kernel_attrs_checked`` returns the first
-  ``cudaFuncSetAttribute`` / shared-memory fit-check error and names the
-  kernel; ``init_grid_streams_checked`` destroys every stream it created
-  before reporting a later failure; ``init_grid_checked`` composes the two.
-  The aggregate registers every kernel in the header, and therefore makes
-  the translation unit compile every kernel. The per-algorithm twins
-  ``init_grid_kernel_attr_<algo>_checked<T>(&op)`` (one per algorithm key,
-  for example ``init_grid_kernel_attr_forward_dynamics_checked``) register
-  only that algorithm's kernels; pair one per launched algorithm with
-  ``init_grid_streams_checked`` to keep a library's compile time and
-  footprint proportional to what it launches. This is what ``grid_rbd`` and
-  the test runners do; the :doc:`generation tutorial <codegen>`
-  shows both spellings.
-* ``init_gridData_checked`` guards all ~80 device and host allocations of the
-  batch arena (and the memsets/copies between them). Its release list is
-  derived from the allocation list at generation time (one emitted line
-  list feeds the constructor, the rollback and ``close_grid_checked``), so
-  the two cannot drift the way a hand-written free list could. Host
-  staging buffers (pinned, with a pageable fallback) are checked too.
-* ``close_grid_checked(streams, model, data, &op)``: every argument may be
-  ``nullptr`` (a no-op), cleanup continues past a failed free/destroy, the
-  first error is returned and named, and a caller-installed device pool is
-  rewound afterwards exactly as before.
-* The legacy ``init_grid`` / ``init_grid_streams`` / ``init_grid_kernel_attrs``
-  / ``init_gridData`` / ``close_grid`` keep their signatures and policy as
-  thin wrappers.
+  ``cudaFuncSetAttribute`` or shared-memory fit error and names the kernel.
+  ``init_grid_streams_checked`` destroys every stream it created before
+  reporting a later failure. ``init_grid_checked`` composes the two.
+* The aggregate registers every kernel in the header, so the translation
+  unit compiles every kernel. ``init_grid_kernel_attr_<algo>_checked<T>(&op)``
+  registers one algorithm's kernels. Pair one call per launched algorithm
+  with ``init_grid_streams_checked``; :doc:`codegen` shows both forms.
+* ``init_gridData_checked`` checks every device and host allocation of the
+  batch arena and the copies between them. One generated list feeds the
+  constructor, the rollback and ``close_grid_checked``, so allocation and
+  release cannot disagree. Host staging buffers are pinned, with a pageable
+  fallback.
+* ``close_grid_checked(streams, model, data, &op)`` accepts ``nullptr`` for
+  any argument. Cleanup continues past a failed free or destroy, the first
+  error is returned and named, and a caller-installed device pool is rewound
+  afterwards.
 
-The ``grid_rbd`` bindings construct streams, model and arena through the
-checked calls and release the completed stages on a later failure, so a
-failed registration leaves nothing allocated and raises a Python exception
-naming the operation.
+The ``grid_rbd`` bindings use the checked calls. A failed registration
+leaves nothing allocated and raises a Python exception that names the
+operation.
 
 Owning handle
 -------------
@@ -132,28 +117,22 @@ Owning handle
 Legacy spellings
 ----------------
 
-``init_robotModel()``, ``init_joint_limits()``, ``init_XImats()``,
-``init_topology_helpers()``, ``init_*_params()`` and ``free_robotModel()`` are
-thin wrappers over the checked functions that apply the historical policy:
-print the failed operation, then ``gpuAssert`` (``cudaDeviceReset``+``exit``
-by default; under ``-DGRID_GPUERRCHK_NO_EXIT`` record the first error in the
-sticky slot readable through ``grid_last_error()`` /
-``grid_consume_last_error()`` and return ``nullptr``). Their signatures and
-behaviour are unchanged, and there is exactly one construction/destruction
-implementation underneath. The Python bindings (``grid_rbd``) construct the
-model through the checked path and translate a failure into a Python
-exception naming the operation.
+``init_grid``, ``init_grid_streams``, ``init_grid_kernel_attrs``,
+``init_gridData``, ``close_grid``, ``init_robotModel()``,
+``init_joint_limits()``, ``init_XImats()``, ``init_topology_helpers()``,
+``init_*_params()`` and ``free_robotModel()`` are thin wrappers over the
+checked functions. They print the failed operation and then call
+``gpuAssert``, which resets the device and exits by default. Under
+``-DGRID_GPUERRCHK_NO_EXIT`` they instead record the first error in a slot
+readable through ``grid_last_error()`` and ``grid_consume_last_error()`` and
+return ``nullptr``.
 
 Testing the failure paths
 -------------------------
 
-Two host-only macros are the fault-injection seams: ``GRID_CUDA_CALL(expr)``
-wraps every CUDA runtime call the checked initializers make and
-``GRID_HOST_ALLOC(expr)`` every host allocation. They default to the bare
-expression (no runtime cost, never used in device code). A test translation
-unit defines them before including ``grid.cuh`` to fail the N-th call
-deterministically; ``test/cuda_equivalents/test_cuda_safe_init.py`` does this
-for every call in the construction sequence, for host allocation failure, for
-copy-back and nested-free failures during destruction, and for the legacy
-exit path (in a subprocess), on a serial arm and on a floating-base robot with
-every runtime table enabled.
+Two host-only macros allow fault injection. ``GRID_CUDA_CALL(expr)`` wraps
+every CUDA runtime call the checked initializers make, and
+``GRID_HOST_ALLOC(expr)`` every host allocation. By default each is the bare
+expression. A test translation unit defines them before including
+``grid.cuh`` to fail the N-th call deterministically, as
+``test/cuda_equivalents/test_cuda_safe_init.py`` does.

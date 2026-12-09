@@ -1,10 +1,14 @@
 Python backend interfaces
 =========================
 
-This selected-method inventory is checked against the handle class definitions
-by ``docs/test_doc_examples.py``. Yes means the Python method exists, not
-that every robot, dtype, convention or derivative order is supported. It is
-not a GPU validation matrix or a promise of arbitrary-order framework autodiff.
+This page lists which Python handle has which method. Which robots, joint
+types and integration schemes each operation supports is on the
+:doc:`support matrix <cuda_support_status>`.
+
+The table is checked against the handle class definitions by
+``docs/test_doc_examples.py``. Yes means the method exists on that handle. It
+does not mean that every robot, dtype, convention or derivative order is
+supported, and it is not a record of GPU validation.
 
 .. csv-table:: Selected public methods
    :header: "Method", "NumPy", "JAX", "PyTorch"
@@ -53,63 +57,53 @@ not a GPU validation matrix or a promise of arbitrary-order framework autodiff.
 How to interpret availability
 -----------------------------
 
-* An absent interface is a ``No`` above. For example, framework handles do not
-  expose ``fk_batched``. NumPy exposes a regressor, not the separate
-  framework ``inverse_dynamics_wrt_params`` method.
-* A method may exist but not be built: its operation was not selected for this
-  robot artifact. Check the artifact's available operations as described in
-  :doc:`../user_guide/python/robot_handle`; a different method call cannot add generated code.
-* An unsupported combination is one where a generator or binding rejects the requested
-  joint type, integration scheme or convention. See :doc:`cuda_support_status`
-  and the individual algorithm pages. An untested combination is not evidence
-  of support or of a failure.
-* A resource limit arises when generated code exceeds the target GPU's launch or
-  memory limits for a particular robot or batch. Interface presence does not
-  remove those limits.
+.. list-table::
+   :header-rows: 1
+   :widths: 24 76
 
-Use the :doc:`release measurements <../release_measurements>` and linked
-receipts for the configurations actually measured or validated.
+   * - Case
+     - Meaning
+   * - Absent interface
+     - A ``No`` above. The framework handles have no ``fk_batched``. The
+       NumPy handle has the regressor and not the framework method
+       ``inverse_dynamics_wrt_params``.
+   * - Not built
+     - The method exists, and its operation was not selected for this robot
+       artifact. Check the artifact's operations as described on
+       :doc:`../user_guide/python/robot_handle`. Calling a different method
+       cannot add generated code.
+   * - Unsupported combination
+     - The generator or the binding rejects the joint type, integration
+       scheme or convention. See the :doc:`support matrix
+       <cuda_support_status>`.
+   * - Resource limit
+     - The generated code exceeds the GPU's launch or memory limits for a
+       robot or batch. The presence of a method does not remove the limit.
 
-Joint and interface restrictions
---------------------------------
+.. raw:: html
 
-This is the one place these restrictions are listed; the other pages link
-here. It is a coverage summary, not a guarantee for every combination of joint
-type, algorithm, backend and GPU resource budget.
+   <span id="joint-and-interface-restrictions"></span>
 
-* Joint types: planar and translation joints are decomposed into
-  scalar-joint chains by the parser; mimic joints retain dependent bodies but
-  reduce coordinates. Mimic and spherical ``minv`` use a dense inverse of the
-  reduced CRBA matrix rather than the scalar-joint direct-inverse recursion.
-  A spherical joint behind a floating base generates inverse and forward
-  dynamics, their first-order gradients, ``crba``, ``minv`` and the
-  inertial-parameter family (``inverse_dynamics_regressor``, its gradient and
-  ``forward_dynamics_parameter_gradient``); the other spherical algorithms
-  are generated for a fixed base only, and no MuJoCo-output twin is validated
-  for a model with a spherical joint.
-* NumPy-only methods: ``fk_batched`` is a NumPy-only, restricted
-  single-leaf pose helper; it is not emitted for spherical models or models
-  with more than 32 joints.
-* ``plant_step_hessian`` supports Euler and semi-implicit Euler on fixed and
-  floating bases, not multi-stage RK, and the artifact must include its
-  ``fdsva_so`` dependency. The JAX and PyTorch handles run it through the
-  NumPy handle on concrete arrays and return a framework array; it has no
+Differences between the handles
+-------------------------------
+
+* ``fk_batched`` is on the NumPy handle only.
+* ``plant_step_hessian`` on the JAX and PyTorch handles runs through the
+  NumPy handle on concrete arrays and returns a framework array. It has no
   derivative rule there, and a traced or gradient-carrying call raises.
-* Integrators: multi-stage integrator gradients are not supported for
-  spherical joints or MuJoCo-output twins; MuJoCo-output integration supports
-  Euler/semi-implicit Euler only.
-* Costs: momentum costs use the full ``2*NV`` tangent-state gradient and
-  Gauss–Newton Hessian, requiring ``dccrba``.
-* Differentiation scope: first-order autograd (torch ``backward``,
-  ``jax.grad``/``vjp``) runs the analytic gradient kernels via ``custom_vjp``
-  / ``autograd.Function``; higher-order differentiation through them is not
-  provided. Second-order tensors (``idsva_so``, ``fdsva_so``, the explicit
-  Hessians) are values, not autograd-composable operators. ``*_wrt_params``
-  and ``forward_dynamics_parameter_gradient`` are JAX/PyTorch interfaces (the
-  NumPy handle exposes the regressor) and are local sensitivities of the
-  compiled model, not parameterized functions. ``capture`` is PyTorch-only.
+* First-order differentiation (``torch`` ``backward``, ``jax.grad`` and
+  ``vjp``) runs the analytic gradient kernels through ``custom_vjp`` and
+  ``autograd.Function``. Higher-order differentiation through them is not
+  provided. The second-order tensors (``idsva_so``, ``fdsva_so``, the
+  explicit Hessians) are values, not operators that compose under autograd.
+  See :doc:`../user_guide/python/differentiation`.
+* ``inverse_dynamics_wrt_params``, ``forward_dynamics_wrt_params`` and
+  ``forward_dynamics_parameter_gradient`` are on the JAX and PyTorch handles.
+  They are local sensitivities of the compiled model, not parameterized
+  functions. The NumPy handle exposes the regressor.
+* ``capture`` is on the PyTorch handle only.
 
-See :doc:`../user_guide/algorithms/kinematics` and
-:doc:`../user_guide/algorithms/integrators_and_plant` for shapes and method
-scope before selecting a method; :doc:`cuda_support_status` is the catalog of
-generated CUDA paths.
+Restrictions by joint type and integration scheme are listed once, on the
+:ref:`support matrix <joint-and-interface-restrictions>`. The configurations
+measured or validated for a release are on the
+:doc:`release measurements <../release_measurements>` and its linked receipts.
