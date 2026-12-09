@@ -500,9 +500,10 @@ class RobotHandle(ConventionMixin):
                 and not getattr(self._runner, "has_inverse_dynamics_mujoco", False)):
             raise ValueError(
                 "output_convention='mujoco' needs a floating-base .so built with "
-                "the mjx kernel twins (this one was built with "
-                "enable_mujoco_kernels=False, or the robot is mimic/skew) — "
-                "re-register with enable_mujoco_kernels=True.")
+                "the MuJoCo kernel twins. This one has none: either it was built with "
+                "enable_mujoco_kernels=False (re-register with enable_mujoco_kernels=True), "
+                "or the robot has a mimic joint, a skew joint axis or a ball joint, for "
+                "which no twins are generated.")
         self._output_convention = value
 
     @property
@@ -1417,14 +1418,19 @@ class RobotHandle(ConventionMixin):
     @property
     def num_bodies(self) -> int:
         """Number of bodies/links (incl. the base for floating-base). The
-        external-force array ``f_ext`` is shaped ``(B, 6*num_bodies)``."""
+        external-force array ``f_ext`` holds six scalars per body: ``(B, num_bodies, 6)``
+        or ``(B, 6*num_bodies)``, or one load without the batch dimension."""
         return self._runner.num_bodies
 
     def _prep_f_ext(self, q, f_ext):
         """Validate + coerce the optional external-force argument.
 
-        ``f_ext`` is ``(B, 6*num_bodies)`` float32, body-major, each per-body
-        wrench ordered ``[angular(3); linear(3)]`` in that link's LOCAL frame.
+        ``f_ext`` is ``(B, num_bodies, 6)`` or ``(B, 6*num_bodies)`` in the handle
+        dtype, body-major, each per-body wrench ordered ``[angular(3); linear(3)]``
+        in that link's local frame. One load, given without the batch dimension
+        (``(num_bodies, 6)`` or ``(6*num_bodies,)``) or with a batch of one, is
+        broadcast to every sample of the state batch. Any other width or batch
+        shape raises ``ValueError``.
         This matches ``RBDReference.apply_external_forces`` (which subtracts the
         local wrench from the per-body force, ``f[:, i] -= f_ext[i]``) and the
         GATO/CUDA ``f -= f_ext`` convention. Returns None (no-op) if f_ext is
@@ -2500,9 +2506,10 @@ class RobotHandle(ConventionMixin):
     def end_effector_pose_gradient(self, q, *, _convention=None) -> np.ndarray:
         """End-effector pose Jacobian d/dv (TANGENT, pinocchio convention).
 
-        Returns shape (B, 6*NUM_EES, NV). Floating-base produces the
-        spatial Jacobian (omega; v) base block, not the older non-standard
-        quaternion-derivative columns. Fixed-base shape unchanged (NV == NJ).
+        Returns shape (B, 6*NUM_EES, NV). On a floating base the first six
+        columns are the base velocity ``[v; omega]`` (linear 0:3, angular 3:6),
+        the order of ``qd``, not derivatives in the quaternion components.
+        Fixed-base shape unchanged (NV == NJ).
 
         GRiD's `h_end_effector_pose_gradient` is stored column-major as (6, NUM_EES*NV) per
         timestep; we re-orient to (6*NUM_EES, NV) per timestep.

@@ -204,7 +204,8 @@ seconds of regeneration, never an nvcc rebuild.
   twins; referee `test/test_runner_registration.py`): the h1_2 second-order cell went 3021 s / 15 GB →
   81 s / 2.1 GB, and a mimic robot's flagship cells (one full shared header) no longer each compile
   the whole robot. A NEW runner must register per algorithm too, never `grid::init_grid<T>()`.
-- **Big floating-base builds are mjx-dominated.** On a floating, non-mimic robot GRiD also emits a
+- **Big floating-base builds are mjx-dominated.** On a floating robot with no mimic joint, skew
+  joint axis or ball joint (`grid_codegen/_feature_macros.py`) GRiD also emits a
   MuJoCo-convention ("mjx") twin of each kernel; the second-order twins used to dwarf their pin
   kernels (`idsva_so_world_frame` twin was **28x** raw, cut to 5.5x by rolling, then to **2.42x** by
   block-parallelizing the epilogue; `fdsva_so` **1.41x**; first-order twins ~1.0x). That — not

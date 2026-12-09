@@ -444,9 +444,10 @@ class BaseDelegateMixin(ConventionMixin):
                 and not getattr(self._base._runner, "has_inverse_dynamics_mujoco", False)):
             raise ValueError(
                 "output_convention='mujoco' needs a floating-base .so built with "
-                "the mjx kernel twins (this one was built with "
-                "enable_mujoco_kernels=False, or the robot is mimic/skew) — "
-                "re-register with enable_mujoco_kernels=True.")
+                "the MuJoCo kernel twins. This one has none: either it was built with "
+                "enable_mujoco_kernels=False (re-register with enable_mujoco_kernels=True), "
+                "or the robot has a mimic joint, a skew joint axis or a ball joint, for "
+                "which no twins are generated.")
         self._output_convention = value
 
     # ─── world-fixed MuJoCo load on the framework surfaces ────────────────
