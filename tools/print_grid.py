@@ -2,8 +2,8 @@
 """Compile and run the printGRiD CUDA executable to display generated kernel outputs.
 
 Usage:
-    python examples/codegen/print_grid.py PATH_TO_URDF [-n NAMESPACE] [-d] [-f]
-    python examples/codegen/print_grid.py           # if grid.cuh already exists
+    python tools/print_grid.py PATH_TO_URDF [-n NAMESPACE] [-d] [-f]
+    python tools/print_grid.py           # if grid.cuh already exists
 """
 from __future__ import annotations
 

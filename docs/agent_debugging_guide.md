@@ -1605,7 +1605,7 @@ is their tombstone):
   cells. Classify each token: **Tier-1** pure-Python identifiers (byte-identical output) / **Tier-2**
   abbreviations inside emitted COMMENT strings (`gen_add_func_doc`) (equiv-safe, comment-only diff) /
   **Tier-3** emitted SYMBOLS — struct fields/buffers (`d_eePos`, `d_did_du_dfext`), printf labels —
-  which are the C-ABI surface referenced by bindings (`wrapper_template.cu`/`_handle.py`) + `printGRiD.cu`
+  which are the C-ABI surface referenced by bindings (`wrapper_template.cu`/`_handle.py`) + `tools/printGRiD.cu`
   + example notebooks; renaming those is high-blast-radius and MUST be a single lockstep change across
   emit+bindings+printGRiD+examples with full re-validation (NEVER piecemeal). Before a blind substring
   replace, SENTINEL-PROTECT the Tier-3 emitted symbols so the rename can't corrupt the ABI.

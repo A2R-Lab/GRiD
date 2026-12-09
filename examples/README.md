@@ -67,9 +67,8 @@ MPC/RL/controls binary, rather than calling GRiD through Python.
 | `generate_multi_target.py` | generate iiwa14 `grid.cuh` with batched `multi_target_position{,_gradient}` kernels (one FK/Jacobian launch over many baked EE targets) |
 | `generate_runtime_params.py` | generate iiwa14 `grid.cuh` with runtime-mutable inertia / fixed-transform tables (`set_inertia_params` / `set_transform_params`, no recompile) |
 | `generate_regressor_gradient.py` | generate the regressor state-derivative `inverse_dynamics_regressor_gradient` (dY/dx; `dY_dx[c]·π == ∂τ/∂x[:,c]`) surface |
-| `print_grid.py` | compile + run `printGRiD.cu` to dump every generated kernel's output for a `grid.cuh` |
-| `printGRiD.cu` | the CUDA source `print_grid.py` compiles (it `#include`s `grid.cuh` and prints each kernel's result); not meant to be built by hand |
-| `print_reference_values.py` | print the `RBDReference` CPU oracle values for a URDF (validate CUDA output) |
+
+The debugging aids `print_grid.py`, `printGRiD.cu` and `print_reference_values.py` live in [`../tools/`](../tools/).
 
 Run from the repo root so `URDFParser` / `grid_codegen` import, e.g.
 `python examples/codegen/generate_iiwa14.py --output /tmp/grid.cuh`. The
