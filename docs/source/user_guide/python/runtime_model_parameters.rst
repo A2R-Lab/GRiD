@@ -184,7 +184,8 @@ the wheel, keeps link inertias known, reports singular values and held-out
 torque error, and rejects an unexcited negative control on synthetic,
 noise-free data. Run
 ``python examples/python/armature_identification.py /path/to/robot.urdf`` from a
-checkout; add ``--floating-base`` for a floating model.
+checkout; add ``--floating-base`` for a floating model. Without a path it uses
+the packaged iiwa14.
 
 Runtime geometry limits
 -----------------------

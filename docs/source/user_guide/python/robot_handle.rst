@@ -42,7 +42,8 @@ Register, then call
    qdd = handle.forward_dynamics(q, qd, u)   # shape (64, NV)
    M   = handle.crba(q)                      # shape (64, NV, NV)  (fixed base: NV == NJ)
 
-``examples/python/quickstart_iiwa14.py`` exercises every method.
+``examples/notebooks/01_quickstart_iiwa14.ipynb`` runs these calls and the terms of the
+equations of motion.
 
 Method surface
 --------------

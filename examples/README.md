@@ -1,87 +1,65 @@
 # GRiD examples
 
-The [go2 quickstart](https://a2r-lab.org/GRiD/docs/user_guide/cuda/collisions.html#go2-first-run)
-includes a downloadable URDF, Python script and CUDA source for model inspection and a checked GPU clearance result.
+Everything here runs, and a test lane runs it: `test/python_wrappers/test_examples_gallery.py`
+for the scripts, the notebook lane for the notebooks, and
+`test/test_examples_inventory.py` to check that no file is left out.
 
-The examples in this checkout are grouped under the two entry points the
-[site](https://a2r-lab.org/GRiD/) presents: the Python wrappers (the easy
-path: `pip install grid-rbd`, call the compiled bindings from Python) and
-header-only CUDA (the power-user path: generate `grid.cuh`, `#include` it in
-your own kernels). Pick a track by how you intend to use GRiD.
+The examples follow the two ways into GRiD that the [site](https://a2r-lab.org/GRiD/)
+presents: the Python package (`pip install grid-rbd`, then call the compiled
+kernels from NumPy, JAX or PyTorch) and the generated CUDA header (`grid.cuh`,
+included in your own kernels).
 
-| entry point | track | dir | "I want to…" |
-|-------------|-------|-----|--------------|
-| Easy: Python wrappers | Python bindings | [`notebooks/`](notebooks/) | call GRiD dynamics from Python (numpy / torch / JAX), batched on the GPU. Start here. |
-| Easy: Python wrappers | Runnable scripts | [`python/`](python/) | task-shaped scripts: tools and payloads, system identification, named end-effector targets, runtime parameters, inverse kinematics with plain JAX, go2 self-clearance |
-| Easy: Python wrappers | First result | [`first_result_iiwa14.py`](first_result_iiwa14.py), [`first_result_go2.py`](first_result_go2.py) | run forward dynamics on a model shipped in the wheel (`grid_rbd.example_urdf`), fixed and floating base, in twenty lines |
-| Power user: header-only CUDA | Codegen | [`codegen/`](codegen/) | generate a `grid.cuh` from a URDF and drop it into my own C++/CUDA project |
-| Power user: header-only CUDA | Hand-written CUDA | [`cuda/`](cuda/) | write my own CUDA kernel that `#include`s the generated header |
+| Directory | Use it to |
+|---|---|
+| [`first_result_iiwa14.py`](first_result_iiwa14.py), [`first_result_go2.py`](first_result_go2.py) | get a first number: forward dynamics on a model shipped in the wheel, fixed and floating base, in twenty lines |
+| [`notebooks/`](notebooks/) | learn the Python package in order. Start here. |
+| [`python/`](python/) | see one task per script: tools, runtime parameters, identification, named targets, CUDA graphs, inverse kinematics |
+| [`codegen/`](codegen/) | generate `grid.cuh` for your own CUDA project |
+| [`cuda/`](cuda/) | write a CUDA kernel against the generated header |
 
-## `notebooks/`: the Python-bindings tour
+## `notebooks/`: the start-here track
 
-Tutorial-style Jupyter notebooks for the `grid_rbd` register-then-run model:
-register a robot once (it parses the URDF, generates `grid.cuh`, compiles a
-per-robot `.so` into a cache), then call dynamics / kinematics / gradients
-many times, batched over axis 0. The notebooks cover the numpy, torch, and JAX
-backends, plus an in-notebook nvcc CUDA walkthrough. Every notebook validates
-its numbers with `assert` cells (notebook 07 ends with a scratch-dir cleanup
-after its asserts), so a green *Run All* means the values match, not only that
-no exception was raised. This is the recommended starting point.
+Eight short notebooks, each on one idea and each ending on a check a reader
+recognises as physics. They use the iiwa14 and go2 models shipped in the
+wheel, so the whole track costs one build of each. See
+[`notebooks/README.md`](notebooks/README.md) for the list and the setup.
 
-See [`notebooks/README.md`](notebooks/README.md) for the index and setup.
+## `python/`: one task per script
 
-## `python/`: runnable scripts
+| Script | Shows |
+|---|---|
+| [`named_ee_targets.py`](python/named_ee_targets.py) | an end-effector frame chosen by joint name, per call and at build time |
+| [`tool_payload.py`](python/tool_payload.py) | a payload welded at runtime, its tip frame, and a wrench applied at the tip |
+| [`runtime_params.py`](python/runtime_params.py) | link inertias and joint origins changed without a recompile |
+| [`system_identification.py`](python/system_identification.py) | inertial parameters fitted from torque data and installed in the model |
+| [`armature_identification.py`](python/armature_identification.py) | rotor armature recovered from torque data, with the guards a fit needs (advanced) |
+| [`torch_cuda_graphs.py`](python/torch_cuda_graphs.py) | PyTorch tensors on the GPU, autograd, and CUDA graph replay |
+| [`ik_gradient_descent.py`](python/ik_gradient_descent.py) | inverse kinematics by `jax.grad` through `end_effector_pose`; the site has a page on it |
+| [`multi_contact_fext.py`](python/multi_contact_fext.py) | go2 with four foot contact frames and per-foot forces |
+| [`go2_self_clearance.py`](python/go2_self_clearance.py) and `.cu` | a native CUDA consumer built from Python; the files the go2 quickstart on the site downloads |
 
-Task-shaped scripts on the same `grid_rbd` surface the notebooks teach. Each
-one is a runnable `.py` that ends on a check. `python/ik_gradient_descent.py`
-solves inverse kinematics for the iiwa14 by gradient descent with `jax.grad`
-running through `robot.end_effector_pose`; the tutorial page on the site
-walks through it. `python/go2_self_clearance.py` and its `.cu` source are the
-files the go2 quickstart downloads. The agent-facing API tour is
+Run any of them with no arguments. Each needs a CUDA GPU, `nvcc` on `PATH` and
+`grid-rbd` (with the `jax` or `torch` extra where the name says so). The
+agent-facing tour of the Python API is
 [`../docs/AGENT_INTEGRATION_GUIDE.md`](../docs/AGENT_INTEGRATION_GUIDE.md).
 
-## `codegen/`: generate `grid.cuh` for your own project
+## `codegen/`: generate `grid.cuh`
 
-The codegen workflow: drive `grid_codegen` (its `GRiDCodeGenerator` class) directly to emit CUDA from a
-URDF, and print the generated kernels / CPU reference values. Use this track
-when you need the generated CUDA header itself, to compile into your own
-MPC/RL/controls binary, rather than calling GRiD through Python.
+[`codegen/README.md`](codegen/README.md) is a table of `grid-generate`
+commands, one per kind of header, and a test runs each of them. One script
+remains for the option the command line does not express, a baked batch of
+position targets.
 
-| script | what it does |
-|--------|--------------|
-| `generate_iiwa14.py` | generate a fixed-base iiwa14 `grid.cuh` from the vendored `grid_assets/robots/iiwa14.urdf` (no arguments needed) |
-| `generate_go2_floating.py` | generate a floating-base Go2 `grid.cuh` (with `--profile`) |
-| `generate_collision.py` | generate iiwa14 `grid.cuh` with the two-tier `config_free` collision routine (spherized broad/fine geometry) |
-| `generate_multi_target.py` | generate iiwa14 `grid.cuh` with batched `multi_target_position{,_gradient}` kernels (one FK/Jacobian launch over many baked EE targets) |
-| `generate_runtime_params.py` | generate iiwa14 `grid.cuh` with runtime-mutable inertia / fixed-transform tables (`set_inertia_params` / `set_transform_params`, no recompile) |
-| `generate_regressor_gradient.py` | generate the regressor state-derivative `inverse_dynamics_regressor_gradient` (dY/dx; `dY_dx[c]·π == ∂τ/∂x[:,c]`) surface |
+## `cuda/`: your own kernel against the header
 
-The debugging aids `print_grid.py`, `printGRiD.cu` and `print_reference_values.py` live in [`../tools/`](../tools/).
+Hand-written CUDA that includes a generated `grid.cuh` and calls the `grid::`
+functions: the `_device` and `_inner` surfaces, a batched launch, and a
+second-order host function. `cuda/build_and_validate.sh` generates, compiles,
+runs and compares with the reference. `cuda/fused_control_step/` fuses a whole
+computed-torque control step into one kernel around
+`grid::inverse_dynamics_device`. See [`cuda/README.md`](cuda/README.md);
+notebook [`08_inline_cuda`](notebooks/08_inline_cuda.ipynb) is the same
+walkthrough run inline.
 
-Run from the repo root so `URDFParser` / `grid_codegen` import, e.g.
-`python examples/codegen/generate_iiwa14.py --output /tmp/grid.cuh`. The
-installed `grid-generate` CLI is the general (any-URDF) entry point.
-
-## `cuda/`: write your own kernel against the header
-
-Hand-written, compiled-and-validated CUDA that `#include`s a generated
-`grid.cuh` and calls the `grid::` kernels (`_inner` / `_device` / kernel
-surfaces plus the generated host launchers, dynamic-shared-memory
-registration, batched one-block-per-timestep). This is the CUDA counterpart
-to the `codegen/` track: codegen produces the header and this track consumes
-it. Together they are the "Power user: header-only CUDA" entry point.
-
-The deep tutorial lives in `cuda/fused_control_step/`: one kernel that runs
-a computed-torque control step (PD term, inverse dynamics, Euler step) over
-a batch of states with `grid::inverse_dynamics_device` called from inside it,
-checked against the generated host function stage by stage and timed
-against it (`build_and_time.sh`).
-
-See [`cuda/README.md`](cuda/README.md). The notebook
-[`notebooks/07_inline_cuda.ipynb`](notebooks/07_inline_cuda.ipynb) is the
-tutorial version (compile + run a kernel inline with `!nvcc`).
-
-The codegen and bindings tracks are not redundant. `codegen/` gives you CUDA
-source for your own project; `notebooks/` calls the compiled bindings from
-Python. Use codegen when you will write and own CUDA (power user); use the
-bindings when you want dynamics callable from Python (easy).
+Benchmark workloads live in `test/benchmarks/` and debugging printers in
+`tools/`, not here.

@@ -17,7 +17,7 @@ Conventions:
     qd/qdd/u are nv-wide (the tangent width, as in Pinocchio and MuJoCo). An
     nq-wide padded qd is rejected with a precise error.
 
-Run:  .venv/bin/python examples/python/multi_contact_fext.py [--urdf PATH]
+Run:  python examples/python/multi_contact_fext.py [--urdf PATH]
 """
 import argparse
 from pathlib import Path

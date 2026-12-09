@@ -14,9 +14,8 @@ one is reachable and the final error is a direct measure of convergence.
     .venv/bin/python examples/python/ik_gradient_descent.py [--steps 300] [--batch 8]
 
 Needs ``pip install "grid-rbd[jax]"`` with a CUDA jax wheel, nvcc on PATH and
-a GPU. The first call compiles the iiwa14 ``.so`` once (the cold/warm table on
-the Fast Robot Setup page has the per-robot numbers); later runs load it from
-the cache in seconds.
+a GPU. The first call compiles the iiwa14 kernels once (the build-time table
+is on the Building and caching page); later runs load them from the cache.
 """
 from __future__ import annotations
 

@@ -1,6 +1,7 @@
 """Synthetic armature identification with known link inertias.
 
-Run with a URDF path, optionally --floating-base. This example assumes exact
+Run with a URDF path (default: the iiwa14 shipped in the wheel), optionally
+--floating-base. This example assumes exact
 acceleration and torque measurements and no unknown friction or external loads.
 It estimates effective reduced-coordinate armature, not individual motor inertias.
 It is not a general identification solver or a claim of joint inertial identifiability.
@@ -86,7 +87,10 @@ def run(urdf, *, floating_base=False, samples=32):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("urdf")
+    parser.add_argument("urdf", nargs="?", help="URDF path (default: the packaged iiwa14)")
     parser.add_argument("--floating-base", action="store_true")
     args = parser.parse_args()
+    if args.urdf is None:
+        import grid_rbd
+        args.urdf = grid_rbd.example_urdf("iiwa14")
     print(json.dumps(run(args.urdf, floating_base=args.floating_base), indent=2))
