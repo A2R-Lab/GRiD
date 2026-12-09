@@ -519,8 +519,9 @@ def gen_integrator_inner(self, world_wrench=False):
                    "s_qdd is shared memory for the stage-1 joint accelerations (size NUM_VEL)",
                    "s_stage_qdd is shared memory for stages 2..N qdd outputs (size " + str(extra_qdd_count) + ")",
                    "s_stage_point is shared memory for stages 2..N intermediate (q,qd) states (size " + str(extra_point_count) + ")",
-                   "s_temp is the pointer to the shared memory needed of size: " +
-                       str(self.gen_integrator_inner_temp_mem_size(minv_f_in_smem=True)),
+                   "s_temp is the pointer to the shared memory needed; size INTEGRATOR_INNER_SMEM_BYTES<T, MINV_F_IN_SMEM>() (= " +
+                       str(self.gen_integrator_inner_temp_mem_size(minv_f_in_smem=True)) + " elements of T when MINV_F_IN_SMEM, else " +
+                       str(self.gen_integrator_inner_temp_mem_size(minv_f_in_smem=False)) + ")",
                    "gravity is the gravity constant",
                    "dt is the integration timestep"]
     func_def_start = ("void " + _inner_name(world_wrench) + "(T *s_x_kp1, const T *s_q, const T *s_qd, const T *s_u, "

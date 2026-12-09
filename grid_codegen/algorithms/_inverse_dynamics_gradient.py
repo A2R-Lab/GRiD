@@ -335,7 +335,7 @@ def gen_inverse_dynamics_gradient_inner(self):
                    "s_q is the vector of joint positions", \
                    "s_qd is the vector of joint velocities", \
                    "s_vaf are the helper intermediate variables computed by inverse_dynamics", \
-                   "s_temp is a pointer to helper shared memory of size 66*NUM_JOINTS + 6*sparse_dv,da,df_col_needs = " + \
+                   "s_temp is a pointer to helper shared memory of size " + \
                             str(self.gen_inverse_dynamics_gradient_inner_temp_mem_size()), \
                    "gravity is the gravity constant"]
     func_def_start = "void inverse_dynamics_gradient_inner(T *s_dc_du, const T *s_q, const T *s_qd, const T *s_vaf, "
@@ -1590,7 +1590,7 @@ def gen_inverse_dynamics_gradient_device(self, use_qdd_input = False):
         "s_dc_du is the output buffer (caller places); size 2*NUM_VEL*NUM_VEL = " + str(2*n*n),
         "s_q is the vector of joint positions",
         "s_qd is the vector of joint velocities",
-        "s_vaf is the id intermediate band (caller places); size 18*NUM_JOINTS = " + str(18*n),
+        "s_vaf is the id intermediate band (caller places); " + self.gen_vaf_band_doc(n, "NUM_VEL"),
         "s_temp is the shared scratch pool (used when SCRATCH_IN_SMEM)",
         "d_workspace is the global scratch pool (used when !SCRATCH_IN_SMEM)",
         "d_temp_spill is the inverse_dynamics_gradient da_df band spill region (used when USE_DA_DF_SPILL)",
@@ -1688,7 +1688,7 @@ def _emit_inverse_dynamics_gradient_kernel_body_for_flags(self, NUM_POS, n, use_
     # MIMIC robot (fixed base) NB > nv, so size it 18*NB to avoid overflowing
     # into the adjacent arena buffers. Non-mimic keeps 18*n (byte-identical;
     # for floating non-mimic nv > NB so 18*n already covers the body writes).
-    _vaf_cnt = 18 * (self.robot.get_num_joints() if self.robot_has_mimic_joints() else n)
+    _vaf_cnt = self.gen_vaf_band_size(n)
     extra_t_buffers = [("s_q_qd", n + NUM_POS), ("s_dc_du", n*2*n), ("s_vaf", _vaf_cnt)]
     if use_qdd_input:
         extra_t_buffers.append(("s_qdd", n))

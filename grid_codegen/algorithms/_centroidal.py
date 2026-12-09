@@ -330,8 +330,10 @@ def gen_centroidal_inner(self):
          "s_q is the vector of joint positions (unused; q is baked into s_Xhom)"),
         "s_Xhom is the per-joint LOCAL homogeneous transforms",
         "d_robotModel is the GPU model helpers (for the constant body inertias)",
-        "s_temp is scratch of size " + str(_centroidal_inner_temp_mem_size(self)),
-        "s_J_ext is the spilled-J band (used only when !J_IN_SMEM; pass nullptr when J_IN_SMEM)"]
+        "s_temp is scratch of size " + str(_centroidal_inner_temp_mem_size(self)) + " when J_IN_SMEM, "
+        + str(_centroidal_inner_temp_mem_size(self, j_in_smem=False)) + " when !J_IN_SMEM",
+        "s_J_ext is the spilled-J band (used only when !J_IN_SMEM; pass nullptr when J_IN_SMEM); size 6*NUM_VEL*NUM_BODIES = "
+        + str(_centroidal_inner_temp_mem_size(self) - _centroidal_inner_temp_mem_size(self, j_in_smem=False))]
     func_def_middle = "T *s_A, T *s_com, T *s_extra, const T *s_q, const T *s_Xhom, const robotModel<T> *d_robotModel, "
     func_def = "void centroidal_inner(" + func_def_middle + "T *s_temp, T *s_J_ext) {"
     self.gen_add_func_doc("Compute the world momentum map, composite inertia, CoM and CMM", [], func_params, None)

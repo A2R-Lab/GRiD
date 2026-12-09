@@ -82,8 +82,8 @@ def gen_forward_dynamics_inner(self):
                    "s_q is the vector of joint positions", \
                    "s_qd is the vector of joint velocities", \
                    "s_u is the vector of joint input torques", \
-                   "s_temp is the (shared) scratch; size FD_INNER_SMEM_BYTES<T, MINV_F_IN_SMEM>()", \
-                   "d_workspace is the global scratch; size FD_INNER_WORKSPACE_BYTES<T, MINV_F_IN_SMEM>() (= 6*NV*NV when !MINV_F_IN_SMEM, else 0). Pass nullptr when MINV_F_IN_SMEM", \
+                   "s_temp is the (shared) scratch; size FD_INNER_SMEM_BYTES<T, MINV_F_IN_SMEM>() (= " + str(self.gen_forward_dynamics_inner_temp_mem_size(minv_f_in_smem=True)) + " elements of T when MINV_F_IN_SMEM, else " + str(self.gen_forward_dynamics_inner_temp_mem_size(minv_f_in_smem=False)) + ")", \
+                   "d_workspace is the global scratch; size FD_INNER_WORKSPACE_BYTES<T, MINV_F_IN_SMEM>() (= " + str(6*n*n) + " elements of T when !MINV_F_IN_SMEM, else 0). Pass nullptr when MINV_F_IN_SMEM", \
                    "d_f_ext is the (optional) GLOBAL external forces, body-major 6*NUM_BODIES local-frame, or nullptr", \
                    "gravity is the gravity constant"]
     func_def_start = "void forward_dynamics_inner(T *s_qdd, const T *s_q, const T *s_qd, const T *s_u, "

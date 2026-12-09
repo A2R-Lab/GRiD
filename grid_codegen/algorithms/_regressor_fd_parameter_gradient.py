@@ -57,7 +57,7 @@ def gen_forward_dynamics_parameter_gradient_inner(self):
         "s_Minv is scratch of size NUM_VEL*NUM_VEL = " + str(nv * nv) + " (symmetric-upper Minv)",
         "s_Y is scratch for the regressor, row-major nv x 10*NUM_BODIES = " + str(nv * 10 * NB),
         "s_qdd is scratch of size NUM_VEL = " + str(nv) + " (recovered actual accelerations)",
-        "s_vaf is scratch of size 18*NUM_JOINTS = " + str(18 * n) + " (RNEA v|a|f)",
+        "s_vaf is scratch of size 18*NUM_BODIES = " + str(18 * n) + " (RNEA v|a|f)",
         "s_c is scratch of size NUM_VEL = " + str(nv) + " (bias term)",
         "s_q is the vector of joint positions",
         "s_qd is the vector of joint velocities",

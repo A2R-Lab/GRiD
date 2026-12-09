@@ -180,11 +180,11 @@ def gen_inverse_dynamics_inner(self, compute_c = False, use_qdd_input = False):
     n = self.robot.get_num_joints()
     n_bfs_levels = self.robot.get_max_bfs_level() + 1 # starts at 0
     # construct the boilerplate and function definition
-    func_params = ["s_vaf is a pointer to shared memory of size 3*6*NUM_JOINTS = " + str(18*n), \
+    func_params = ["s_vaf is a pointer to shared memory of size 3*6*NUM_BODIES = " + str(18*n), \
                    "s_q is the vector of joint positions", \
                    "s_qd is the vector of joint velocities", \
                    "s_XI is the pointer to the transformation and inertia matricies ", \
-                   "s_temp is a pointer to helper shared memory of size 6*NUM_JOINTS = " + \
+                   "s_temp is a pointer to helper shared memory of size " + ("6*NUM_BODIES" if self.robot_has_mimic_joints() else "6*NUM_POS") + " = " + \
                             str(self.gen_inverse_dynamics_inner_temp_mem_size()), \
                    "gravity is the gravity constant"]
     func_notes = ["Assumes the XI matricies have already been updated for the given q"]

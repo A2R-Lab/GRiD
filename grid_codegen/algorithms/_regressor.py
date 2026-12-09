@@ -146,7 +146,7 @@ def gen_inverse_dynamics_regressor_inner(self):
 
     func_params = [
         "s_Y is the output joint-torque regressor, row-major nv x 10*NUM_BODIES = " + str(nv * 10 * NB),
-        "s_vaf is scratch of size 18*NUM_JOINTS = " + str(18 * n) + " (RNEA v|a|f)",
+        "s_vaf is scratch of size 18*NUM_BODIES = " + str(18 * n) + " (RNEA v|a|f)",
         "s_q is the vector of joint positions",
         "s_qd is the vector of joint velocities",
         "s_qdd is the vector of joint accelerations",
