@@ -33,6 +33,8 @@ required_fingerprint_paths:
   - tools/check_installed_package.py
   - tools/check_installed_numerics.py
   - bindings/examples/consumer_artifact_migration.py
+  - examples/first_result_iiwa14.py
+  - examples/first_result_go2.py
   - bindings/tests/test_mujoco_kernel.py
   - test/cuda_equivalents
   - test/python_wrappers

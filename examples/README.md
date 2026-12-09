@@ -13,6 +13,7 @@ your own kernels). Pick a track by how you intend to use GRiD.
 |-------------|-------|-----|--------------|
 | Easy: Python wrappers | Python bindings | [`notebooks/`](notebooks/) | call GRiD dynamics from Python (numpy / torch / JAX), batched on the GPU. Start here. |
 | Easy: Python wrappers | Runnable scripts | [`../bindings/examples/`](../bindings/examples/) | task-shaped, runnable binding scripts (GPU residency, tools/payloads, multi-contact, sysID, named EE targets, runtime params) |
+| Easy: Python wrappers | First result | [`first_result_iiwa14.py`](first_result_iiwa14.py), [`first_result_go2.py`](first_result_go2.py) | run forward dynamics on a model shipped in the wheel (`grid_rbd.example_urdf`), fixed and floating base, in twenty lines |
 | Easy: Python wrappers | Plain-JAX optimisation | [`jax/`](jax/) | run `jax.grad` through GRiD and write the optimiser myself (inverse kinematics by gradient descent, no optimiser library) |
 | Power user: header-only CUDA | Codegen | [`codegen/`](codegen/) | generate a `grid.cuh` from a URDF and drop it into my own C++/CUDA project |
 | Power user: header-only CUDA | Hand-written CUDA | [`cuda/`](cuda/) | write my own CUDA kernel that `#include`s the generated header |

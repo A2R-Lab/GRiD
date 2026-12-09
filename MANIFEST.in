@@ -4,6 +4,7 @@ include bindings/src/_core.cpp
 recursive-include grid_codegen *.py *.cuh *.urdf
 recursive-include grid_codegen/_data *
 recursive-include bindings/grid_rbd *.py *.cuh *.cu py.typed
+include bindings/grid_rbd/example_models/*.urdf bindings/grid_rbd/example_models/THIRD_PARTY_LICENSES
 include external/URDFParser/*.py
 include external/RBDReference/*.py
 global-exclude __pycache__ *.pyc

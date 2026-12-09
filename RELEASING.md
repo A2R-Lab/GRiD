@@ -19,9 +19,14 @@ or `RBDReference` import namespaces in the same environment.
 
 `grid_codegen.resources` resolves editable versus bundled resources. The cache
 hashes installed generator/parser source and GLASS header contents; it never
-assumes a precompiled robot library is shipped in a wheel. Example robot URDFs,
-mesh collections, benchmark fixtures and the optional foam checkout are not
-part of the package; applications supply their own URDF and referenced assets.
+assumes a precompiled robot library is shipped in a wheel. Two example robot
+URDFs ship inside `grid_rbd` (`grid_rbd.example_urdf("iiwa14")` and `("go2")`,
+in `grid_rbd/example_models/` with their upstream notices in
+`THIRD_PARTY_LICENSES`), so the documented first run needs no checkout. They
+are byte-identical copies of `grid_assets/robots/iiwa14.urdf` and `go2.urdf`
+(`test/test_example_models.py`). The other robot URDFs, mesh collections,
+benchmark fixtures and the optional foam checkout are not part of the package;
+applications supply their own URDF and referenced assets.
 
 ## Build and inspect
 
@@ -103,6 +108,16 @@ process at a time when the box is shared.
 5. Preserve artifact SHA-256 hashes, build logs, exact versions and installed
    GPU results alongside the fresh full source receipt. Artifact checks do not
    substitute for the full GPU test scope.
+6. The documented first run:
+   `bash tools/check_first_result_wheel.sh --work DIR` (DIR outside the
+   checkout). It builds the sdist and the wheel, confirms both carry
+   `grid_rbd/example_models/iiwa14.urdf`, `go2.urdf` and
+   `THIRD_PARTY_LICENSES` with the checkout's bytes, installs the wheel into a
+   throwaway virtual environment, and runs `examples/first_result_iiwa14.py`
+   and `examples/first_result_go2.py` unchanged with `python -I` from an empty
+   directory. Each script loads its model through `grid_rbd.example_urdf` and
+   asserts `M(q) qdd + c(q, qd) = u`. `--wheel W --sdist S` tests archives that
+   are already built. `release-check` does not run this step.
 
 ### Numerical release matrix
 

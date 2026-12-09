@@ -1049,6 +1049,52 @@ def precompile(
     return results
 
 
+_EXAMPLE_MODELS = ("iiwa14", "go2")
+
+
+def example_urdf(name: str) -> str:
+    """Return the path of an example robot model shipped with the package.
+
+    Two models are included so that a first run needs no checkout and no
+    download: ``"iiwa14"``, a seven-joint arm for a fixed base, and ``"go2"``,
+    a twelve-joint quadruped for ``floating_base=True``. The result is the
+    path of a URDF file inside the installed package, ready for
+    :py:func:`load_robot`::
+
+        robot = grid_rbd.load_robot(grid_rbd.example_urdf("iiwa14"))
+
+    The files are unchanged copies of their upstream models, without meshes;
+    dynamics and kinematics do not read meshes. Their licenses are in
+    ``THIRD_PARTY_LICENSES`` in the same directory.
+
+    Parameters
+    ----------
+    name : str
+        ``"iiwa14"`` or ``"go2"``.
+
+    Returns
+    -------
+    str
+        Filesystem path of the URDF.
+
+    Raises
+    ------
+    ValueError
+        If ``name`` is not one of the shipped models.
+    """
+    if name not in _EXAMPLE_MODELS:
+        raise ValueError(
+            f"unknown example model {name!r}; the models shipped with grid_rbd are "
+            + ", ".join(repr(model) for model in _EXAMPLE_MODELS))
+    from importlib import resources
+    path = resources.files(__name__) / "example_models" / f"{name}.urdf"
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"the example model {name!r} is missing from this installation of grid_rbd ({path}); "
+            "reinstall the package")
+    return str(path)
+
+
 def load_robot(
     urdf_path: str | None = None,
     *,
@@ -1168,6 +1214,7 @@ __all__ = [
     "StaleRobotError",
     "register_robot",
     "load_robot",
+    "example_urdf",
     "get_robot",
     "list_registered",
     "precompile",

@@ -1,0 +1,182 @@
+Third-party notices for the example robot models shipped with grid-rbd
+======================================================================
+
+grid-rbd itself is distributed under the MIT license (see LICENSE). The two
+robot description files in this directory were not written by the GRiD
+authors. They are redistributed unchanged under the licenses of their
+upstream projects, reproduced in full below.
+
+Neither file is accompanied by its meshes. Both name mesh files that are not
+part of this package; grid-rbd reads the kinematic and inertial description
+only.
+
+----------------------------------------------------------------------
+1. go2.urdf  (Unitree Go2 quadruped)
+----------------------------------------------------------------------
+
+Source:  https://github.com/unitreerobotics/unitree_ros
+         commit 267182b8521c8d6a631bab1fe63836873237a525
+         robots/go2_description/urdf/go2_description.urdf
+SHA-256: 7d19fe48e2e6 (first twelve hexadecimal digits; the file is
+         byte-identical to the upstream file at that commit)
+License: BSD 3-Clause, the LICENSE file at the root of unitree_ros,
+         reproduced here:
+
+BSD 3-Clause License
+
+Copyright (c) 2016-2022 HangZhou YuShu TECHNOLOGY CO.,LTD. ("Unitree Robotics")
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+
+* Neither the name of the copyright holder nor the names of its
+  contributors may be used to endorse or promote products derived from
+  this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+----------------------------------------------------------------------
+2. iiwa14.urdf  (KUKA LBR iiwa 14, primitive collision model)
+----------------------------------------------------------------------
+
+Source:  https://github.com/RobotLocomotion/drake
+         commit 7abea0556ede980a5077fe1a8cfbae59b57c7c27
+         manipulation/models/iiwa_description/urdf/iiwa14_primitive_collision.urdf
+SHA-256: 94a986da7077 (first twelve hexadecimal digits; the file is
+         byte-identical to the upstream file at that commit)
+
+Drake took the model from https://github.com/SalvoVirga/iiwa_stack at commit
+2fa5bd5 and modified it. Three notices apply: Drake's statement of origin,
+the iiwa_stack license (two blocks; the upstream file does not say which
+files each block covers, so both are reproduced), and Drake's own license
+for its changes.
+
+2a. Drake, manipulation/models/iiwa_description/LICENSE.TXT:
+
+This folder contains a model of the Kuka LBR IIWA robot. The files were
+originally taken from https://github.com/SalvoVirga/iiwa_stack, SHA
+2fa5bd5. The original license for these files is given in the link below and
+copied into file iiwa_stack.LICENSE.txt.
+
+https://github.com/SalvoVirga/iiwa_stack/blob/2fa5bd5/LICENSE.txt
+
+Since obtaining the model files from the above-mentioned source, they were
+substantially modified for use by Drake. For example, the original STL mesh
+files were converted to OBJ files, and various mass / inertia properties and
+collision models were modified. Our changes are covered by Drake's license terms
+(see LICENSE.TXT in Drake's root folder).
+
+2b. iiwa_stack, LICENSE.txt at commit 2fa5bd5, as copied by Drake into
+    manipulation/models/iiwa_description/iiwa_stack.LICENSE.txt
+    (BSD 2-Clause, Krug and Stoyanov; BSD 3-Clause, Virga and Esposito):
+
+Copyright (c) 2015, Robert Krug & Todor Stoyanov, AASS Research Center, Orebro
+University, Sweden All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+-----------------------------------------------
+
+Most of the files were drastically modified, but the original authors inspired
+our work. For everything else :
+
+Copyright (c) 2016, Salvatore Virga - salvo.virga@tum.de, Marco Esposito -
+marco.esposito@tum.de Technische Universität München Chair for Computer Aided
+Medical Procedures and Augmented Reality Fakultät für Informatik / I16,
+Boltzmannstraße 3, 85748 Garching bei München, Germany http://campar.in.tum.de
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+2c. Drake, LICENSE.TXT at the root of the repository (BSD 3-Clause):
+
+All components of Drake are licensed under the BSD 3-Clause License
+shown below. Where noted in the source code, some portions may 
+be subject to other permissive, non-viral licenses.
+
+Copyright 2012-2022 Robot Locomotion Group @ CSAIL
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+Redistributions of source code must retain the above copyright notice,
+this list of conditions and the following disclaimer.  Redistributions
+in binary form must reproduce the above copyright notice, this list of
+conditions and the following disclaimer in the documentation and/or
+other materials provided with the distribution.  Neither the name of
+the Massachusetts Institute of Technology nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
