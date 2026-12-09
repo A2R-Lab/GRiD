@@ -99,21 +99,38 @@ def test_notebooks_are_short_clean_and_end_on_a_check():
         assert "assert" in "".join(code[-1]["source"]), f"{name} does not end on a check"
 
 
-def test_receipt_scope_covers_what_the_gallery_test_runs():
-    # The gallery test is recorded in the GPU receipt, so the files it executes are correctness inputs.
-    ran = sorted(path for path, (kind, detail) in INVENTORY.items()
-                 if kind == "run" or (kind == "part" and INVENTORY[detail][0] == "run"))
+# A notebook that a receipt-recorded test also runs, with the lane file it runs under.
+ALSO_RUN_BY = {
+    "test_examples_gallery_new": ["examples/notebooks/06_floating_base_contacts.ipynb",
+                                  "examples/notebooks/conftest.py"],
+}
+
+
+def test_receipt_scope_covers_what_the_recorded_tests_run():
+    # Tests under test/python_wrappers are recorded in the GPU receipt, so the example files they
+    # execute are correctness inputs: of the receipt, of the release policy, and of that test's shard.
+    by_module = {module: list(paths) for module, paths in ALSO_RUN_BY.items()}
+    for path, (kind, detail) in INVENTORY.items():
+        if kind == "run" or (kind == "part" and INVENTORY[detail][0] == "run"):
+            by_module.setdefault("test_examples_gallery", []).append(path)
+        elif kind == "lane" and detail.startswith("test/python_wrappers/"):
+            by_module.setdefault(Path(detail).stem, []).append(path)
+    assert set(by_module) == {"test_examples_gallery", "test_examples_gallery_new", "test_first_result_examples"}
     scope = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["gpu_proof"]["fingerprint_paths"]
     policy = yaml.safe_load((ROOT / "test/gpu-proof-policy-release.yaml").read_text())["required_fingerprint_paths"]
     sys.path.insert(0, str(ROOT))
     sys.path.insert(0, str(ROOT / "test"))
     import run_split_suite
-    shard_inputs = run_split_suite.wrapper_fingerprint_paths("test_examples_gallery")
-    for path in ran:
-        assert path in scope, f"{path} is not in pyproject.toml fingerprint_paths"
-        assert path in policy, f"{path} is not in the release policy"
-        assert path in shard_inputs, f"{path} is not an input of the test_examples_gallery shard"
-    assert sorted(p for p in shard_inputs if p.startswith("examples/")) == ran
+    for module, paths in by_module.items():
+        shard_inputs = run_split_suite.wrapper_fingerprint_paths(module)
+        for path in paths:
+            assert path in scope, f"{path} is not in pyproject.toml fingerprint_paths"
+            assert path in policy, f"{path} is not in the release policy"
+            assert path in shard_inputs, f"{path} is not an input of the {module} shard"
+        assert sorted(p for p in shard_inputs if p.startswith("examples/")) == sorted(paths), module
+    # No example path is in the scope without a recorded test that runs it.
+    recorded = {path for paths in by_module.values() for path in paths}
+    assert {path for path in scope if path.startswith("examples/")} == recorded
 
 
 def test_old_examples_root_is_gone_and_the_guide_links_resolve():

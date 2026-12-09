@@ -40,7 +40,10 @@ INVENTORY = {
     "examples/python/torch_cuda_graphs.py": ("run", []),
     "examples/python/ik_gradient_descent.py": ("run", []),
     "examples/python/armature_identification.py": ("run", []),
-    "examples/python/multi_contact_fext.py": ("run", []),
+    "examples/python/mujoco_convention.py": ("lane", "test/python_wrappers/test_examples_gallery_new.py"),
+    "examples/python/joint_dynamics_and_armature.py": ("lane", "test/python_wrappers/test_examples_gallery_new.py"),
+    "examples/python/mimic_and_ball_joints.py": ("lane", "test/python_wrappers/test_examples_gallery_new.py"),
+    "examples/python/performance_knobs.py": ("lane", "test/python_wrappers/test_examples_gallery_new.py"),
     "examples/python/go2_self_clearance.py": ("run", []),
     "examples/python/go2_self_clearance.cu": ("part", "examples/python/go2_self_clearance.py"),
 
@@ -67,6 +70,8 @@ INVENTORY = {
     "examples/notebooks/03_gradients_secondorder.ipynb": ("notebook", None),
     "examples/notebooks/04_jax_backend.ipynb": ("notebook", None),
     "examples/notebooks/05_autograd_torch.ipynb": ("notebook", None),
+    # Also run by test_examples_gallery_new.py, with the two negative controls of its closing check.
+    "examples/notebooks/06_floating_base_contacts.ipynb": ("notebook", None),
     "examples/notebooks/07_plant_control.ipynb": ("notebook", None),
     "examples/notebooks/08_inline_cuda.ipynb": ("notebook", None),
 }
@@ -75,7 +80,7 @@ SCRIPTS = sorted(path for path, (kind, _) in INVENTORY.items() if kind == "run")
 
 
 def test_gallery_is_not_empty():
-    assert len(SCRIPTS) >= 11, SCRIPTS
+    assert len(SCRIPTS) >= 10, SCRIPTS
 
 
 @pytest.mark.parametrize("script", SCRIPTS)

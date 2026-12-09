@@ -46,8 +46,8 @@ def test_script_runs(script, tmp_path):
 
 def test_notebook_runs_in_the_notebook_lane(tmp_path):
     """Every code cell of the notebook, in a fresh kernel. The lane's conftest
-    skips the directory when nbval, nvcc or grid_rbd is missing; a skip here is
-    a failure, because the notebook then did not run."""
+    turns a missing nvcc or grid_rbd into an error; a skip reported here is
+    also a failure, because the notebook then did not run."""
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "--nbval-lax", "-q", "-rs", "-p", "no:cacheprovider",

@@ -558,8 +558,14 @@ and end on a check:
   capture and replay.
 - [`ik_gradient_descent.py`](../examples/python/ik_gradient_descent.py): inverse kinematics by `jax.grad`
   through `end_effector_pose`.
-- [`multi_contact_fext.py`](../examples/python/multi_contact_fext.py): go2 with `contact_frames=[four feet]`,
-  per-foot world-aligned wrenches mapped to `f_ext` by `contact_fext`.
+- [`mujoco_convention.py`](../examples/python/mujoco_convention.py): `robot.mujoco` on a floating go2, `xfrc_applied`
+  rows and `xfrc_to_link_wrench`, checked against the standard call.
+- [`joint_dynamics_and_armature.py`](../examples/python/joint_dynamics_and_armature.py): `set_joint_dynamics` and
+  `set_armature` with no recompile.
+- [`mimic_and_ball_joints.py`](../examples/python/mimic_and_ball_joints.py): a mimic coupling and a ball joint from
+  URDF text.
+- [`performance_knobs.py`](../examples/python/performance_knobs.py): `capabilities()`, `set_threads_per_block`,
+  `pinned_empty` with `out=`, and `context()`.
 - [`go2_self_clearance.py`](../examples/python/go2_self_clearance.py): a native CUDA consumer built with
   `build_artifact`, checked against NumPy.
 

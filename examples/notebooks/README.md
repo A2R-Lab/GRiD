@@ -11,7 +11,7 @@ that states a piece of physics, so a clean *Run All* means the numbers hold.
 | 03 | [`03_gradients_secondorder`](03_gradients_secondorder.ipynb) | Analytic first-order gradients and the second-order tensors of `idsva_so` and `fdsva_so`, read by field name. |
 | 04 | [`04_jax_backend`](04_jax_backend.ipynb) | JAX: `jit`, `vmap`, `grad`, and a `lax.scan` rollout that stays on the GPU. Needs the `jax` extra. |
 | 05 | [`05_autograd_torch`](05_autograd_torch.ipynb) | PyTorch: autograd through the dynamics, and inverse kinematics by `loss.backward()` through `end_effector_pose`. Needs the `torch` extra. |
-| 06 | floating base, contacts and integration | go2. |
+| 06 | [`06_floating_base_contacts`](06_floating_base_contacts.ipynb) | go2 with a floating base: the configuration layout, centre of mass and centroidal momentum, integration on the quaternion, and foot forces through `contact_fext`. Ends on the contact Jacobian predicting the torque change. |
 | 07 | [`07_plant_control`](07_plant_control.ipynb) | Building blocks for trajectory optimization: the discrete step, its linearization and second-order sensitivity, costs and barriers. |
 | 08 | [`08_inline_cuda`](08_inline_cuda.ipynb) | Optional last step: generate `grid.cuh`, compile a kernel that calls `grid::inverse_dynamics_device`, run it and compare with the reference. Runs from a checkout. |
 
