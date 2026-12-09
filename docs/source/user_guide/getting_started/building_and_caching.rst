@@ -323,8 +323,8 @@ Large floating-base robots
 
    <span id="ram-safe-big-robot-builds"></span>
 
-On a floating-base robot without mimic joints GRiD emits two variants of each
-kernel: the standard one and a MuJoCo-convention twin
+On a floating-base robot without mimic joints, skew joint axes or ball joints
+GRiD emits two variants of each kernel: the standard one and a MuJoCo-convention twin
 (:doc:`../python/mjx_convention`). The twins roughly double a floating-base
 build and are not in the table above. The second-order twins are the largest
 kernels in a humanoid build. Size of the twin's compiled code relative to the
@@ -351,8 +351,8 @@ Three choices keep a large build tractable.
       grid_rbd.load_robot("g1.urdf", floating_base=True,
                           enable_mujoco_kernels=False)
 
-   Fixed-base and mimic robots (``h1_2``, for example) never get twins, so the
-   flag does nothing there. It cannot be combined with
+   Fixed-base robots and robots with mimic joints (``h1_2``, for example)
+   never get twins, so the flag does nothing there. It cannot be combined with
    ``output_convention="mujoco"``. The generator warns and names this flag when
    it detects a large floating-base robot without mimic joints.
 

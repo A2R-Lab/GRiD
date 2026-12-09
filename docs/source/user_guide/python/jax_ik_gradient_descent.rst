@@ -112,7 +112,7 @@ pattern; the handle supplies the Jacobian either way.
 
 The same structure extends to dynamics. ``robot.forward_dynamics`` and
 ``robot.inverse_dynamics`` carry analytic backward passes as well
-(:doc:`robot_handle`), so a short trajectory-optimisation loop replaces
+(:doc:`differentiation`), so a short trajectory-optimisation loop replaces
 ``end_effector_pose`` with a rollout and the position error with a running
 cost. ``bindings/examples/jax_gpu_resident.py`` shows the rollout under
 ``jax.lax.scan``.

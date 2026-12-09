@@ -40,8 +40,8 @@ defined here.
       *pin*: the Pinocchio convention, GRiD's standard kernels, inputs and
       outputs. *mjx*: the MuJoCo convention (``wxyz`` quaternions, world-frame
       linear velocity of a free joint). A *twin* is the mjx variant of a
-      kernel, emitted only for floating-base robots without mimic joints or
-      skew axes (:doc:`python/mjx_convention`).
+      kernel, emitted only for floating-base robots without mimic joints,
+      skew joint axes or ball joints (:doc:`python/mjx_convention`).
 
    receipt / shard / carry
       The receipt is the signed ``gpu-proof.json`` at the repository root. It
