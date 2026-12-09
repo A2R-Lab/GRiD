@@ -1,26 +1,19 @@
 Building and caching
 ====================
 
-.. TIGHTENING PASS: this page joins two descriptions of the build calls and the
-   cache, kept one after the other and not reconciled. The first copy (down to
-   "GPU memory and the framework allocator pool") comes verbatim from the former
-   Fast Robot Setup page; the second copy ("Build cost on large floating-base
-   robots" and "Cache layout") comes verbatim from the former Python Wrappers
-   page. Merge them into one description in the tightening pass.
+The first use of a robot generates its code and compiles a per-robot library
+(``robot.so``) with ``nvcc``. The library is stored in a persistent,
+content-keyed cache, so later loads with the same inputs do not compile.
+Loading and runtime initialization still take time; a load under a second is
+not guaranteed.
 
-This page describes how to register a robot on a machine and how to reuse
-compiled artifacts. The per-robot ``.so`` cache is content-keyed
-and persistent, so compatible later loads avoid compilation. Loading and
-runtime initialization still take time; sub-second loading is not a guarantee.
-This page is the short canonical
-path; the full API tour lives at :doc:`../python/robot_handle`.
+.. _the-three-build-calls:
 
-The three build calls
----------------------
+The build calls
+---------------
 
-Three calls build a robot into the cache: ``load_robot``, ``register_robot``
-and ``precompile``. All three drive the same persistent cache, so the choice
-is one of ceremony level. ``get_robot`` (below) is the lookup, not a build.
+Three calls build a robot into the cache. All three use the same cache and are
+idempotent: a robot already in the cache is not rebuilt.
 
 .. list-table::
    :header-rows: 1
@@ -30,346 +23,65 @@ is one of ceremony level. ``get_robot`` (below) is the lookup, not a build.
      - Does
      - Use when
    * - ``load_robot(urdf_path, ...)``
-     - build-if-missing and return a handle; the name is auto-derived
-       from the URDF bytes
-     - the default for loading one robot without options
+     - Builds if missing and returns a handle. The name is derived from the
+       URDF bytes.
+     - Loading one robot with default options.
    * - ``register_robot(name, urdf_path, ...)``
-     - build-if-missing and return a handle, under a name you choose;
-       exposes the full option surface (``dtype``, ``algorithm_list``,
-       ``runtime_inertia``, ``enable_mujoco_kernels``, …)
-     - you want a stable human-friendly name, or non-default build options
+     - Builds if missing and returns a handle under a name you choose. Takes
+       every build option (``dtype``, ``algorithm_list``,
+       ``runtime_inertia``, ``enable_mujoco_kernels``, …).
+     - You want a stable name or non-default options.
    * - ``precompile(name, urdf_path, tiers=..., backends=...)``
-     - build + populate the cache only (returns manifest entries, no
-       handle); can prebuild several ``tiers`` (option variants) and warm
-       several ``backends`` in one call
-     - warm the cache out-of-band (CI / Docker / a setup script) so
-       interactive use never compiles
+     - Builds and returns manifest entries, with no handle. Can build several
+       option variants (``tiers``) and warm several ``backends`` in one call.
+     - Warming the cache from CI, a container build or a setup script.
 
-Once a named robot is in the cache, ``get_robot(name)`` looks it up without
-touching the URDF. Since 0.5.1, ``get_robot(name, urdf_path=..., **register_opts)``
-compiles and registers that URDF on a miss (a hit ignores the URDF), so a
-script can be written as "get or build". A first build announces itself with a
-one-line ``WARNING`` estimating the build, silenced by ``GRID_RBD_QUIET=1``,
-and ``python -m grid_rbd.gc_cache`` reports (``--execute`` deletes) store
-entries no name binds any more; the *Compile on first use* and *Garbage
-collection* sections of :doc:`building_and_caching` have the detail.
-Without a URDF, ``get_robot(name)`` raises ``RobotNotRegisteredError`` if absent, and
-``StaleRobotError`` when the registered build cannot be loaded by this
-``grid_rbd`` (built from another wrapper, torch/jax ABI or GPU arch, or before
-the build-identity record existed; re-run ``register_robot`` / ``precompile``
-and a byte-identical build re-hits the store without ``nvcc``), and
-``list_registered()`` shows everything in the manifest. Toolchain provenance
-(``nvcc``, host compiler, GLASS content) is not a load blocker: a shipped cache
-loads on a box that never had the toolchain that built it.
+``backend="numpy"`` (the default), ``"jax"`` or ``"torch"`` selects the handle
+type. The three share one compiled library, so ``backend=`` never forces a
+recompile. ``urdf_string=`` registers from inline URDF text.
 
-All of these are idempotent: a robot already in the cache is an instant
-no-op, and re-registering never re-runs ``nvcc``.
-
-Cache anatomy
--------------
-
-The cache root is ``grid_rbd.default_cache_dir()``, ``~/.cache/grid-rbd/``
-by default, overridden by ``$GRID_RBD_CACHE_DIR`` or ``cache_dir=`` on any
-entry point. Inside it, a ``manifest.json`` maps names to keys and each build
-lives under ``store/<cache_key>/`` (the generated ``grid.cuh``, the compiled
-``robot.so``, build metadata and log); see the *Cache layout* section of
-:doc:`building_and_caching` for the full tree.
-
-The store is content-keyed in two stages. A stage-1 input key is a
-SHA-256 over the URDF bytes + the canonicalized option dict + the
-``grid-rbd`` version + the codegen source tree + the build identity: the
-CUDA arch, the ``nvcc`` path and version, the host C++ compiler, the content
-of the GLASS headers the generator vendors, the compile-flag module, the
-torch/jax ABI tags and the generation-time environment knobs
-(``GRID_CUDA_TARGET_SHARED_MEM_BYTES`` and friends). ``bykey/<input_key>``
-points at a stage-2 content key, a SHA-256 of exactly what ``nvcc``
-compiled, under which the ``.so`` lives. Each entry keeps a readable
-``build_inputs.json`` copy of its build identity, and a stage-1 pointer is
-honoured only when that record equals the current identity: a toolkit
-upgrade, a dirty GLASS checkout or a changed environment knob can never hand
-back a stale ``.so`` (the pointer is rejected, the sources are regenerated,
-and if the generated bytes are unchanged the same ``.so`` is reused without
-``nvcc``). Consequences:
-
-* Re-registering with identical inputs is a pure lookup, with no codegen and
-  no ``nvcc``, regardless of the name used.
-* An inline ``urdf_string=`` and the equivalent file dedupe to the same
-  ``.so`` (the key hashes the bytes).
-* Different option choices (``ee_joint_names``, ``dtype``,
-  ``algorithm_list``, ``floating_base``, …) land in separate entries that
-  coexist; nothing is clobbered.
-* CUDA arch in the key means a home directory shared between machines (e.g.
-  NFS) safely keeps separate ``.so`` files per GPU; the ``nvcc`` / host
-  compiler identity does the same for machines that differ in toolkit.
-* A codegen edit whose emitted bytes are unchanged (a comment, a refactor)
-  costs the CPU generation half only, never an ``nvcc`` rebuild.
-* To diagnose an unexpected rebuild, compare the entry's ``build_inputs.json``
-  with ``grid_rbd._cache.build_identity(arch)``; the ``grid_rbd`` logger
-  reports the rejected pointer's reasons at INFO level.
-* In long-lived processes, the GLASS content hash and the compiler versions are
-  memoized behind a ``(path, mtime_ns, size)`` snapshot of the headers and the
-  resolved compiler binaries, so an edit or a toolchain change after an
-  earlier registration in the same notebook is noticed on the next call. That
-  snapshot is metadata: a same-size edit with a preserved timestamp, or a
-  toolchain swapped behind an identical path and stat, is not noticed; call
-  ``grid_rbd._cache.refresh_build_identity()`` in those cases.
-* The cache dir is portable state: build offline once, then ship or keep
-  the cache dir, and every later run on a matching machine starts in well
-  under a second.
-
-Build inspection: ``build_plan``
---------------------------------
-
-``grid_rbd.build_plan(name, urdf_path, cuda_arch=..., **options)`` resolves a
-registration exactly as ``register_robot`` would and stops there: it returns
-the effective codegen options, the build identity (toolchain, GLASS content,
-environment knobs), the stage-1 input key, and whether the cache already
-holds a valid artifact (``cached`` / ``content_key`` / ``stale_reasons`` /
-``would``). It generates nothing, runs no ``nvcc``, opens no ``.so`` and
-creates no CUDA context; only the URDF and a ``cuda_arch`` (or
-``nvidia-smi`` to detect one) are needed. Use it to explain an unexpected
-rebuild, to pre-check a deployment's shipped cache, or to see on a build box
-what the build will key on.
-
-``precompile(name, urdf, backends=["numpy"], cuda_arch=...)`` populates the
-cache the same way without constructing a handle: a machine with ``nvcc``
-but no usable GPU (a CI builder, a container image build) can produce the
-``.so`` for the target arch. Only the ``jax`` / ``torch`` backends need the
-device at warm time (they register FFI targets against it).
-
-The baked launch profile is chosen for the architecture being built for:
-among ``grid_assets/launch_configs/<robot>/*.json`` the profile whose name ends
-in ``_sm<arch>`` matching ``cuda_arch`` is used (several profiles for one
-architecture resolve to the default, else the first by name; GPU models
-sharing an architecture are not told apart yet). If none exists the default
-profile is baked with a one-time warning (correct, but not this GPU's
-measured optimum; ``grid_assets/autotune_robot.sh`` adds one). The choice rides
-the cache key and is recorded in ``meta.json`` as ``launch_config_gpu``.
-
-.. _robot-build-costs:
-
-Cold and warm build times
--------------------------
-
-Since 0.5.1 the per-robot ``.so`` is no longer one ``nvcc`` translation unit:
-the wrapper is split into a core unit plus one unit per algorithm family
-(integrator gradients, plant step gradients, the second-order kernels, ...),
-compiled in parallel and host-linked. Wall time is bounded by the slowest
-family instead of the sum, and peak RAM by the number of parallel units
-instead of one giant unit. ``GRID_RBD_BUILD_JOBS=N`` caps the parallel units
-(default ``min(8, cores, available RAM / 3 GB)``; ``1`` is sequential and
-still peaks lower than the old single unit). Objects are kept in a per-unit
-cache (``~/.cache/grid-rbd/objects/``), so a wrapper change rebuilds only the
-units whose text changed. ``GRID_RBD_SPLIT_COMPILE=N`` (opt-in, default off)
-passes nvcc ``--split-compile N`` on the heaviest unit(s) for ~3x faster
-compiles of that unit at ~3x its RAM; it is folded into the cache key.
-
-This table holds the build-time numbers for this site; other pages link here
-rather than repeating them. Measured for 0.5.1 on an RTX 5090
-/ 24-core host, ``max_batch_size=1024``, pin-only (no mjx twins), one build
-per process into an empty cache, 8 parallel units, box otherwise idle. "Build
-RAM" is the drop in system ``MemAvailable`` during the build (the sum over the
-parallel ``nvcc`` units). A warm start is a fresh process calling
-``get_robot`` and one ``forward_dynamics``; "generation-only" (a codegen edit
-with byte-identical output) is unchanged at 1–3 s.
+``get_robot(name)`` looks a registered robot up without reading the URDF.
+``get_robot(name, urdf_path=..., **register_options)`` builds and registers
+on a miss and ignores the URDF on a hit. A name alone is never enough to build
+from: the URDF bytes are the identity. ``list_registered()`` lists the
+manifest.
 
 .. list-table::
    :header-rows: 1
-   :widths: 30 14 14 14 14 14
+   :widths: 30 70
 
-   * - Robot / build
-     - Cold build
-     - was (one unit, 0.5.0)
-     - Build RAM
-     - Warm start
-     - Host RSS after one call
-   * - iiwa14 fixed, all algorithms
-     - 1 min 41 s
-     - 10 min 53 s
-     - 12 GB
-     - 1.2 s
-     - 0.9 GB
-   * - go2 floating, all algorithms
-     - 2 min 8 s
-     - 14 min 55 s
-     - 11 GB
-     - 1.4 s
-     - 1.6 GB
-   * - g1 floating, all algorithms
-     - 6 min 6 s
-     - 53 min 29 s
-     - 14 GB
-     - 2.3 s
-     - 6.4 GB
-   * - g1 floating, ``algorithm_list`` = fd, id, fd-gradient
-     - 1 min 18 s
-     - 3 min 0 s
-     - 10 GB
-     - 1.3 s
-     - 1.1 GB
+   * - ``get_robot(name)`` raises
+     - When
+   * - ``RobotNotRegisteredError``
+     - The name is absent.
+   * - ``StaleRobotError``
+     - The registered build cannot be loaded by this ``grid_rbd``: it was
+       built from another wrapper, another torch or jax ABI or another GPU
+       architecture, or before the build-identity record existed. Run
+       ``register_robot`` or ``precompile`` again; a byte-identical build is
+       found in the cache without ``nvcc``.
 
-The mjx twins (``enable_mujoco_kernels=True`` on a floating base) still roughly
-double a build; they are not in this table (they were 27 min on go2 and 1 h 16
-min on g1 as one unit).
+The toolchain that built an entry (``nvcc``, host compiler, GLASS content) does
+not block a load: a shipped cache loads on a machine that never had it.
 
-The multi-unit build made every cold build several times faster (the two
-columns; g1: from 53 to 6 min), and ``algorithm_list`` still cuts the rest
-(g1: from 6 min to 78 s, and from 6.4 to 1.1 GB of host RAM to run). The mjx
-twins roughly double a floating-base build, so ``enable_mujoco_kernels=False``
-is the default advice for humanoids. The host RSS of a full build is dominated
-by per-algorithm workspaces sized by ``max_batch_size`` and allocated at init,
-whether or not the process ever calls those algorithms; on a shared-memory
-device (Jetson) size ``max_batch_size`` and ``algorithm_list`` to what you run.
+.. raw:: html
 
-The warm path is the purpose of the cache. Pay the cold cost once, ideally
-out-of-band as described below, and interactive sessions, notebooks, tests,
-and deployed processes all start in a few seconds (about 0.9 s of that is
-loading the ``.so`` and initialising the device tables; the first call pays
-the lazy allocations; the second call runs at kernel speed).
+   <span id="compile-on-first-use"></span>
 
-RAM-safe big-robot builds
--------------------------
+A first build prints one ``WARNING`` on the ``grid_rbd`` logger with the robot,
+the unit count and cores, a rough expected duration and the cache location,
+and a second line with the elapsed time. ``GRID_RBD_QUIET=1`` silences both.
 
-Large floating-base robots are dominated by the MuJoCo-convention ("mjx")
-kernel twins that GRiD also emits on floating, non-mimic robots; the
-*Build cost on large floating-base robots* section of
-:doc:`building_and_caching` has the detail. Three levers keep
-the build tractable:
+.. raw:: html
 
-1. Skip the mjx twins when MuJoCo-convention outputs are not needed:
-
-   .. code-block:: python
-
-      grid_rbd.load_robot("g1.urdf", floating_base=True,
-                          enable_mujoco_kernels=False)
-
-   On g1-floating the mjx twins roughly double the build on top of the
-   ~6 min pin-only figure in the table above; fixed-base and mimic robots
-   never get mjx twins, so the flag is a no-op there.
-
-2. Build only the algorithms needed, with ``algorithm_list=``. The
-   named algorithms plus their auto-expanded dependencies are compiled,
-   cutting ``nvcc`` wall time, peak RAM, and ``.so`` size.
-   Un-built methods raise a clear "add to ``algorithm_list`` and rebuild"
-   error, never a segfault. Via ``precompile`` tiers:
-
-   .. code-block:: python
-
-      grid_rbd.precompile(
-          "g1", "g1.urdf", floating_base=True,
-          tiers=[{"algorithm_list": ["forward_dynamics",
-                                     "forward_dynamics_gradient"],
-                  "enable_mujoco_kernels": False}],
-      )
-
-3. Warm out-of-band. Do not pay a minutes-long compile inside a notebook
-   or an interactive session; run ``precompile`` once from a script or CI
-   step (see the next two sections), and open the notebook against a warm
-   cache.
-
-Warming the jax / torch backends
---------------------------------
-
-One compiled ``.so`` is shared across the numpy, jax, and torch surfaces;
-``backend=`` never forces a recompile. ``precompile`` can warm each
-surface's artifacts on that shared ``.so`` ahead of time:
-
-.. code-block:: python
-
-   grid_rbd.precompile("iiwa14", "iiwa.urdf",
-                       backends=("numpy", "jax", "torch"))
-
-Warm the surfaces that will be used (each backend requires its extra
-installed: ``pip install -e ".[jax]"`` / ``".[torch]"`` / ``".[all]"``).
-The first ``import jax`` / ``import torch`` and the first
-``jax.jit`` trace in a fresh process carry their own one-time framework
-costs, which belong to the framework, not to GRiD's cache.
-
-Non-interactive warming for CI and scripts
-------------------------------------------
-
-The one-liner to warm a robot from a script or CI job (idempotent, so it
-is safe to run every time):
-
-.. code-block:: shell
-
-   .venv/bin/python -c "import grid_rbd; grid_rbd.precompile('go2', 'grid_assets/robots/go2.urdf', floating_base=True, backends=('numpy', 'jax'))"
-
-Run it once per robot before any interactive or latency-sensitive use; every
-subsequent ``load_robot`` / ``get_robot`` / ``jax.jit`` in any process is
-then an instant cache hit.
-
-GPU memory and the framework allocator pool
--------------------------------------------
-
-The jax and torch surfaces install a device pool automatically at
-``register_robot`` / ``get_robot``: GRiD's entire device arena is carved out
-of one slab allocated by the framework itself (jax: a buffer from XLA's
-memory pool; torch: a caching-allocator tensor) instead of raw
-``cudaMalloc``. XLA's default 75% preallocation can therefore stay on; it
-does not starve GRiD's allocations (the humanoid "launch failed" class).
-``handle.capabilities()`` reports the tuned launch state per method
-(including the armed small-batch switch as ``batch_threshold`` /
-``threads_small``), and ``runner.device_pool_used()`` equals
-``device_pool_bytes()`` after a pool-mode init. The numpy-only surface keeps
-plain ``cudaMalloc`` with its VRAM auto-fit. ``GRID_WORKSPACE_TIMESTEP_SLOTS``
-is honored in both modes.
-
-.. TIGHTENING PASS: second copy starts here (from the former Python Wrappers page).
-
-Build cost on large floating-base robots
-----------------------------------------
-
-On a floating-base, non-mimic robot GRiD emits two variants of each
-kernel: the Pinocchio-convention ("pin") kernel and a MuJoCo-convention
-("mjx") twin applying the ``G = blockdiag(R, I)`` output basis change.
-The convention change costs little in principle but was expensive in
-generated code; the second-order mjx epilogues are block-parallelized, which
-cut them substantially. Current mjx SASS relative to pin (measured on
-go2-floating, ``nv=18``):
-
-.. list-table::
-   :header-rows: 1
-
-   * - Kernel
-     - mjx / pin
-   * - ``idsva_so_world_frame``
-     - 2.42x (previously 5.5x rolled / 28x raw)
-   * - ``fdsva_so``
-     - 1.41x (previously 3.0x)
-   * - ``inverse_dynamics_gradient``, ``forward_dynamics``, ``minv``, ``crba``
-     - ~1.0x
-
-The second-order mjx twins remain the largest kernels in a humanoid build,
-so a pin-only build is lighter to compile when the MuJoCo convention is not
-needed.
-
-To build pin-only:
-
-.. code-block:: python
-
-   handle = grid_rbd.register_robot(
-       name="g1", urdf_path="g1.urdf", floating_base=True,
-       enable_mujoco_kernels=False,
-   )
-
-On g1-floating the mjx twins roughly double the build; the dated cold/warm
-table is on :doc:`building_and_caching`. Fixed-base and mimic
-robots (e.g. ``h1_2``) never get mjx twins, so the flag is a no-op there. It
-is mutually exclusive with ``output_convention="mujoco"``, and participates
-in the ``.so`` cache key only when ``False``, so existing caches stay valid.
-The generator emits a warning naming this flag when it detects a large
-floating-base non-mimic robot.
-
-For test suites and codegen sessions, ``GRID_ENABLE_MUJOCO_KERNELS=0``
-makes pin-only the default for every ``gen_all_code`` call that does not
-pass the argument explicitly (an explicit argument always wins). It does
-not affect ``register_robot``/``precompile``, whose ``.so`` is cached
-under the option dict: an env var that changed the build without changing
-the cache key would return a stale ``.so``.
+   <span id="cache-anatomy"></span>
 
 Cache layout
 ------------
+
+The cache root is ``grid_rbd.default_cache_dir()``, by default
+``~/.cache/grid-rbd/``. Override it with ``GRID_RBD_CACHE_DIR`` or
+``cache_dir=`` on any build call.
 
 .. code-block:: text
 
@@ -386,119 +98,335 @@ Cache layout
        ├── build_inputs.json      # the build identity this entry was built under
        └── robot.build.log        # per-unit rc / seconds / cache hits, then the link
 
-The cache uses two keys. The stage-1 input key is the SHA-256 of
-``urdf_bytes + canonical_json(options) + grid_rbd_version`` plus the
-codegen-source hash (every ``grid_codegen/``/``URDFParser`` file) and the
-build identity: CUDA arch, ``nvcc`` path + version, host C++ compiler, the
-content of the vendored GLASS headers, ``_compile.py``, the wrapper template,
-the torch/jax ABI tags and the environment knobs. The knobs are the one list
-in ``grid_codegen/env_knobs.py``: the generation-time knobs
-``GRID_CUDA_TARGET_SHARED_MEM_BYTES``, ``GRID_CUDA_TARGET_LITE_SHARED_MEM_BYTES``,
-``GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES``, ``GRID_NO_LICM_BARRIER``,
-``GRID_FDSVA_SO_MINV_TILE``, ``GRID_GLASS_REVISION`` and
-``GRID_ENABLE_MUJOCO_KERNELS`` (``GENERATION_ENV_KNOBS``), plus the
-bindings-only build knobs ``GRID_RBD_CXX_STD``, ``GRID_RBD_SPLIT_COMPILE`` and
-``GRID_RBD_SPLIT_COMPILE_UNITS`` (``BINDINGS_ENV_KNOBS``, read by ``grid_rbd``
-only). The benchmark and equivalence header caches key the generation list,
-and a test keeps it equal to the reads in the tree. The identity also records
-the resolved nvcc flag list (``grid_codegen/nvcc_flags.py``, printed by
-``python -m grid_codegen.nvcc_flags``), so the experiment override
-``GRID_NVCC_FP_FLAGS`` (``COMPILE_ENV_KNOBS``) never reuses a library compiled
-under another flag set.
+The cache uses two keys and an object cache.
 
-The stage-2 content key is the SHA-256 of exactly what ``nvcc`` compiled
-(generated bytes + flag drivers + toolchain); the ``.so`` lives under it. A
-stage-1 pointer is honoured only when the entry's ``build_inputs.json`` equals
-the current identity, so a toolkit upgrade or a dirty GLASS checkout can never
-return a stale ``.so``. A codegen edit whose emitted bytes are unchanged
-re-runs generation only (no ``nvcc``), and ``force_rebuild`` is never needed
-for correctness.
+.. list-table::
+   :header-rows: 1
+   :widths: 22 78
 
-Below the content key sits the per-unit object cache. The ``.so`` is linked
-from one object per wrapper unit (core + one per algorithm family), each keyed
-by exactly its own compile inputs (unit text, ``grid.cuh``,
-``wrapper_common.cuh``, flags, toolchain), so a content-key miss recompiles
-only the units whose inputs changed: a wrapper-template edit to one family
-costs that family's unit, and a ``grid.cuh`` change costs every unit.
-``force_rebuild`` recompiles every unit and refreshes the object cache.
-Objects are kept forever, like ``store/`` entries; ``GRID_RBD_OBJECT_CACHE_DAYS=N``
-opts in to pruning objects not built or linked from in N days. Because CUDA
-arch and toolchain are in the key, a roaming home directory (e.g. NFS-mounted
-between a laptop and a desktop) safely keeps separate ``.so`` files per
-machine.
+   * - Level
+     - Keyed on
+   * - Input key (``bykey/``)
+     - SHA-256 of the URDF bytes, the canonical option dictionary, the
+       ``grid-rbd`` version, the generator sources and the build identity:
+       CUDA architecture, ``nvcc`` path and version, host C++ compiler, the
+       content of the GLASS headers, the compile flags, the wrapper template,
+       the torch and jax ABI tags and the environment variables below.
+   * - Content key (``store/``)
+     - SHA-256 of exactly what ``nvcc`` compiled: generated bytes, flags and
+       toolchain. The library lives under it.
+   * - Object (``objects/``)
+     - One object per wrapper unit (a core unit and one per algorithm
+       family), keyed on its own text, ``grid.cuh``, ``wrapper_common.cuh``,
+       flags and toolchain.
+
+An input-key pointer is honoured only when the entry's ``build_inputs.json``
+equals the current build identity. A toolkit upgrade, an edited GLASS checkout
+or a changed environment variable therefore cannot return a stale library: the
+sources are regenerated, and if the generated bytes are unchanged the same
+library is reused without ``nvcc``. ``force_rebuild`` is never needed for
+correctness. Consequences:
+
+* Registering again with identical inputs is a lookup, whatever the name.
+* An inline ``urdf_string=`` and the equivalent file share one library.
+* Different options (``ee_joint_names``, ``dtype``, ``algorithm_list``,
+  ``floating_base``, …) give separate entries that coexist.
+* A home directory shared between machines keeps a separate library per GPU
+  architecture and per toolchain.
+* A content-key miss recompiles only the units whose inputs changed. A change
+  to ``grid.cuh`` recompiles every unit.
+* The cache directory is portable: build once, then ship or keep the
+  directory, and a matching machine does not compile.
+
+These environment variables are part of the input key (the list is
+``grid_codegen/env_knobs.py``):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 78
+
+   * - Read by
+     - Variables
+   * - The generator
+     - ``GRID_CUDA_TARGET_SHARED_MEM_BYTES``,
+       ``GRID_CUDA_TARGET_LITE_SHARED_MEM_BYTES``,
+       ``GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES``, ``GRID_NO_LICM_BARRIER``,
+       ``GRID_FDSVA_SO_MINV_TILE``, ``GRID_GLASS_REVISION``,
+       ``GRID_ENABLE_MUJOCO_KERNELS``
+   * - ``grid_rbd`` only
+     - ``GRID_RBD_CXX_STD``, ``GRID_RBD_SPLIT_COMPILE``,
+       ``GRID_RBD_SPLIT_COMPILE_UNITS``
+   * - The compile flag list
+     - ``GRID_NVCC_FP_FLAGS``, an experiment override. The identity records
+       the resolved flag list (``python -m grid_codegen.nvcc_flags``).
+
+Objects and store entries are kept forever by default.
+``GRID_RBD_OBJECT_CACHE_DAYS=N`` prunes objects not built or linked from in N
+days.
 
 .. _wrapper-compiler-environment:
 
 Compiler include paths and wrapper reuse
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-If your compiler environment defines ``CPATH``, ``C_INCLUDE_PATH`` or
-``CPLUS_INCLUDE_PATH``, wrapper registration recompiles every unit into a new
-store entry. Those search paths can select a different header even while their
-values stay the same. This also applies when a variable is defined as an empty
-string. The keys also cover the ordered values of ``NVCC_PREPEND_FLAGS`` and
-``NVCC_APPEND_FLAGS``. A repeated scalar define such as ``-DROWS=8`` can hit
-the cache. Injected include paths, response files, compiler-forwarding flags
-and other unrecognized options trigger a fresh registration. The string alone
-cannot identify every file such options read.
+Some compiler settings can change what is compiled without changing any text
+that GRiD can hash. The cache treats them as follows.
 
-Plain ``-ccbin`` and ``--compiler-bindir`` selectors take precedence over
-``NVCC_CCBIN``. Wrapper registration keys the selected host driver's path and
-executable bytes and first version line, including the C++ link driver when
-nvcc selects a companion. A driver without a readable version bypasses reuse.
-If a launcher changes backends while reporting the same version and retaining
-the same executable bytes, use ``force_rebuild=True`` to refresh the cached units.
+.. list-table::
+   :header-rows: 1
+   :widths: 42 58
 
-A fresh registration under untracked include settings leaves shared object files and input-key pointers untouched.
-Use ``build_plan`` to see the variables that triggered the rebuild and
-``get_robot(name)`` to load the library you already registered. Removing these
-variables restores normal reuse. On upgrading from 0.7.4, the first ordinary
-registration rebuilds once because older cached objects could contain headers
-from those search paths.
+   * - Setting
+     - Effect on registration
+   * - ``CPATH``, ``C_INCLUDE_PATH`` or ``CPLUS_INCLUDE_PATH`` defined, even
+       as an empty string
+     - Every unit is recompiled into a new store entry. Shared objects and
+       input-key pointers are left untouched. Removing the variables restores
+       normal reuse.
+   * - ``NVCC_PREPEND_FLAGS``, ``NVCC_APPEND_FLAGS``
+     - Their ordered values are in the keys. A repeated scalar define such as
+       ``-DROWS=8`` can hit the cache. Injected include paths, response files,
+       compiler-forwarding flags and unrecognized options force a fresh
+       registration.
+   * - ``-ccbin``, ``--compiler-bindir``, ``NVCC_CCBIN``
+     - The plain selectors take precedence over ``NVCC_CCBIN``. The keys hold
+       the selected host driver's path, executable bytes and first version
+       line, including the C++ link driver when ``nvcc`` selects a companion.
+       A driver without a readable version bypasses reuse.
 
-Override the cache root with ``$GRID_RBD_CACHE_DIR`` or
-``cache_dir=...`` on ``register_robot``.
+If a launcher changes its backend while reporting the same version and keeping
+the same executable bytes, pass ``force_rebuild=True``, which recompiles every
+unit and refreshes the object cache. After a rebuild triggered by an include
+variable, ``build_plan`` names the variables and ``get_robot(name)`` loads the
+library already registered; the first-build notice says the same.
 
 Garbage collection
 ~~~~~~~~~~~~~~~~~~
 
-The store is content-addressed and never overwrites: re-registering a name
-after a codegen, bindings or toolchain change binds it to a new entry and
-leaves the old one behind, so a dev box accumulates entries no name points
-to. ``python -m grid_rbd.gc_cache`` (or ``grid_rbd.gc_cache()``) reports
-them (store entries no manifest name binds, dangling ``bykey`` pointers, dead
-staging dirs) and ``--execute`` deletes them. Nothing a name still binds is
-touched, and the per-unit objects are kept unless ``--objects-days N`` is
-passed.
+The store never overwrites. Registering a name again after a generator,
+bindings or toolchain change binds it to a new entry and leaves the old one.
+``python -m grid_rbd.gc_cache`` (or ``grid_rbd.gc_cache()``) reports store
+entries that no name binds, dangling ``bykey`` pointers and dead staging
+directories, and ``--execute`` deletes them. Nothing a name still binds is
+touched. Per-unit objects are kept unless ``--objects-days N`` is passed.
 
-Compile on first use
-~~~~~~~~~~~~~~~~~~~~
+.. _build-inspection-build-plan:
 
-A first call pays the one-time build and says so: a one-line notice on stderr
-(a ``WARNING`` on the ``grid_rbd`` logger, so it shows with no logging setup)
-names the robot, the unit count and cores, the rough expectation it prints
-("typically 1–3 min for an arm or quadruped", "about 10 min for a humanoid";
-the measured numbers are in the cold/warm table on
-:doc:`building_and_caching`) and the cache location; a second
-line reports the elapsed time. When an implicit include path triggers a fresh
-build, the notices name the variables and give the ``get_robot(name)`` call that
-loads the result. ``GRID_RBD_QUIET=1`` silences both.
-``get_robot(name, urdf_path=...)`` makes a miss compile and register that
-URDF under ``name`` (``floating_base=`` and the other ``register_robot``
-options are forwarded); a hit ignores the URDF. A name alone is never enough
-to build from: the URDF bytes are the identity.
+Inspecting a build: ``build_plan``
+----------------------------------
+
+``grid_rbd.build_plan(name, urdf_path, cuda_arch=..., **options)`` resolves a
+registration as ``register_robot`` would and stops. It returns the effective
+options, the build identity, the input key and whether the cache holds a valid
+entry (``cached``, ``content_key``, ``stale_reasons``, ``would``). It generates
+nothing, runs no ``nvcc``, opens no library and creates no CUDA context; it
+needs only the URDF and a ``cuda_arch`` (or ``nvidia-smi`` to detect one). Use
+it to explain an unexpected rebuild or to check a shipped cache. To compare by
+hand, read the entry's ``build_inputs.json`` against
+``grid_rbd._cache.build_identity(arch)``; the ``grid_rbd`` logger reports a
+rejected pointer's reasons at INFO level.
+
+In a long-lived process the GLASS content hash and the compiler versions are
+memoized behind the path, modification time and size of the headers and
+compiler binaries. An edit that preserves size and timestamp, or a toolchain
+swapped behind an identical path, is not noticed; call
+``grid_rbd._cache.refresh_build_identity()`` in those cases.
+
+The launch profile baked into a build is the one among
+``grid_assets/launch_configs/<robot>/*.json`` whose name ends in
+``_sm<arch>`` for the ``cuda_arch`` being built. Several profiles for one
+architecture resolve to the default, else the first by name; GPU models that
+share an architecture are not told apart. With no match the default profile is
+baked with a one-time warning: it is correct but not that GPU's measured
+optimum. The choice is part of the cache key and is recorded in ``meta.json``
+as ``launch_config_gpu``. :doc:`../performance/tuning` describes how to add a
+profile.
+
+.. _robot-build-costs:
+
+Build times
+-----------
+
+.. raw:: html
+
+   <span id="cold-and-warm-build-times"></span>
+
+The library is compiled as a core unit and one unit per algorithm family, in
+parallel, and linked on the host. Wall time is bounded by the slowest family
+and peak memory by the number of parallel units.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Variable
+     - Effect
+   * - ``GRID_RBD_BUILD_JOBS=N``
+     - Caps the parallel units. Default ``min(8, cores, available RAM / 3
+       GB)``; ``1`` is sequential.
+   * - ``GRID_RBD_SPLIT_COMPILE=N``
+     - Off by default. Passes ``--split-compile N`` to ``nvcc`` on the
+       heaviest units: about 3x faster for that unit at about 3x its memory.
+
+Measured for 0.5.1 on an RTX 5090 with a 24-core host:
+``max_batch_size=1024``, no MuJoCo twins, one build per process into an empty
+cache, 8 parallel units, machine otherwise idle. Build RAM is the drop in
+system ``MemAvailable`` during the build. A warm start is a fresh process
+calling ``get_robot`` and one ``forward_dynamics``.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 36 16 16 16 16
+
+   * - Robot and build
+     - Cold build
+     - Build RAM
+     - Warm start
+     - Host RSS after one call
+   * - iiwa14 fixed, all algorithms
+     - 1 min 41 s
+     - 12 GB
+     - 1.2 s
+     - 0.9 GB
+   * - go2 floating, all algorithms
+     - 2 min 8 s
+     - 11 GB
+     - 1.4 s
+     - 1.6 GB
+   * - g1 floating, all algorithms
+     - 6 min 6 s
+     - 14 GB
+     - 2.3 s
+     - 6.4 GB
+   * - g1 floating, ``algorithm_list`` = fd, id, fd-gradient
+     - 1 min 18 s
+     - 10 GB
+     - 1.3 s
+     - 1.1 GB
+
+A generator edit that leaves the emitted bytes unchanged costs 1 to 3 s of
+generation and no ``nvcc``. Of a warm start, about 0.9 s is loading the
+library and initializing the device tables; the first call pays the lazy
+allocations and the second runs at kernel speed.
+
+The host memory of a full build is dominated by per-algorithm workspaces,
+sized by ``max_batch_size`` and allocated at initialization whether or not the
+process calls those algorithms. On a device with shared memory such as a
+Jetson, size ``max_batch_size`` and ``algorithm_list`` to what you run.
+
+.. _build-cost-on-large-floating-base-robots:
+
+Large floating-base robots
+--------------------------
+
+.. raw:: html
+
+   <span id="ram-safe-big-robot-builds"></span>
+
+On a floating-base robot without mimic joints GRiD emits two variants of each
+kernel: the standard one and a MuJoCo-convention twin
+(:doc:`../python/mjx_convention`). The twins roughly double a floating-base
+build and are not in the table above. The second-order twins are the largest
+kernels in a humanoid build. Size of the twin's compiled code relative to the
+standard kernel, on go2 floating (``nv=18``):
+
+.. list-table::
+   :header-rows: 1
+
+   * - Kernel
+     - Twin / standard
+   * - ``idsva_so_world_frame``
+     - 2.42x
+   * - ``fdsva_so``
+     - 1.41x
+   * - ``inverse_dynamics_gradient``, ``forward_dynamics``, ``minv``, ``crba``
+     - ~1.0x
+
+Three choices keep a large build tractable.
+
+1. Skip the twins when MuJoCo-convention outputs are not needed:
+
+   .. code-block:: python
+
+      grid_rbd.load_robot("g1.urdf", floating_base=True,
+                          enable_mujoco_kernels=False)
+
+   Fixed-base and mimic robots (``h1_2``, for example) never get twins, so the
+   flag does nothing there. It cannot be combined with
+   ``output_convention="mujoco"``. The generator warns and names this flag when
+   it detects a large floating-base robot without mimic joints.
+
+2. Build only the algorithms needed, with ``algorithm_list=``. The named
+   algorithms and their dependencies are compiled, which cuts compile time,
+   peak memory and library size. A method that was not built raises an error
+   that says to add it to ``algorithm_list`` and rebuild.
+
+   .. code-block:: python
+
+      grid_rbd.precompile(
+          "g1", "g1.urdf", floating_base=True,
+          tiers=[{"algorithm_list": ["forward_dynamics",
+                                     "forward_dynamics_gradient"],
+                  "enable_mujoco_kernels": False}],
+      )
+
+3. Build outside the interactive session, with ``precompile`` from a script or
+   a CI step (next section).
+
+``GRID_ENABLE_MUJOCO_KERNELS=0`` makes the build without twins the default for
+every ``gen_all_code`` call that does not pass the argument; an explicit
+argument wins. It does not affect ``register_robot`` or ``precompile``, whose
+library is cached under the option dictionary.
+
+.. _warming-the-jax-torch-backends:
+
+Warming the cache
+-----------------
+
+.. raw:: html
+
+   <span id="non-interactive-warming-for-ci-and-scripts"></span>
+
+``precompile`` fills the cache without constructing a handle, and can warm each
+backend's artifacts on the shared library:
+
+.. code-block:: python
+
+   grid_rbd.precompile("iiwa14", "iiwa.urdf",
+                       backends=("numpy", "jax", "torch"))
+
+Each backend needs its extra installed. With ``backends=["numpy"]`` and
+``cuda_arch=...`` a machine with ``nvcc`` and no usable GPU, such as a CI
+builder or a container build, can produce the library for the target
+architecture. The ``jax`` and ``torch`` backends need the device at warm time.
+
+From a script or a CI job, the call is safe to run every time:
+
+.. code-block:: shell
+
+   .venv/bin/python -c "import grid_rbd; grid_rbd.precompile('go2', 'grid_assets/robots/go2.urdf', floating_base=True, backends=('numpy', 'jax'))"
+
+The first ``import jax`` or ``import torch`` and the first ``jax.jit`` trace in
+a process have their own one-time costs, which the cache does not remove.
+
+GPU memory and the framework allocator pool
+-------------------------------------------
+
+The jax and torch handles install a device pool at ``register_robot`` and
+``get_robot``: GRiD's device arena is carved from one slab that the framework
+allocates (a buffer from XLA's memory pool, or a tensor from torch's caching
+allocator) instead of ``cudaMalloc``. XLA's default 75% preallocation can stay
+on without starving GRiD's allocations. The numpy handle keeps ``cudaMalloc``
+and fits its arena to the free device memory.
+``GRID_WORKSPACE_TIMESTEP_SLOTS`` is honoured in both modes.
+``handle.capabilities()`` reports the tuned launch state of each method,
+including ``batch_threshold`` and ``threads_small`` for the small-batch switch.
 
 See also
 --------
 
-* :doc:`../python/robot_handle`: the full ``grid-rbd`` API tour:
-  method surface, cache layout, jax/torch backends, ``grid_plant``.
-* ``bindings/examples/AGENT_INTEGRATION_GUIDE.md``: GPU-resident usage
-  patterns (stay on device, CUDA graphs, zero-copy interop).
-* `examples/notebooks/ <https://github.com/A2R-Lab/GRiD/tree/main/examples/notebooks>`_: the guided notebook track (start with
-  ``01_quickstart_iiwa14``).
-* :doc:`../../api_reference/model_coordinates`: what ``nq``, ``nv``, joint IDs,
-  quaternions and named frames mean for the robot you just loaded, and how to
-  inspect them without a GPU through ``describe_model``.
-* :doc:`migrating_to_0_7`: the ordered checklist for moving a 0.6
-  deployment to 0.7.
+* :doc:`../python/robot_handle`: the methods of the handle.
+* :doc:`../../api_reference/model_coordinates`: ``nq``, ``nv``, joint IDs and
+  named frames of a loaded robot, and ``describe_model`` to inspect them
+  without a GPU.
+* :doc:`migrating_to_0_7`: moving a 0.6 deployment to 0.7.
