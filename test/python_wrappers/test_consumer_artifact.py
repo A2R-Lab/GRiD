@@ -114,7 +114,7 @@ def test_compiler_discovered_headers_rekey_native_values(tmp_path):
 
 def test_consumer_migration_example(tmp_path):
     from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
-    script = _REPO_ROOT / "bindings/examples/consumer_artifact_migration.py"
+    script = _REPO_ROOT / "test/python_wrappers/consumer_artifact_migration.py"
     result = subprocess.run([sys.executable, str(script), "--urdf", str(_URDF),
                              "--work", str(tmp_path / "migration"),
                              "--cuda-arch", str(_detect_cuda_arch())],

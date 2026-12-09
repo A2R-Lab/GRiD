@@ -1158,7 +1158,7 @@ WRAPPER_HELPER_PATHS = {
     "test_base_force_contract": ["test/cuda_equivalents/free_body_contract.py",
                                  "test/cuda_equivalents/free_body_contract.urdf"],
     "test_release_numerics": ["tools/check_installed_numerics.py"],
-    "test_consumer_artifact": ["bindings/examples/consumer_artifact_migration.py"],
+    "test_consumer_artifact": ["test/python_wrappers/consumer_artifact_migration.py"],
     "test_first_result_examples": ["examples/first_result_iiwa14.py", "examples/first_result_go2.py"],
     "test_armature_identification": ["test/cuda_equivalents/cuda_armature_identification_runner.cu",
                                      "test/cuda_equivalents/command_cache.py",
