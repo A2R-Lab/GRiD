@@ -39,83 +39,109 @@ floating-base robot without mimic joints, skew joint axes or ball joints,
 unless the build sets ``enable_mujoco_kernels=False`` (see
 :doc:`../user_guide/python/mjx_convention`).
 
-.. list-table:: Operations in the ABI table
+This table records native registration only: what the generated library
+holds for each row of the ABI table. The ``f_ext`` column is the row's own
+field, the force argument of the kernel. Which handle has a public method,
+and what that method accepts, is under :ref:`python-backend-interfaces`.
+What each handle differentiates is under :ref:`differentiation-by-handle`.
+
+.. list-table:: Native registration of the operations in the ABI table
    :header-rows: 1
-   :widths: 46 14 14 26
+   :widths: 40 12 12 36
 
    * - Operations
      - ``f_ext``
      - MuJoCo twin
-     - Python handles
+     - Native registration
    * - ``inverse_dynamics``, ``forward_dynamics``, ``aba``,
        ``nonlinear_effects``, ``inverse_dynamics_gradient``,
        ``forward_dynamics_gradient``, ``idsva_so``, ``fdsva_so``,
-       ``integrator``, ``integrator_gradient``, ``plant_step``,
-       ``plant_step_gradient``
+       ``integrator``, ``integrator_gradient``
      - optional
      - yes
-     - all
+     - C entry point, JAX handler and PyTorch op
+   * - ``plant_step``, ``plant_step_gradient``
+     - optional
+     - yes
+     - ``grid_plant`` C entry point, JAX handler and PyTorch op
    * - ``plant_step_hessian``
      - optional
      - yes
-     - NumPy kernel; JAX and PyTorch call it on concrete arrays
+     - ``grid_plant`` C entry point for the NumPy core only
    * - ``crba``, ``minv``, ``generalized_gravity``, ``coriolis_matrix``,
        ``energy``, ``com``, ``ccrba``, ``dccrba``, ``cmm_time_variation``
      - no
      - yes
-     - all
+     - C entry point, JAX handler and PyTorch op
    * - ``end_effector_pose``, its gradient and Hessian, the two ``_runtime``
        variants, ``frame_jacobian``, ``frame_jacobian_dot``,
        ``frame_velocity``, ``frame_acceleration``, their gradients,
        ``osc_inertia``
      - no
      - yes
-     - all
+     - C entry point, JAX handler and PyTorch op
    * - ``inverse_dynamics_regressor``, ``kinetic_energy_regressor``,
        ``potential_energy_regressor``
      - no
      - yes
-     - all
+     - C entry point, JAX handler and PyTorch op
    * - ``forward_dynamics_armature_gradient``
      - optional
      - no
-     - all
+     - C entry point, JAX handler and PyTorch op
    * - ``forward_dynamics_parameter_gradient``
      - optional
      - no
-     - JAX and PyTorch
+     - JAX handler and PyTorch op only; no C entry point
    * - ``inverse_dynamics_wrt_params``, ``forward_dynamics_wrt_params``
+     - no kernel of its own
      - no
-     - no
-     - JAX and PyTorch
+     - None. A Python-only row: the value comes from the
+       ``inverse_dynamics`` or ``forward_dynamics`` registration and the
+       backward pass from its gradient kernel and the regressor or
+       parameter-gradient kernel
    * - ``fk_batched``
      - no
      - no
-     - NumPy
+     - C entry point for the NumPy core only
    * - Costs: quadratic state, end-effector position, centre of mass,
        momentum
      - no
      - yes
-     - all
+     - ``grid_plant`` C entry point, JAX handler and PyTorch op
    * - Quadratic input cost and the joint position, velocity and torque
        barriers
      - no
      - no
-     - all
-   * - ``world_wrench_jacobian``, ``world_wrench_gradient``,
-       ``world_wrench_hessian``, ``xfrc_to_link_wrench``,
-       ``integrator_world_wrench``
-     - no
-     - no
-     - NumPy
-   * - ``f_ext_contact`` (the handles' ``contact_fext``)
+     - ``grid_plant`` C entry point, JAX handler and PyTorch op
+   * - ``xfrc_to_link_wrench``
      - produces it
      - no
-     - all
+     - C entry point of the world-wrench family, built with
+       ``inverse_dynamics``; JAX handler and PyTorch op
+   * - ``world_wrench_jacobian``, ``world_wrench_gradient``,
+       ``world_wrench_hessian``
+     - no
+     - no
+     - C entry point of the world-wrench family, built with
+       ``inverse_dynamics``; JAX handler and PyTorch op
+   * - ``integrator_world_wrench``
+     - no
+     - no
+     - C entry point of the world-wrench family, built with ``integrator``
+       and ``inverse_dynamics``; JAX handler and PyTorch op. It has no
+       public method of its own. The handles launch it for a multi-stage
+       step under a world-fixed load
+   * - ``f_ext_contact`` (the handles' ``contact_fext`` and ``tool_fext``)
+     - produces it
+     - no
+     - C entry point for the NumPy core only
    * - ``f_ext_gradient``, ``f_ext_gradient_dq``
      - no
      - no
-     - CUDA kernel only in the ABI table
+     - Kernel and launch-table entry only; no entry point. The public
+       method ``f_ext_gradient`` does not launch them. It is composed on the
+       host from the dynamics kernels
 
 The ABI table also carries the field ``mjx_rejects_f_ext``. It is true for
 every operation with an optional ``f_ext`` and a MuJoCo twin, because the twin
@@ -265,12 +291,17 @@ Integration schemes:
 Methods by Python handle
 ------------------------
 
-This section lists which Python handle has which method.
+This section lists which Python handle has which public method. It is
+separate from native registration above: a framework handle can expose a
+method that has no handler of its own and runs through the NumPy handle, and
+a registered kernel can have no public method.
 
-The table is checked against the handle class definitions by
-``docs/test_doc_examples.py``. Yes means the method exists on that handle. It
-does not mean that every robot, dtype, convention or derivative order is
-supported, and it is not a record of GPU validation.
+The table is checked against the handle classes by
+``docs/test_doc_examples.py``, which resolves inherited methods. The JAX and
+PyTorch handles inherit the world-wrench and force methods from one shared
+class. Yes means the method can be called on that handle. It does not mean
+that every robot, dtype, convention or derivative order is supported, that
+the method can be differentiated, or that a GPU run validated it.
 
 .. csv-table:: Selected public methods
    :header: "Method", "NumPy", "JAX", "PyTorch"
@@ -314,6 +345,14 @@ supported, and it is not a record of GPU validation.
    quadratic_state_cost, Yes, Yes, Yes
    com_cost, Yes, Yes, Yes
    momentum_cost, Yes, Yes, Yes
+   xfrc_to_link_wrench, Yes, Yes, Yes
+   link_wrench_to_xfrc, Yes, Yes, Yes
+   world_wrench_jacobian, Yes, Yes, Yes
+   world_wrench_gradient, Yes, Yes, Yes
+   world_wrench_hessian, Yes, Yes, Yes
+   f_ext_gradient, Yes, Yes, Yes
+   contact_fext, Yes, Yes, Yes
+   tool_fext, Yes, Yes, Yes
    capture, No, No, Yes
 
 How to interpret availability
@@ -358,7 +397,70 @@ Differences between the handles
   ``forward_dynamics_parameter_gradient`` are on the JAX and PyTorch handles.
   They are local sensitivities of the compiled model, not parameterized
   functions. The NumPy handle exposes the regressor.
+* ``inverse_dynamics_wrt_params`` and ``forward_dynamics_wrt_params`` take an
+  optional link-frame ``f_ext``. A world-fixed load
+  (``wrench_convention="mujoco_world_com"``) raises ``NotImplementedError``
+  on both.
+* ``xfrc_to_link_wrench`` and the three ``world_wrench_*`` methods run on the
+  device on all three handles. In MuJoCo coordinates on a floating base the
+  three ``world_wrench_*`` methods raise ``NotImplementedError`` on the JAX
+  and PyTorch handles; ``xfrc_to_link_wrench`` accepts a MuJoCo ``q`` there.
+* ``link_wrench_to_xfrc`` and ``f_ext_gradient`` on the JAX and PyTorch
+  handles run through the NumPy handle on concrete arrays and return a
+  framework array. ``contact_fext`` and ``tool_fext`` there also run through
+  the NumPy handle and return a NumPy array.
 * ``capture`` is on the PyTorch handle only.
+
+.. _differentiation-by-handle:
+
+Differentiation by handle
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Being callable on a handle does not make a method differentiable there. The
+NumPy handle differentiates nothing. The PyTorch column follows
+``grid_rbd.torch.FORWARD_ONLY_METHODS`` and the test named above checks it
+against that table. :doc:`../user_guide/python/differentiation` gives the
+differentiable inputs of each method.
+
+.. csv-table:: Reverse-mode differentiation of selected methods
+   :header: "Method", "JAX", "PyTorch"
+   :widths: 46, 27, 27
+
+   inverse_dynamics, analytic VJP, analytic VJP
+   forward_dynamics, analytic VJP, analytic VJP
+   aba, analytic VJP, analytic VJP
+   end_effector_pose, analytic VJP, analytic VJP
+   integrator, analytic VJP, analytic VJP
+   inverse_dynamics_wrt_params, analytic VJP, analytic VJP
+   forward_dynamics_wrt_params, analytic VJP, analytic VJP
+   inverse_dynamics_gradient, raises, raises
+   forward_dynamics_gradient, raises, raises
+   idsva_so, raises, raises
+   fdsva_so, raises, raises
+   crba, raises, raises
+   minv, raises, raises
+   xfrc_to_link_wrench, raises, raises
+   world_wrench_jacobian, raises, raises
+   world_wrench_gradient, raises, raises
+   world_wrench_hessian, raises, raises
+   link_wrench_to_xfrc, concrete arrays only, concrete arrays only
+   f_ext_gradient, concrete arrays only, concrete arrays only
+   plant_step_hessian, concrete arrays only, concrete arrays only
+
+* "raises" on JAX: the method is an FFI call without a derivative rule. It
+  traces under ``jax.jit`` and ``jax.vmap``, and ``jax.grad`` through it
+  raises jax's ``ValueError``.
+* "raises" on PyTorch: with grad mode enabled and an input that requires a
+  gradient the call raises ``NotImplementedError``. Under ``torch.no_grad()``
+  or on detached inputs it returns the value.
+* "concrete arrays only": the method is composed on the host. On JAX a traced
+  input raises ``NotImplementedError``, so the method is not available under
+  ``jax.jit``, ``jax.grad`` or ``jax.vmap``. On PyTorch an input that
+  requires a gradient raises ``NotImplementedError``; detach it.
+* The differentiable value methods take a link-frame ``f_ext`` and
+  differentiate in it. ``nonlinear_effects`` and ``plant_step`` are
+  forward-only without a load and are covered on
+  :doc:`../user_guide/python/differentiation`.
 
 The configurations measured or validated for a release are on the
 :doc:`release measurements <../release_measurements>` and its linked receipts.

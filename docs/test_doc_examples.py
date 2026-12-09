@@ -37,24 +37,166 @@ def test_install_pin_matches_package_version(path, pin):
     assert set(pins) == {version}, f"{path}: expected {version}, found {pins}"
 
 
-def test_backend_inventory_matches_class_definitions():
-    sources = (
-        ("bindings/grid_rbd/_handle.py", "RobotHandle"),
-        ("bindings/grid_rbd/jax/__init__.py", "JaxRobotHandle"),
-        ("bindings/grid_rbd/torch/__init__.py", "TorchRobotHandle"),
-    )
-    methods = []
-    for path, name in sources:
-        tree = ast.parse((ROOT / path).read_text())
-        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == name)
-        methods.append({n.name for n in cls.body if isinstance(n, ast.FunctionDef)})
-    page = ROOT / "docs/source/api_reference/cuda_support_status.rst"
-    table = page.read_text().split("   :widths: 55, 15, 15, 15\n\n", 1)[1].split("\n\n", 1)[0]
+HANDLE_SOURCES = (
+    "bindings/grid_rbd/_surface_common.py",
+    "bindings/grid_rbd/_handle.py",
+    "bindings/grid_rbd/jax/__init__.py",
+    "bindings/grid_rbd/torch/__init__.py",
+)
+HANDLES = ("RobotHandle", "JaxRobotHandle", "TorchRobotHandle")
+SUPPORT_PAGE = "docs/source/api_reference/cuda_support_status.rst"
+
+
+def _handle_classes():
+    """Every top-level class of the handle modules, parsed and never imported:
+    the modules need jax, torch and the compiled core."""
+    classes = {}
+    for path in HANDLE_SOURCES:
+        for node in ast.parse((ROOT / path).read_text()).body:
+            if isinstance(node, ast.ClassDef):
+                assert node.name not in classes, node.name
+                classes[node.name] = node
+    return classes
+
+
+def _resolved_methods(classes, name):
+    """Method name to (defining class, function node), following the bases
+    depth first in declaration order, as attribute lookup does for these
+    single-chain hierarchies."""
+    found = {}
+    pending = [name]
+    while pending:
+        cls = classes[pending.pop(0)]
+        for node in cls.body:
+            if isinstance(node, ast.FunctionDef):
+                found.setdefault(node.name, (cls.name, node))
+        pending = [b.id for b in cls.bases if isinstance(b, ast.Name) and b.id in classes] + pending
+    return found
+
+
+def _csv_table(widths):
+    text = (ROOT / SUPPORT_PAGE).read_text()
+    table = text.split(f"   :widths: {widths}\n\n", 1)[1].split("\n\n", 1)[0]
     rows = list(csv.reader(table.splitlines(), skipinitialspace=True))
-    assert len(rows) == 39  # Guard against accidentally testing an empty/truncated table.
     assert len({row[0] for row in rows}) == len(rows)
+    return rows
+
+
+def _torch_forward_only():
+    """``FORWARD_ONLY_METHODS`` minus the methods that guard in their own body,
+    read from the source of the torch module."""
+    tree = ast.parse((ROOT / "bindings/grid_rbd/torch/__init__.py").read_text())
+    values = {t.id: n.value for n in tree.body if isinstance(n, ast.Assign)
+              for t in n.targets if isinstance(t, ast.Name)}
+    refused = set(ast.literal_eval(values["FORWARD_ONLY_METHODS"]))
+    guarded = set(ast.literal_eval(values["_GUARDED_IN_BODY"].args[0]))
+    assert guarded < refused
+    return refused - guarded
+
+
+def _calls(function, attribute):
+    return [n for n in ast.walk(function) if isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute) and n.func.attr == attribute]
+
+
+def test_backend_inventory_matches_class_definitions():
+    classes = _handle_classes()
+    methods = [_resolved_methods(classes, name) for name in HANDLES]
+    rows = _csv_table("55, 15, 15, 15")
+    assert len(rows) == 47  # Guard against accidentally testing an empty/truncated table.
     for method, *flags in rows:
         assert flags == ["Yes" if method in m else "No" for m in methods], method
+
+
+def test_inherited_world_force_methods_are_listed_as_public():
+    classes = _handle_classes()
+    listed = {method: flags for method, *flags in _csv_table("55, 15, 15, 15")}
+    for name in ("xfrc_to_link_wrench", "world_wrench_jacobian", "world_wrench_gradient",
+                 "world_wrench_hessian"):
+        for handle in ("JaxRobotHandle", "TorchRobotHandle"):
+            # Not in the class body: the old direct-definition check reported No.
+            assert name not in {n.name for n in classes[handle].body if isinstance(n, ast.FunctionDef)}
+            assert _resolved_methods(classes, handle)[name][0] == "BaseDelegateMixin", (handle, name)
+        assert listed[name] == ["Yes", "Yes", "Yes"], name
+    # Negative control: a method no base provides stays absent after resolution.
+    for handle in ("JaxRobotHandle", "TorchRobotHandle"):
+        assert "fk_batched" not in _resolved_methods(classes, handle)
+    assert listed["fk_batched"] == ["Yes", "No", "No"]
+
+
+def test_differentiation_table_matches_the_refusals_in_the_code():
+    from grid_codegen.abi_specs import ABI_SPECS
+
+    classes = _handle_classes()
+    frameworks = [_resolved_methods(classes, name) for name in HANDLES[1:]]
+    refused = _torch_forward_only()
+    rows = _csv_table("46, 27, 27")
+    assert len(rows) == 20
+    for method, jax_mode, torch_mode in rows:
+        assert all(method in m for m in frameworks), method
+        assert jax_mode == torch_mode, method
+        assert (torch_mode == "raises") == (method in refused), method
+        assert (torch_mode == "analytic VJP") == (method in ABI_SPECS and ABI_SPECS[method].vjp is not None), method
+        if torch_mode == "concrete arrays only":
+            for resolved in frameworks:
+                owner, function = resolved["_" + method if method == "plant_step_hessian" else method]
+                assert owner == "BaseDelegateMixin" and _calls(function, "_world_delegate"), method
+    modes = {method: mode for method, _, mode in rows}
+    # The refused mode of the inherited world-force methods: no gradient through them.
+    for name in ("xfrc_to_link_wrench", "world_wrench_jacobian", "world_wrench_gradient",
+                 "world_wrench_hessian"):
+        assert name in refused and modes[name] == "raises", name
+    # The host-composed methods refuse a traced or gradient-carrying input.
+    for handle in HANDLES[1:]:
+        concrete = _resolved_methods(classes, handle)["_concrete"]
+        assert concrete[0] == handle
+        assert any(isinstance(n, ast.Raise) for n in ast.walk(concrete[1]))
+
+
+def test_parameterized_dynamics_take_a_link_frame_load_only():
+    classes = _handle_classes()
+    page = (ROOT / SUPPORT_PAGE).read_text()
+    for handle in HANDLES[1:]:
+        resolved = _resolved_methods(classes, handle)
+        for name in ("inverse_dynamics_wrt_params", "forward_dynamics_wrt_params"):
+            owner, function = resolved[name]
+            assert owner == handle
+            assert "f_ext" in {a.arg for a in function.args.kwonlyargs}, (handle, name)
+            (refusal,) = _calls(function, "_refuse_world_wrench")
+            assert refusal.args[0].value == name
+    assert "inverse_dynamics_wrt_params" not in _resolved_methods(classes, "RobotHandle")
+    assert "take an\n  optional link-frame ``f_ext``" in page
+
+
+def test_native_registration_table_matches_the_abi_rows():
+    from grid_codegen.abi_specs import ABI_SPECS
+
+    text = (ROOT / SUPPORT_PAGE).read_text()
+    table = text.split(".. list-table:: Native registration of the operations in the ABI table", 1)[1]
+    table = table.split("\nThe ABI table also carries", 1)[0]
+    checked = set()
+    for row in table.split("\n   * - ")[2:]:
+        cells = [" ".join(cell.split()) for cell in row.split("\n     - ")]
+        assert len(cells) == 4, cells
+        for name in re.findall(r"``(\w+)``", cells[0]):
+            if name not in ABI_SPECS:
+                continue
+            spec = ABI_SPECS[name]
+            expected = {"optional": "optional", "produces": "produces it", "none": "no"}[spec.f_ext_mode]
+            if spec.surface_class == "python_only":
+                expected = "no kernel of its own"
+            assert cells[1] == expected, name
+            assert cells[2] == ("yes" if spec.has_mjx_twin else "no"), name
+            native = cells[3]
+            assert native.startswith("None.") == (spec.surface_class == "python_only"), name
+            assert ("no C entry point" in native) == (spec.surface_class == "ffi_only"), name
+            assert native.startswith("Kernel and launch-table entry only") == (spec.surface_class == "kernel_only"), name
+            assert ("world-wrench family" in native) == (spec.surface_class == "world_wrench"), name
+            checked.add(name)
+    assert len(checked) >= 30
+    for name in ("inverse_dynamics_wrt_params", "world_wrench_hessian", "integrator_world_wrench",
+                 "f_ext_gradient_dq", "forward_dynamics_parameter_gradient", "plant_step_hessian"):
+        assert name in checked, name
 
 
 @pytest.mark.parametrize("name,nq,nv", [("iiwa14", 7, 7), ("go2", 19, 18)])
