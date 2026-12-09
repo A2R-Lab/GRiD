@@ -1,385 +1,217 @@
 Dynamics
 ========
 
-.. _dynamics-inverse-dynamics:
-
-inverse_dynamics (RNEA / Recursive Newton-Euler Algorithm)
-----------------------------------------------------------
-
 .. currentmodule:: RBDReference.RBDReference
 
-.. _inverse-dynamics-overview:
-
-Overview
-~~~~~~~~
-``inverse_dynamics`` computes the inverse dynamics of a robot using the
-Recursive Newton-Euler Algorithm (RNEA): given joint positions,
-velocities, and accelerations, it returns the joint torques required to
-produce them. GRiD also exposes the per-pass helpers
-(``inverse_dynamics_fpass`` / ``inverse_dynamics_bpass``) for downstream
-accelerator pieces that need access to the spatial velocity /
-acceleration / force intermediates.
-
-.. _inverse-dynamics-signature:
-
-Signature
-~~~~~~~~~
-.. code-block:: python
-
-   (c, v, a, f) = rbd.inverse_dynamics(q, qd, qdd=None, gravity=-9.81)
-
-``gravity`` is the signed gravitational acceleration; the default
-``-9.81`` is standard downward gravity (matching pinocchio /
-RBDReference). If ``qdd`` is omitted, ``inverse_dynamics`` returns the
-bias term (Coriolis + gravity) used by the forward dynamics composition
-``qdd = Minv·(τ − c)``.
-
-The gradient
-^^^^^^^^^^^^
-First-order gradients are available as
-``rbd.inverse_dynamics_gradient(q, qd, qdd, gravity=-9.81)``, returning
-``np.hstack((dc_dq, dc_dqd))``. The second-order tensors are exposed
-through :ref:`dynamics-idsva` (``idsva_so_body_frame`` / ``idsva_so_world_frame``
-/ the ``idsva_so`` dispatcher).
-
-.. _inverse-dynamics-implementation:
-
-Implementation
-~~~~~~~~~~~~~~
-The Python reference is ``RBDReference.inverse_dynamics`` in
-`RBDReference/RBDReference.py
-<https://github.com/A2R-Lab/RBDReference>`__. CUDA codegen lives in
-`grid_codegen/algorithms/_inverse_dynamics.py
-<https://github.com/A2R-Lab/GRiD/tree/main/grid_codegen>`__.
-
-.. _inverse-dynamics-in-grid:
-
-In GRiD
-~~~~~~~
-On every handle, ``tau = h.inverse_dynamics(q, qd, qdd)`` takes ``q`` at
-``(B, h.nq)`` and ``qd``, ``qdd`` at ``(B, h.nv)``, and returns the torques at
-``(B, h.nv)``. Matrix and derivative outputs are ``nv``-wide as well. See
-:doc:`../python/input_output_abi` and :doc:`../python/robot_handle`. With ``qdd``
-omitted it returns the bias ``c(q, qd) = C(q, qd)·qd + g(q)``, which is also
-available as ``h.nonlinear_effects``; ``h.generalized_gravity`` is the
-``qd = 0`` special case. Optional per-body external forces (``f_ext``,
-``(B, 6*num_bodies)``, body-major, ``[angular; linear]`` in the body frame)
-are subtracted from the per-body force, and the signed gravity defaults to
-``-9.81``.
-
-Derivatives: ``h.inverse_dynamics_gradient`` returns ``∂τ/∂(q, qd)`` as
-``(B, NV, 2*NV)`` in the tangent space, and :ref:`dynamics-idsva` provides the
-second-order tensors. Inverse dynamics also anchors the inertial-parameter
-regressor ``Y(q, qd, qdd)`` with ``tau = Y·π`` (``h.inverse_dynamics_regressor``)
-and a generated CUDA regressor-gradient operation. The latter is not a
-method on the NumPy ``RobotHandle``.
-
-The CUDA host entries are ``grid::inverse_dynamics`` and
-``inverse_dynamics_compute_only``. RNEA is a short-running operation in the
-release collection, so dispatch and transfers can be substantial relative
-to compute time. The choice of C++ host call, NumPy, PyTorch or JAX surface
-is therefore part of the performance comparison, not only a syntax choice.
-
-.. _inverse-dynamics-see-also:
-
-See Also
-~~~~~~~~
-* :ref:`dynamics-crba`: composite-rigid-body mass matrix.
-* :ref:`dynamics-aba`: recursive forward dynamics counterpart.
-* :ref:`dynamics-minv`: direct mass-matrix inverse (the FD composition partner).
-* :ref:`dynamics-idsva`: second-order inverse dynamics (IDSVA-SO).
-
-.. _dynamics-aba:
-
-ABA (Articulated Body Algorithm)
---------------------------------
-
-.. currentmodule:: RBDReference.RBDReference
-
-.. _aba-overview:
-
-Overview
-~~~~~~~~
-The Articulated Body Algorithm (ABA) is Featherstone's recursive
-forward-dynamics algorithm: given joint positions, velocities, and
-applied torques, compute joint accelerations directly without forming
-or inverting the mass matrix.
-
-GRiD also provides a ``forward_dynamics`` variant that composes
-:ref:`dynamics-minv` ∘ :ref:`dynamics-inverse-dynamics` (i.e. ``qdd = M⁻¹·(τ − c)``). The two
-forward-dynamics paths are independent implementations; the
-library exposes both so users can choose by their downstream workload.
-
-.. _aba-signature:
-
-Signature
-~~~~~~~~~
-.. code-block:: python
-
-   qdd = rbd.aba(q, qd, tau, gravity=-9.81, f_ext=None)
-
-.. _aba-implementation:
-
-Implementation
-~~~~~~~~~~~~~~
-The Python reference is ``RBDReference.aba`` in
-`RBDReference/RBDReference.py
-<https://github.com/A2R-Lab/RBDReference>`__. CUDA codegen lives in
-`grid_codegen/algorithms/_aba.py
-<https://github.com/A2R-Lab/GRiD/tree/main/grid_codegen>`__.
-
-.. _aba-in-grid:
-
-In GRiD
-~~~~~~~
-On every handle, ``qdd = h.aba(q, qd, u)`` takes ``q`` at ``(B, h.nq)`` and
-``qd``, ``u`` at ``(B, h.nv)``, and returns the accelerations at
-``(B, h.nv)``, the tangent width. See :doc:`../python/input_output_abi` and
-:doc:`../python/robot_handle`.
-It takes the same optional
-per-body external forces as inverse dynamics (``f_ext``, shape
-``(B, 6*num_bodies)``, body-major, ``[angular; linear]`` in each body's local
-frame) and the signed gravity (default ``-9.81``). ``h.forward_dynamics`` gives
-the same accelerations through the mass-matrix-inverse path,
-``qdd = M⁻¹·(u − c)``; the two are independent implementations. The current
-release table collects ``forward_dynamics``, not a separate GRiD ``aba`` row.
-The forward-dynamics gradient and the
-second-order :ref:`dynamics-fdsva-so` are built on the ``forward_dynamics`` path, so a
-workload that needs derivatives usually calls that one for the value as
-well.
-
-The CUDA host entries are ``grid::aba`` and ``grid::forward_dynamics``, each
-with a ``_compute_only`` variant. In fp32 the forward-dynamics family can
-amplify rounding on high-velocity states; the release collection retains
-eligible cells under the explicit relative-L2 warning gate, not every
-entrywise failure (see the
-:doc:`release measurements <../../release_measurements>`).
-
-.. _aba-see-also:
-
-See Also
-~~~~~~~~
-* :ref:`dynamics-inverse-dynamics`: inverse dynamics counterpart (RNEA).
-* :ref:`dynamics-minv`: direct mass-matrix inverse (used by the FD variant).
-* :ref:`dynamics-crba`: composite-rigid-body mass matrix.
-
-.. _dynamics-crba:
-
-CRBA (Composite Rigid Body Algorithm)
--------------------------------------
-
-.. currentmodule:: RBDReference.RBDReference
-
-.. _crba-overview:
-
-Overview
-~~~~~~~~
-The Composite Rigid Body Algorithm (CRBA) computes the joint-space
-mass matrix :math:`M(q)`. It does so by recursively combining
-body inertias along the kinematic tree.
-
-CRBA is one of two GRiD paths for getting mass-matrix information:
-
-* CRBA produces the full :math:`M`, useful when downstream
-  algorithms need the dense matrix (for example operational-space inverse
-  dynamics, Cholesky-based forward-dynamics solves).
-* :ref:`dynamics-minv` produces :math:`M^{-1}`, normally without forming :math:`M`
-  first. Mimic and spherical models instead use a dense CRBA-based inverse.
-  Forward dynamics can use Minv/RNEA composition or the independent :ref:`dynamics-aba`.
-
-.. _crba-signature:
-
-Signature
-~~~~~~~~~
-.. code-block:: python
-
-   M = rbd.crba(q)
-
-.. _crba-implementation:
-
-Implementation
-~~~~~~~~~~~~~~
-The Python reference is ``RBDReference.crba`` in
-`RBDReference/RBDReference.py
-<https://github.com/A2R-Lab/RBDReference>`__. CUDA codegen lives in
-`grid_codegen/algorithms/_crba.py
-<https://github.com/A2R-Lab/GRiD/tree/main/grid_codegen>`__.
-
-.. _crba-in-grid:
-
-In GRiD
-~~~~~~~
-From the Python handles, ``M = h.crba(q)`` returns ``(B, NV, NV)``, the
-tangent-space mass matrix in the Pinocchio convention. For a fixed base
-with independent scalar joints, ``NV`` equals the joint count. A floating
-root contributes six tangent and seven position coordinates; spherical and
-mimic joints require the model's coordinate maps rather than joint counts.
-Pass ``q`` as ``(B, h.nq)`` and obtain ``NV`` from ``h.num_vel``.
-The mass matrix does not depend on gravity, so ``crba`` takes no ``gravity``
-argument. With ``output_convention="mujoco"`` the input is
-MuJoCo-convention and the matrix comes back in the MuJoCo frame, computed in
-the kernel.
-
-The generated CUDA host entry is ``grid::crba`` (host arrays in, host arrays
-out, copies included) with a ``crba_compute_only`` variant that runs the kernel
-alone on data already resident on the GPU; see
-:doc:`../cuda/codegen` for the host-call pattern. The dense matrix is
-what operational-space formulations and Cholesky-based solves consume.
-Mimic and spherical joints, arbitrary axes and the floating
-base are supported; per-robot caveats are listed on the
+GRiD generates six core dynamics operations per robot. Each exists as a NumPy
+reference in ``RBDReference`` and as a generated CUDA kernel, and the two are
+tested for numerical agreement. This page states what each operation computes
+and what is specific to it. Argument conventions are on
+:doc:`../python/robot_handle` and :doc:`../python/input_output_abi`; supported
+robots and joint types are on the
 :doc:`support matrix <../../api_reference/cuda_support_status>`.
 
+On every handle ``q`` has shape ``(B, h.nq)`` and ``qd``, ``qdd``, ``u`` have
+shape ``(B, h.nv)``. Every output is ``nv``-wide (the tangent space). For a
+fixed base with independent scalar joints ``nq == nv``; a floating base has
+seven position and six tangent coordinates, so read ``h.nq`` and ``h.nv``
+rather than counting joints.
+
+.. list-table:: Core operations on a handle ``h``
+   :header-rows: 1
+   :widths: 24 34 22 20
+
+   * - Call
+     - Computes
+     - Inputs
+     - Output shape
+   * - ``h.inverse_dynamics``
+     - Joint torques :math:`\tau` (RNEA); the bias :math:`c(q, \dot q)` when
+       ``qdd`` is omitted
+     - ``q, qd, qdd=None``
+     - ``(B, nv)``
+   * - ``h.aba``
+     - Joint accelerations :math:`\ddot q`, without forming :math:`M`
+     - ``q, qd, u``
+     - ``(B, nv)``
+   * - ``h.crba``
+     - Mass matrix :math:`M(q)`
+     - ``q``
+     - ``(B, nv, nv)``
+   * - ``h.minv``
+     - Inverse mass matrix :math:`M^{-1}(q)`
+     - ``q``
+     - ``(B, nv, nv)``
+   * - ``h.idsva_so``
+     - Second derivatives of :math:`\tau` and :math:`\partial M / \partial q`
+     - ``q, qd, qdd=None``
+     - four blocks, each ``(B, nv, nv, nv)``
+   * - ``h.fdsva_so``
+     - Second derivatives of :math:`\ddot q`
+     - ``q, qd, u``
+     - four blocks, each ``(B, nv, nv, nv)``
+
+``gravity`` (signed, default ``-9.81``) and ``f_ext`` are keyword-only on every
+operation that takes them. ``crba`` and ``minv`` take neither, since the mass
+matrix does not depend on gravity. ``f_ext`` has shape ``(B, 6*num_bodies)``,
+body-major, ``[angular; linear]`` in each body's local frame; see
+:doc:`../python/external_forces`.
+
+Each operation has a CUDA host entry ``grid::<name>`` (host arrays in, host
+arrays out, copies included) and a ``<name>_compute_only`` variant that runs
+the kernel on data already on the GPU; see :doc:`../cuda/codegen`.
+
+.. list-table:: Reference calls on ``rbd = RBDReference(robot)``
+   :header-rows: 1
+   :widths: 62 38
+
+   * - Reference call
+     - Generator source (``grid_codegen/algorithms/``)
+   * - ``(c, v, a, f) = rbd.inverse_dynamics(q, qd, qdd=None, gravity=-9.81)``
+     - ``_inverse_dynamics.py``
+   * - ``qdd = rbd.aba(q, qd, tau, gravity=-9.81, f_ext=None)``
+     - ``_aba.py``
+   * - ``M = rbd.crba(q)``
+     - ``_crba.py``
+   * - ``Minv = rbd.minv(q, output_dense=True)``
+     - ``_minv.py``
+   * - ``rbd.idsva_so(q, qd, qdd)``
+     - ``_idsva_so.py``
+   * - ``out = rbd.fdsva_so(q, qd, u)``
+     - ``_fdsva_so.py``
+
+.. _dynamics-inverse-dynamics:
+.. _inverse-dynamics-overview:
+.. _inverse-dynamics-signature:
+.. _inverse-dynamics-implementation:
+.. _inverse-dynamics-in-grid:
+.. _inverse-dynamics-see-also:
+
+Inverse dynamics
+----------------
+
+``h.inverse_dynamics(q, qd, qdd)`` returns the torques that produce ``qdd``,
+by the Recursive Newton-Euler Algorithm. With ``qdd`` omitted it returns the
+bias :math:`c(q, \dot q) = C(q, \dot q)\,\dot q + g(q)`. The same bias is
+available as ``h.nonlinear_effects``, and ``h.generalized_gravity`` is its
+``qd = 0`` case. External forces are subtracted from the per-body force.
+
+``h.inverse_dynamics_gradient`` returns :math:`\partial\tau/\partial(q, \dot
+q)` as ``(B, nv, 2*nv)``, with the ``q`` block first. The reference
+``rbd.inverse_dynamics_gradient(q, qd, qdd, gravity=-9.81)`` returns the same
+blocks as ``np.hstack((dc_dq, dc_dqd))``. ``h.inverse_dynamics_regressor``
+returns the inertial-parameter regressor :math:`Y(q, \dot q, \ddot q)` with
+:math:`\tau = Y\pi`. A regressor-gradient kernel is generated for CUDA callers
+and is not a method on the NumPy handle. The reference also exposes the two
+passes (``inverse_dynamics_fpass``, ``inverse_dynamics_bpass``) for callers
+that need the spatial velocity, acceleration and force intermediates.
+
+Inverse dynamics is a short operation, so dispatch and transfers can be a
+large share of a call. The choice between the C++ host call and the NumPy,
+PyTorch or JAX handle therefore affects the measured time; see the
+:doc:`release measurements <../../release_measurements>`.
+
+.. _dynamics-aba:
+.. _aba-overview:
+.. _aba-signature:
+.. _aba-implementation:
+.. _aba-in-grid:
+.. _aba-see-also:
+
+ABA and forward dynamics
+------------------------
+
+``h.aba(q, qd, u)`` is Featherstone's Articulated Body Algorithm. It returns
+the accelerations without forming or inverting the mass matrix.
+``h.forward_dynamics(q, qd, u)`` returns the same accelerations as
+:math:`\ddot q = M^{-1}(u - c)`, composing :ref:`dynamics-minv` with
+:ref:`dynamics-inverse-dynamics`. The two are independent implementations with
+the same arguments. The forward-dynamics gradient and
+:ref:`dynamics-fdsva-so` are built on ``forward_dynamics``, so a workload that
+needs derivatives usually calls it for the value as well. The release table
+reports ``forward_dynamics`` and has no separate ``aba`` row.
+
+In single precision the forward-dynamics family can amplify rounding on
+high-velocity states. The release collection keeps such a cell only under an
+explicit relative-L2 warning gate, described under :ref:`dynamics-minv`.
+
+.. _dynamics-crba:
+.. _crba-overview:
+.. _crba-signature:
+.. _crba-implementation:
+.. _crba-in-grid:
 .. _crba-see-also:
 
-See Also
-~~~~~~~~
-* :ref:`dynamics-minv`: direct mass-matrix inverse (``crba`` is not needed when
-  only :math:`M^{-1}` is required for forward dynamics).
-* :ref:`dynamics-inverse-dynamics`: inverse dynamics (RNEA).
-* :ref:`dynamics-aba`: recursive forward dynamics (no explicit mass matrix).
+CRBA
+----
+
+``h.crba(q)`` is the Composite Rigid Body Algorithm. It returns the dense
+tangent-space mass matrix in the Pinocchio convention, which
+operational-space formulations and Cholesky-based solves consume. When only
+:math:`M^{-1}` is needed, call :ref:`dynamics-minv` instead. With
+``output_convention="mujoco"`` the input is MuJoCo-convention and the matrix is
+returned in the MuJoCo frame, computed in the kernel. Mimic and spherical
+joints, arbitrary axes and the floating base are supported.
 
 .. _dynamics-minv:
-
-Minv (Direct Mass-Matrix Inverse)
----------------------------------
-
-.. currentmodule:: RBDReference.RBDReference
-
 .. _minv-overview:
-
-Overview
-~~~~~~~~
-The Direct Inverse of the Mass Matrix from
-`Carpentier <https://hal.science/hal-01790934>`__
-computes :math:`M(q)^{-1}` directly without first forming :math:`M` on
-the scalar-joint non-mimic path. Mimic and spherical models instead form
-the reduced :ref:`dynamics-crba` matrix and invert it densely.
-
-GRiD's standard forward-dynamics path composes ``minv`` with
-:ref:`dynamics-inverse-dynamics`:
-
-.. math::
-
-   \ddot{q} = M^{-1}(q) \cdot (\tau - c(q, \dot{q}))
-
-The independent ABA path is exposed via :ref:`dynamics-aba`.
-
 .. _minv-signature:
-
-Signature
-~~~~~~~~~
-.. code-block:: python
-
-   Minv = rbd.minv(q, output_dense=True)
-
-On the direct scalar-joint path, ``output_dense=False`` leaves only the
-upper triangle of the inverse populated; it does not return an LTL
-factorization. Dense fallback paths can return the full inverse regardless
-of this option.
-
 .. _minv-implementation:
-
-Implementation
-~~~~~~~~~~~~~~
-The Python reference is ``RBDReference.minv`` in
-`RBDReference/RBDReference.py
-<https://github.com/A2R-Lab/RBDReference>`__. CUDA codegen lives in
-`grid_codegen/algorithms/_minv.py
-<https://github.com/A2R-Lab/GRiD/tree/main/grid_codegen>`__.
-
 .. _minv-in-grid:
-
-In GRiD
-~~~~~~~
-``Minv = h.minv(q)`` takes ``q`` of shape ``(B, h.nq)`` and returns
-``(B, h.num_vel, h.num_vel)``. On the default Pinocchio-convention path the
-kernel writes the upper triangle; the NumPy handle symmetrises it before returning, so the
-result matches ``RBDReference.minv(..., output_dense=True)``. It is the
-building block of ``h.forward_dynamics`` and of the forward-dynamics
-gradients, and it is the operation to compare against libraries that expose
-an inverse-inertia product directly (Frax in the release benchmarks). On a
-robot with mimic or spherical joints the CUDA path falls back to a dense inverse of
-the composite-rigid-body matrix, matching Pinocchio's reduced model.
-
-The CUDA host entries are ``grid::minv`` and ``minv_compute_only``. Because
-``minv`` is used in the forward-dynamics derivative composition, its rounding
-can contribute to fp32 discrepancies. The release collection retains an
-entrywise-failing fp32 forward-dynamics-family cell only if every checked
-block satisfies the additional 0.1 % relative-L2 gate. Other failures remain
-excluded. The policy does not establish a universal entrywise error bound.
-
 .. _minv-see-also:
 
-See Also
-~~~~~~~~
-* :ref:`dynamics-crba`: full mass matrix (for callers that need :math:`M`
-  itself rather than :math:`M^{-1}`).
-* :ref:`dynamics-inverse-dynamics`: inverse dynamics (RNEA); the ``c`` term in
-  the FD composition.
-* :ref:`dynamics-aba`: recursive forward dynamics (independent of
-  :math:`M^{-1}`).
+Minv
+----
+
+``h.minv(q)`` returns :math:`M^{-1}(q)` by the direct algorithm of
+`Carpentier <https://hal.science/hal-01790934>`__, without forming :math:`M`.
+A robot with mimic or spherical joints instead forms the reduced
+:ref:`dynamics-crba` matrix and inverts it densely, matching Pinocchio's
+reduced model. ``minv`` is the building block of ``h.forward_dynamics`` and of
+the forward-dynamics gradients, and it is the operation to compare against
+libraries that expose an inverse-inertia product (Frax in the release
+benchmarks).
+
+On the Pinocchio-convention path the kernel writes the upper triangle and the
+NumPy handle symmetrises it, so the result matches ``rbd.minv(q,
+output_dense=True)``. In the reference, ``output_dense=False`` on the direct
+scalar-joint path leaves only the upper triangle populated; it is not an LTL
+factorization, and the dense fallback can return the full inverse regardless.
+
+Because ``minv`` enters the forward-dynamics derivative composition, its
+rounding contributes to single-precision discrepancies there. The release
+collection keeps an entrywise-failing fp32 forward-dynamics-family cell only
+if every checked block also satisfies a 0.1 % relative-L2 gate; other
+failures are excluded. That policy is not a universal entrywise error bound.
 
 .. _dynamics-idsva:
-
-IDSVA / IDSVA-SO (Inverse Dynamics, Second-Order)
--------------------------------------------------
-
-.. currentmodule:: RBDReference.RBDReference
-
 .. _idsva-overview:
-
-Overview
-~~~~~~~~
-GRiD implements the second-order inverse dynamics algorithm (IDSVA-SO)
-from Singh, Russell, & Wensing (`arXiv:2302.06001
-<https://arxiv.org/abs/2302.06001>`_), which produces the rank-3 tensors
-:math:`\partial^2 \tau / \partial q^2`, the mixed
-:math:`\partial^2 \tau / \partial \dot q \partial q`,
-:math:`\partial^2 \tau / \partial \dot q^2`, and the mass-matrix gradient :math:`\partial M / \partial q`.
-
-Two mathematically equivalent variants are implemented; they differ only
-in reference frame, and the codegen picks between them per robot
-configuration:
-
-* ``idsva_so_body_frame``: body-frame propagation, body-frame inertia,
-  body-frame motion subspace. Multi-pass forward/backward sweeps.
-* ``idsva_so_world_frame``: world-frame propagation, world-frame motion
-  subspace, gravity baked into the main sweep. Single-pass reference
-  (closer to the textbook spatial-vector-algebra derivation).
-
 .. _idsva-dispatcher:
-
-Dispatcher
-~~~~~~~~~~
-Both variants are correct on either base type. The choice is a pure
-performance optimization, baked in at codegen time:
-
-* Fixed-base robots dispatch to ``idsva_so_body_frame``.
-* Floating-base robots dispatch to ``idsva_so_world_frame``.
-
-In Python, both variants stay publicly callable; the meta dispatcher
-``rbd.idsva_so(q, qd, qdd)`` forwards based on ``robot.floating_base``.
-The C++ codegen emits both kernels (so the benchmark can compare them)
-and a ``grid::idsva_so<T>()`` host wrapper that hard-routes to the
-chosen variant.
-
 .. _idsva-implementation:
-
-Implementation
-~~~~~~~~~~~~~~
-The reference implementations live in
-`RBDReference/RBDReference.py
-<https://github.com/A2R-Lab/RBDReference>`__ as
-``idsva_so_body_frame``, ``idsva_so_world_frame``, and the meta
-``idsva_so`` dispatcher. The codegen for the corresponding CUDA kernels
-lives in
-`grid_codegen/algorithms/_idsva_so.py
-<https://github.com/A2R-Lab/GRiD/tree/main/grid_codegen>`__.
-
 .. _idsva-example-usage:
+.. _idsva-performance-characteristics:
+.. _idsva-see-also:
 
-Example Usage
-~~~~~~~~~~~~~
+IDSVA-SO (second-order inverse dynamics)
+----------------------------------------
+
+``h.idsva_so`` implements the second-order inverse dynamics algorithm of
+Singh, Russell and Wensing (`arXiv:2302.06001
+<https://arxiv.org/abs/2302.06001>`_). It returns a named tuple of four
+rank-3 blocks in the order ``(d2tau_dqdq, d2tau_dvdq, d2tau_dvdv, dM_dq)``.
+Read the blocks by name: positional unpacking in a different order still
+returns arrays of the right shape.
+
+Two variants compute the same tensors in different frames.
+``idsva_so_body_frame`` propagates in the body frame with several forward and
+backward sweeps. ``idsva_so_world_frame`` propagates in the world frame in a
+single pass. Both are correct on either base type. The dispatcher
+``idsva_so`` selects the body-frame variant for a fixed base and the
+world-frame variant for a floating base. The generated header contains both
+kernels, and the host wrapper ``grid::idsva_so<T>()`` calls the selected one.
+The release measurements report the dispatched path only; they do not rank
+the two variants in general.
+
 .. code-block:: python
 
    from RBDReference import RBDReference
@@ -392,122 +224,35 @@ Example Usage
    out_body  = rbd.idsva_so_body_frame(q, qd, qdd)
    out_world = rbd.idsva_so_world_frame(q, qd, qdd)
 
-.. _idsva-performance-characteristics:
-
-Performance Characteristics
-~~~~~~~~~~~~~~~~~~~~~~~~~~~
-The :doc:`release measurements <../../release_measurements>` report the
-dispatched path on the stated robots, batches and hardware. The dispatcher
-does not establish a universal speed ranking between variants.
-
-.. _idsva-see-also:
-
-See Also
-~~~~~~~~
-* :ref:`dynamics-fdsva-so`: second-order forward dynamics
-* :ref:`dynamics-inverse-dynamics`
-* :ref:`dynamics-crba`
-* :ref:`dynamics-aba`
-* :ref:`dynamics-minv`
-
 .. _dynamics-fdsva-so:
-
-FDSVA-SO (Forward Dynamics, Second-Order)
------------------------------------------
-
-.. currentmodule:: RBDReference.RBDReference
-
 .. _fdsva-so-overview:
-
-Overview
-~~~~~~~~
-FDSVA-SO computes the second-order partials of forward dynamics
-:math:`\partial^2 \ddot q / \partial \cdot \partial \cdot` by combining
-IDSVA-SO with first-order forward-dynamics gradients, following Singh,
-Russell, & Wensing (`arXiv:2302.06001
-<https://arxiv.org/abs/2302.06001>`_).
-
-The inner pass reuses the IDSVA-SO variant selected by the dispatcher
-(body-frame inner for fixed-base, world-frame inner for floating-base),
-so FDSVA-SO inherits the same per-base-type performance crossover.
-
 .. _fdsva-so-shared-memory-spill-ladder:
-
-Shared-Memory Spill Ladder
-~~~~~~~~~~~~~~~~~~~~~~~~~~
-On sm_120 (RTX 5090) the per-block dynamic shared-memory cap is roughly
-100 KiB. FDSVA-SO is the most shared-memory-intensive algorithm in GRiD, so
-its kernel body is emitted from a spill ladder: an ordered list of rungs,
-least spill first, each a tuple of flags saying which buffers move from the
-shared-memory arena to the global ``d_workspace``
-(``_FDSVA_SO_PICK_FLAGS`` in ``grid_codegen/algorithms/_fdsva_so.py``; the
-per-rung arena sizes are composed in ``grid_codegen/_constants_arena.py``).
-The rungs, in order:
-
-#. ``full``: everything in shared memory.
-#. ``global_tensors``: the four rank-3 output tensors live in
-   ``d_workspace``.
-#. ``idsva_cold``: additionally the embedded world-frame IDSVA-SO inner's
-   cold buffers (its ``Xdown`` / ``v`` / ``a`` trio, dead before the hot
-   triple walk) go to ``d_workspace`` while its hot pool stays in shared
-   memory (a no-op for the body-frame inner).
-#. ``workspace_temp``: the inner temp buffer moves to ``d_workspace``.
-#. ``workspace_temp_spill``: additionally the first-order
-   forward-dynamics-gradient ``da/df`` band spills, using the same
-   mechanism the first-order ID gradient uses.
-#. ``spill_df_du``: additionally the ``s_df_du`` block.
-#. ``spill_Minv``: additionally ``s_Minv``.
-#. ``pool_global``: the whole IDSVA-SO scratch pool goes to
-   ``d_workspace`` (``SCRATCH_IN_SMEM=false``); ``s_df_du`` and ``s_Minv``
-   stay in shared memory.
-#. ``pool_global_spill_df_du``: ``pool_global`` plus ``s_df_du`` in
-   ``d_workspace``; appended only for robots whose ``pool_global`` arena
-   still overflows the target (nv ≈ 80 humanoids), so smaller robots keep a
-   byte-identical ladder.
-
-The selection is made at codegen time, per robot and base, for each of the
-three :doc:`resource tiers <../cuda/resource_tier_system>`: the performance tier
-takes the first rung whose arena fits ``GRID_CUDA_TARGET_SHARED_MEM_BYTES``,
-the lite tier the first rung that fits the lite target (never less spill than
-the performance pick), and the minimal tier always the last rung. No runtime
-selection is involved; every rung computes the same numbers and only relocates
-buffers.
-
 .. _fdsva-so-implementation:
-
-Implementation
-~~~~~~~~~~~~~~
-The reference implementation is ``RBDReference.fdsva_so`` in
-`RBDReference/RBDReference.py
-<https://github.com/A2R-Lab/RBDReference>`__. The CUDA kernel codegen
-lives in
-`grid_codegen/algorithms/_fdsva_so.py
-<https://github.com/A2R-Lab/GRiD/tree/main/grid_codegen>`__.
-
 .. _fdsva-so-example-usage:
-
-Example Usage
-~~~~~~~~~~~~~
-.. code-block:: python
-
-   from RBDReference import RBDReference
-   rbd = RBDReference(robot)
-   out = rbd.fdsva_so(q, qd, u)
-
 .. _fdsva-so-performance-characteristics:
-
-Performance Characteristics
-~~~~~~~~~~~~~~~~~~~~~~~~~~~
-On sm_120 (RTX 5090) large floating-base humanoids such as ``g1_floating``
-need one of the spilling rungs to fit under the 100 KiB per-block cap; arms
-and quadrupeds fit lower on the ladder. The generated header's
-``FDSVA_SO_*`` constants record the picks for a robot; see the benchmark
-report for current per-cell numbers.
-
 .. _fdsva-so-see-also:
 
-See Also
-~~~~~~~~
-* :ref:`dynamics-idsva`: second-order inverse dynamics (the inner pass)
-* :ref:`dynamics-inverse-dynamics`
-* :ref:`dynamics-aba`
+FDSVA-SO (second-order forward dynamics)
+----------------------------------------
+
+``h.fdsva_so`` returns the second derivatives of forward dynamics, formed from
+IDSVA-SO and the first-order forward-dynamics gradient as in the same paper.
+The result is a named tuple in the order ``(d2qdd_dqdq, d2qdd_dvdq,
+d2qdd_dvdv, d2qdd_dudq)``. The mixed block is indexed [output, velocity,
+configuration tangent], and the last block [output, generalized force,
+configuration tangent]. The inner pass uses the IDSVA-SO variant the
+dispatcher selects for the base type.
+
+FDSVA-SO needs more shared memory than any other GRiD kernel. On sm_120 (RTX
+5090) the per-block dynamic shared-memory limit is about 100 KiB, and a large
+floating-base humanoid such as ``g1_floating`` does not fit under it. The
+generator therefore emits the kernel from a spill ladder: an ordered list of
+placements, each of which moves more scratch from shared memory to the global
+workspace ``d_workspace``. For each robot and each
+:doc:`resource tier <../cuda/resource_tier_system>`, the generator selects
+the first placement that fits that tier's shared-memory target. The selection
+is fixed at generation time. Every placement computes the same numbers; only
+the location of the buffers changes. Arms and quadrupeds fit with little or
+no spill. The ``FDSVA_SO_*`` constants in the generated header record the
+selection for a robot, and the ladder itself is listed in
+:ref:`the design principles <design-fdsva-so-ladder>`.
