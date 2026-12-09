@@ -273,7 +273,7 @@ batched = jax.vmap(step)(qb, qdb, ub)            # batch with no Python loop
   finite-difference.
 - For a resident rollout, put a GRiD call inside `jax.lax.scan` so a whole K-step MPC/rollout
   horizon is one GPU program and the state is carried device-to-device. See
-  [`jax_gpu_resident.py`](jax_gpu_resident.py) for a timed comparison vs the host-roundtrip
+  [`jax_gpu_resident.py`](../../test/benchmarks/jax_gpu_resident.py) for a timed comparison vs the host-roundtrip
   anti-pattern (often 10×+).
 - `donate_argnums=` lets XLA reuse an input buffer in place.
 - To get numpy at the end, `gj.to_host(outputs)` (array or pytree) moves through XLA's
@@ -294,7 +294,7 @@ out = g(q_new, qd_new, u_new)                    # memcpy-in + replay + memcpy-o
 
 `capture()` collapses dozens of per-kernel launches into a single graph replay, a large win
 in tight MPC / RL loops where launch overhead dominates. See
-[`torch_cuda_graphs.py`](torch_cuda_graphs.py).
+[`torch_cuda_graphs.py`](../../test/benchmarks/torch_cuda_graphs.py).
 
 Host round trips follow the same allocate-once pattern. `.cpu()` on a big output is a pageable staged copy.
 Allocate page-locked mirrors once (`host = gt.pinned_host_like(g.static_out)`) and reuse them with
@@ -536,13 +536,13 @@ activations and terms. See `examples/cuda/wrapper_types.md`.
 
 ## Runnable examples in this folder
 - [`quickstart_iiwa14.py`](quickstart_iiwa14.py): register + call every method (numpy).
-- [`jax_gpu_resident.py`](jax_gpu_resident.py): residency, jit/vmap/grad, `lax.scan` rollout,
+- [`jax_gpu_resident.py`](../../test/benchmarks/jax_gpu_resident.py): residency, jit/vmap/grad, `lax.scan` rollout,
   donate, dlpack. The reference for the JAX fast path.
-- [`jax_gpu_resident_go2.py`](jax_gpu_resident_go2.py): the floating-base twin (go2, nq=19/nv=18):
+- [`jax_gpu_resident_go2.py`](../../test/benchmarks/jax_gpu_resident_go2.py): the floating-base twin (go2, nq=19/nv=18):
   same demos plus GRiD's own `integrator` kernel inside the scan for the on-manifold base retract.
-- [`torch_cuda_graphs.py`](torch_cuda_graphs.py): CUDA tensors, autograd, CUDA-Graphs replay
+- [`torch_cuda_graphs.py`](../../test/benchmarks/torch_cuda_graphs.py): CUDA tensors, autograd, CUDA-Graphs replay
   (the graph win is CPU-submit cost, ~13 us eager vs ~2 us replay; wall time is ~break-even).
-- [`torch_cuda_graphs_go2.py`](torch_cuda_graphs_go2.py): the floating-base twin.
+- [`torch_cuda_graphs_go2.py`](../../test/benchmarks/torch_cuda_graphs_go2.py): the floating-base twin.
 - [`derivatives.py`](derivatives.py): analytic first-order (`inverse/forward_dynamics_gradient`
   = id_du/fd_du, `end_effector_pose_gradient`) + second-order (`idsva_so`/`fdsva_so`) tensors,
   and the `jit`/`vmap`/`grad` autodiff idioms that pull the same Jacobians through a cost.

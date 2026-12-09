@@ -17,7 +17,7 @@ one-time nvcc build light. The ``[6]`` rollout timing line matches the iiwa14 ex
 format so ``test/benchmarks/gpu_resident_timing.py`` can drive both with the same parser.
 (donate_argnums / dlpack handoff are demonstrated in the iiwa14 file and not repeated.)
 
-Run:  python bindings/examples/jax_gpu_resident_go2.py [--urdf PATH] [--batch 256] [--steps 50]
+Run:  python test/benchmarks/jax_gpu_resident_go2.py [--urdf PATH] [--batch 256] [--steps 50]
 Needs: pip install -e .[jax]   ·   nvcc on PATH   ·   go2 URDF (auto-resolved via
        the vendored grid_assets/robots/go2.urdf)
 """
