@@ -1363,8 +1363,10 @@ def gen_load_update_XmatsHom_helpers(self, include_base_inertia = False, include
     func_params = ["s_XmatsHom is the (shared) memory destination location for the XmatsHom",\
         "s_q is the (shared) memory location of the current configuration",\
         "d_robotModel is the pointer to the initialized model specific helpers (XImats, mxfuncs, topology_helpers, etc.)", \
+        # this helper writes the sin/cos table only: the runtime_transform band of
+        # the XImats helper is not carved for it (gen_XmatsHom_helpers_temp_shared_memory_code)
         "s_temp is temporary (shared) memory used to compute sin and cos if needed of size: " + \
-                str(self.gen_load_update_XImats_helpers_temp_mem_size())]
+                str(_helpers_sincos_temp_floor(self))]
     if include_gradients:
         func_params.insert(1,"s_dXmatsHom is the (shared) memory destination location for the dXmatsHom")
         func_def_middle += "T *s_dXmatsHom, "

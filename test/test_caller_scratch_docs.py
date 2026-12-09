@@ -32,7 +32,8 @@ _DEFINITION = re.compile(r'^\s*(?:(?:__host__|__device__|__global__|inline|stati
                          r'(?:void|T|int|bool|size_t)\s+\*?(\w+)\s*\((.*)\)\s*\{\s*$')
 _PARAM = re.compile(r'^\s*\* @param (\w+)\s+(.*)$')
 _ARENA_REGION = re.compile(r'^\s*//\s+\w+ (\w+)\[([^\]]*)\]')
-_CALL = re.compile(r'\b(\w+)\s*(?:<[^;()]*>)?\(')
+_CALL = re.compile(r'\b(\w+)\s*(?:<([^;()]*)>)?\(')
+_TEMPLATE = re.compile(r'^\s*template\s*<(.*)>\s*$')
 _SIZE = re.compile(r'(?:of size:?|size:?|length)\s+([^;()]*?)(?:\s+where\b|\s+when\b|\s*[;(]|$)')
 _HELPER_DOC = re.compile(r'size (\w+_BYTES)<T, (\w+)>\(\)(?: bytes)? \(= (\d+)(?: elements of T|\*sizeof\(T\))? '
                          r'when (!?)(\w+), else (\d+)\)')
@@ -100,9 +101,16 @@ def _functions(header):
     The vendored linear-algebra block has its own documentation conventions
     and no arenas; it is skipped."""
     lines = header[max(header.find('} // namespace glass'), 0):].split('\n')
-    functions, pending, index = [], {}, 0
+    functions, pending, template, index = [], {}, {}, 0
     while index < len(lines):
         line = lines[index]
+        templated = _TEMPLATE.match(line)
+        if templated:
+            # {parameter name: (position, default or None)}
+            template = {}
+            for position, parameter in enumerate(_split_arguments(templated.group(1))):
+                declared, _, default = parameter.partition('=')
+                template[declared.split()[-1]] = (position, default.strip() or None)
         if line.strip().startswith('/**'):
             pending = {}
             while '*/' not in lines[index]:
@@ -119,8 +127,9 @@ def _functions(header):
         parameters = [re.sub(r'\s*=.*$', '', argument).split()[-1].lstrip('*&')
                       for argument in _split_arguments(match.group(2))]
         function = _Function(match.group(1), parameters, pending, index + 1)
+        function.template = template
         functions.append(function)
-        pending, depth, arena = {}, line.count('{') - line.count('}'), {}
+        pending, template, depth, arena = {}, {}, line.count('{') - line.count('}'), {}
         index += 1
         while index < len(lines) and depth > 0:
             body = lines[index]
@@ -173,17 +182,32 @@ def _sizes(generated):
 
 
 def _pool_sizes(text):
-    """The element counts a scratch-pool description allows, one per placement."""
-    match = _HELPER_DOC.search(text) or _ALTERNATIVES.search(text)
-    if match and match.re is _HELPER_DOC:
-        return {int(match.group(3)), int(match.group(6))} - {0}
+    """(placement flag, {True: count, False: count}) of a scratch-pool description
+    that depends on a placement, or None."""
+    match = _HELPER_DOC.search(text)
     if match:
-        return {int(match.group(1)), int(match.group(3))}
+        first, other = int(match.group(3)), int(match.group(6))
+        return match.group(5), ({True: other, False: first} if match.group(4) else {True: first, False: other})
+    match = _ALTERNATIVES.search(text)
+    if match:
+        return match.group(2), {True: int(match.group(1)), False: int(match.group(3))}
     return None
 
 
+def _required_pool(callee, pool, template_arguments):
+    """The count ``callee`` needs for the placement a call selects, or the smaller
+    of the two when the call computes the placement."""
+    flag, counts = pool
+    if flag is None:
+        return counts[True]
+    position, default = callee.template.get(flag, (None, None))
+    chosen = template_arguments[position] if position is not None and position < len(template_arguments) else default
+    return counts[chosen == 'true'] if chosen in ('true', 'false') else min(counts.values())
+
+
 def _calls(generated):
-    """Yield (caller, callee, callee parameter, argument, arena) for each call between scanned functions.
+    """Yield (caller, callee, callee parameter, argument, arena, template arguments)
+    for each call between scanned functions.
 
     arena is the layout in force at the call: the last one the caller carved
     before it. A function with one arena per resource tier is compared tier by tier."""
@@ -200,10 +224,11 @@ def _calls(generated):
                     depth += (statement[end] == '(') - (statement[end] == ')')
                     end += 1
                 arguments = _split_arguments(statement[match.end():end - 1])
+                chosen = [re.sub(r'/\*.*?\*/', '', a).strip() for a in _split_arguments(match.group(2) or '')]
                 for callee in by_name[match.group(1)]:
                     if len(callee.parameters) == len(arguments):
                         for parameter, argument in zip(callee.parameters, arguments):
-                            yield caller, callee, parameter, argument, arena
+                            yield caller, callee, parameter, argument, arena, chosen
 
 
 def test_symbolic_sizes_agree_with_the_headers_constants(generated):
@@ -233,7 +258,7 @@ def test_documented_bands_equal_the_callers_carves(generated):
     (per body) and the wrappers, which carry a per-coordinate band there, must
     not carve less."""
     sizes, checked, wrong = _sizes(generated), collections.Counter(), []
-    for caller, callee, parameter, argument, arena in _calls(generated):
+    for caller, callee, parameter, argument, arena, _ in _calls(generated):
         documented = sizes.get((callee.line, parameter))
         if documented is None or parameter == 's_temp' or argument == 's_temp':
             continue
@@ -286,30 +311,33 @@ def test_documented_scratch_pools_match_the_carves(generated):
         text = function.documentation.get('s_temp')
         if text is None:
             continue
-        allowed = _pool_sizes(text)
-        if allowed is None and (function.line, 's_temp') in sizes:
-            allowed = {sizes[(function.line, 's_temp')]}
-        if allowed:
-            documented_pools[function.line] = allowed
+        pool = _pool_sizes(text)
+        if pool is None and (function.line, 's_temp') in sizes:
+            pool = (None, {True: sizes[(function.line, 's_temp')]})
+        if pool:
+            documented_pools[function.line] = pool
     assert len(documented_pools) > 15, 'too few scratch-pool sizes parsed; the documentation format changed'
-    for caller, callee, parameter, argument, arena in _calls(generated):
+    for caller, callee, parameter, argument, arena, chosen in _calls(generated):
         if parameter != 's_temp' or argument != 's_temp' or callee.line not in documented_pools:
             continue
-        allowed = documented_pools[callee.line]
+        pool = documented_pools[callee.line]
+        required = _required_pool(callee, pool, chosen)
         if 's_temp' in arena:
             carved = arena['s_temp']
-            if carved < min(allowed):
-                wrong.append(f'{caller.name} carves s_temp[{carved}] for {callee.name}, documented {sorted(allowed)}')
+            if carved < required:
+                wrong.append(f'{caller.name} carves s_temp[{carved}] for {callee.name}<{", ".join(chosen)}>, '
+                             f'documented {required}')
             stem = re.sub(r'_inner(_\w+)?$', '', callee.name)
             if re.fullmatch(re.escape(stem) + r'_(device|kernel)', caller.name):
                 exact[(callee.name, callee.line)].add(carved)
-        elif caller.line in documented_pools and max(documented_pools[caller.line]) < min(allowed):
-            wrong.append(f'{caller.name} documents s_temp {sorted(documented_pools[caller.line])} and passes it to '
-                         f'{callee.name}, documented {sorted(allowed)}')
+        elif caller.line in documented_pools and max(documented_pools[caller.line][1].values()) < required:
+            wrong.append(f'{caller.name} documents s_temp {documented_pools[caller.line][1]} and passes it to '
+                         f'{callee.name}<{", ".join(chosen)}>, documented {required}')
     assert len(exact) > 8, 'too few algorithms were matched with their own wrappers'
     for (name, line), carved in exact.items():
-        if not carved & documented_pools[line]:
-            wrong.append(f'{name} documents s_temp {sorted(documented_pools[line])}; its own wrappers carve {sorted(carved)}')
+        documented = set(documented_pools[line][1].values())
+        if not carved & documented:
+            wrong.append(f'{name} documents s_temp {sorted(documented)}; its own wrappers carve {sorted(carved)}')
     assert not wrong, '\n'.join(sorted(set(wrong)))
 
 
