@@ -523,10 +523,22 @@ def test_frameworks_apply_a_world_fixed_wrench(surface_case):
         th = grid_rbd.get_robot(case.name, backend="torch")
         tensor = lambda x: torch.as_tensor(np.asarray(x), device="cuda")
         grad_q = tensor(qpos).requires_grad_()
+        grad_cast = lambda x: grad_q if x is qpos else (
+            torch.cat((grad_q, tensor(qvel)), dim=1) if x is state else tensor(x))
         for key, call in derivative.items():
             with pytest.raises(NotImplementedError, match=key):
-                call(th.mujoco, lambda x: grad_q if x is qpos else (
-                    torch.cat((grad_q, tensor(qvel)), dim=1) if x is state else tensor(x)))
+                call(th.mujoco, grad_cast)
+            # the refusal is for a live graph: under no_grad the same inputs give the detached value
+            with torch.no_grad():
+                result = call(th.mujoco, grad_cast)
+            detached = call(th.mujoco, tensor)
+            pairs = zip(result, detached) if isinstance(result, tuple) else [(result, detached)]
+            for a, b in pairs:
+                assert not a.requires_grad, key
+                np.testing.assert_array_equal(_host(a), _host(b), err_msg=f"torch no_grad {key}")
+            expected = want_derivative[key]
+            for a, b in zip(result, expected) if isinstance(expected, tuple) else [(result, expected)]:
+                np.testing.assert_array_equal(_host(a), b, err_msg=f"torch no_grad {key}")
     # the world-form maps are public on the three handles, on the device
     if not case.floating:
         for name, surface, cast in _surfaces(case):
@@ -829,6 +841,19 @@ def test_frameworks_differentiate_in_the_acceleration_and_the_link_load(surface_
     leaf = tensor(qpos).requires_grad_()
     with pytest.raises(NotImplementedError, match="nonlinear_effects has no backward pass"):
         th.mujoco.nonlinear_effects(leaf, tensor(qvel), gravity=GRAVITY, f_ext=tensor(case.xfrc))
+    # the refusal is for a live graph: under no_grad the same inputs give the detached value
+    with torch.no_grad():
+        value = th.mujoco.nonlinear_effects(leaf, tensor(qvel), gravity=GRAVITY, f_ext=tensor(case.xfrc))
+        stepped = {s: th.mujoco.integrator(leaf, tensor(qvel), tensor(case.qfrc()), DT, integrator_type=s,
+                                           gravity=GRAVITY, f_ext=tensor(case.xfrc)) for s in _schemes(case)}
+    assert not value.requires_grad
+    np.testing.assert_array_equal(_host(value), _host(th.mujoco.nonlinear_effects(
+        leaf.detach(), tensor(qvel), gravity=GRAVITY, f_ext=tensor(case.xfrc))))
+    for scheme, step in stepped.items():
+        assert not step.requires_grad, scheme
+        np.testing.assert_array_equal(_host(step), _host(th.mujoco.integrator(
+            leaf.detach(), tensor(qvel), tensor(case.qfrc()), DT, integrator_type=scheme, gravity=GRAVITY,
+            f_ext=tensor(case.xfrc))), err_msg=scheme)
     with jax.enable_x64(), pytest.raises(ValueError, match="cannot be differentiated"):
         jax.grad(lambda q_: jh.mujoco.nonlinear_effects(q_, jax.numpy.asarray(qvel), gravity=GRAVITY,
                                                          f_ext=jax.numpy.asarray(case.xfrc)).sum())(jax.numpy.asarray(qpos))
