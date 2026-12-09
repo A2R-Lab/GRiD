@@ -1,141 +1,167 @@
 Runtime model parameters
 ========================
 
+A build can apply joint damping and friction, add rotor armature, and expose
+mutable tables that change the model without a recompile.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 66
+
+   * - Build option
+     - Enables
+   * - ``use_joint_dynamics=True``
+     - The URDF's joint damping and friction.
+   * - ``runtime_joint_dynamics=True``
+     - ``set_joint_dynamics(damping=, friction=, friction_width=)``.
+   * - ``runtime_inertia=True``
+     - ``set_inertia_params``.
+   * - ``runtime_transform=True``
+     - ``set_transform_params``.
+   * - ``armature=a``
+     - Baked rotor armature.
+   * - ``runtime_armature=True``
+     - ``set_armature(a)``.
+
+Joint damping and friction
+--------------------------
+
 .. warning::
 
-   Joint damping and friction are off by default, except on the MuJoCo
-   interfaces. With ``output_convention="mujoco"`` the default is on, because
-   MuJoCo applies both by default, so the same robot gives different
-   accelerations under the two conventions unless ``use_joint_dynamics`` is set
-   explicitly. With the option on, GRiD and MuJoCo agree while a joint is
-   moving and differ at rest, where MuJoCo's friction is a constraint and
-   GRiD's is a torque that vanishes at zero velocity. See
-   :doc:`../getting_started/migrating_to_0_7_6`.
+   Joint damping and friction are off by default, except for a robot
+   registered with ``output_convention="mujoco"``, where the default is on
+   because MuJoCo applies both. The same robot therefore gives different
+   accelerations under the two conventions unless ``use_joint_dynamics`` is
+   set explicitly. An explicit value always wins, and switching the convention
+   of an existing handle does not change how it was built.
 
-Joint damping and friction are opt-in on the standard interfaces. ``register_robot(use_joint_dynamics=True)``
-applies the URDF ``<dynamics damping= friction=>`` values as the joint-local
-bias ``damping*qd + friction*s(qd)`` (a mimic follower's folds into its
-leader's slot as ``alpha^2*damping`` and ``|alpha|*friction``, see
-:doc:`../algorithms/closed_loops`) in ``inverse_dynamics``,
-``forward_dynamics`` and ``aba``, and carries its derivative through the
-gradients. The shape ``s`` is ``friction_model``: ``"sign"`` (the default)
-applies ``sign(qd)``, whose derivative is zero almost everywhere, so a
-linearization at rest sees no friction slope. ``"tanh"`` applies
-``tanh(qd/w)`` with the width ``friction_width`` (0.03 rad/s unless given,
-one scalar or one value per velocity slot); its slope ``(friction/w)
-sech^2(qd/w)`` enters the velocity diagonal of ``inverse_dynamics_gradient``
-and, through composition, ``forward_dynamics_gradient``, and its second
-derivative ``-(2 friction/w^2) tanh(qd/w) sech^2(qd/w)`` enters the qd-qd
-triple diagonal of ``idsva_so`` and ``fdsva_so``. The reference is
-``RBDReference(robot, use_joint_dynamics=True, friction_model=,
-friction_width=)``. A ``runtime_joint_dynamics`` build stores the width as the
-third row of the mutable table, so ``set_joint_dynamics(friction_width=)``
-changes it without a recompile; the handle reports ``friction_model`` and
-``joint_friction_width``.
+``register_robot(use_joint_dynamics=True)`` applies the URDF
+``<dynamics damping= friction=>`` values as the joint torque
+``damping*qd + friction*s(qd)`` in ``inverse_dynamics``, ``forward_dynamics``
+and ``aba``, and carries its derivative through the gradients. A mimic
+follower's values fold into its leader's slot as ``alpha^2*damping`` and
+``|alpha|*friction`` (:doc:`../algorithms/closed_loops`).
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 30 48
+
+   * - ``friction_model``
+     - ``s(qd)``
+     - Derivatives
+   * - ``"sign"`` (default)
+     - ``sign(qd)``
+     - Zero almost everywhere, so a linearization at rest sees no friction
+       slope.
+   * - ``"tanh"``
+     - ``tanh(qd/w)`` with ``w = friction_width`` (0.03 rad/s unless given;
+       one scalar or one value per velocity slot)
+     - The slope ``(friction/w) sech^2(qd/w)`` enters the velocity diagonal
+       of ``inverse_dynamics_gradient`` and, by composition,
+       ``forward_dynamics_gradient``. The second derivative
+       ``-(2 friction/w^2) tanh(qd/w) sech^2(qd/w)`` enters the
+       velocity-velocity diagonal of ``idsva_so`` and ``fdsva_so``.
+
+With the option on, GRiD and MuJoCo agree while a joint is moving and differ at
+rest. MuJoCo treats friction loss as a constraint and holds a resting joint
+against any torque below the friction level. GRiD applies friction as a
+torque, which is zero at rest. MuJoCo also enforces joint limits and contacts,
+which GRiD's dynamics do not model.
+
+A ``runtime_joint_dynamics`` build stores the width as the third row of the
+mutable table, so ``set_joint_dynamics(friction_width=)`` changes it without a
+recompile. The handle reports ``friction_model`` and ``joint_friction_width``.
+The reference is ``RBDReference(robot, use_joint_dynamics=True,
+friction_model=, friction_width=)``.
 
 Rotor armature
 --------------
 
 Pass ``armature=a`` to ``register_robot``, ``load_robot``, ``warm_robot`` or
-``build_artifact`` to bake reflected rotor inertia. The vector has shape
-``(nv,)`` in native reduced velocity order. Values must be finite and
-nonnegative; floating-root and spherical slots must be zero. Omitting the
-vector means zero armature. Baked execution adds no mutable table.
-Positive values below the selected precision's smallest normal number are
-rejected, including values that would round to zero. This keeps host readback
-consistent with kernels compiled with flush-to-zero arithmetic.
+``build_artifact`` to bake reflected rotor inertia. Armature adds ``diag(a)``
+to the mass matrix and ``a*qdd`` to inverse dynamics, and the kinetic energy
+includes ``0.5*sum(a*qd**2)``. It is a reduced-coordinate inertia model, not
+explicit rotor-body dynamics. The ten-per-body inertial regressor keeps its
+columns; rotor terms are separate.
 
-``handle.armature_slots`` gives the independent scalar slots in compact column
-order. ``handle.num_armature_params`` is their count and ``handle.armature_units``
-gives kg m^2 for angular slots and kg for prismatic slots. Mimic followers do
-not own additional columns. A mimic coordinate's value is effective reduced
-inertia, not an automatically inferred motor inertia for every follower.
-For a constant-ratio transmission a caller may supply the effective inertia
-on its independent slot. This hand fold does not apply to a polynomial
-follower: its configuration-dependent ratio would add both variable inertia
-and velocity terms. Follower rotor identification is not supported.
+.. list-table::
+   :header-rows: 1
+   :widths: 28 72
 
-Add ``runtime_armature=True`` only when explicit updates are needed. Each new
-context starts from the artifact's supplied vector. ``set_armature(a)`` changes
-that context without compiling; aliases observe the same table. Another
-``context()`` starts from the initializer, not the parent's current values.
-``handle.initial_armature`` returns a copy of that immutable initializer and
-``handle.armature`` returns a copy of current values in either storage mode.
-Runtime readback may synchronize and belongs outside the inner loop.
+   * - Rule
+     - Detail
+   * - Shape
+     - ``(nv,)`` in reduced velocity order. Omitting it means zero.
+   * - Values
+     - Finite and nonnegative. Floating-root and spherical slots must be
+       zero. A positive value below the smallest normal number of the
+       selected precision is rejected, which keeps host readback consistent
+       with kernels compiled with flush-to-zero arithmetic.
+   * - Slots
+     - ``handle.armature_slots`` lists the independent scalar slots in
+       compact column order, ``handle.num_armature_params`` is their count,
+       and ``handle.armature_units`` gives kg m^2 for angular slots and kg
+       for prismatic slots.
+   * - Mimic joints
+     - A follower owns no column. For a constant-ratio transmission, supply
+       the effective reduced inertia on the independent slot. This does not
+       apply to a polynomial follower, whose ratio depends on the
+       configuration. Follower rotor identification is not supported.
+   * - Identity
+     - The vector and the runtime flag are part of the build identity.
+       Changing the vector may compile another library.
 
-Construction values and the runtime flag enter artifact identity. Changing a
-construction vector may compile another artifact. Re-registering the same
-artifact does not reset its live table. A fresh-process prepared load needs
-neither URDF parsing nor nvcc and restores the compiled initializer. Deploy
-fitted values by baking them, or save them separately and call the setter after
-loading a runtime artifact. A prepared artifact does not save live mutations.
+Add ``runtime_armature=True`` only when updates are needed.
 
-Armature adds ``diag(a)`` to the effective mass matrix and ``a*qdd`` to inverse
-dynamics. Total kinetic energy includes ``0.5*sum(a*qd**2)``. The existing
-ten-per-body inertial regressor retains its columns; rotor terms are separate.
-This is a reduced-coordinate inertia model, not explicit rotor-body dynamics.
+* Each new context starts from the vector supplied at build time, including a
+  ``context()`` opened from a handle whose values were changed.
+* ``set_armature(a)`` changes its context without compiling, and every handle
+  on that context sees the change. Invalid input
+  changes neither the values nor the model version. A failed device copy does
+  not promise rollback.
+* ``handle.initial_armature`` returns a copy of the build-time vector and
+  ``handle.armature`` a copy of the current values. Runtime readback may
+  synchronize and belongs outside the inner loop.
+* Registering the same library again does not reset its live table. A prepared
+  artifact loaded in a fresh process needs neither the URDF nor ``nvcc`` and
+  restores the build-time vector; it does not save live mutations. To deploy
+  fitted values, bake them, or save them and call the setter after loading.
 
-For generated C++ consumers, pass ``armature=a`` to the generator constructor.
-Runtime builds provide ``validate_armature_params``,
-``set_armature_params_checked`` and ``get_armature_params_checked`` with a
-buffer length and CUDA error return. Callers own synchronization around their
-model. Python contexts serialize mutation with admitted calls and invalidate
-deferred state-autograd work; invalid input changes neither values nor epoch.
-A failed device copy does not promise rollback.
+For generated C++, pass ``armature=a`` to the generator constructor. Runtime
+builds provide ``validate_armature_params``, ``set_armature_params_checked``
+and ``get_armature_params_checked`` with a buffer length and a CUDA error
+return. The caller owns synchronization around its model.
 
 Armature identification
 -----------------------
 
-``handle.armature_regressor(qdd)`` returns the compact block
-``diag(qdd) S``, where column ``c`` of ``S`` selects
-``handle.armature_slots[c]``. Its shape is ``(..., nv, num_armature_params)``;
-it depends on acceleration, not on the current armature values. NumPy, JAX and
-PyTorch evaluate this small selection directly; JAX and PyTorch can differentiate
-it with respect to acceleration. Floating-root and spherical coordinates own no
-columns. A model with no supported scalar coordinates has an empty column block.
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
 
-Request ``"forward_dynamics_armature_gradient"`` in ``algorithm_list`` for
-``handle.forward_dynamics_armature_gradient(q, qd, u, f_ext=...)``. It returns
-``-Minv[:, armature_slots] * qdd[armature_slots]`` in the same compact column
-order. Here ``qdd`` is the actual forward acceleration at the supplied torque,
-gravity and external loads, using the installed inertia, joint-dynamics and
-armature parameters. The derivative holds those inputs and other parameters
-fixed. Baked and runtime armature use the same formula. This API currently uses
-native/Pinocchio coordinates; it refuses a floating MuJoCo view. It provides
-explicit first parameter derivatives, not automatic higher derivatives.
+   * - Method
+     - Returns
+   * - ``handle.armature_regressor(qdd)``
+     - ``diag(qdd) S``, shape ``(..., nv, num_armature_params)``, where
+       column ``c`` of ``S`` selects ``handle.armature_slots[c]``. It depends
+       on the acceleration, not on the current armature. JAX and PyTorch can
+       differentiate it in the acceleration.
+   * - ``handle.forward_dynamics_armature_gradient(q, qd, u, f_ext=...)``
+     - ``-Minv[:, armature_slots] * qdd[armature_slots]`` in the same column
+       order, with ``qdd`` the forward acceleration at the supplied torque,
+       gravity and loads under the installed parameters. Request
+       ``"forward_dynamics_armature_gradient"`` in ``algorithm_list``.
 
-The sensitivity executes one forward-dynamics operation, consuming its retained
-inverse before scratch reuse. One context admission spans the calculation, so a
-setter cannot change the model between acceleration and inverse evaluation. It
-does not compose separately admitted Python ``forward_dynamics`` and ``minv``
-calls. The NumPy sensitivity releases the Python GIL during its admitted native
-call. Keep input buffers unchanged until return. This mutation-ordering contract
-does not permit simultaneous compute submissions into the same context's staging
-buffers; use separate contexts for concurrent pipelines.
-Ordinary builds allocate no additional identification output; opt-in
-builds add ``nv * num_armature_params`` output elements per batch entry but no
-new dynamics workspace.
+Floating-root and spherical coordinates own no columns. The gradient method
+uses the standard coordinates and refuses a floating MuJoCo view. It gives
+first parameter derivatives only. It runs as one admitted operation, so a
+setter cannot change the model between the acceleration and the inverse. Keep
+its input buffers unchanged until it returns, and use separate contexts for
+concurrent pipelines.
 
-For generated CUDA, ``armature_regressor_device(out, qdd)`` is a collective
-block-stride write; keep its output disjoint from its acceleration input and
-synchronize before consuming its result.
-``forward_dynamics_armature_gradient_device`` is a shared-tier collective that
-returns synchronized output. Reserve
-``FORWARD_DYNAMICS_ARMATURE_GRADIENT_DEVICE_SHARED_MEM_BYTES<T>()`` and keep its
-inputs and output disjoint from that dynamic arena. The kernel and host surfaces
-support the existing forward-dynamics workspace-backed tiers. Native consumers
-own the model's lifetime and synchronization; the device helper cannot serialize
-external setters. Both outputs are row-major ``nv`` by the compact column count.
-The helper's size is unspilled even if a kernel tier chooses a workspace-backed
-layout. Check that it and the caller's static storage fit the device's shared
-memory limit before launching; use the kernel surface when they do not.
-
-The ten-per-body regressor is unchanged. To fit link inertia and armature
-together, concatenate ``[Y_inertia, Y_armature]`` and subtract known friction and
-external-load contributions from measured torque. This equation does not imply
-that those contributions are part of the inertial or armature columns. For
-batched states and accelerations in the native coordinate convention, a NumPy
-stacking recipe is:
+To fit link inertia and armature together, concatenate the two regressors and
+subtract known friction and external-load torques from the measured torque.
+For batched states in the standard convention:
 
 .. code-block:: python
 
@@ -150,38 +176,59 @@ stacking recipe is:
    theta, residuals, rank, singular_values = np.linalg.lstsq(
        design, target, rcond=None)
 
-Here ``known_bias`` contains independently known friction and external-load
-torques with their inverse-dynamics signs, at the same states as the samples.
-Do not subtract gravity: its inertial contribution is already in
-``Y_inertia``. This unconstrained least-squares recipe does not enforce physical
-inertias or nonnegative armature, and does not imply
-full identifiability: excitation and parameter dependencies can make the joint
-design rank deficient. The example ``examples/armature_identification.py`` keeps
-link inertias known, reports singular values and held-out torque error, and
-rejects an unexcited negative control. It uses synthetic, noise-free state and
-torque measurements. It is not a general system-identification solver.
-The example is distributed in the source repository, not the wheel. With GRiD
-installed, run ``python examples/armature_identification.py /path/to/robot.urdf``
-from a source checkout; add ``--floating-base`` for a floating model.
+``known_bias`` holds the independently known friction and external-load
+torques with their inverse-dynamics signs, at the same states. Do not subtract
+gravity: its contribution is already in ``Y_inertia``. This unconstrained
+least-squares fit does not enforce physical inertias or nonnegative armature,
+and excitation and parameter dependencies can make the design rank deficient.
 
-Thread overrides are requests, not permission to exceed a compiled kernel's
-resource limit. Native, JAX and PyTorch launches clamp to that kernel's
-``maxThreadsPerBlock``. The requested value is not evidence of the executed
-thread count; inspect ``kernel_max_threads`` for algorithms that expose it.
+``examples/armature_identification.py``, in the source repository and not in
+the wheel, keeps link inertias known, reports singular values and held-out
+torque error, and rejects an unexcited negative control on synthetic,
+noise-free data. Run
+``python examples/armature_identification.py /path/to/robot.urdf`` from a
+checkout; add ``--floating-base`` for a floating model.
+
+For generated CUDA:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 44 56
+
+   * - Function
+     - Contract
+   * - ``armature_regressor_device(out, qdd)``
+     - A collective block-stride write. Keep the output disjoint from the
+       acceleration input and synchronize before reading the result.
+   * - ``forward_dynamics_armature_gradient_device``
+     - A shared-tier collective that returns synchronized output. Reserve
+       ``FORWARD_DYNAMICS_ARMATURE_GRADIENT_DEVICE_SHARED_MEM_BYTES<T>()``
+       and keep inputs and output disjoint from that arena. The size is
+       unspilled even if a kernel tier uses a workspace-backed layout: check
+       that it and the caller's static storage fit the device's shared-memory
+       limit, and use the kernel entry point when they do not.
+
+Both outputs are row-major, ``nv`` by the compact column count. Native callers
+own the model's lifetime and synchronization.
 
 Runtime geometry limits
 -----------------------
 
-Runtime tables reach dynamics, not baked kinematics. ``runtime_inertia``,
-``runtime_transform``, ``runtime_joint_dynamics`` and ``runtime_armature`` rebuild the dynamics
-tables from a mutable device table once per launch, so ``inverse_dynamics``,
-``forward_dynamics``, their gradients and the second-order kernels follow
-``set_*_params`` with no recompile. The homogeneous-transform path used by
-``end_effector_pose`` / ``end_effector_pose_gradient`` / ``_hessian`` /
-``frame_jacobian`` / ``fk_batched`` reads the baked joint origins: after
-``set_transform_params`` the kinematics still report the URDF geometry. This
-is a documented partial capability that cannot be worked around from Python;
-consistent kinematic updates are a separate feature (register item).
-Runtime inertia updates do reach energy, CoM, centroidal momentum and their
-centroidal derivatives; those quantities use the live body inertia table while
-retaining the baked joint geometry.
+Runtime tables reach the dynamics, not the baked kinematics. The
+``runtime_*`` builds rebuild the dynamics tables from a mutable device table
+once per launch, so ``inverse_dynamics``, ``forward_dynamics``, their
+gradients and the second-order kernels follow the setters with no recompile.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 50 50
+
+   * - After
+     - Result
+   * - ``set_transform_params``
+     - ``end_effector_pose`` and its gradient and Hessian,
+       ``frame_jacobian`` and ``fk_batched`` still report the URDF geometry.
+       This cannot be worked around from Python.
+   * - ``set_inertia_params``
+     - Energy, centre of mass, centroidal momentum and their derivatives use
+       the live body inertias with the baked joint geometry.
