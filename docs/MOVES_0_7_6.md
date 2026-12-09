@@ -60,8 +60,8 @@ Paths are relative to `docs/source/`.
 
 | Page | Content |
 |---|---|
-| `user_guide/getting_started/first_result.rst` | Stub: the load_robot passage of fast_robot_setup. Content pending the decision on how a wheel user obtains the iiwa14 model. |
-| `user_guide/getting_started/building_and_caching.rst` | The build, cache, build-time and warming sections of fast_robot_setup, followed by the build-cost and cache sections of python_wrappers. The two descriptions are not reconciled yet. |
+| `user_guide/getting_started/first_result.rst` | Holds the load_robot passage of fast_robot_setup. The rest of the page is written when the packaged iiwa14 and go2 models and their accessor land. |
+| `user_guide/getting_started/building_and_caching.rst` | One description of building and caching, merged from fast_robot_setup and python_wrappers: the build calls, the cache layout, compiler include paths and wrapper reuse, garbage collection, build_plan, build times, large floating-base robots, warming the cache and GPU memory. |
 | `user_guide/python/robot_handle.rst` | From python_wrappers: introduction, install, register-then-run, method surface, precision, dimensions, end-effector targets, grid_plant methods. |
 | `user_guide/python/differentiation.rst` | From python_wrappers: the differentiable-method table and its rules, and "Gradient semantics". |
 | `user_guide/python/jax_and_pytorch.rst` | From python_wrappers: host round trips, the JAX FFI, the PyTorch backend, shared runtime lifetime. |

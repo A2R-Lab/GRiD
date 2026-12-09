@@ -51,7 +51,13 @@ Explicit aliases cover the old user-guide landing page and renamed/retired pages
 anchors on retired pages may no longer have a matching section.
 A page that leaves `docs/source` gets an entry in `docs/site_moves.json`: the assembler
 writes a redirect at its old path under the legacy root and under `/docs/`, and sends each old
-section anchor to the page that holds the section now. `docs/check_site.py` follows every path and
+section anchor to the page that holds the section now. A section id that leaves a page which is
+still built goes in the `retired_anchors` list of the same file, as an entry with the fields `page`
+(the page that had the id), `anchor` (the old id) and `new` (the `page#id` that holds the section
+now, or `#id` when it is on the same page). The assembler keeps the old id on the built page: in
+front of the section that replaced it, or, when the section went to another page, at the top of the
+page with a script that forwards the fragment and keeps the query string.
+`docs/check_site.py` follows every path and
 anchor recorded in `docs/site_inventory.json` to an existing section, and `docs/MOVES_0_7_6.md`
 is the ledger written from the same file (`python docs/build_site.py --write-ledger`).
 
