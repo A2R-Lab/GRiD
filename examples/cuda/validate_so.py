@@ -63,12 +63,15 @@ def main() -> int:
     worst = 0.0
     for bi, name in enumerate(BLOCK_NAMES):
         sl = slice(bi * bs, (bi + 1) * bs)
-        denom = max(np.linalg.norm(ref[sl]), 1e-9)
-        rel = np.linalg.norm(got[sl] - ref[sl]) / denom
-        worst = max(worst, rel)
-        status = "OK" if rel < 1e-3 else "FAIL"
-        if rel >= 1e-3:
-            ok = False
+        rel = np.inf
+        if got[sl].shape == ref[sl].shape and np.isfinite(got[sl]).all() and np.isfinite(ref[sl]).all():
+            norm = np.linalg.norm(ref[sl])
+            if np.isfinite(norm):
+                rel = np.linalg.norm(got[sl] - ref[sl]) / max(norm, 1e-9)
+        passed = np.isfinite(rel) and rel < 1e-3
+        ok = ok and passed
+        worst = max(worst, rel if np.isfinite(rel) else np.inf)
+        status = "OK" if passed else "FAIL"
         print(f"[{status}] {name:12s} rel_err={rel:.3e}")
 
     print(f"\nworst rel_err = {worst:.3e}  (float32 second-order, tol 1e-3)")

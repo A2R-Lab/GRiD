@@ -6,6 +6,7 @@ the lane an entry names does not mention the file, when a notebook is missing
 from the notebook lane's required set, and when the receipt scope does not cover
 a script that the receipt-recorded gallery test runs.
 """
+import ast
 import importlib.util
 import json
 import re
@@ -142,3 +143,41 @@ def test_old_examples_root_is_gone_and_the_guide_links_resolve():
     assert links, "the guide links to no file"
     for link in links:
         assert (guide.parent / link).exists(), f"docs/AGENT_INTEGRATION_GUIDE.md links to a missing {link}"
+
+
+def _positional_hessian_reads(source):
+    """Catch direct tuple indexing/unpacking and reads of a named result in teaching examples."""
+    tree = ast.parse(source)
+    names = set()
+
+    def result(expr):
+        return ((isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute)
+                 and expr.func.attr in {"idsva_so", "fdsva_so"})
+                or (isinstance(expr, ast.Name) and expr.id in names))
+
+    bad = []
+    for node in sorted(ast.walk(tree), key=lambda item: getattr(item, "lineno", 0)):
+        if isinstance(node, ast.Assign) and result(node.value):
+            for target in node.targets:
+                if isinstance(target, (ast.Tuple, ast.List)):
+                    bad.append(node.lineno)
+                elif isinstance(target, ast.Name):
+                    names.add(target.id)
+        if isinstance(node, ast.Subscript) and result(node.value):
+            bad.append(node.lineno)
+    return bad
+
+
+def test_examples_read_second_order_results_by_field():
+    assert _positional_hessian_reads("h = robot.idsva_so(q, v, a)\nwrong = h[1]")
+    assert _positional_hessian_reads("qq, vv, vq, mass = robot.idsva_so(q, v, a)")
+    assert not _positional_hessian_reads("h = robot.idsva_so(q, v, a)\nrow = h.d2tau_dqdq[0]")
+    for path in sorted((ROOT / "examples").rglob("*")):
+        if path.suffix == ".ipynb":
+            source = "\n".join("".join(cell["source"]) for cell in json.loads(path.read_text())["cells"]
+                               if cell["cell_type"] == "code")
+        elif path.suffix == ".py":
+            source = path.read_text()
+        else:
+            continue
+        assert not _positional_hessian_reads(source), path

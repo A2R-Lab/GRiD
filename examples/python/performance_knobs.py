@@ -20,7 +20,7 @@ for method in ("forward_dynamics", "inverse_dynamics_gradient", "idsva_so"):
 print("device profile:", robot.device_profile)
 
 # Threads per block. One sample is one block; its threads share the work of that sample. -1 means each
-# kernel launches at its own baked count. An override applies to every kernel and never changes a result.
+# kernel launches at its own baked count. Here we compare the default with 32 threads on iiwa14 forward dynamics.
 qdd = robot.forward_dynamics(q, qd, u)
 print("threads_per_block =", robot.threads_per_block)
 robot.set_threads_per_block(32)
@@ -34,12 +34,14 @@ gradient = robot.inverse_dynamics_gradient(q, qd, qdd, out=out)
 print("pinned:", robot.is_pinned(out), " result shape:", gradient.shape,
       " result shares the buffer:", np.shares_memory(gradient, out))
 
+assert np.shares_memory(gradient, out)
+
 # A second runtime context on the same build: its own streams, tables and launch settings, for a
 # second pipeline in the same process. It starts without the override set above.
 with robot.context() as other:
     print("context ids:", robot.ctx_id, other.ctx_id, " its threads_per_block =", other.threads_per_block)
     qdd_other = other.forward_dynamics(q, qd, u)
 
-# A kernel returns the same bits at any thread count and in any context, so the tolerance is zero.
+# Compare the exact iiwa14 forward-dynamics results for these inputs and launch settings.
 assert np.array_equal(qdd, qdd_32) and np.array_equal(qdd, qdd_other)
 print("forward dynamics is bit-identical at 32 threads per block and in the second context")

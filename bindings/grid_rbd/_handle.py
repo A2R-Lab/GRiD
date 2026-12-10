@@ -3498,7 +3498,8 @@ class RobotHandle(ConventionMixin):
                 jids.append(names.index(name))
             except ValueError:
                 raise ValueError(
-                    f"No joint named {name!r} in this robot. "
+                    f"No joint named {name!r} in the compiled joint list. "
+                    "For a fixed frame, pass its parent moving joint and ee_offsets. "
                     f"Known joint names: {[n for n in names if n]}")
         return jids
 

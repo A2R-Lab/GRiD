@@ -1141,7 +1141,9 @@ def load_robot(
     name : str | None
         Override the derived handle name. The default, ``None``, gives
         ``f"{stem}_{floating|planar|fixed}_{sha256(urdf)[:12]}"``: the base
-        flag and a 48-bit hash of the URDF contents.
+        flag and a 48-bit hash of the URDF contents. If you look up builds by
+        name later, give variants such as contact-enabled builds distinct names.
+        Registering a variant with the same name updates that name's entry.
     cache_dir : str | Path | None
         Cache root override (see :py:func:`register_robot`).
     **opts

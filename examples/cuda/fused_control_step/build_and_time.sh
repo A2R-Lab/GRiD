@@ -3,7 +3,7 @@
 # the fused and layered paths agree, and time both.
 #
 #   bash examples/cuda/fused_control_step/build_and_time.sh [--batch N] [--repeats R]
-#        [--threads T] [--json PATH] [--header PATH]
+#        [--threads T] [--json PATH] [--header PATH] [--correctness-only]
 #
 # --json PATH writes {"example": "fused_control_step", "batch": N, "fused_us": x,
 # "layered_us": y, "repeats": R, "arch": "sm_xx"}; the timings are medians of
@@ -21,9 +21,10 @@ PY="${PYTHON:-.venv/bin/python}"
 NVCC="${NVCC:-$(command -v nvcc || echo /usr/local/cuda/bin/nvcc)}"
 EX_DIR="examples/cuda/fused_control_step"
 
-BATCH=256; REPEATS=200; THREADS=128; JSON=""; HEADER=""
+BATCH=256; REPEATS=200; THREADS=128; JSON=""; HEADER=""; MODE=()
 while [ $# -gt 0 ]; do
     case "$1" in
+        --correctness-only) MODE=(--correctness-only); shift ;;
         --batch)   BATCH="$2";   shift 2 ;;
         --repeats) REPEATS="$2"; shift 2 ;;
         --threads) THREADS="$2"; shift 2 ;;
@@ -71,4 +72,4 @@ echo ">> [2/3] compiling with nvcc ($ARCH ${GRID_NVCC_FLAGS[*]})"
 echo ">> [3/3] running: batch=$BATCH repeats=$REPEATS threads=$THREADS"
 ARGS=(--batch "$BATCH" --repeats "$REPEATS" --threads "$THREADS" --arch "$ARCH")
 [ -n "$JSON" ] && ARGS+=(--json "$JSON")
-"$BIN" "${ARGS[@]}"
+"$BIN" "${ARGS[@]}" "${MODE[@]}"

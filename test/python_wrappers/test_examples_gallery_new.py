@@ -60,7 +60,7 @@ def test_notebook_runs_in_the_notebook_lane(tmp_path):
 def test_contact_check_fails_for_a_wrong_sign_and_a_wrong_force():
     """The notebook's closing check on the notebook's build, then twice wrong."""
     import grid_rbd
-    robot = grid_rbd.load_robot(grid_rbd.example_urdf("go2"), floating_base=True, contact_frames=FEET)
+    robot = grid_rbd.load_robot(grid_rbd.example_urdf("go2"), name="go2_four_contacts", floating_base=True, contact_frames=FEET)
     rng = np.random.default_rng(1)
     batch, foot = 4, 0
     q = np.zeros((batch, robot.nq), dtype=np.float32)

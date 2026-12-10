@@ -5,7 +5,7 @@ This page runs forward dynamics on the GPU for a robot arm and checks the
 answer against the equations of motion. It needs an NVIDIA GPU, the CUDA
 toolkit with ``nvcc`` on the path, and the base install from
 :doc:`installation`. It needs no repository checkout: the model ships inside
-the package.
+the package starting with GRiD 0.7.6.
 
 A fixed-base arm
 ----------------

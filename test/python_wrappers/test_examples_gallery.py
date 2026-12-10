@@ -55,8 +55,8 @@ INVENTORY = {
     "examples/cuda/idsva_so_host_example.cu": ("part", "examples/cuda/build_and_validate.sh"),
     "examples/cuda/validate.py": ("part", "examples/cuda/build_and_validate.sh"),
     "examples/cuda/validate_so.py": ("part", "examples/cuda/build_and_validate.sh"),
-    # One repeat of a small batch: the binary's correctness check decides the exit status.
-    "examples/cuda/fused_control_step/build_and_time.sh": ("run", ["--batch", "16", "--repeats", "1"]),
+    # Check both implementations once, even when the GPU is shared.
+    "examples/cuda/fused_control_step/build_and_time.sh": ("run", ["--batch", "16", "--correctness-only"]),
     "examples/cuda/fused_control_step/fused_control_step.cu":
         ("part", "examples/cuda/fused_control_step/build_and_time.sh"),
 
@@ -91,4 +91,7 @@ def test_example_runs(script, tmp_path):
     result = subprocess.run([*program, str(ROOT / script), *arguments], cwd=tmp_path, env=environment,
                             text=True, capture_output=True)
     assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
+    if "--correctness-only" in arguments:
+        assert "correctness: fused vs layered" in result.stdout
+        assert "timing:" not in result.stdout
     assert not any(tmp_path.iterdir()), "the example wrote into its working directory"

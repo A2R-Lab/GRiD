@@ -116,8 +116,12 @@ process at a time when the box is shared.
    throwaway virtual environment, and runs `examples/first_result_iiwa14.py`
    and `examples/first_result_go2.py` unchanged with `python -I` from an empty
    directory. Each script loads its model through `grid_rbd.example_urdf` and
-   asserts `M(q) qdd + c(q, qd) = u`. `--wheel W --sdist S` tests archives that
+   checks the requested acceleration and the independent equation-of-motion residual.
+   The gate also runs the downloadable go2 CPU preview and verifies the model dimensions and sphere count. `--wheel W --sdist S` tests archives that
    are already built. `release-check` does not run this step.
+
+7. Run `make test-notebooks` on the candidate with its matching peers and keep the full log.
+   The signed gallery covers notebook 06. The separate lane executes all eight notebooks.
 
 ### Numerical release matrix
 

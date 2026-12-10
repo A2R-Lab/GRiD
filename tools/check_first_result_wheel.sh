@@ -118,6 +118,7 @@ VPY="${WORK}/venv/bin/python"
 step "4/4 the documented first run, from an empty directory, isolated from the checkout"
 RUN="${WORK}/run"; mkdir "${RUN}"
 cp "${REPO_ROOT}/examples/first_result_iiwa14.py" "${REPO_ROOT}/examples/first_result_go2.py" "${RUN}/"
+cp "${REPO_ROOT}/examples/python/go2_self_clearance.py" "${RUN}/"
 cd "${RUN}"
 export GRID_RBD_CACHE_DIR="${WORK}/cache"
 env -u PYTHONPATH REPO_ROOT="${REPO_ROOT}" VENV="${WORK}/venv" "${VPY}" -I - <<'PY'
@@ -142,5 +143,7 @@ for script in first_result_iiwa14.py first_result_go2.py; do
   echo "-- ${script}"
   env -u PYTHONPATH "${VPY}" -I "${script}"
 done
+
+env -u PYTHONPATH "${VPY}" -I go2_self_clearance.py --preview-only | grep -Fx "Fixed-base go2: nq=12, nv=12, 52 preview spheres"
 
 STATUS=PASS
