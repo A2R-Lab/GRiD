@@ -143,7 +143,7 @@ def _varies_numerically(val):
     return abs(values[0] - values[1]) > 1e-6 * (1.0 + abs(values[0]) + abs(values[1]))
 
 
-def gen_checked_table_tail(self, h_name, d_name, size_expr, ctype, host_freed=True):
+def gen_checked_table_tail(self, h_name, d_name, size_expr, ctype, host_freed=True, *, wait_before_publish=False):
     """Tail of a `*_checked` table initializer: guarded cudaMalloc + cudaMemcpy
     of `h_name` (size_expr elements of ctype) into a fresh device buffer; on
     any failure every resource acquired by THIS call is released and the
@@ -156,6 +156,13 @@ def gen_checked_table_tail(self, h_name, d_name, size_expr, ctype, host_freed=Tr
         "_e = GRID_CUDA_CALL(cudaMemcpy(" + d_name + "," + h_name + "," + size_expr + "*sizeof(" + ctype + "),cudaMemcpyHostToDevice));",
         free_h.strip() if free_h else "",
         "if (_e != cudaSuccess) { grid_cleanup_free(" + d_name + ", \"cudaFree(" + d_name + ")\", nullptr, nullptr); return grid_fail(failed_op, \"cudaMemcpy(" + d_name + ")\", _e); }",
+    ])
+    if wait_before_publish:
+        self.gen_add_code_lines([
+            "_e = GRID_CUDA_CALL(cudaStreamSynchronize(0));",
+            f'if (_e != cudaSuccess) {{ grid_cleanup_free({d_name}, "cudaFree({d_name})", nullptr, nullptr); return grid_fail(failed_op, "cudaStreamSynchronize({d_name})", _e); }}',
+        ])
+    self.gen_add_code_lines([
         "*out = " + d_name + ";",
         "return cudaSuccess;",
     ])
@@ -331,6 +338,7 @@ def gen_set_inertia_params(self, include_base_inertia = False):
     self.gen_add_code_line("robotModel<T> h_robotModel;")
     self.gen_add_code_line("gpuErrchk(cudaMemcpy(&h_robotModel,d_robotModel,sizeof(robotModel<T>),cudaMemcpyDeviceToHost));")
     self.gen_add_code_line("gpuErrchk(cudaMemcpy(h_robotModel.d_inertia_params,h_params," + str(size) + "*sizeof(T),cudaMemcpyHostToDevice));")
+    self.gen_add_code_line("gpuErrchk(cudaStreamSynchronize(0));")
     self.gen_add_end_function()
 
 def gen_get_transform_params_size(self):
@@ -373,6 +381,7 @@ def gen_set_transform_params(self):
     self.gen_add_code_line("robotModel<T> h_robotModel;")
     self.gen_add_code_line("gpuErrchk(cudaMemcpy(&h_robotModel,d_robotModel,sizeof(robotModel<T>),cudaMemcpyDeviceToHost));")
     self.gen_add_code_line("gpuErrchk(cudaMemcpy(h_robotModel.d_transform_params,h_params," + str(size) + "*sizeof(T),cudaMemcpyHostToDevice));")
+    self.gen_add_code_line("gpuErrchk(cudaStreamSynchronize(0));")
     self.gen_add_end_function()
 
 def _joint_dynamics_folded_by_vslot(self):
@@ -510,7 +519,7 @@ def gen_init_armature_params(self):
 
 def gen_set_armature_params(self):
     # Native consumers and Python use the same validation and checked copies.
-    # Consumers own stream synchronization; the Python C ABI adds admission.
+    # Native callers must quiesce prior readers. The setter completes its own write.
     size = self.gen_get_armature_params_size()
     allowed = " || ".join(f"i == {slot}" for slot in self._armature_vslots()) or "false"
     self.gen_add_code_line("// Host-only validation. Reject before changing device bytes or model epochs.")
@@ -580,6 +589,7 @@ def gen_set_joint_dynamics_params(self):
     self.gen_add_code_line("robotModel<T> h_robotModel;")
     self.gen_add_code_line("gpuErrchk(cudaMemcpy(&h_robotModel,d_robotModel,sizeof(robotModel<T>),cudaMemcpyDeviceToHost));")
     self.gen_add_code_line("gpuErrchk(cudaMemcpy(h_robotModel.d_joint_dynamics_params,h_params," + str(size) + "*sizeof(T),cudaMemcpyHostToDevice));")
+    self.gen_add_code_line("gpuErrchk(cudaStreamSynchronize(0));")
     self.gen_add_end_function()
 
 def _emit_runtime_transform_rebuild(self, n):
@@ -2027,5 +2037,6 @@ def gen_init_joint_limits(self):
         self.gen_add_code_line(f"h_joint_limits[{i}] = {lo_str};")
         self.gen_add_code_line(f"h_joint_limits[{i + n}] = {hi_str};")
 
-    self.gen_checked_table_tail("h_joint_limits", "d_joint_limits", str(total_size), "T", host_freed=False)
+    self.gen_checked_table_tail("h_joint_limits", "d_joint_limits", str(total_size), "T", host_freed=False,
+                                wait_before_publish=True)
     self.gen_legacy_init_wrapper("init_joint_limits", "T")

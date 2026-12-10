@@ -66,6 +66,29 @@ static int ledger_balanced(const char *tag) {
     return 0;
 }
 
+#ifdef GRID_TEST_INERTIA_COUNT
+// Read the native setter's table immediately on an independent stream. Resolve
+// the table pointer and allocate pinned destination storage before the write.
+template <typename T>
+static int check_table_update(grid::robotModel<T> *model, const T *device_table, size_t count,
+                              void (*set_table)(grid::robotModel<T> *, const T *)) {
+    cudaStream_t reader;
+    T *observed = nullptr;
+    CHECK(cudaStreamCreateWithFlags(&reader, cudaStreamNonBlocking) == cudaSuccess, "reader stream");
+    CHECK(cudaMallocHost(&observed, count * sizeof(T)) == cudaSuccess, "reader buffer");
+    std::vector<T> values(count);
+    for (size_t i = 0; i < count; ++i) values[i] = T(i + 1);
+    set_table(model, values.data());
+    CHECK(cudaMemcpyAsync(observed, device_table, count * sizeof(T), cudaMemcpyDeviceToHost, reader)
+          == cudaSuccess, "read updated table");
+    CHECK(cudaStreamSynchronize(reader) == cudaSuccess, "finish table read");
+    CHECK(std::memcmp(observed, values.data(), count * sizeof(T)) == 0, "updated table values");
+    CHECK(cudaFreeHost(observed) == cudaSuccess, "free reader buffer");
+    CHECK(cudaStreamDestroy(reader) == cudaSuccess, "destroy reader stream");
+    return 0;
+}
+#endif
+
 template <typename T>
 static int values_match_legacy() {
     // Checked vs legacy construction must produce identical device tables.
@@ -93,6 +116,14 @@ static int values_match_legacy() {
     CHECK(cudaMemcpy(vb.data(), lb, n_l * sizeof(T), cudaMemcpyDeviceToHost) == cudaSuccess, "copy limits b");
     CHECK(std::memcmp(va.data(), vb.data(), n_l * sizeof(T)) == 0, "joint limits differ");
     CHECK(cudaFree(la) == cudaSuccess && cudaFree(lb) == cudaSuccess, "free limits");
+#ifdef GRID_TEST_INERTIA_COUNT
+    CHECK(check_table_update(a, ha.d_inertia_params, GRID_TEST_INERTIA_COUNT,
+                             grid::set_inertia_params<T>) == 0, "inertia publication");
+    CHECK(check_table_update(a, ha.d_transform_params, GRID_TEST_TRANSFORM_COUNT,
+                             grid::set_transform_params<T>) == 0, "transform publication");
+    CHECK(check_table_update(a, ha.d_joint_dynamics_params, grid::JOINT_DYNAMICS_PARAMS_COUNT,
+                             grid::set_joint_dynamics_params<T>) == 0, "joint dynamics publication");
+#endif
     CHECK(grid::free_robotModel_checked<T>(a, &op) == cudaSuccess, "checked free a");
     grid::free_robotModel<T>(b);
     CHECK(grid::free_robotModel_checked<T>((grid::robotModel<T>*)nullptr, &op) == cudaSuccess, "null free");
@@ -174,10 +205,12 @@ static int limits_sweep() {
     reset();
     CHECK(grid::init_joint_limits_checked<T>(&l, &op) == cudaSuccess && l != nullptr, "limits init");
     const int n_calls = g_call;
+    CHECK(n_calls == 3, "expected limits allocation, copy and wait");
     CHECK(cudaFree(l) == cudaSuccess, "limits free");
     for (int k = 0; k < n_calls; ++k) {
         reset(k); l = nullptr; op = nullptr;
         CHECK(grid::init_joint_limits_checked<T>(&l, &op) == g_inject_code && l == nullptr && op != nullptr, "limits injected");
+        if (k == n_calls - 1) CHECK(std::strcmp(op, "cudaStreamSynchronize(d_joint_limits)") == 0, "limits wait error");
         if (ledger_balanced<T>("limits")) return 1;
     }
     std::printf("LIMITS calls=%d\n", n_calls);

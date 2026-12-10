@@ -24,12 +24,21 @@ def test_wrapper_context_waits_before_registration():
 def test_native_constructors_wait_before_publication(tmp_path):
     header = tmp_path / "grid.cuh"
     robot = URDFParser().parse(str(robot_urdf("iiwa14")))
-    GRiDCodeGenerator(robot).gen_all_code(algorithm_list=["inverse_dynamics"], output_path=str(header))
+    GRiDCodeGenerator(robot, USE_JOINT_DYNAMICS=True).gen_all_code(
+        algorithm_list=["inverse_dynamics"], output_path=str(header), runtime_inertia=True,
+        runtime_transform=True, runtime_joint_dynamics=True, runtime_armature=True)
     code = header.read_text()
     _assert_order(code, "cudaError_t init_robotModel_checked(", "cudaMemcpy(d_robotModel,",
                   "*out = d_robotModel;")
     _assert_order(code, "cudaError_t init_gridData_checked(", "cudaMemcpy(hd_data->d_eepose_runtime_offset",
                   "*out = hd_data;")
+
+    _assert_order(code, "cudaError_t init_joint_limits_checked(", "cudaMemcpy(d_joint_limits,",
+                  "*out = d_joint_limits;")
+    for table in ("inertia", "transform", "joint_dynamics", "armature"):
+        name = "set_armature_params_checked" if table == "armature" else f"set_{table}_params"
+        body = code.split(f" {name}(", 1)[1].split("\n    }", 1)[0]
+        assert body.index(f"cudaMemcpy(h_robotModel.d_{table}_params") < body.index("cudaStreamSynchronize(0)")
 
 
 ROOT = Path(__file__).resolve().parents[1]
