@@ -181,7 +181,13 @@ using std::isfinite;
 enum cudaError_t { cudaSuccess, cudaErrorInvalidValue, cudaErrorUnknown };
 enum cudaMemcpyKind { cudaMemcpyDeviceToHost, cudaMemcpyHostToDevice };
 int copies = 0;
-bool fail_copy = false;
+bool fail_copy = false, fail_wait = false;
+int waits = 0;
+cudaError_t cudaStreamSynchronize(int stream) {
+    assert(stream == 0);
+    ++waits;
+    return fail_wait ? cudaErrorUnknown : cudaSuccess;
+}
 cudaError_t cudaMemcpy(void* out, const void* in, size_t n, cudaMemcpyKind) {
     ++copies;
     if (fail_copy) return cudaErrorUnknown;
@@ -202,7 +208,7 @@ int main() {
     assert(set_armature_params_checked(&model, input, 7) == cudaErrorInvalidValue);
     input[0] = std::numeric_limits<float>::denorm_min();
     assert(set_armature_params_checked(&model, input, 7) == cudaErrorInvalidValue);
-    assert(copies == 0 && table[0] == 0);
+    assert(copies == 0 && waits == 0 && table[0] == 0);
     input[0] = std::numeric_limits<float>::min();
     assert(set_armature_params_checked(&model, input, 7) == cudaSuccess);
     assert(table[0] == input[0]);
@@ -217,8 +223,12 @@ int main() {
     fail_copy = true;
     input[0] = .5f;
     assert(set_armature_params_checked(&model, input, 7) == cudaErrorUnknown);
-    assert(table[0] == .25f);
+    assert(table[0] == .25f && waits == 2);
     assert(get_armature_params_checked(&model, output, 7) == cudaErrorUnknown);
+    fail_copy = false;
+    fail_wait = true;
+    assert(set_armature_params_checked(&model, input, 7) == cudaErrorUnknown);
+    assert(table[0] == .5f && waits == 3);
 }
 ''')
     exe = tmp_path / "armature_host"

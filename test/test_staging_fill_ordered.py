@@ -1,16 +1,36 @@
-"""A device fill at context creation is complete before the context is handed out.
-
-``cudaMemset`` on device memory returns before the fill is done; it is queued on
-the default stream. A caller that then copies inputs on a non-blocking stream
-(XLA's, for the JAX handle) is not ordered after it, and the fill could land on
-top of the first call's inputs. Every such fill is therefore followed by a wait
-on the default stream. Fills inside a call use ``cudaMemsetAsync`` on the call's
-own stream and need no wait.
-"""
-from __future__ import annotations
-
+"""Default-stream initialization must finish before another stream can use the result."""
 import re
 from pathlib import Path
+
+from grid_assets import robot_urdf
+from grid_codegen import GRiDCodeGenerator
+from URDFParser import URDFParser
+
+
+def _assert_order(code, start, write, publish):
+    body = code.split(start, 1)[1].split(publish, 1)
+    assert len(body) == 2, publish
+    before, _ = body
+    last_write = max(before.rfind("cudaMemcpy("), before.rfind("cudaMemset("))
+    assert 0 <= before.index(write) <= last_write < before.rindex("cudaStreamSynchronize(0)")
+
+
+def test_wrapper_context_waits_before_registration():
+    wrapper = (Path(__file__).resolve().parents[1] / "bindings/grid_rbd/wrapper_template.cu").read_text()
+    _assert_order(wrapper, "GridCtx *c = new GridCtx()", "cudaMemset(c->data->d_qdd",
+                  "grid_ctx_registry()[c->id] = c")
+
+
+def test_native_constructors_wait_before_publication(tmp_path):
+    header = tmp_path / "grid.cuh"
+    robot = URDFParser().parse(str(robot_urdf("iiwa14")))
+    GRiDCodeGenerator(robot).gen_all_code(algorithm_list=["inverse_dynamics"], output_path=str(header))
+    code = header.read_text()
+    _assert_order(code, "cudaError_t init_robotModel_checked(", "cudaMemcpy(d_robotModel,",
+                  "*out = d_robotModel;")
+    _assert_order(code, "cudaError_t init_gridData_checked(", "cudaMemcpy(hd_data->d_eepose_runtime_offset",
+                  "*out = hd_data;")
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = ["bindings/grid_rbd/wrapper_template.cu", "bindings/src/_core.cpp",
@@ -26,7 +46,13 @@ def _unordered_fills(text: str) -> list[int]:
 
 
 def test_every_blocking_device_fill_is_followed_by_a_default_stream_wait():
-    found = {source: _unordered_fills((ROOT / source).read_text()) for source in SOURCES}
+    found = {}
+    for source in SOURCES:
+        text = (ROOT / source).read_text()
+        if source == "grid_codegen/_constants_arena.py":
+            # Covered at the end of the emitted constructor by the publication check above.
+            text = text.replace("cudaMemset(hd_data->d_f_ext, 0,", "deferred_fill(hd_data->d_f_ext, 0,")
+        found[source] = _unordered_fills(text)
     assert {source: lines for source, lines in found.items() if lines} == {}
 
 

@@ -536,7 +536,9 @@ def gen_set_armature_params(self):
         "robotModel<T> h_robotModel;",
         "err = cudaMemcpy(&h_robotModel, d_robotModel, sizeof(robotModel<T>), cudaMemcpyDeviceToHost);",
         "if (err != cudaSuccess) return err;",
-        "return cudaMemcpy(h_robotModel.d_armature_params, h_params, count*sizeof(T), cudaMemcpyHostToDevice);",
+        "err = cudaMemcpy(h_robotModel.d_armature_params, h_params, count*sizeof(T), cudaMemcpyHostToDevice);",
+        "if (err != cudaSuccess) { return err; }",
+        "return cudaStreamSynchronize(0);",
     ])
     self.gen_add_end_function()
     self.gen_add_code_line("template <typename T> __host__")
@@ -1873,6 +1875,8 @@ def gen_init_robotModel(self):
                              "if (e != cudaSuccess) { release_robotModel_members<T>(h_robotModel); return grid_fail(failed_op, \"cudaMalloc(d_robotModel)\", e); }",
                              "e = GRID_CUDA_CALL(cudaMemcpy(d_robotModel,&h_robotModel,sizeof(robotModel<T>),cudaMemcpyHostToDevice));",
                              "if (e != cudaSuccess) { grid_cleanup_free(d_robotModel, \"cudaFree(d_robotModel)\", nullptr, nullptr); release_robotModel_members<T>(h_robotModel); return grid_fail(failed_op, \"cudaMemcpy(d_robotModel)\", e); }",
+                             "e = GRID_CUDA_CALL(cudaStreamSynchronize(0));",
+                             "if (e != cudaSuccess) { grid_cleanup_free(d_robotModel, \"cudaFree(d_robotModel)\", nullptr, nullptr); release_robotModel_members<T>(h_robotModel); return grid_fail(failed_op, \"cudaStreamSynchronize(robotModel)\", e); }",
                              "*out = d_robotModel;",
                              "return cudaSuccess;"])
     self.gen_add_end_function()

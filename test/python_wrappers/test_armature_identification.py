@@ -92,6 +92,17 @@ def test_backend_and_context_values(case):
     tensors = [torch.as_tensor(x, device="cuda") for x in (q,v,u,acc,fe)]
     close(th.forward_dynamics_armature_gradient(*tensors[:3], f_ext=tensors[4]).cpu().numpy(), want, h.dtype)
     close(th.armature_regressor(tensors[3]).cpu().numpy(), h.armature_regressor(acc), h.dtype)
+    # First read of a pageable table update on a non-default stream.
+    baseline = th.crba(tensors[0]).cpu().numpy()
+    stream = torch.cuda.Stream()
+    try:
+        h.set_armature(2 * a)
+        with torch.cuda.stream(stream):
+            updated = th.crba(tensors[0])
+        stream.synchronize()
+        close(updated.cpu().numpy() - baseline, np.broadcast_to(np.diag(a), baseline.shape), h.dtype)
+    finally:
+        h.set_armature(a)
     jh = JaxRobotHandle(h, Path(h._so_path).parent.name, h._so_path)
     with jax.enable_x64():
         arrays = [jnp.asarray(x) for x in (q,v,u,acc,fe)]

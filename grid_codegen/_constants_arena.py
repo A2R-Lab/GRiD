@@ -1846,8 +1846,6 @@ def gen_init_gridData(self):
                   "    // copy to d_f_ext to apply external forces.", \
                   "    gpuErrchk(cudaMalloc((void**)&hd_data->d_f_ext, 6*NUM_BODIES*NUM_TIMESTEPS*sizeof(T)));", \
                   "    gpuErrchk(cudaMemset(hd_data->d_f_ext, 0, 6*NUM_BODIES*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    // the fill is queued on the default stream; wait so a non-blocking caller stream cannot race it", \
-                  "    gpuErrchk(cudaStreamSynchronize(0));", \
                   "    hd_data->h_f_ext = (T *)calloc(6*NUM_BODIES*NUM_TIMESTEPS, sizeof(T));", \
                   "}", \
                   "if (needs_dynamics) {", \
@@ -2074,6 +2072,8 @@ def gen_init_gridData(self):
             "hd_data->h_dqdd_da = grid_host_alloc<T>(sizeof(T)*(NUM_ARMATURE_PARAMS ? NUM_VEL*NUM_ARMATURE_PARAMS*NUM_TIMESTEPS : 1));",
             "#endif",
         ]
+    # Complete every initialization write before making the arena available on another stream.
+    code_lines.insert(-1, "gpuErrchk(cudaStreamSynchronize(0));")
     # Pinned host staging: page-locked pages let the DMA engine run at full
     # PCIe rate (measured 13.3 GB/s pageable vs ~50 GB/s pinned on gen5) and
     # are a prerequisite for async D2H overlap. cudaMallocHost can exhaust the
