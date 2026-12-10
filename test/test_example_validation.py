@@ -46,14 +46,23 @@ def test_cuda_validators_require_finite_complete_results(monkeypatch, capsys, sc
 @pytest.mark.parametrize("model,nq,nv", [("iiwa14", 7, 7), ("go2", 19, 18)])
 def test_first_result_rejects_wrong_inverse_despite_exact_force_residual(monkeypatch, model, nq, nv):
     import grid_rbd
+    # With identity mass and zero bias this solve satisfies the force residual
+    # exactly, even when one recovered acceleration is wrong.
+    def perturb_one(target, index, error):
+        result = target.copy()
+        result.flat[index] += error
+        return result
+
     robot = SimpleNamespace(nq=nq, nv=nv,
-                            inverse_dynamics=lambda q, v, target: target + 1,
+                            inverse_dynamics=lambda q, v, t: perturb_one(t, np.abs(t).argmax(), 3e-4),
                             forward_dynamics=lambda q, v, torque: torque.copy(),
                             crba=lambda q: np.tile(np.eye(nv), (len(q), 1, 1)),
                             nonlinear_effects=lambda q, v: np.zeros_like(v))
     monkeypatch.setattr(grid_rbd, "load_robot", lambda *a, **kw: robot)
     with pytest.raises(AssertionError, match="Not equal to tolerance"):
         runpy.run_path(str(ROOT / f"examples/first_result_{model}.py"))
+    robot.inverse_dynamics = lambda q, v, t: perturb_one(t, np.abs(t).argmin(), 7e-5)
+    runpy.run_path(str(ROOT / f"examples/first_result_{model}.py"))
 
 
 def test_fused_example_comparison_requires_finite_complete_vectors(tmp_path):

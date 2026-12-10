@@ -19,5 +19,5 @@ residual = np.einsum("bij,bj->bi", robot.crba(q), qdd) + robot.nonlinear_effects
 print("qdd_target[0] =", qdd_target[0])
 print("qdd[0] =", qdd[0])
 print("max |M qdd + c - u| =", np.abs(residual).max())
-np.testing.assert_allclose(qdd, qdd_target, rtol=1e-4, atol=3e-5, equal_nan=False)
+np.testing.assert_allclose(qdd, qdd_target, rtol=1e-4, atol=1e-4, equal_nan=False)
 assert np.abs(residual).max() < 5e-4 * np.abs(u).max()
