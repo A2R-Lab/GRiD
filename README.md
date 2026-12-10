@@ -41,7 +41,7 @@ For collisions, try the [go2 walkthrough](https://a2r-lab.org/GRiD/docs/user_gui
 into the same directory. With Python in a fresh virtual environment, inspect the fixed-base model on CPU:
 
 ```sh
-python -m pip install 'grid-rbd==0.7.5'
+python -m pip install 'grid-rbd==0.7.6'
 python go2_self_clearance.py go2.urdf --preview-only
 ```
 

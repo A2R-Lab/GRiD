@@ -10,12 +10,19 @@ Rigid Body Dynamics with Analytical Gradients*. That implementation is preserved
 in the archival [robot-acceleration/GRiD](https://github.com/robot-acceleration/GRiD)
 repository. Everything below describes the packaged A2R-Lab releases.
 
-## Unreleased
+## [0.7.6] — 2026-12-10
 
 Public interfaces are uniform across the generated header, the NumPy, PyTorch
 and JAX handles and the CPU reference. See the 0.7.5 to 0.7.6 migration guide
 for the ordered checklist.
 
+- Fixed a first-call race observed with JAX forward dynamics on a busy GPU in
+  0.7.5. Context initialization now completes its staging-buffer writes before
+  handing the buffers to a framework stream. Native C++ constructors and
+  runtime table setters also complete their writes before returning.
+- Ball-joint models continue to require an explicit supported algorithm subset.
+  Automatic subset selection and a public acceleration converter between
+  spatial conventions are deferred to the 0.7.7 planning cycle.
 - Development: the GPU receipt covers the MuJoCo external-force surface in
   single precision (`test/python_wrappers/test_mujoco_world_wrench_fp32.py`):
   values and steps against MuJoCo itself, derivatives against differences of
@@ -1105,6 +1112,7 @@ update on top of that, organised here by theme:
 - Closed kinematic loops are unsupported.
 - No Windows, macOS, Jetson or precompiled-robot wheels.
 
+[0.7.6]: https://github.com/A2R-Lab/GRiD/compare/v0.7.5...v0.7.6
 [0.7.5]: https://github.com/A2R-Lab/GRiD/compare/v0.7.4...v0.7.5
 [0.7.4]: https://github.com/A2R-Lab/GRiD/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/A2R-Lab/GRiD/compare/v0.7.2...v0.7.3

@@ -6,6 +6,12 @@ robot description files in this directory were not written by the GRiD
 authors. They are redistributed unchanged under the licenses of their
 upstream projects, reproduced in full below.
 
+The same upstream notices apply to the corresponding GRiD-modified models
+grid_codegen/collision/assets/go2_spherized.urdf and
+grid_codegen/collision/assets/iiwa14_spherized.urdf. These variants retain
+the robot kinematics and inertial properties and represent collision geometry
+with spheres.
+
 Neither file is accompanied by its meshes. Both name mesh files that are not
 part of this package; grid-rbd reads the kinematic and inertial description
 only.

@@ -379,7 +379,7 @@ directory. This example fixes the base and uses only primitive geometry.
 Step 1, inspect the model on CPU. In a fresh virtual environment on Linux x86-64
 with a supported Python wheel (see :doc:`../getting_started/installation`), run::
 
-    python -m pip install 'grid-rbd==0.7.5'
+    python -m pip install 'grid-rbd==0.7.6'
     python go2_self_clearance.py go2.urdf --preview-only
 
 Expect ``Fixed-base go2: nq=12, nv=12, 52 preview spheres``. Here ``nq`` counts
