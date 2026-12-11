@@ -270,13 +270,20 @@ def collect_wrapper_node_ids(specs):
     return ids
 
 
+def plan_wrapper_scope(modules):
+    """Return modules with signed cases, in scheduling order, and their exact IDs."""
+    ids = collect_wrapper_node_ids(wrapper_specs(modules))
+    selected = {Path(node.split("::", 1)[0]).stem for node in ids}
+    return [mod for mod in modules if mod in selected], ids
+
+
 def plan_release_scope(budget_secs):
     """No compilation or recording: exact IDs from the driver's shard plan."""
-    wrappers = wrapper_specs(discover_modules())
-    wrapper_ids = collect_wrapper_node_ids(wrappers)
+    _, wrapper_ids = plan_wrapper_scope(discover_modules())
     cuda_shards, cuda_ids = build_cuda_shards(None, budget_secs)
     scheduled_cuda = [node for spec in cuda_shards for node in spec.targets]
-    if (not cuda_ids or len(cuda_ids) != len(set(cuda_ids)) or
+    if (any(not spec.targets for spec in cuda_shards) or not cuda_ids or
+            len(cuda_ids) != len(set(cuda_ids)) or
             len(scheduled_cuda) != len(set(scheduled_cuda)) or
             set(scheduled_cuda) != set(cuda_ids)):
         raise ValueError("CUDA partition is not an exact, unique collection")
@@ -2593,10 +2600,21 @@ def _main(cleanup: ExitStack) -> int:
                   f"{receipt_row.label}; secondary, gpu-proof.json is not "
                   f"written; header keys in {receipt_row.header_keys}) ===")
 
+    unknown = [m for m in (args.modules or []) if not (WRAPPERS_DIR / f"{m}.py").exists()]
+    if unknown:
+        print(f"FATAL: unknown module(s): {unknown}", file=sys.stderr)
+        return 2
+
+    if refresh_resume_mods is not None:
+        modules = refresh_resume_mods
+    else:
+        modules = (args.modules or discover_modules()) if run_wrappers else []
+        if run_wrappers and args.receipts:
+            modules, _ = plan_wrapper_scope(modules)
+
     refresh_cuda_shards: list[ShardSpec] | None = None
     if args.refresh_from:
         if refresh_resume_mods is not None:
-            modules = refresh_resume_mods
             refresh_cuda_shards = load_partition(out_dir) or []
             print(f"=== refresh resume: {len(modules)} wrapper module(s) + "
                   f"{len(refresh_cuda_shards)} cuda shard(s) from the saved plan ===")
@@ -2605,7 +2623,7 @@ def _main(cleanup: ExitStack) -> int:
             old = json.loads(Path(args.refresh_from).read_text())
             stale_names, carried_names, modules, refresh_cuda_shards = \
                 plan_refresh(
-                    old, collect_cuda_node_ids(None), discover_modules(),
+                    old, collect_cuda_node_ids(None), modules,
                     load_durations(), args.shard_budget_mins * 60.0,
                     plan_carry(old, repo_root=str(REPO_ROOT)))
             print(f"=== refresh vs {args.refresh_from}: {len(stale_names)} "
@@ -2639,12 +2657,6 @@ def _main(cleanup: ExitStack) -> int:
             refresh_plan_path.write_text(json.dumps(
                 {"refresh_from": args.refresh_from, "wrapper_mods": modules,
                  "carried": carried_names, "stale": stale_names}, indent=1))
-    else:
-        modules = (args.modules or discover_modules()) if run_wrappers else []
-    unknown = [m for m in (args.modules or []) if not (WRAPPERS_DIR / f"{m}.py").exists()]
-    if unknown:
-        print(f"FATAL: unknown module(s): {unknown}", file=sys.stderr)
-        return 2
 
     fingerprints = {}
     skipped_unchanged: list[str] = []
