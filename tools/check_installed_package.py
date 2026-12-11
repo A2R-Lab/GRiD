@@ -142,9 +142,11 @@ def main():
     robot = URDFParser.URDFParser().parse(str(urdf))
     descriptor = grid_rbd.describe_model(urdf)
     assert descriptor['nq'] == robot.get_num_pos() and descriptor['nv'] == robot.get_num_vel()
+    # The acceleration derivative of inverse dynamics uses the mass matrix.
+    algorithms = ['inverse_dynamics', 'inverse_dynamics_gradient', 'crba']
     if not args.reload:
         grid_codegen.GRiDCodeGenerator(robot).gen_all_code(
-            algorithm_list=['inverse_dynamics', 'inverse_dynamics_gradient'],
+            algorithm_list=algorithms,
             output_path=str(args.work / 'grid.cuh'))
     if args.gpu:
         import jax
@@ -159,7 +161,7 @@ def main():
             grid_rbd.compile_sources = forbidden
             grid_codegen.GRiDCodeGenerator.gen_all_code = forbidden
         options = dict(urdf_path=str(urdf), cache_dir=str(cache),
-                       algorithm_list=['inverse_dynamics', 'inverse_dynamics_gradient'],
+                       algorithm_list=algorithms,
                        enable_mujoco_kernels=False)
         q = np.array([[.2], [.7]], dtype=np.float32)
         qd = np.array([[.1], [-.2]], dtype=np.float32)
@@ -182,6 +184,9 @@ def main():
         jgrad = jax.grad(lambda x: handles['jax'].inverse_dynamics(x, jnp.asarray(qd), jnp.asarray(qdd)).sum())(jnp.asarray(q))
         tvalue.sum().backward()
         np.testing.assert_allclose(np.asarray(jgrad), targs[0].grad.cpu().numpy(), rtol=2e-5, atol=2e-6)
+        # The probe sums joint torques, so its acceleration gradient is M(q)^T @ 1.
+        mass_grad = np.stack([ref.crba(row.astype(float)).sum(axis=0) for row in q])
+        np.testing.assert_allclose(targs[2].grad.cpu().numpy(), mass_grad, rtol=2e-5, atol=2e-6)
         step = 1e-5
         oracle_grad = np.stack([(ref.inverse_dynamics(a.astype(float)+step, b, c)[0]
                                 - ref.inverse_dynamics(a.astype(float)-step, b, c)[0])/(2*step)
