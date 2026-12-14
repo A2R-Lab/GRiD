@@ -556,6 +556,11 @@ Known limits
   forward-dynamics inertial-parameter gradient requests about 187 KiB of
   shared memory in double at the minimal tier, above the RTX 5090 limit. Such
   a kernel is left unregistered in a double build and raises when called.
+* At very high accelerations on a free-floating arm, standalone single-precision
+  ``fdsva_so`` can lose accuracy. The standalone reference comparison is
+  opt-in (``GRID_CUDA_FLOATING_SECOND_ORDER_ENABLE_FDSVA=1``) and outside
+  the release receipt. The documented failing cases are iiwa14, rizon4 and
+  gen3. The receipt checks the composed step Hessian separately.
 * FDSVA-SO on ``g1_floating`` needs a spilling placement under the sm_120
   limit of about 100 KiB; the generator selects it.
 * Run Compute Sanitizer on a supported GPU and driver before treating a

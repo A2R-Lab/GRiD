@@ -13,8 +13,10 @@ GRiD is a GPU-accelerated library for robot dynamics, kinematics and collisions 
 GRiD generates optimized, robot-specific CUDA C++ from a URDF: rigid-body dynamics, kinematics, their analytical
 first- and second-order derivatives, and a plant layer for trajectory optimization. The generated code is exposed as
 a NumPy handle, a `jax.jit`-able FFI surface, `torch.autograd`-aware ops, or a single header-only `grid.cuh` for use
-in your own kernels. Every algorithm runs as one CUDA block per problem and is batched across problems; results are
-bit-deterministic and independent of the thread count. The same model and API rebuild for each target architecture,
+in your own kernels. Each problem runs in one CUDA block, and problems can be batched. The
+[repeatability table](https://a2r-lab.org/GRiD/docs/api_reference/cuda_support_status.html#repeatability)
+lists the operations and launch configurations tested for byte-identical results on one GPU.
+The same model and API rebuild for each target architecture,
 with one artifact per `sm_XX`. GRiD builds on [URDFParser](https://github.com/A2R-Lab/URDFParser) for URDF parsing,
 [RBDReference](https://github.com/A2R-Lab/RBDReference) for Pinocchio-validated reference dynamics and
 [GLASS](https://github.com/A2R-Lab/GLASS) for GPU linear algebra.
@@ -24,8 +26,10 @@ The full documentation is the website, <https://a2r-lab.org/GRiD/>: installation
 This README points to it.
 
 Install the current [PyPI release](https://pypi.org/project/grid-rbd/). GRiD is alpha
-software and APIs may change between minor versions (see the
-[changelog](https://github.com/A2R-Lab/GRiD/blob/main/CHANGELOG.md)). The
+software. If you use `idsva_so`, switch positional unpacking to named fields when upgrading from
+0.7.5. Two same-shaped derivative blocks changed places. See the
+[0.7.6 migration guide](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/migrating_to_0_7_6.html)
+and [changelog](https://github.com/A2R-Lab/GRiD/blob/main/CHANGELOG.md). The
 [compatibility page](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/compatibility.html)
 lists the RTX 5090 and Jetson Orin receipts with their recorded versions, test scope and environments.
 The [original ICRA 2022 paper](https://a2r-lab.org/publication/grid/)

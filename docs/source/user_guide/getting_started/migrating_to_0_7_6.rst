@@ -1,13 +1,16 @@
 Migrating from 0.7.5 to 0.7.6
 =============================
 
-Version 0.7.6 makes the public interfaces uniform. Every function whose result
-depends on gravity or on an external force takes them as the keyword-only
-arguments ``gravity`` and ``f_ext``, with the same names, order and defaults on
-the generated header, the NumPy, PyTorch and JAX handles and the CPU reference.
-A function whose result does not depend on one of them no longer accepts it.
-Most code needs no change. The steps are ordered by how quietly a missed one
-fails, most quiet first.
+If you unpack ``idsva_so`` by position, update that code before running it on
+0.7.6. The mixed and velocity–velocity blocks have the same shape and have
+swapped positions. Read ``so.d2tau_dvdq`` and ``so.d2tau_dvdv`` by name.
+Also check the MuJoCo joint damping and friction default (section 2) and the
+tangent-state derivatives of geometric costs (section 4).
+
+On the Python handles and CPU reference, methods whose result depends on
+gravity or an external force accept the corresponding keyword arguments
+``gravity`` and ``f_ext``. In generated C++ these are explicit arguments.
+Section 9 gives their order for direct callers.
 
 1. Second-order results: unpack by field name
 ---------------------------------------------
