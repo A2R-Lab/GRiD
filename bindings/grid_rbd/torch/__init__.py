@@ -1344,7 +1344,8 @@ class TorchRobotHandle(BaseDelegateMixin):
         adds ∂(M·qdd)/∂q (USE_QDD overload).
 
         ``f_ext`` (optional): per-body external forces ``(B, 6*num_bodies)``;
-        affine in f_ext so a constant f_ext leaves this Jacobian unchanged.
+        the coefficients multiplying the load depend on the configuration,
+        so even a constant wrench can change this Jacobian.
 
         With ``output_convention="mujoco"`` (floating base) the gradient is the
         mjx-convention Jacobian (rows base-rotated, columns base-reframed).
@@ -1371,7 +1372,8 @@ class TorchRobotHandle(BaseDelegateMixin):
         FIXED base: NV == NJ (unchanged); FLOATING base: NV < NJ.
 
         ``f_ext`` (optional): per-body external forces ``(B, 6*num_bodies)``;
-        affine in f_ext so a constant f_ext leaves this Jacobian unchanged.
+        the coefficients multiplying the load depend on the configuration,
+        so even a constant wrench can change this Jacobian.
 
         With ``output_convention="mujoco"`` (floating base) the gradient is the
         mjx-convention Jacobian.

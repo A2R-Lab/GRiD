@@ -434,9 +434,11 @@ def _xfrc_gradient_oracle(direct):
         return case.xfrc_gradient_oracle
     ref, nv, width = case.ref, direct.nv, 6 * case.handle.num_bodies
     world = {}
-    for label, point in (("", None), (" at a point", case.point)):
+    per_sample = np.stack((case.point, _single(_points(case, seed=42))))
+    for label, points in (("", None), (" at a point", case.point), (" at a point per sample", per_sample)):
         rows = []
         for i in range(2):
+            point = points[i] if np.ndim(points) == 3 else points
             want = {key: np.asarray(value) for key, value in mw.xfrc_gradient(ref, case.q[i], point=point).items()}
             if case.floating:
                 # MuJoCo coordinates: a generalized force and a difference of accelerations turn
@@ -456,7 +458,7 @@ def _xfrc_gradient_oracle(direct):
                 want = {"dtau_dxfrc": turn(want["dtau_dxfrc"]), "dqdd_dxfrc": turn(want["dqdd_dxfrc"]),
                         "dqdd_dxfrc_dq": mixed}
             rows.append(want)
-        world[label] = (point, rows)
+        world[label] = (points, rows)
     case.xfrc_gradient_oracle = world
     return world
 

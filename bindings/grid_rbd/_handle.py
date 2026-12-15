@@ -2124,17 +2124,21 @@ class RobotHandle(ConventionMixin):
         return raw
 
     # ─── derivatives with respect to the load ─────────────────────────────
-    def _unit_load_columns(self, q, call):
-        """``call(q_rows, unit_rows)`` evaluated for a unit load on each of the
-        ``6*num_bodies`` force components at every configuration of ``q``; returns the
-        results stacked as ``(B, 6*num_bodies, ...)``. Evaluated in chunks of at most
-        ``max_batch`` rows."""
+    def _unit_load_columns(self, q, call, *, points=None):
+        """Stack one response per force column and sample, in sample-major order.
+
+        Expand only the active chunk. Each input tied to a sample must follow
+        the same row indices, even when a chunk crosses a sample boundary.
+        """
         batch, width = q.shape[0], 6 * self.num_bodies
-        q_rows = np.repeat(q, width, axis=0)
-        unit = np.tile(np.eye(width, dtype=self._dt), (batch, 1))
         step = max(1, int(self.max_batch))
-        parts = [np.asarray(call(np.ascontiguousarray(q_rows[i:i + step]), np.ascontiguousarray(unit[i:i + step])))
-                 for i in range(0, batch * width, step)]
+        parts = []
+        for start in range(0, batch * width, step):
+            rows, cols = np.divmod(np.arange(start, min(start + step, batch * width)), width)
+            unit = np.zeros((len(rows), width), dtype=self._dt)
+            unit[np.arange(len(rows)), cols] = 1
+            kwargs = {} if points is None else {"point": points[rows]}
+            parts.append(np.asarray(call(q[rows], unit, **kwargs)))
         out = np.concatenate(parts, axis=0)
         return out.reshape(batch, width, *out.shape[1:])
 
@@ -2210,10 +2214,17 @@ class RobotHandle(ConventionMixin):
         nv = self.num_vel
         zero = lambda rows: np.zeros((rows.shape[0], nv), dtype=self._dt)
         load = dict(gravity=0.0, wrench_convention="mujoco_world_com", _convention="mujoco")
-        tau = self._unit_load_columns(q, lambda qr, f: self.inverse_dynamics(qr, zero(qr), zero(qr), f_ext=f, **load))
-        acc = self._unit_load_columns(q, lambda qr, f: self.forward_dynamics(qr, zero(qr), zero(qr), f_ext=f, **load))
-        fd_dq = self._unit_load_columns(
-            q, lambda qr, f: self.forward_dynamics_gradient(qr, zero(qr), zero(qr), f_ext=f, **load)[:, :, :nv])
+        points = self._active_point(len(q))
+
+        def columns(method, *, gradient=False):
+            def response(qr, f, **point_kw):
+                result = method(qr, zero(qr), zero(qr), f_ext=f, **point_kw, **load)
+                return result[..., :nv] if gradient else result
+            return self._unit_load_columns(q, response, points=points)
+
+        tau = columns(self.inverse_dynamics)
+        acc = columns(self.forward_dynamics)
+        fd_dq = columns(self.forward_dynamics_gradient, gradient=True)
         return {"dtau_dxfrc": np.ascontiguousarray(tau.transpose(0, 2, 1)),
                 "dqdd_dxfrc": np.ascontiguousarray(acc.transpose(0, 2, 1)),
                 "dqdd_dxfrc_dq": np.ascontiguousarray(fd_dq.transpose(0, 2, 1, 3))}
@@ -2606,7 +2617,8 @@ class RobotHandle(ConventionMixin):
         convention. FIXED base: NV == NJ (unchanged); FLOATING base: NV < NJ.
 
         ``f_ext`` (optional): per-body external forces ``(B, 6*num_bodies)``;
-        affine in f_ext so a constant f_ext leaves this Jacobian unchanged.
+        the coefficients multiplying the load depend on the configuration,
+        so even a constant wrench can change this Jacobian.
 
         ``out`` (optional): caller-owned ``(B, 2*NV*NV)`` buffer, as in
         :meth:`inverse_dynamics_gradient` — the result is a view of it.
@@ -2614,7 +2626,7 @@ class RobotHandle(ConventionMixin):
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd``/``u`` are
         MuJoCo-convention and the returned gradient is in the mjx frame (the full
         convention transform — reframe + base-row rotate + ω×v couplings — is baked
-        into the kernel). Requires no ``f_ext``.
+        into the kernel for unloaded calls).
 
         On the MuJoCo interfaces ``f_ext`` follows ``wrench_convention``. Under the
         default ``"mujoco_world_com"`` the force is held fixed in the world:
