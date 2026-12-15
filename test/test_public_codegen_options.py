@@ -32,3 +32,18 @@ def test_cli_and_python_emit_same_capabilities(tmp_path, monkeypatch, algorithms
     expected = capabilities(python_header)
     assert expected
     assert capabilities(cli_header) == expected
+
+
+@pytest.mark.parametrize("algorithm", ["energy", "kinetic_energy_regressor"])
+def test_energy_capability_matches_compiled_guard(tmp_path, algorithm):
+    from types import SimpleNamespace
+    from grid_rbd import RobotHandle, example_urdf
+
+    header = tmp_path / "grid.cuh"
+    handle = object.__new__(RobotHandle)
+    handle._runner = SimpleNamespace(num_joints=7, num_vel=7, num_ees=1, num_bodies=7)
+    handle._meta = generate_grid_cuh(Path(example_urdf("iiwa14")),
+                                    {"algorithm_list": [algorithm]}, header)
+    emitted = bool(re.search(r"^\s*#define GRID_HAS_ENERGY 1\b", header.read_text(), re.M))
+    assert emitted == (algorithm == "energy")
+    assert handle.capabilities()["energy"]["built"] is emitted

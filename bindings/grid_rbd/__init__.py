@@ -171,6 +171,25 @@ def _warn_if_no_ffi_autotune(robot_ident: str, floating_base: bool) -> None:
 # ─── public API ──────────────────────────────────────────────────────────────
 
 
+def _validate_build_options(output_convention, floating_base, planar_base, enable_mujoco_kernels, dtype):
+    """Apply the same preflight before planning, warming or creating a handle."""
+    if output_convention not in ("pinocchio", "mujoco"):
+        raise ValueError(
+            f"output_convention must be 'pinocchio' or 'mujoco'; got {output_convention!r}")
+    if floating_base and planar_base:
+        raise ValueError("floating_base and planar_base are mutually exclusive")
+    if output_convention == "mujoco" and floating_base and not enable_mujoco_kernels:
+        # Caught here rather than at call time: on a floating base enable_mujoco_kernels=False
+        # drops the mjx kernels from the .so entirely, so a 'mujoco' handle over that .so would
+        # build fine and then fail on every derivative call with a bare rc=3.
+        raise ValueError(
+            "output_convention='mujoco' is incompatible with "
+            "enable_mujoco_kernels=False (the mjx kernels are not built into the .so). "
+            "Pass enable_mujoco_kernels=True, or use output_convention='pinocchio'.")
+    if dtype not in ("float32", "float64"):
+        raise ValueError(f"dtype must be 'float32' or 'float64'; got {dtype!r}")
+
+
 def register_robot(
     name: str,
     urdf_path: str | None = None,
@@ -452,28 +471,7 @@ def register_robot(
     """
     if backend not in ("numpy", "jax", "torch"):
         raise ValueError(f"backend must be 'numpy', 'jax', or 'torch'; got {backend!r}")
-    if output_convention not in ("pinocchio", "mujoco"):
-        raise ValueError(
-            f"output_convention must be 'pinocchio' or 'mujoco'; got {output_convention!r}")
-    # A fixed base has no free-flyer, so its kernels need no mjx twin
-    # (handle._mjx_active gates on floating_base) and output_convention="mujoco" is accepted
-    # there: generic code that registers every robot with it works on fixed and floating
-    # robots alike. It is not a no-op: it selects the world-fixed f_ext layout, the wxyz
-    # ball-joint quaternion and the use_joint_dynamics default (see the docstring).
-    # The mjx kernels/symbols are only needed (and only emitted) on a FLOATING base, so the
-    # enable_mujoco_kernels compatibility guard below applies only there.
-    if floating_base and planar_base:
-        raise ValueError("floating_base and planar_base are mutually exclusive")
-    if output_convention == "mujoco" and floating_base and not enable_mujoco_kernels:
-        # Caught here rather than at call time: on a floating base enable_mujoco_kernels=False
-        # drops the mjx kernels from the .so entirely, so a 'mujoco' handle over that .so would
-        # build fine and then fail on every derivative call with a bare rc=3.
-        raise ValueError(
-            "output_convention='mujoco' is incompatible with "
-            "enable_mujoco_kernels=False (the mjx kernels are not built into the .so). "
-            "Pass enable_mujoco_kernels=True, or use output_convention='pinocchio'.")
-    if dtype not in ("float32", "float64"):
-        raise ValueError(f"dtype must be 'float32' or 'float64'; got {dtype!r}")
+    _validate_build_options(output_convention, floating_base, planar_base, enable_mujoco_kernels, dtype)
     if dtype == "float64":
         _warn_fp64_alpha()   # alpha tier: one UserWarning per process
     # Wave 2a: dtype="float64" is supported on ALL backends — the fp64 .so now
@@ -548,7 +546,7 @@ def register_robot(
     )
     handle = RobotHandle(name, str(so_path), meta)
     # The convention has already selected the joint-dynamics build default. It
-    # is applied to the handle rather than the cache key. mjx is a no-op on fixed base.
+    # also selects the handle’s coordinate and wrench conventions at runtime.
     handle.output_convention = output_convention
     # E6 per-algo threads overlay: the numpy/pybind surface defaults to "pybind"; the
     # jax/torch surfaces pass _profile_overlay=None/"torch" (jax's baked default IS
@@ -649,8 +647,7 @@ def warm_robot(
     driver's compile-warm phase; needs only nvcc (pass ``cuda_arch=`` explicitly
     to skip the nvidia-smi arch probe).
     """
-    if output_convention not in ("pinocchio", "mujoco"):
-        raise ValueError(f"unknown output convention {output_convention!r}")
+    _validate_build_options(output_convention, floating_base, planar_base, enable_mujoco_kernels, dtype)
     if use_joint_dynamics is None:
         use_joint_dynamics = output_convention == "mujoco"
     cache_dir = Path(cache_dir).expanduser() if cache_dir else default_cache_dir()

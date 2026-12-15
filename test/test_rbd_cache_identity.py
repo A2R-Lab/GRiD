@@ -605,3 +605,16 @@ def test_cpp_standard_separates_identical_generated_sources(stubs, monkeypatch):
     assert keys[0] != keys[1]
     assert keys[0] == keys[2]
     assert (stubs.generate_calls, stubs.compile_calls) == (2, 2)
+
+
+@pytest.mark.parametrize("opts,message", [
+    ({"dtype": "float16"}, "dtype must be"),
+    ({"output_convention": "unknown"}, "output_convention must be"),
+    ({"floating_base": True, "output_convention": "mujoco", "enable_mujoco_kernels": False},
+     "enable_mujoco_kernels=False"),
+])
+def test_registration_and_planning_reject_the_same_invalid_build(stubs, opts, message):
+    for fn in (grid_rbd.register_robot, grid_rbd.build_plan, grid_rbd.warm_robot):
+        with pytest.raises(ValueError, match=message):
+            fn("probe", urdf_string=URDF, cache_dir=stubs.cache_dir, cuda_arch=ARCH, **opts)
+    assert (stubs.generate_calls, stubs.compile_calls) == (0, 0)

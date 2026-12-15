@@ -198,8 +198,8 @@ class _MujocoView(MujocoDerivativeViewMixin, MujocoViewBase):
     ``_convention="mujoco"`` rather than mutating the handle's shared
     ``output_convention``, so it is thread-safe alongside pinocchio-convention
     calls. Every configuration is in MuJoCo's order (``wxyz`` for the free root
-    and for each ball joint); on a fixed base without ball joints the
-    convention changes nothing.
+    and for each ball joint). On either base, the default wrench is
+    world-aligned and applied at the centre of mass.
 
     A4 roster unification (2026-09-09): the full shared surface — values,
     centroidal/energy (now on MujocoViewBase), and the derivative / kinematics
@@ -482,9 +482,10 @@ class RobotHandle(ConventionMixin):
         methods take and return MuJoCo-convention ``q``/``qd``/``qdd``/``M``/... for
         a FLOATING base. The quaternion of each ball joint is ``wxyz`` under
         ``"mujoco"`` as well, on fixed and floating bases, for every configuration
-        a method takes or returns; derivatives are in tangent coordinates and do
-        not change. On a fixed base without ball joints it is a byte-identical
-        no-op. See
+        a method takes or returns. Switching the order of a ball quaternion
+        leaves its tangent coordinates unchanged. Even on a fixed base, this
+        setting selects the default external wrench frame and application
+        point. Changing it preserves the baked damping and friction. See
         ``external/RBDReference/equivalents/mujoco_convention.md`` for the exact transforms.
         Applies to the VALUE methods (inverse_dynamics, forward_dynamics, aba,
         crba, minv, ...) AND to the gradient / second-order / regressor surfaces
@@ -649,7 +650,6 @@ class RobotHandle(ConventionMixin):
         # the spec key itself).
         algo_key_of = {
             "idsva_so": "idsva_so_body_frame",
-            "energy": "kinetic_energy_regressor",
             "fk_batched": "end_effector_pose",
             # the plant surface builds as ONE algorithm_list entry
             "plant_step": "plant",
