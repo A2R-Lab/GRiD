@@ -37,7 +37,15 @@ for the ordered checklist.
   fourth). Code that unpacks the 0.7.5 order by position keeps running and uses
   the wrong block. The fields of both results are renamed to say what they hold.
 - Breaking: with `output_convention="mujoco"`, `use_joint_dynamics` defaults to
-  on. An explicit value wins.
+  on, including when `get_robot` registers a missing name. An explicit value
+  wins. Existing registrations keep their baked settings. Re-register a
+  model to change its damping and friction defaults.
+- Batched MuJoCo force derivatives now keep each application point paired
+  with its sample when splitting the calculation into smaller batches.
+- Wrapper cache keys now track C++ standard overrides. Registrations that
+  share a compiled wrapper report the source hash of their own URDF.
+- The [first example](examples/preview_go2.py) checks a packaged go2 model
+  on CPU without a CUDA toolkit or repository checkout.
 - Breaking: `ee_pos_cost` and `com_cost` return tangent-state derivatives of
   width `2*nv`.
 - Breaking: `crba`, `coriolis_matrix` and `kinetic_energy_regressor` no longer
