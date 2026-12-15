@@ -43,8 +43,22 @@ gen-check:
 build: gen
 	.venv/bin/pip install -e . --no-deps
 
-# The SAME file list CI's cpu-lane runs (.github/workflows/verify-gpu-proof.yml).
-CPU_TESTS = test/test_*.py test/benchmarks/test_*.py test/cuda_equivalents/test_pin_only_default.py test/cuda_equivalents/test_cuda_matmul_blockwrap_regression.py bindings/tests/test_mujoco_view.py bindings/tests/test_mujoco_transforms.py bindings/tests/test_register_forwarding.py docs/test_doc_examples.py
+# Both local and hosted CPU runs use this selector. In mixed modules,
+# name the CPU cases explicitly so the GPU cases stay on the receipt path.
+CPU_TESTS = \
+	test/test_*.py \
+	test/benchmarks/test_*.py \
+	test/cuda_equivalents/test_pin_only_default.py \
+	test/cuda_equivalents/test_cuda_matmul_blockwrap_regression.py \
+	bindings/tests/test_mujoco_view.py \
+	bindings/tests/test_mujoco_transforms.py \
+	bindings/tests/test_register_forwarding.py \
+	docs/test_doc_examples.py \
+	test/cuda_equivalents/test_cuda_collision_native.py::test_parse_native_rows \
+	test/cuda_equivalents/test_cuda_collision_native.py::test_broad_tier_covering_property \
+	test/cuda_equivalents/test_cuda_multi_target_raw_evaluators.py::test_header_without_a_multi_target_batch_emits_no_raw_evaluators \
+	test/cuda_equivalents/test_cuda_vendor_glass_alias.py::test_default_is_byte_identical_with_explicit_defaults \
+	test/cuda_equivalents/test_cuda_vendor_glass_alias.py::test_supplied_revision_matching_git_is_byte_identical_and_wrong_one_is_refused
 
 test-cpu:
 	$(PY) -m pytest -q $(CPU_TESTS)

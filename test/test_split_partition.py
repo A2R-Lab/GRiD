@@ -72,12 +72,12 @@ def test_wrapper_fingerprints_follow_local_imports():
     assert "test/cuda_equivalents/hessian_checks.py" in seen["test_iiwa14_smoke"]
 
 
-def test_cpu_lane_file_list_matches_the_makefile():
-    make = (rss.REPO_ROOT / "Makefile").read_text()
-    line = next(row for row in make.splitlines() if row.startswith("CPU_TESTS = "))
-    workflow = (rss.REPO_ROOT / ".github/workflows/verify-gpu-proof.yml").read_text()
-    block = workflow.split("python -m pytest \\\n", 1)[1].split("-q", 1)[0]
-    assert line.removeprefix("CPU_TESTS = ").split() == block.replace("\\", " ").split()
+def test_hosted_cpu_lane_uses_the_local_selector():
+    import yaml
+
+    workflow = rss.REPO_ROOT / ".github/workflows/verify-gpu-proof.yml"
+    steps = yaml.safe_load(workflow.read_text())["jobs"]["cpu-lane"]["steps"]
+    assert any(step.get("run", "").strip() == "make test-cpu PY=python" for step in steps)
 
 
 def test_consumer_migration_example_is_fingerprinted():
