@@ -138,10 +138,10 @@ def _run(exe, q, qd, u, nthreads):
     res = subprocess.run([str(exe), str(nthreads)], input=stdin, capture_output=True, text=True)
 
     assert res.returncode == 0, f"runner exited {res.returncode}: {res.stderr[-1500:]}"
-    return _one_reply(res.stdout)
+    return _one_reply(res.stdout, nv=len(qd))
 
 
-def _one_reply(stdout):
+def _one_reply(stdout, *, nv):
     """The two gradient blocks of the runner's single reply.
 
     The runner answers every complete sample on its input, so more than one
@@ -151,7 +151,12 @@ def _one_reply(stdout):
         found = re.findall(rf"BEGIN {name} (\d+) (\d+)\n(.*?)\nEND {name}", stdout, re.S)
         assert "NEXT_SAMPLE" not in stdout and len(found) == 1, (
             f"expected one {name} reply from one sample, got {len(found)}")
-        out.append(np.array([float(x) for x in found[0][2].split()], dtype=np.float64))
+        rows, cols, raw = found[0]
+        assert (int(rows), int(cols)) == (nv, nv), f"{name}: expected {nv}x{nv}, got {rows}x{cols}"
+        values = np.array([float(x) for x in raw.split()], dtype=np.float64)
+        assert values.size == nv * nv, f"{name}: expected {nv * nv} entries, got {values.size}"
+        assert np.isfinite(values).all(), f"{name}: nonfinite result"
+        out.append(values)
     return tuple(out)
 
 

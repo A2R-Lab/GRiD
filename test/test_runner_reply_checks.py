@@ -80,17 +80,32 @@ def test_sample_order_check_compares_each_named_block(monkeypatch, replacement):
 
 
 def _reply(q, qd):
-    return (f"BEGIN forward_dynamics_gradient_q 1 2\n{q} {q}\nEND forward_dynamics_gradient_q\n"
-            f"BEGIN forward_dynamics_gradient_qd 1 2\n{qd} {qd}\nEND forward_dynamics_gradient_qd\n")
+    return (f"BEGIN forward_dynamics_gradient_q 2 2\n{q} {q} {q} {q}\nEND forward_dynamics_gradient_q\n"
+            f"BEGIN forward_dynamics_gradient_qd 2 2\n{qd} {qd} {qd} {qd}\nEND forward_dynamics_gradient_qd\n")
 
 
 def test_the_spill_test_reads_one_reply():
-    dq, dqd = spill._one_reply(_reply(1.5, 2.5))
-    assert dq.tolist() == [1.5, 1.5] and dqd.tolist() == [2.5, 2.5]
+    dq, dqd = spill._one_reply(_reply(1.5, 2.5), nv=2)
+    assert dq.tolist() == [1.5] * 4 and dqd.tolist() == [2.5] * 4
 
 
 @pytest.mark.parametrize("stdout", [_reply(1, 2) + "NEXT_SAMPLE\n" + _reply(3, 4),
                                     _reply(1, 2) + _reply(3, 4), ""])
 def test_the_spill_test_refuses_more_or_fewer_than_one_reply(stdout):
     with pytest.raises(AssertionError):
-        spill._one_reply(stdout)
+        spill._one_reply(stdout, nv=2)
+
+
+@pytest.mark.parametrize("bad", ["", "1", "1 2 3 4 5", "1 nan 2 3", "1 2 inf 3", "1 2 3 -inf"])
+@pytest.mark.parametrize("name", ["forward_dynamics_gradient_q", "forward_dynamics_gradient_qd"])
+def test_spill_rejects_malformed_block_even_when_runners_agree(bad, name):
+    reply = _reply(1, 2)
+    tag = f"BEGIN {name} 2 2\n"
+    prefix, rest = reply.split(tag)
+    with pytest.raises(AssertionError, match=name):
+        spill._one_reply(prefix + tag + bad + "\nEND " + rest.split("\nEND ", 1)[1], nv=2)
+
+
+def test_spill_rejects_same_size_wrong_shape():
+    with pytest.raises(AssertionError, match="forward_dynamics_gradient_q"):
+        spill._one_reply(_reply(1, 2).replace("2 2\n", "1 4\n", 1), nv=2)
