@@ -618,3 +618,34 @@ def test_registration_and_planning_reject_the_same_invalid_build(stubs, opts, me
         with pytest.raises(ValueError, match=message):
             fn("probe", urdf_string=URDF, cache_dir=stubs.cache_dir, cuda_arch=ARCH, **opts)
     assert (stubs.generate_calls, stubs.compile_calls) == (0, 0)
+
+
+def test_identical_sphere_headers_keep_source_identity_per_registration(stubs, tmp_path, monkeypatch):
+    import hashlib
+    from grid_rbd._compile import generate_sources
+    from test._sphere_cover_fixture import gen3_fixture
+
+    src = gen3_fixture(tmp_path / "gen3.urdf")
+    a = src.read_bytes()
+    versions = {"original": a, "annotated": a + b"\n<!-- same geometry -->\n"}
+    monkeypatch.setattr(grid_rbd, "generate_sources", generate_sources)
+    kwargs = dict(cuda_arch=ARCH, cache_dir=stubs.cache_dir,
+                  algorithm_list=["kinematics"], collision=True, collision_res=.15)
+
+    def identity(meta):
+        return meta["sphere_overlap"]["artifact_identity"]
+
+    keys, headers = set(), set()
+    for name in ("original", "annotated", "annotated", "original"):
+        src.write_bytes(versions[name])
+        key, so, meta = grid_rbd.warm_robot(name, src, **kwargs)
+        keys.add(key)
+        headers.add(identity(meta)["header_sha256"])
+        assert identity(meta)["urdf_sha256"] == hashlib.sha256(src.read_bytes()).hexdigest()
+    assert len(keys) == len(headers) == stubs.compile_calls == 1
+    for name, source in versions.items():
+        registered = _cache.manifest_lookup(stubs.cache_dir, name)
+        assert identity(registered)["urdf_sha256"] == hashlib.sha256(source).hexdigest()
+    # The original compile record remains the identity of the publishing source.
+    published = json.loads((so.parent / "meta.json").read_text())
+    assert identity(published)["urdf_sha256"] == hashlib.sha256(a).hexdigest()

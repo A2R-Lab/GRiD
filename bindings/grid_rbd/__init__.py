@@ -787,6 +787,16 @@ def warm_robot(
             "store_dir": str(entry_dir) if cached else None,
             "would": would,
         }
+    def bind_registration(key, so_path, meta):
+        # Two URDF revisions can emit identical code. Keep the compile record
+        # immutable, but attribute the named report to this registration.
+        if "sphere_overlap" in meta:
+            report = meta["sphere_overlap"]
+            identity = dict(report["artifact_identity"], urdf_sha256=hashlib.sha256(urdf_bytes).hexdigest())
+            meta = dict(meta, sphere_overlap=dict(report, artifact_identity=identity))
+        manifest_register(cache_dir, name, key, meta)
+        return key, so_path, meta
+
     if not (force_rebuild or untracked_inputs):
         mapped = keymap_lookup(cache_dir, input_key)
         if mapped:
@@ -801,8 +811,7 @@ def warm_robot(
             stale = stale or stale_hit_reasons(entry_dir, identity)
             if not stale:
                 record_cache_event("wrapper", "hit")
-                manifest_register(cache_dir, name, mapped, meta)
-                return mapped, so_path, meta
+                return bind_registration(mapped, so_path, meta)
             _log.info("grid_rbd: cache pointer for %s rejected (%s); regenerating",
                       name, "; ".join(stale))
 
@@ -875,8 +884,7 @@ def warm_robot(
 
     if not untracked_inputs:
         keymap_record(cache_dir, input_key, content_key)
-    manifest_register(cache_dir, name, content_key, meta)
-    return content_key, so_path, meta
+    return bind_registration(content_key, so_path, meta)
 
 
 def _register_on_miss(name: str, cache_dir, urdf_path: str | None, register_opts: dict,
