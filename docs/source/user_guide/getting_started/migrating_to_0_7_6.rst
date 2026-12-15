@@ -48,7 +48,10 @@ return the same orders.
    A robot registered with ``output_convention="mujoco"`` and no
    ``use_joint_dynamics`` argument is now built with the URDF's joint damping
    and friction. In 0.7.5 it was built without them. Pass
-   ``use_joint_dynamics=False`` to keep the old dynamics.
+   ``use_joint_dynamics=False`` to keep the old dynamics. These defaults
+   also apply when ``get_robot(name, urdf_path=...)`` builds a missing
+   registration. A name already in the cache keeps its baked settings.
+   Use ``register_robot`` to change them.
 
 On the standard interfaces the default stays off, which matches Pinocchio, so
 the same robot gives different accelerations under the two conventions unless
@@ -118,6 +121,11 @@ no change, because there ``nq`` equals ``nv``. The raw-coordinate state cost
 and the tangent state cost remain two functions: on a quaternion, the same
 orientation with the opposite sign costs 2 in raw coordinates and 0 in the
 tangent.
+
+For a generated C++ geometric cost, index the column-major Hessian with
+``row + (2 * nv) * column``. Using the old state width as a stride silently
+reads different coefficients. On floating go2 the stride is 36, even though
+the stored state has 37 entries.
 
 5. External force: one layout, validated
 ----------------------------------------

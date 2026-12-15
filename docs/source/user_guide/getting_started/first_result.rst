@@ -1,23 +1,34 @@
 First result
 ============
 
-This page runs forward dynamics on the GPU for a robot arm and checks the
-answer against the equations of motion. It needs an NVIDIA GPU, the CUDA
-toolkit with ``nvcc`` on the path, and the base install from
-:doc:`installation`. It needs no repository checkout: the model ships inside
-the package starting with GRiD 0.7.6.
+Check the installation on CPU
+-----------------------------
+
+After :doc:`installation`, run this in Python from any directory. GRiD 0.7.6
+ships two robots with the package. This checks the fixed-base go2 model
+without compiling CUDA or downloading files.
+
+.. literalinclude:: ../../../../examples/preview_go2.py
+   :language: python
+
+Expect ``12 12 52`` for the position width, velocity width and number of
+preview spheres. The supplied model has massless frames, so you may also see
+a warning. This preview checks geometry only.
+
+For the following dynamics checks, use an NVIDIA GPU with a compatible CUDA
+toolkit, ``nvcc`` on your path and a C++17 host compiler.
 
 A fixed-base arm
 ----------------
 
-Save the following as ``first_result_iiwa14.py`` and run it with ``python``.
+Run :download:`first_result_iiwa14.py <../../../../examples/first_result_iiwa14.py>` with ``python``.
 
 .. literalinclude:: ../../../../examples/first_result_iiwa14.py
    :language: python
 
 The first run generates the CUDA code for the KUKA iiwa14 and compiles it,
 which takes one to three minutes and prints a notice saying so. Later runs
-load the cached build in under a second. :doc:`building_and_caching` covers
+reuse the cached build when the inputs match. :doc:`building_and_caching` covers
 where the cache lives and what invalidates it.
 
 The script asks for a batch of accelerations, computes the joint torques that
@@ -34,7 +45,7 @@ the position and velocity widths; they are equal for this arm.
 A floating-base quadruped
 -------------------------
 
-The same check on the Unitree go2 with a free base:
+Run :download:`first_result_go2.py <../../../../examples/first_result_go2.py>` for the same check on the Unitree go2 with a free base.
 
 .. literalinclude:: ../../../../examples/first_result_go2.py
    :language: python

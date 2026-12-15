@@ -492,8 +492,9 @@ elapsed time. Receipt recording still requires its separate approval.
 ### Architecture receipts
 
 One receipt per architecture. The primary receipt, `gpu-proof.json`, is recorded
-on the RTX 5090 (sm_120); it gates CI, defines the collection manifest and is the
-only receipt the release workflow verifies. Secondary receipts document other
+on the RTX 5090 (sm_120). It gates CI and defines the collection manifest.
+See [hardware receipt tiers](#hardware-receipt-tiers) for which secondary
+receipts a release requires. Secondary receipts document other
 architectures and live under `receipts/` (`receipts/gpu-proof-sm87.json` for the
 Jetson Orin); `test/gpu-proof-receipts.yaml` maps each compute capability to its
 receipt path, its header-key ledger and, when it needs one, its own expected-skips
@@ -515,8 +516,7 @@ itself counts as dirt until it is committed. CI's verify job runs the same
 `--verify-all` over every committed secondary receipt.
 `make verify-all` verifies every receipt on disk, one line per architecture, and
 `test/receipt_integrity.py --table` prints their rows for the compatibility page.
-A release does not wait for secondary receipts; they are documentation of the
-other architectures, recorded when those machines are available.
+Historical verification alone does not establish release freshness.
 
 Jetson resource budget for a secondary receipt (Orin, 64 GB, twelve cores). The
 10-24 attempt rebooted the box out of memory inside the compile pool (guide

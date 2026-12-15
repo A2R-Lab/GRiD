@@ -1,18 +1,16 @@
 GRiD documentation
 ==================
 
-`GRiD <https://github.com/A2R-Lab/GRiD>`_ generates optimized, robot-specific
-CUDA C++ from a URDF: dynamics, kinematics and collisions, their analytical
-derivatives and Hessians, and a plant layer for trajectory optimization. The
-Python interfaces are a numpy handle, a ``jax.jit``-able FFI surface and
-``torch.autograd``-aware ops, all backed by one content-addressed ``.so``
-cache. GRiD is the dynamics layer underneath
-`GATO <http://a2r-lab.org/GATO/>`_, `MPCGPU <https://a2r-lab.org/publication/mpcgpu/>`_,
-`HJCD-IK <https://a2r-lab.org/publication/hjcdik/>`_ and other A2R Lab GPU
-solvers, built on `GLASS <http://a2r-lab.org/GLASS/>`_ (block-local linear
-algebra), `RBDReference <https://github.com/A2R-Lab/RBDReference>`_ (the
-Pinocchio-validated numpy oracle every kernel is tested against) and
-`URDFParser <https://github.com/A2R-Lab/URDFParser>`_.
+GRiD generates CUDA from a robot description (URDF). Use it to compute
+dynamics, kinematics, collisions and analytical derivatives in batches.
+
+* **New here?** :doc:`Install GRiD <user_guide/getting_started/installation>`
+  and :doc:`run the first example <user_guide/getting_started/first_result>`
+  on a bundled robot. Start on CPU. The dynamics check needs CUDA.
+* **Upgrading?** :doc:`Check the 0.7.6 migration guide <user_guide/getting_started/migrating_to_0_7_6>`
+  before unpacking second derivatives.
+* **Building a CUDA application?** :doc:`Generate a header <user_guide/cuda/codegen>`
+  and call GRiD from your own kernel.
 
 .. _library-overview:
 
@@ -139,7 +137,7 @@ For collisions, the :ref:`go2 walkthrough <go2-first-run>` has a URDF, Python sc
 Inspect the robot on CPU, then compute self-clearance on the GPU and check
 the minimum independently in NumPy using the same world centres.
 
-The backend examples below use models from a recursive GRiD checkout.
+The backend examples below use models bundled with the Python package.
 For source setup and CUDA-enabled JAX or PyTorch extras, see
 :doc:`installation <user_guide/getting_started/installation>`. The first
 robot registration compiles CUDA; later compatible loads reuse the build.
@@ -153,7 +151,7 @@ robot registration compiles CUDA; later compatible loads reuse the build.
          import numpy as np
          import grid_rbd
 
-         r = grid_rbd.load_robot("grid_assets/robots/iiwa14.urdf")
+         r = grid_rbd.load_robot(grid_rbd.example_urdf("iiwa14"))
          q = np.zeros((8, r.nq), np.float32)
          qd, u = (np.zeros((8, r.nv), np.float32) for _ in range(2))
          qdd = r.forward_dynamics(q, qd, u)                 # (8, 7)
@@ -168,7 +166,7 @@ robot registration compiles CUDA; later compatible loads reuse the build.
          import jax.numpy as jnp
          import grid_rbd
 
-         r = grid_rbd.load_robot("grid_assets/robots/go2.urdf", backend="jax",
+         r = grid_rbd.load_robot(grid_rbd.example_urdf("go2"), backend="jax",
                                  floating_base=True)
          q = jnp.zeros((8, r.nq), jnp.float32).at[:, 6].set(1.0)   # unit quaternion (x, y, z, w)
          qd = jnp.zeros((8, r.nv), jnp.float32)                    # nv-wide: the tangent width
@@ -184,7 +182,7 @@ robot registration compiles CUDA; later compatible loads reuse the build.
          import torch
          import grid_rbd
 
-         r = grid_rbd.load_robot("grid_assets/robots/iiwa14.urdf", backend="torch")
+         r = grid_rbd.load_robot(grid_rbd.example_urdf("iiwa14"), backend="torch")
          q = torch.zeros(8, r.nq, device="cuda", requires_grad=True)
          qd = torch.zeros(8, r.nv, device="cuda")
          u = torch.zeros(8, r.nv, device="cuda")

@@ -36,23 +36,31 @@ The [original ICRA 2022 paper](https://a2r-lab.org/publication/grid/)
 describes the implementation preserved in the archival [robot-acceleration/GRiD](https://github.com/robot-acceleration/GRiD)
 repository; it does not describe the feature set or the performance of this release.
 
-## Two entry points
-Both entry points use the same generated CUDA.
+## Try GRiD on CPU
 
-### Python wrappers
-Start with [First result](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/first_result.html).
-For collisions, try the [go2 walkthrough](https://a2r-lab.org/GRiD/docs/user_guide/cuda/collisions.html#go2-first-run). Download its URDF, Python script, and CUDA source
-into the same directory. With Python in a fresh virtual environment, inspect the fixed-base model on CPU:
+Install the package in a fresh Python environment. The wheel includes two robots.
 
 ```sh
 python -m pip install 'grid-rbd==0.7.6'
-python go2_self_clearance.py go2.urdf --preview-only
 ```
 
-Expect 12 configuration coordinates, 12 velocity coordinates and 52 preview spheres.
-On a supported NVIDIA GPU with the CUDA toolkit, omit `--preview-only` to compute the minimum sphere
-clearance for two poses on the GPU. NumPy checks the result from the baked cover and world centres.
-For your own robot, `grid_rbd.load_robot(urdf)` exposes the compiled CUDA through batched Python calls.
+Inspect the fixed-base go2 without compiling CUDA.
+
+```python
+from grid_rbd import example_urdf
+from grid_rbd.conventions import built_geometry
+
+model = built_geometry(example_urdf("go2"), preview_sphere_resolution_m=0.075)
+desc = model["descriptor"]
+print(desc["nq"], desc["nv"], len(model["spheres"]))
+```
+
+Expect `12 12 52` for the position width, velocity width and preview sphere count.
+
+### Python wrappers
+With an NVIDIA GPU and CUDA toolkit, try [First result](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/first_result.html)
+to check forward dynamics on both bundled robots. The [go2 walkthrough](https://a2r-lab.org/GRiD/docs/user_guide/cuda/collisions.html#go2-first-run)
+computes sphere clearance for two poses and checks it against NumPy.
 
 See [the robot handle](https://a2r-lab.org/GRiD/docs/user_guide/python/robot_handle.html) and
 [installation](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/installation.html).
@@ -60,15 +68,10 @@ Deep tutorial: [gradient descent through GRiD with plain JAX](https://a2r-lab.or
 (`examples/python/ik_gradient_descent.py`).
 
 ### Header-only CUDA
-Generate one self-contained `grid.cuh` and `#include` it in your own kernels. This path needs only the generator and
-`nvcc`: no per-robot `.so` and no Python at runtime.
-```shell
-pip install grid-rbd
-grid-generate robot.urdf -o grid.cuh        # -f floating base, --algorithm-list to trim
-nvcc -arch=sm_90 $(python -m grid_codegen.nvcc_flags) my_kernel.cu   # the header vendors its GLASS linear algebra
-```
-`python -m grid_codegen.nvcc_flags` (or `grid-generate --print-nvcc-flags`) prints the flags the Python
-wrapper and the tests compile with: `-std=c++17 -O3 -ftz=true -prec-div=false -prec-sqrt=false -fmad=true`.
+[Generate a header on CPU](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/installation.html#header-only-use)
+from the packaged iiwa14, then include `grid.cuh` in your own kernels. Use `nvcc` with the flags
+printed by `python -m grid_codegen.nvcc_flags`. The compiled program runs without Python.
+
 See [Generate CUDA for a robot](https://a2r-lab.org/GRiD/docs/user_guide/cuda/codegen.html) and
 [`examples/cuda/`](https://github.com/A2R-Lab/GRiD/tree/main/examples/cuda).
 Deep tutorial: [fuse dynamics into your own kernel](https://a2r-lab.org/GRiD/docs/user_guide/cuda/fused_cuda_control_step.html)

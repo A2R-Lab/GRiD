@@ -28,16 +28,16 @@ Register, then call
    # Cached under ~/.cache/grid-rbd/ by content key.
    handle = grid_rbd.register_robot(
        name="iiwa14",
-       urdf_path="path/to/iiwa.urdf",
+       urdf_path=grid_rbd.example_urdf("iiwa14"),
        floating_base=False,
        max_batch_size=256,
    )
 
    # Fast inference. All methods are 2D-batched on axis 0.
    import numpy as np
-   q  = np.random.randn(64, handle.num_joints).astype(np.float32)
-   qd = np.random.randn(64, handle.num_joints).astype(np.float32)
-   u  = np.random.randn(64, handle.num_joints).astype(np.float32)
+   q  = np.random.randn(64, handle.nq).astype(np.float32)
+   qd = np.random.randn(64, handle.nv).astype(np.float32)
+   u  = np.random.randn(64, handle.nv).astype(np.float32)
 
    qdd = handle.forward_dynamics(q, qd, u)   # shape (64, NV)
    M   = handle.crba(q)                      # shape (64, NV, NV)  (fixed base: NV == NJ)

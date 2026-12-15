@@ -71,16 +71,19 @@ later, ``g++ >= 10``). ``GRID_RBD_CXX_STD`` forces the standard.
 Header-only use
 ~~~~~~~~~~~~~~~
 
-The second entry point uses no Python at run time. The generator emits one
-self-contained ``grid.cuh`` per robot, which you include in your own CUDA
-translation unit and build with ``nvcc``. It needs the ``grid-generate`` tool
-to produce the header, and ``nvcc`` with a host compiler to build your kernel.
+After installing the package, generate a header for the bundled iiwa14
+on CPU. Run these commands in an empty directory. Neither the CUDA Toolkit
+nor a checkout is needed for generation.
 
 .. code-block:: shell
 
-   pip install grid-rbd
-   grid-generate robot.urdf -o grid.cuh      # -f for a floating base
-   nvcc -arch=sm_90 $(python -m grid_codegen.nvcc_flags) my_kernel.cu  # GLASS linear algebra is vendored into the header
+   urdf=$(python -c 'from grid_rbd import example_urdf; print(example_urdf("iiwa14"))')
+   grid-generate "$urdf" --algorithm-list inverse_dynamics -o grid.cuh
+   test -s grid.cuh
+
+Include ``grid.cuh`` in your CUDA program. Compilation needs ``nvcc`` and
+a supported host compiler. Choose the architecture for the target GPU.
+The executable runs without Python.
 
 ``python -m grid_codegen.nvcc_flags`` (or ``grid-generate --print-nvcc-flags``)
 prints the flags the Python package and the tests compile generated headers

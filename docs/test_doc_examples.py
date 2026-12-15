@@ -225,6 +225,15 @@ def test_documented_input_packing(name, nq, nv):
         np.testing.assert_array_equal(q[:, 3:7], [[0, 0, 0, 1]] * 2)
 
 
+def test_readme_preview_uses_wheel_assets(tmp_path, monkeypatch, capsys):
+    script = ROOT / "examples/preview_go2.py"
+    body = script.read_text().split("\n", 1)[1]
+    assert f"```python\n{body}```" in (ROOT / "README.md").read_text()
+    monkeypatch.chdir(tmp_path)
+    _load_script(script)
+    assert capsys.readouterr().out.strip() == "12 12 52"
+
+
 def test_go2_cpu_preview_stops_before_registration(monkeypatch, capsys):
     def unexpected_registration(*args, **kwargs):
         pytest.fail("CPU preview requested a GPU build")

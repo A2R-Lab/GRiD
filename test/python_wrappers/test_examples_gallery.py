@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[2]
 #   "text", None         documentation or repository metadata
 INVENTORY = {
     "examples/README.md": ("text", None),
+    "examples/preview_go2.py": ("lane", "docs/test_doc_examples.py"),
     "examples/first_result_iiwa14.py": ("lane", "test/python_wrappers/test_first_result_examples.py"),
     "examples/first_result_go2.py": ("lane", "test/python_wrappers/test_first_result_examples.py"),
 

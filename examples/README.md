@@ -11,6 +11,7 @@ included in your own kernels).
 
 | Directory | Use it to |
 |---|---|
+| [`preview_go2.py`](preview_go2.py) | inspect the packaged go2 geometry on CPU with no compiler |
 | [`first_result_iiwa14.py`](first_result_iiwa14.py), [`first_result_go2.py`](first_result_go2.py) | get a first number: forward dynamics on a model shipped in the wheel, fixed and floating base, in twenty lines |
 | [`notebooks/`](notebooks/) | learn the Python package in order. Start here. |
 | [`python/`](python/) | see one task per script: tools, runtime parameters, identification, named targets, CUDA graphs, inverse kinematics |
