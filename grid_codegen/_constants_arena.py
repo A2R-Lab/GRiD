@@ -7,7 +7,8 @@ restructuring internals)."""
 import numpy as np
 
 from .helpers._gpu_err import legacy_wrapper_lines
-from .algorithms._idsva_so import idsva_so_body_frame_tot_span
+from .algorithms._fdsva_so import _fdsva_so_use_world_idsva
+from .algorithms._idsva_so import _idsva_so_use_world_frame, idsva_so_body_frame_tot_span
 from .algo_registry import (arena_ctx_from_codegen, compose_arena_full,
                             compose_arena_rungs, ARENA_COMPOSED_KEYS, ARENA_RUNG_KEYS)
 
@@ -554,7 +555,7 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
     # priority families use the full smem arena).
     NB = self.robot.get_num_bodies()
     # generalized_gravity (the larger of the two ID-bias kernels: + s_qd0):
-    #   s_q_qd(2n) + s_out(nv) + s_vaf(18*nb_vaf) + s_qd0(nv) + inner_temp(6n) + XI
+    #   s_q_qd(2n) + s_out(nv) + s_vaf(18*nb_vaf) + s_qd0(nv) + inner_temp(max of 6n and the scratch of inverse_dynamics_inner, six per body) + XI
     # s_vaf is body-indexed by RAW body id inside inverse_dynamics_inner; for mimic
     # robots get_num_joints() (NB) > get_num_pos() (NV) so it MUST be 18*NB here to
     # match the device wrapper's arena (_centroidal.py:68/96) — else the host arena
@@ -655,7 +656,12 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
 
     # world-frame path has its own (smaller) scratch — no gravity-shim shared, no
     # main-sweep extras. Sized via gen_idsva_so_world_frame_temp_mem_size.
-    idsva_so_world_frame_inner_temp_count = self.gen_idsva_so_world_frame_temp_mem_size() if self.robot.floating_base else idsva_so_body_frame_inner_temp_count
+    inline_world = _idsva_so_use_world_frame(self)
+    idsva_so_world_frame_inner_temp_count = (
+        self.gen_idsva_so_world_frame_temp_mem_size()
+        if inline_world or self.generate_idsva_so_world_frame else idsva_so_body_frame_inner_temp_count)
+    inline_so_temp = (idsva_so_world_frame_inner_temp_count if inline_world
+                      else idsva_so_body_frame_inner_temp_count)
     idsva_so_world_frame_base_t_count = (3*n) + idsva_so_world_frame_inner_temp_count + XI_size + rt_xfixed_reserve
     idsva_so_world_frame_full_t_count = idsva_so_world_frame_base_t_count + 4*nv**3
     # ----- idsva_so WORLD-frame per-tier spill ladder -----
@@ -719,10 +725,9 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
     fdsva_so_contract_temp_count = 4*nv**3
     fdsva_so_fd_gradient_inline_temp_count = self.gen_fdsva_so_fd_gradient_inline_temp_mem_size()
     fdsva_so_fd_gradient_inline_spilled_count = self.gen_fdsva_so_fd_gradient_inline_temp_mem_size_spilled()
-    # fdsva_so dispatches to world_frame_inner for floating-base (smaller
-    # footprint + no grav-shim spill) and body_frame_inner for fixed-base.
+    # Size the composed sweep for the same frame selected by the device emitter.
     fdsva_so_inner_idsva_so_temp_count = (
-        idsva_so_world_frame_inner_temp_count if self.robot.floating_base
+        idsva_so_world_frame_inner_temp_count if _fdsva_so_use_world_idsva(self)
         else idsva_so_body_frame_inner_temp_count
     )
     # runtime_transform: the composed XImats helper rebuilds Xfixed into this
@@ -1011,7 +1016,7 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
                              "const int JOINT_FRICTION_MODEL_TANH = 1;",
                              ] if self._jd_tanh_active() else []) + [ \
                              "const int Q_QD_U_STRIDE = " + str(3 * self.robot.get_num_pos()) + ";", \
-                             "// h_q_qd_u / h_q_qd_qdd input ABI (PUBLISHED — docs: user_guide/concepts/input_output_abi):", \
+                             "// h_q_qd_u / h_q_qd_qdd input ABI (PUBLISHED — docs: user_guide/cuda/input_output_abi):", \
                              "// three NUM_POS-wide slots per timestep (stride Q_QD_U_STRIDE = 3*NUM_POS):", \
                              "//   q at +GRID_Q_OFFSET | qd at +GRID_QD_OFFSET | u (or qdd) at +GRID_U_OFFSET.", \
                              "// qd/u/qdd are passed at nq width; floating base: nv live values in the LEADING", \
@@ -1326,13 +1331,13 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
                              "        : grid_shared_arena_bytes<T>(" + str(inverse_dynamics_gradient_device_t_count - inverse_dynamics_gradient_temp_count) + ", TOPOLOGY_HELPERS_COUNT);",
                              "}",
                              "template <typename T, int TIER = GRID_DEFAULT_RESOURCE_TIER> __host__ __device__ constexpr size_t INVERSE_DYNAMICS_GRADIENT_DEVICE_INLINE_WORKSPACE_BYTES() { return (TIER == TIER_SHARED) ? static_cast<size_t>(0) : sizeof(T) * static_cast<size_t>(" + str(inverse_dynamics_gradient_temp_count) + "); }",
-                             "// Per-tier sizes for idsva_so_device (inline-CUDA users only). At TIER_SHARED temp lives in s_temp; at TIER_LITE/MINIMAL it moves to d_workspace, freeing " + str(idsva_so_world_frame_inner_temp_count if self.robot.floating_base else idsva_so_body_frame_inner_temp_count) + "*sizeof(T) bytes of smem. Frame picked at codegen time: " + ("world_frame" if self.robot.floating_base else "body_frame") + ".",
+                             "// Per-tier sizes for idsva_so_device (inline-CUDA users only). At TIER_SHARED temp lives in s_temp; at TIER_LITE/MINIMAL it moves to d_workspace, freeing " + str(inline_so_temp) + "*sizeof(T) bytes of smem. Frame picked at codegen time: " + ("world_frame" if inline_world else "body_frame") + ".",
                              "template <typename T, int TIER = GRID_DEFAULT_RESOURCE_TIER> __host__ __device__ constexpr size_t IDSVA_SO_DEVICE_INLINE_SMEM_BYTES() {",
                              "    return (TIER == TIER_SHARED)",
-                             "        ? grid_shared_arena_bytes<T>(" + str((idsva_so_world_frame_inner_temp_count if self.robot.floating_base else idsva_so_body_frame_inner_temp_count) + XI_size) + ", TOPOLOGY_HELPERS_COUNT)",
+                             "        ? grid_shared_arena_bytes<T>(" + str(inline_so_temp + XI_size) + ", TOPOLOGY_HELPERS_COUNT)",
                              "        : grid_shared_arena_bytes<T>(" + str(XI_size) + ", TOPOLOGY_HELPERS_COUNT);",
                              "}",
-                             "template <typename T, int TIER = GRID_DEFAULT_RESOURCE_TIER> __host__ __device__ constexpr size_t IDSVA_SO_DEVICE_INLINE_WORKSPACE_BYTES() { return (TIER == TIER_SHARED) ? static_cast<size_t>(0) : sizeof(T) * static_cast<size_t>(" + str(idsva_so_world_frame_inner_temp_count if self.robot.floating_base else idsva_so_body_frame_inner_temp_count) + "); }",
+                             "template <typename T, int TIER = GRID_DEFAULT_RESOURCE_TIER> __host__ __device__ constexpr size_t IDSVA_SO_DEVICE_INLINE_WORKSPACE_BYTES() { return (TIER == TIER_SHARED) ? static_cast<size_t>(0) : sizeof(T) * static_cast<size_t>(" + str(inline_so_temp) + "); }",
                              "template <typename T> __host__ __device__ constexpr size_t GRID_GRAD_WORKSPACE_BYTES_PER_TIMESTEP() { return sizeof(T) * static_cast<size_t>(" + str(grad_spill_workspace_t_count) + "); }"] + (
                              # SO-REGION band gating v2 (2026-08-23, the "why 30 GB" fix): the
                              # SO section is a UNION region — its size is the max over the
@@ -2067,6 +2072,8 @@ def gen_init_gridData(self):
             "hd_data->h_dqdd_da = grid_host_alloc<T>(sizeof(T)*(NUM_ARMATURE_PARAMS ? NUM_VEL*NUM_ARMATURE_PARAMS*NUM_TIMESTEPS : 1));",
             "#endif",
         ]
+    # Complete every initialization write before making the arena available on another stream.
+    code_lines.insert(-1, "gpuErrchk(cudaStreamSynchronize(0));")
     # Pinned host staging: page-locked pages let the DMA engine run at full
     # PCIe rate (measured 13.3 GB/s pageable vs ~50 GB/s pinned on gen5) and
     # are a prerequisite for async D2H overlap. cudaMallocHost can exhaust the

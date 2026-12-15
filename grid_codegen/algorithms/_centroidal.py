@@ -25,11 +25,13 @@ Families emitted (each: device + kernel(timing + batch) + host(0/1/2)):
   ccrba                 A (6 x NUM_VEL) + h (6)              -> d_ccrba (6*NV + 6)
   energy                {KE, PE, mechanical}                 -> d_energy (3)
 """
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
+from grid_codegen.kernel_sigs import HostSpec, kernel_definition
 
 from ._frame_jacobian import _emit_world_transform_chainup, _root_translation_chain
 import numpy as np
 
-from grid_codegen.helpers._code_generation_helpers import host_q_input_transfer_lines, gen_emit_host_result_transfer, gen_workspace_repoint_line, host_q_qd_input_transfer_lines, mangle_host_func_defs, wrap_host_single_call_timing
+from grid_codegen.helpers._code_generation_helpers import host_q_input_transfer_lines, gen_emit_host_result_transfer, gen_workspace_repoint_line, host_q_qd_input_transfer_lines, wrap_host_single_call_timing
 
 
 __all__ = [
@@ -48,7 +50,13 @@ __all__ = [
 # ===========================================================================
 
 def _id_bias_inner_temp_mem_size(self):
-    return 6 * self.robot.get_num_pos()
+    # At least the scratch of inverse_dynamics_inner itself: one slot of six per
+    # BODY, which is more than six per coordinate on a fixed base with mimic joints.
+    # Sized per coordinate alone, the inner's writes for the last bodies ran past
+    # the arena of nonlinear_effects, generalized_gravity and gravity_torque (an
+    # illegal access on a small coupled chain). Unchanged where six per coordinate
+    # already covers it (no mimic joints, or a floating base).
+    return max(6 * self.robot.get_num_pos(), self.gen_inverse_dynamics_inner_temp_mem_size())
 
 
 def gen_id_bias_device(self, gravity_only):
@@ -60,8 +68,9 @@ def gen_id_bias_device(self, gravity_only):
                    "s_qd is the vector of joint velocities (ignored for gravity)",
                    "d_robotModel is the GPU model helpers",
                    "gravity is the gravity constant"]
+    force_arg = "" if gravity_only else "T *d_f_ext, "
     func_def = ("void " + name + "_device(T *s_out, const T *s_q, const T *s_qd, "
-                "const robotModel<T> *d_robotModel, const T gravity) {")
+                "const robotModel<T> *d_robotModel, " + force_arg + "const T gravity) {")
     desc = ("Compute the generalized gravity g(q) = RNEA(q, 0, 0)" if gravity_only
             else "Compute the nonlinear (bias) effects c(q,qd) = RNEA(q, qd, 0)")
     # s_vaf is consumed by inverse_dynamics_inner, which writes it body-indexed by
@@ -91,7 +100,7 @@ def gen_id_bias_device(self, gravity_only):
         self.gen_inverse_dynamics_inner_function_call(
             compute_c=True, use_qdd_input=use_qdd,
             updated_var_names=dict(s_c_name="s_out", s_qd_name=qd_arg,
-                                   s_qdd_name="s_qdd", d_f_ext_name="nullptr"))
+                                   s_qdd_name="s_qdd", d_f_ext_name="nullptr" if gravity_only else "d_f_ext"))
 
     self.gen_device_wrapper(
         desc, func_def, _id_bias_inner_temp_mem_size(self), _inner,
@@ -130,7 +139,7 @@ def _emit_id_bias_kernel_body(self, gravity_only, single_call_timing, mjx_kernel
         # non-base entries [3:] stay 0.
         self.gen_add_code_line("glass::set_const<T, " + str(nv) + ">(static_cast<T>(0), s_qdd);")
 
-    def _compute():
+    def _compute(force):
         self.gen_load_update_XImats_helpers_function_call()
         if gravity_only:
             self.gen_add_code_line("glass::set_const<T, " + str(nv) + ">(static_cast<T>(0), s_qd0);")
@@ -138,7 +147,7 @@ def _emit_id_bias_kernel_body(self, gravity_only, single_call_timing, mjx_kernel
         self.gen_inverse_dynamics_inner_function_call(
             compute_c=True, use_qdd_input=use_qdd,
             updated_var_names=dict(s_c_name="s_out", s_qd_name=qd_arg,
-                                   s_qdd_name="s_qdd", d_f_ext_name="nullptr"))
+                                   s_qdd_name="s_qdd", d_f_ext_name=force))
 
     if not single_call_timing:
         self.gen_add_parallel_loop("k", "NUM_TIMESTEPS", block_level=True)
@@ -160,7 +169,7 @@ def _emit_id_bias_kernel_body(self, gravity_only, single_call_timing, mjx_kernel
                 self.gen_mjx_quat_reorder(q_name="s_q")
             self.gen_add_end_control_flow()
         self.gen_add_code_line("// compute")
-        _compute()
+        _compute("nullptr" if gravity_only else "(d_f_ext ? d_f_ext + size_t(k)*6*NUM_BODIES : nullptr)")
         self.gen_add_sync()
         # mjx output: the bias is a covector -> base-linear rows rotate by R
         # (base_rotate). For nonlinear_effects the omega x v acceleration coupling is
@@ -180,7 +189,7 @@ def _emit_id_bias_kernel_body(self, gravity_only, single_call_timing, mjx_kernel
             _zero_qdd()
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
         self.gen_anti_licm_input_reload("q_qd", str(input_count), feedback_from="out")
-        _compute()
+        _compute("nullptr" if gravity_only else "d_f_ext")
         self.gen_anti_licm_output_write("out")
         self.gen_add_end_control_flow()
         self.gen_kernel_save_result("out", str(nv))
@@ -188,9 +197,7 @@ def _emit_id_bias_kernel_body(self, gravity_only, single_call_timing, mjx_kernel
 
 def gen_id_bias_kernel(self, gravity_only, single_call_timing=False):
     name = "generalized_gravity" if gravity_only else "nonlinear_effects"
-    func_def = ("void " + name + "_kernel(T *d_out, unsigned char *d_workspace, "
-                "const T *d_q_qd, const int stride_q_qd, "
-                "const robotModel<T> *d_robotModel, const T gravity, const int NUM_TIMESTEPS) {")
+    func_def = kernel_definition(name)
     if single_call_timing:
         func_def = func_def.replace("kernel(", "kernel_single_timing(")
     self.gen_add_func_doc("Compute " + name + " (RNEA bias) per timestep", [], [], None)
@@ -218,28 +225,20 @@ def gen_id_bias_host(self, gravity_only, mode=0):
     macro = "INVERSE_DYNAMICS_BIAS_DYNAMIC_SHARED_MEM_BYTES<T>()"
     single_call_timing = (mode == 1)
     compute_only = (mode == 2)
-    func_def_start = ("void " + name + "(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, "
-                      "const T gravity, const int num_timesteps,")
-    func_def_end = "                      const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec(name)
     self.gen_add_func_doc("Compute " + name + " (RNEA bias)", [], [], None)
     # MUJOCO_OUTPUT (floating-base both bias kernels) host template flag:
     # forwarded to the kernel launch. The kernel template is <T, RESOURCE_TIER, MUJOCO_OUTPUT>
     # so the flag must be named positionally (tier defaulted explicitly). Added LAST so
     # existing positional template args are unaffected; default false -> byte-identical.
     mjx_host = self.robot.floating_base
-    if mjx_host:
-        self.gen_add_code_line("template <typename T, bool USE_COMPRESSED_MEM = false, gridDataKind KIND = GRID_DATA_ALL, bool MUJOCO_OUTPUT = false>")
-    else:
-        self.gen_add_code_line("template <typename T, bool USE_COMPRESSED_MEM = false, gridDataKind KIND = GRID_DATA_ALL>")
-    self.gen_add_code_line("__host__")
-    self.gen_add_code_line(func_def_start)
-    self.gen_add_code_line(func_def_end, True)
-    self.gen_add_code_line("static_assert(KIND == GRID_DATA_ALL || KIND == GRID_DATA_DYNAMICS, \"" + name + " requires all-data or dynamics gridData\");")
+    gen_host_wrapper(self, host, single_call_timing, compute_only,
+        mujoco=mjx_host, tier=False)
     kbase = name + ("_kernel_single_timing" if single_call_timing else "_kernel")
     kname = (kbase + "<T, GRID_DEFAULT_RESOURCE_TIER, MUJOCO_OUTPUT>") if mjx_host else (kbase + "<T>")
+    load = "" if gravity_only else "d_f_ext,"
     func_call = (kname + "<<<block_dimms,thread_dimms," + macro + ">>>(hd_data->d_c,hd_data->d_workspace,"
-                 "hd_data->d_q_qd,stride_q_qd,d_robotModel,gravity,num_timesteps);")
+                 "hd_data->d_q_qd,stride_q_qd,d_robotModel," + load + "gravity,num_timesteps);")
     if not compute_only:
         self.gen_add_code_lines(host_q_qd_input_transfer_lines(single_call_timing))
     else:
@@ -331,8 +330,10 @@ def gen_centroidal_inner(self):
          "s_q is the vector of joint positions (unused; q is baked into s_Xhom)"),
         "s_Xhom is the per-joint LOCAL homogeneous transforms",
         "d_robotModel is the GPU model helpers (for the constant body inertias)",
-        "s_temp is scratch of size " + str(_centroidal_inner_temp_mem_size(self)),
-        "s_J_ext is the spilled-J band (used only when !J_IN_SMEM; pass nullptr when J_IN_SMEM)"]
+        "s_temp is scratch of size " + str(_centroidal_inner_temp_mem_size(self)) + " when J_IN_SMEM, "
+        + str(_centroidal_inner_temp_mem_size(self, j_in_smem=False)) + " when !J_IN_SMEM",
+        "s_J_ext is the spilled-J band (used only when !J_IN_SMEM; pass nullptr when J_IN_SMEM); size 6*NUM_VEL*NUM_BODIES = "
+        + str(_centroidal_inner_temp_mem_size(self) - _centroidal_inner_temp_mem_size(self, j_in_smem=False))]
     func_def_middle = "T *s_A, T *s_com, T *s_extra, const T *s_q, const T *s_Xhom, const robotModel<T> *d_robotModel, "
     func_def = "void centroidal_inner(" + func_def_middle + "T *s_temp, T *s_J_ext) {"
     self.gen_add_func_doc("Compute the world momentum map, composite inertia, CoM and CMM", [], func_params, None)
@@ -718,14 +719,12 @@ def _gen_kin_centroidal_kernel(self, name, out_size, has_qd, has_gravity, single
     nv = self.robot.get_num_vel()
     input_count = (2 * n) if has_qd else n
     in_name = "q_qd" if has_qd else "q"
-    grav = ", const T gravity" if has_gravity else ""
     NB = self.robot.get_num_bodies()
     sJ = 6 * nv * NB
     PRED = name.upper() + "_J_IN_SMEM"
     SMEM = name.upper() + "_J_SMEM"
     SLOT = name.upper() + "_J_SLOT"
-    func_def = ("void " + name + "_kernel(T *d_out, unsigned char *d_workspace, const T *d_" + in_name + ", const int stride_" + in_name + ", "
-                "const robotModel<T> *d_robotModel" + grav + ", const int NUM_TIMESTEPS) {")
+    func_def = kernel_definition(name)
     if single_call_timing:
         func_def = func_def.replace("kernel(", "kernel_single_timing(")
     self.gen_add_func_doc("Compute " + name + " per timestep", [], [], None)
@@ -847,25 +846,15 @@ def _gen_kin_centroidal_host(self, name, out_buf, out_size, has_qd, has_gravity,
     single_call_timing = (mode == 1)
     compute_only = (mode == 2)
     in_name = "q_qd" if has_qd else "q"
-    grav_param = "const T gravity, " if has_gravity else ""
     grav_arg = "gravity," if has_gravity else ""
-    func_def_start = ("void " + name + "(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, " + grav_param +
-                      "const int num_timesteps,")
-    func_def_end = "                      const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec(name)
     self.gen_add_func_doc("Compute " + name, [], [], None)
     # MUJOCO_OUTPUT (floating only) host flag, LAST: forwarded to the kernel launch
     # naming the tier positionally (<T, GRID_DEFAULT_RESOURCE_TIER, MUJOCO_OUTPUT>) to
     # reach the trailing flag. Default false -> byte-identical pin codegen.
     mjx_host = self.robot.floating_base
-    if mjx_host:
-        self.gen_add_code_line("template <typename T, bool USE_COMPRESSED_MEM = false, gridDataKind KIND = GRID_DATA_ALL, bool MUJOCO_OUTPUT = false, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    else:
-        self.gen_add_code_line("template <typename T, bool USE_COMPRESSED_MEM = false, gridDataKind KIND = GRID_DATA_ALL, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    self.gen_add_code_line("__host__")
-    self.gen_add_code_line(func_def_start)
-    self.gen_add_code_line(func_def_end, True)
-    self.gen_add_code_line("static_assert(KIND == GRID_DATA_ALL || KIND == GRID_DATA_KINEMATICS, \"" + name + " requires all-data or kinematics gridData\");")
+    gen_host_wrapper(self, host, single_call_timing, compute_only,
+        mujoco=mjx_host, kind_rule='kinematics')
     if mjx_host:
         ktmpl = "<T, RESOURCE_TIER, MUJOCO_OUTPUT>"
         kname = name + ("_kernel_single_timing" if single_call_timing else "_kernel") + ktmpl

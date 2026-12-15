@@ -1,6 +1,5 @@
 import xml.etree.ElementTree as ET
 
-import numpy as np
 import pytest
 
 from grid_codegen.algorithms._spherize import spherize_urdf

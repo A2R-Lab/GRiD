@@ -1,4 +1,7 @@
-from grid_codegen.helpers._code_generation_helpers import _gen_mjx_build_R_lines, gen_launch_pair, gen_emit_host_result_transfer, gen_workspace_cast_expr, gen_workspace_repoint_line, host_mode_flags, host_q_qd_input_transfer_lines, host_std_func_params, mangle_host_func_defs, wrap_host_single_call_timing
+from grid_codegen.helpers._call_arguments import call_arguments, ordered_arguments
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
+from grid_codegen.kernel_sigs import HostSpec, kernel_definition
+from grid_codegen.helpers._code_generation_helpers import _gen_mjx_build_R_lines, gen_launch_pair, gen_emit_host_result_transfer, gen_workspace_cast_expr, gen_workspace_repoint_line, host_mode_flags, host_q_qd_input_transfer_lines, host_std_func_params, wrap_host_single_call_timing
 
 
 from grid_codegen.helpers._topology_helpers import _jd_alpha_fold
@@ -306,29 +309,17 @@ def _rewrite_inverse_dynamics_gradient_temp_accesses_for_spill(code):
     return replace_accesses(replace_accesses(code, True), False)
 
 def gen_inverse_dynamics_gradient_inner_function_call(self, updated_var_names = None):
-    var_names = dict( \
-        s_dc_du_name = "s_dc_du", \
-        s_vaf_name = "s_vaf", \
-        s_q_name = "s_q", \
-        s_qd_name = "s_qd", \
-        s_qdd_name = "s_qdd", \
-        s_temp_name = "s_temp", \
-        d_temp_spill_name = "nullptr", \
-        temp_spill_flag_name = "false", \
-        gravity_name = "gravity", \
-        d_robotModel_name = "d_robotModel"
-    )
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
-    inverse_dynamics_gradient_code_start = "inverse_dynamics_gradient_inner<T, " + var_names["temp_spill_flag_name"] + ">(" + var_names["s_dc_du_name"] + ", " + var_names["s_q_name"] + ", " + var_names["s_qd_name"] + ", "
+    var_names = call_arguments(
+        updated_var_names, "s_dc_du", "s_vaf", "s_q", "s_qd", "s_qdd", "s_temp", "gravity", "d_robotModel",
+        d_temp_spill="nullptr", temp_spill_flag="false")
+    inverse_dynamics_gradient_code_start = "inverse_dynamics_gradient_inner<T, " + var_names["temp_spill_flag_name"] + ">(" + ordered_arguments(var_names, "s_dc_du", "s_q", "s_qd") + ", "
     if self.robot_has_variable_couplings():
         inverse_dynamics_gradient_code_start += var_names["s_qdd_name"] + ", "
     inverse_dynamics_gradient_code_middle = var_names["s_vaf_name"] + ", " + self.gen_insert_helpers_function_call()
     # runtime_joint_dynamics: forward d_robotModel into the inner (trailing defaulted
     # param) so the damping-diag term can read the mutable table; omitted when off.
     _idg_rt_jd = (", " + var_names["d_robotModel_name"]) if self._emits_model_ptr() else ""
-    inverse_dynamics_gradient_code_end = var_names["s_temp_name"] + ", " + var_names["d_temp_spill_name"] + ", " + var_names["gravity_name"] + _idg_rt_jd + ");"
+    inverse_dynamics_gradient_code_end = ordered_arguments(var_names, "s_temp", "d_temp_spill", "gravity") + _idg_rt_jd + ");"
     inverse_dynamics_gradient_code = inverse_dynamics_gradient_code_start + inverse_dynamics_gradient_code_middle + inverse_dynamics_gradient_code_end
     self.gen_add_code_line(inverse_dynamics_gradient_code)
 
@@ -344,7 +335,7 @@ def gen_inverse_dynamics_gradient_inner(self):
                    "s_q is the vector of joint positions", \
                    "s_qd is the vector of joint velocities", \
                    "s_vaf are the helper intermediate variables computed by inverse_dynamics", \
-                   "s_temp is a pointer to helper shared memory of size 66*NUM_JOINTS + 6*sparse_dv,da,df_col_needs = " + \
+                   "s_temp is a pointer to helper shared memory of size " + \
                             str(self.gen_inverse_dynamics_gradient_inner_temp_mem_size()), \
                    "gravity is the gravity constant"]
     func_def_start = "void inverse_dynamics_gradient_inner(T *s_dc_du, const T *s_q, const T *s_qd, const T *s_vaf, "
@@ -1599,7 +1590,7 @@ def gen_inverse_dynamics_gradient_device(self, use_qdd_input = False):
         "s_dc_du is the output buffer (caller places); size 2*NUM_VEL*NUM_VEL = " + str(2*n*n),
         "s_q is the vector of joint positions",
         "s_qd is the vector of joint velocities",
-        "s_vaf is the id intermediate band (caller places); size 18*NUM_JOINTS = " + str(18*n),
+        "s_vaf is the id intermediate band (caller places); " + self.gen_vaf_band_doc(n, "NUM_VEL"),
         "s_temp is the shared scratch pool (used when SCRATCH_IN_SMEM)",
         "d_workspace is the global scratch pool (used when !SCRATCH_IN_SMEM)",
         "d_temp_spill is the inverse_dynamics_gradient da_df band spill region (used when USE_DA_DF_SPILL)",
@@ -1632,7 +1623,7 @@ def gen_inverse_dynamics_gradient_device(self, use_qdd_input = False):
         # unit). Gated on mjx_device so fixed-base headers stay byte-identical.
         self.gen_add_code_line("template <typename T, bool TEMP_IN_SMEM>")
         self.gen_add_code_line("__device__")
-        self.gen_add_code_line("void crba_inner(T *s_M, const T *s_q, const T *s_qd, T *s_XImats, int *s_topology_helpers, T *s_temp, T *d_workspace, const T gravity);  // fwd decl (default arg lives on the definition)")
+        self.gen_add_code_line("void crba_inner(T *s_M, const T *s_q, T *s_XImats, int *s_topology_helpers, T *s_temp, T *d_workspace);  // fwd decl (default arg lives on the definition)")
     if mjx_device:
         self.gen_add_code_line("template <typename T, bool SCRATCH_IN_SMEM = true, bool USE_DA_DF_SPILL = false, bool MUJOCO_OUTPUT = false>")
     else:
@@ -1697,7 +1688,7 @@ def _emit_inverse_dynamics_gradient_kernel_body_for_flags(self, NUM_POS, n, use_
     # MIMIC robot (fixed base) NB > nv, so size it 18*NB to avoid overflowing
     # into the adjacent arena buffers. Non-mimic keeps 18*n (byte-identical;
     # for floating non-mimic nv > NB so 18*n already covers the body writes).
-    _vaf_cnt = 18 * (self.robot.get_num_joints() if self.robot_has_mimic_joints() else n)
+    _vaf_cnt = self.gen_vaf_band_size(n)
     extra_t_buffers = [("s_q_qd", n + NUM_POS), ("s_dc_du", n*2*n), ("s_vaf", _vaf_cnt)]
     if use_qdd_input:
         extra_t_buffers.append(("s_qdd", n))
@@ -1787,14 +1778,11 @@ def gen_inverse_dynamics_gradient_kernel(self, use_qdd_input = False, single_cal
                    "gravity is the gravity constant", \
                    "num_timesteps is the length of the trajectory points we need to compute over (or overloaded as test_iters for timing)"]
     func_notes = []
-    func_def_start = "void inverse_dynamics_gradient_kernel(T *d_dc_du, unsigned char *d_workspace, const T *d_q_qd, const int stride_q_qd, "
-    func_def_end = "T *d_f_ext, const robotModel<T> *d_robotModel, const T gravity, const int NUM_TIMESTEPS) {"
     if use_qdd_input:
-        func_def_start += "const T *d_qdd, "
         func_params.insert(-2,"d_qdd is the vector of joint accelerations")
     else:
         func_notes.append("optimized for qdd = 0")
-    func_def = func_def_start + func_def_end
+    func_def = kernel_definition("inverse_dynamics_gradient", overload=0 if use_qdd_input else 1)
     if single_call_timing:
         func_def = func_def.replace("kernel(", "kernel_single_timing(")
     self.gen_add_func_doc("Computes the gradient of inverse dynamics",func_notes,func_params,None)
@@ -1825,9 +1813,7 @@ def gen_inverse_dynamics_gradient_host(self, mode = 0):
     # define function def and params
     func_params = host_std_func_params()
     func_notes = []
-    func_def_start = "void inverse_dynamics_gradient(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const T gravity, const int num_timesteps,"
-    func_def_end =   "                               const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec("inverse_dynamics_gradient", indent=31)
     # then generate the code
     self.gen_add_func_doc("Compute the RNEA (Recursive Newton-Euler Algorithm)",\
                           func_notes,func_params,None)
@@ -1837,20 +1823,14 @@ def gen_inverse_dynamics_gradient_host(self, mode = 0):
     # identical. The qdd=0 launch never carries it (mjx needs the with-qdd surface).
     mjx_host = (self.robot.floating_base
                 and not (self.robot_has_mimic_joints() or self.robot.robot_has_skew_axis() or self.robot.robot_has_spherical()))
-    if mjx_host:
-        self.gen_add_code_line("template <typename T, bool USE_QDD_FLAG = false, bool USE_COMPRESSED_MEM = false, gridDataKind KIND = GRID_DATA_ALL, bool MUJOCO_OUTPUT = false, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    else:
-        self.gen_add_code_line("template <typename T, bool USE_QDD_FLAG = false, bool USE_COMPRESSED_MEM = false, gridDataKind KIND = GRID_DATA_ALL, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    self.gen_add_code_line("__host__")
-    self.gen_add_code_line(func_def_start)
-    self.gen_add_code_line(func_def_end, True)
-    self.gen_add_code_line("static_assert(KIND == GRID_DATA_ALL || KIND == GRID_DATA_DYNAMICS, \"inverse_dynamics_gradient requires all-data or dynamics gridData\");")
+    gen_host_wrapper(self, host, single_call_timing, compute_only,
+        mujoco=mjx_host, extra_tparams='bool USE_QDD_FLAG = false, ')
     func_call_start = "inverse_dynamics_gradient_kernel<T, RESOURCE_TIER><<<block_dimms,thread_dimms,INVERSE_DYNAMICS_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_dc_du,hd_data->d_workspace,hd_data->d_q_qd,stride_q_qd,"
     # the with-qdd launch is the mjx-capable overload: name the tier positionally
     # to reach the trailing MUJOCO_OUTPUT flag.
     qdd_kernel_tmpl = "inverse_dynamics_gradient_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "inverse_dynamics_gradient_kernel<T, RESOURCE_TIER>"
     func_call_qdd_start = qdd_kernel_tmpl + "<<<block_dimms,thread_dimms,INVERSE_DYNAMICS_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_dc_du,hd_data->d_workspace,hd_data->d_q_qd,stride_q_qd,"
-    func_call_end = "hd_data->d_f_ext,d_robotModel,gravity,num_timesteps);"
+    func_call_end = "d_robotModel,d_f_ext,gravity,num_timesteps);"
     if single_call_timing:
         func_call_start = func_call_start.replace("inverse_dynamics_gradient_kernel<","inverse_dynamics_gradient_kernel_single_timing<")
         func_call_qdd_start = func_call_qdd_start.replace("inverse_dynamics_gradient_kernel<","inverse_dynamics_gradient_kernel_single_timing<")

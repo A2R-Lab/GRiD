@@ -45,7 +45,7 @@ def parse_blocks(text: str) -> dict[str, np.ndarray]:
 
 
 def ref_id(ref: RBDReference, q, qd, qdd) -> np.ndarray:
-    c = ref.inverse_dynamics(q, qd, qdd, GRAVITY=GRAVITY)
+    c = ref.inverse_dynamics(q, qd, qdd, gravity=GRAVITY)
     if isinstance(c, tuple):
         c = c[0]
     return np.asarray(c).ravel()
@@ -80,12 +80,15 @@ def main() -> int:
             ok = False
             continue
         got = blocks[label]
-        denom = max(np.linalg.norm(ref_vec), 1e-9)
-        rel = np.linalg.norm(got - ref_vec) / denom
-        worst = max(worst, rel)
-        status = "OK" if rel < 1e-4 else "FAIL"
-        if rel >= 1e-4:
-            ok = False
+        rel = np.inf
+        if got.shape == ref_vec.shape and np.isfinite(got).all() and np.isfinite(ref_vec).all():
+            norm = np.linalg.norm(ref_vec)
+            if np.isfinite(norm):
+                rel = np.linalg.norm(got - ref_vec) / max(norm, 1e-9)
+        passed = np.isfinite(rel) and rel < 1e-4
+        ok = ok and passed
+        worst = max(worst, rel if np.isfinite(rel) else np.inf)
+        status = "OK" if passed else "FAIL"
         print(f"[{status}] {label:32s} rel_err={rel:.3e}")
 
     print(f"\nworst rel_err = {worst:.3e}  (float32 RNEA, tol 1e-4)")

@@ -22,6 +22,55 @@ except ImportError:
     from cpu_qq_study import local_qq, world_qq
 
 
+# Block order of the four inverse-dynamics second-order tensors. The reference
+# publishes (qq, vq, vv, dm). The November captures and the archived
+# contraction study_a.contract32 use (qq, vv, vq, dm). Everything in this tool
+# is held in the published order; the two archived interfaces are crossed only
+# through captured_idsva and archived_order.
+PUBLISHED_ORDER = ('qq', 'vq', 'vv', 'dm')
+ARCHIVED_ORDER = ('qq', 'vv', 'vq', 'dm')
+_TO_PUBLISHED = [ARCHIVED_ORDER.index(name) for name in PUBLISHED_ORDER]
+_TO_ARCHIVED = [PUBLISHED_ORDER.index(name) for name in ARCHIVED_ORDER]
+
+
+def archived_order(tensors):
+    """Published-order tensors arranged for the archived contraction."""
+    return [tensors[i] for i in _TO_ARCHIVED]
+
+
+def check_block_order(captured, reference, label, separation=100.0):
+    """Raise unless each middle block of ``captured`` is the matching block of
+    ``reference`` and not the other one. Both are in the published order.
+
+    A captured block is a float32 device result, so it differs from the
+    reference by rounding; the other middle block differs by the physics. The
+    block is accepted only when its distance to the other block exceeds
+    ``separation`` times its distance to its own. A sample on which the two
+    reference blocks are too close to tell apart is refused as well: an
+    attribution computed there would not show which order was used."""
+    report = {}
+    for own, other in ((1, 2), (2, 1)):
+        matched = float(np.max(np.abs(captured[own] - reference[own])))
+        crossed = float(np.max(np.abs(captured[own] - reference[other])))
+        report[PUBLISHED_ORDER[own]] = dict(to_own_reference=matched, to_other_reference=crossed)
+        if not crossed > separation * matched:
+            raise ValueError(
+                f"{label}: block {PUBLISHED_ORDER[own]!r} is {matched:.3e} from the reference "
+                f"{PUBLISHED_ORDER[own]!r} block and {crossed:.3e} from the reference "
+                f"{PUBLISHED_ORDER[other]!r} block; the block order cannot be confirmed "
+                f"(expected {PUBLISHED_ORDER}, a ratio above {separation:g})")
+    return report
+
+
+def captured_idsva(capture, n, reference_at_capture, label):
+    """The captured device tensors in the published order, with the order checked.
+
+    ``capture['idso']`` is stored in ARCHIVED_ORDER; ``reference_at_capture`` is
+    the reference at the captured acceleration, in PUBLISHED_ORDER."""
+    device = capture['idso'].reshape(4, n, n, n)[_TO_PUBLISHED]
+    return device, check_block_order(device, reference_at_capture, label + ' capture')
+
+
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
@@ -87,8 +136,12 @@ def main():
             provenance['reference'] = dict(path=str(ref_path), sha256=sha(ref_path))
             provenance['source_files'] = {str(p): sha(p) for p in [Path(t.__file__).resolve()]}
             provenance['peers'] = {}
+            # the peers this checkout uses, through its own external/ entries
+            external = Path(__file__).resolve().parent.parent / 'external'
+            if ref_path.parent != (external / 'RBDReference').resolve():
+                raise ValueError(f'the reference in use, {ref_path}, is not this checkout\'s external/RBDReference')
             for peer in ('RBDReference', 'URDFParser', 'GLASS'):
-                peer_path = ref_path.parent.parent / peer
+                peer_path = external / peer
                 provenance['peers'][peer] = subprocess.check_output(
                     ['git', '-C', str(peer_path), 'rev-parse', 'HEAD'], text=True).strip()
                 if subprocess.check_output(['git', '-C', str(peer_path), 'status', '--short'], text=True).strip():
@@ -99,7 +152,7 @@ def main():
         qdd, _, _, _ = A.exact_chain(model, q, qd, u)
         expected = t._flatten_second_order_tensors(model.fdsva_so(q, qd, u))
         at_dev = np.asarray(ref.idsva_so(q, qd, z['qdd'].astype(np.float64)))
-        dev = z['idso'].reshape(4, n, n, n)
+        dev, block_order = captured_idsva(z, n, at_dev, path.stem)
         matrix = np.asarray(ref.crba(q))
         tree_m = F.crba32(model, F.tree_data(model, q))
         solve = F.methods(tree_m, A.r32(z['minv']))['equilibrated']
@@ -120,9 +173,25 @@ def main():
         cols = solve(np.eye(n, dtype=np.float32))
         base = exact + dev - at_dev
         base[3] = G.derivative(model, q)
+        # The archived contraction, on reference tensors alone, must reproduce the
+        # reference result when its inputs are in its order and must not when they
+        # are in the published order: that fixes the order it reads.
+        inverse64 = np.linalg.inv(matrix)
+        grad64 = -inverse64 @ np.asarray(ref.inverse_dynamics_gradient(q, qd, qdd))
+        at_exact = np.asarray(ref.idsva_so(q, qd, qdd))
+        def contraction_error(tensors):
+            values = A.contract32(lambda rhs: inverse64 @ rhs, (grad64[:, :n], grad64[:, n:]),
+                                  list(tensors) + [inverse64])
+            return A.err(t._flatten_second_order_tensors(values), expected)
+        contraction = dict(archived_inputs=float(contraction_error(archived_order(at_exact))),
+                           published_inputs=float(contraction_error(at_exact)))
+        if not (contraction['archived_inputs'] < 1e-6
+                and contraction['published_inputs'] > 100.0 * max(contraction['archived_inputs'], 1e-12)):
+            raise ValueError(f'{path.stem}: the archived contraction does not read {ARCHIVED_ORDER}: {contraction}')
         def output(qq):
             ts = base.copy(); ts[0] = qq
-            values = A.contract32(solve, (grad[:, :n], grad[:, n:]), [A.r32(v) for v in ts] + [cols])
+            values = A.contract32(solve, (grad[:, :n], grad[:, n:]),
+                                  archived_order([A.r32(v) for v in ts]) + [cols])
             assert all(v.dtype == np.float32 for v in values)
             return t._flatten_second_order_tensors(values)
         candidates = dict(transplanted_qq=base[0], oracle_qq=exact[0], local_qq=local,
@@ -130,6 +199,7 @@ def main():
         row = dict(robot=robot, sample=sample, capture_sha256=sha(path), nv=n,
                    acceptance=dict(rtol=2e-4, atol=2e-4, **t._fdsva_so_tolerance(robot)),
                    expected_max_abs=float(np.max(np.abs(expected))),
+                   block_order=dict(captured=block_order, contraction_relative_error=contraction),
                    local64_identity_max=float(np.max(np.abs(local64-exact[0]))),
                    world64_identity_max=float(np.max(np.abs(world64-exact[0]))),
                    reassociated64_identity_max=float(np.max(np.abs(regroup64-exact[0]))),

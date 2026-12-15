@@ -8,7 +8,8 @@ import pytest
 from URDFParser import URDFParser
 from RBDReference import RBDReference
 from grid_codegen import GRiDCodeGenerator
-from grid_codegen.algorithms._idsva_so import gen_floating_gravity_d2tau_dq_spill_count
+from grid_codegen.algorithms._idsva_so import (_emit_public_idsva_slabs,
+                                                gen_floating_gravity_d2tau_dq_spill_count)
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 from test.cuda_equivalents.executable_cache import cached_nvcc_executable
 from test.cuda_equivalents.constant_model import constant_model
@@ -51,9 +52,15 @@ def dynamics_probe(request, tmp_path_factory):
     # its fixed-base inner intentionally has a different mixed-axis layout.
     gen.code_str = ''
     gen.gen_idsva_so_body_frame_public_dvdq_layout_repair()
+    body_repair = gen.code_str
+    # Both kernels then publish the slabs as (qq, vq, vv, dM/dq); the inners
+    # keep (qq, vv, vq, dM/dq). Emit the kernels' own publish step.
+    gen.code_str = ''
+    _emit_public_idsva_slabs(gen)
     runner = path / 'probe.cu'
     runner.write_text(Path(__file__).with_name('cuda_constant_dynamics_audit_runner.cu')
-                      .read_text().replace('BODY_OUTPUT_REPAIR', gen.code_str))
+                      .read_text().replace('BODY_OUTPUT_REPAIR', body_repair)
+                      .replace('PUBLIC_SLAB_ORDER', gen.code_str))
     exe, _ = cached_nvcc_executable([runner], [
         *kernel_flags(), '-lineinfo', f'-arch=sm_{_detect_cuda_arch()}', f'-DDTYPE={precision}',
         f'-DID_TEMP={gen.gen_inverse_dynamics_gradient_inner_temp_mem_size()}',

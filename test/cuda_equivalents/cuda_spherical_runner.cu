@@ -120,22 +120,17 @@ __global__ void spherical_id_device_runner(
 // s_M is NV x NV (column-major).
 template <typename T>
 __global__ void spherical_crba_device_runner(
-    T *d_M, const T *d_q, const T *d_qd,
-    const grid::robotModel<T> *d_robot_model, const T gravity
+    T *d_M, const T *d_q,
+    const grid::robotModel<T> *d_robot_model
 ) {
     __shared__ T s_q[grid::NUM_JOINTS];      // NUM_JOINTS == nq for this codegen
-    __shared__ T s_qd[grid::NUM_VEL];
     __shared__ T s_M[grid::NUM_VEL * grid::NUM_VEL];
     for (int ind = threadIdx.x + threadIdx.y * blockDim.x;
          ind < grid::NUM_JOINTS; ind += blockDim.x * blockDim.y) {
         s_q[ind] = d_q[ind];
     }
-    for (int ind = threadIdx.x + threadIdx.y * blockDim.x;
-         ind < grid::NUM_VEL; ind += blockDim.x * blockDim.y) {
-        s_qd[ind] = d_qd[ind];
-    }
     __syncthreads();
-    grid::crba_device<T>(s_M, s_q, s_qd, d_robot_model, gravity);
+    grid::crba_device<T>(s_M, s_q, d_robot_model);
     __syncthreads();
     for (int ind = threadIdx.x + threadIdx.y * blockDim.x;
          ind < grid::NUM_VEL * grid::NUM_VEL; ind += blockDim.x * blockDim.y) {
@@ -336,7 +331,7 @@ void run() {
     const dim3 thread_dimms(g_num_threads, 1, 1);
 #if RUN_INVERSE_DYNAMICS
     grid::inverse_dynamics<T, false, true>(
-        hd_data, d_robot_model, gravity, B, block_dimms, thread_dimms, streams);
+        hd_data, d_robot_model, nullptr, gravity, B, block_dimms, thread_dimms, streams);
     gpuErrchk(cudaPeekAtLastError());
     // Output c is NUM_JOINTS(=nq)-wide per timestep; the first nv entries carry
     // the meaningful generalized forces. Emit every batch row's first nv.
@@ -363,7 +358,7 @@ void run() {
     gpuErrchk(cudaFuncSetAttribute(spherical_crba_device_runner<T>,
                                    cudaFuncAttributeMaxDynamicSharedMemorySize,
                                    static_cast<int>(crba_smem)));
-    spherical_crba_device_runner<T><<<1, g_num_threads, crba_smem>>>(d_M, d_q, d_qd, d_robot_model, gravity);
+    spherical_crba_device_runner<T><<<1, g_num_threads, crba_smem>>>(d_M, d_q, d_robot_model);
     gpuErrchk(cudaPeekAtLastError());
     gpuErrchk(cudaDeviceSynchronize());
     gpuErrchk(cudaMemcpy(h_M.data(), d_M, nv * nv * sizeof(T), cudaMemcpyDeviceToHost));
@@ -373,7 +368,7 @@ void run() {
     // (the h_q_qd_u / h_q_qd packs filled above are reused). Each timestep writes
     // an NV x NV block at h_M[k*nv*nv]; every block must match the device M.
     grid::crba<T, false, grid::GRID_DATA_ALL>(
-        hd_data, d_robot_model, gravity, B, block_dimms, thread_dimms, streams);
+        hd_data, d_robot_model, B, block_dimms, thread_dimms, streams);
     gpuErrchk(cudaPeekAtLastError());
     for (int k = 0; k < B; ++k) {
         std::vector<T> blk(nv * nv);
@@ -429,7 +424,7 @@ void run() {
 
     // ----- (8) forward_dynamics host batch wrapper over B IDENTICAL timesteps ---
     // Output qdd slot is NUM_JOINTS(=nq)-wide per timestep; first nv carry accel.
-    grid::forward_dynamics<T>(hd_data, d_robot_model, gravity, B, block_dimms, thread_dimms, streams);
+    grid::forward_dynamics<T>(hd_data, d_robot_model, nullptr, gravity, B, block_dimms, thread_dimms, streams);
     gpuErrchk(cudaPeekAtLastError());
     for (int k = 0; k < B; ++k) {
         std::vector<T> row(nv);
@@ -465,7 +460,7 @@ void run() {
     // filled above. Output qdd slot is NUM_JOINTS(=nq)-wide per timestep; first nv
     // carry accel. Every batch row must match the device single-call result (§1e).
     grid::aba<T, grid::GRID_DATA_ALL>(
-        hd_data, d_robot_model, gravity, B, block_dimms, thread_dimms, streams);
+        hd_data, d_robot_model, nullptr, gravity, B, block_dimms, thread_dimms, streams);
     gpuErrchk(cudaPeekAtLastError());
     for (int k = 0; k < B; ++k) {
         std::vector<T> row(nv);
@@ -508,8 +503,8 @@ void run() {
         // without-qdd overload, both templated <T,TIER,MUJOCO>) by casting to the
         // with-qdd pointer type before cudaFuncSetAttribute / the launch.
         using idg_qdd_kernel_t = void (*)(
-            T *, unsigned char *, const T *, const int, const T *, T *,
-            const grid::robotModel<T> *, const T, const int);
+            T *, unsigned char *, const T *, const int, const T *, const grid::robotModel<T> *,
+            T *, const T, const int);
         idg_qdd_kernel_t idg_kernel = &grid::inverse_dynamics_gradient_kernel<T>;
         gpuErrchk(cudaFuncSetAttribute(
             idg_kernel,
@@ -520,7 +515,7 @@ void run() {
         }
         grid::inverse_dynamics_gradient_kernel<T><<<1, g_num_threads, idg_smem>>>(
             d_dc_du, hd_data->d_workspace, d_q_qd_idg, nq + nv, d_qdd_idg,
-            /*d_f_ext=*/nullptr, d_robot_model, gravity, 1);
+            d_robot_model, /*d_f_ext=*/nullptr, gravity, 1);
         gpuErrchk(cudaPeekAtLastError());
         gpuErrchk(cudaDeviceSynchronize());
         if (grid::GRID_INVERSE_DYNAMICS_GRADIENT_USES_WORKSPACE_ANY_TIER) {
@@ -537,7 +532,7 @@ void run() {
             hd_data->h_qdd[k * nq + i] = (i < nv) ? h_u[i] : static_cast<T>(0);
     }
     grid::inverse_dynamics_gradient<T, true, false>(
-        hd_data, d_robot_model, gravity, B, block_dimms, thread_dimms, streams);
+        hd_data, d_robot_model, nullptr, gravity, B, block_dimms, thread_dimms, streams);
     gpuErrchk(cudaPeekAtLastError());
     for (int k = 0; k < B; ++k) {
         std::vector<T> blk(idg_len);
@@ -581,7 +576,7 @@ void run() {
         // cudaFuncSetAttribute / the launch.
         using fdg_u_kernel_t = void (*)(
             T *, unsigned char *, const T *, const int,
-            T *, const grid::robotModel<T> *, const T, const int);  // d_f_ext is T*
+            const grid::robotModel<T> *, T *, const T, const int);  // d_f_ext is T*
         fdg_u_kernel_t fdg_kernel = &grid::forward_dynamics_gradient_kernel<T>;
         gpuErrchk(cudaFuncSetAttribute(
             fdg_kernel,
@@ -592,7 +587,7 @@ void run() {
         }
         grid::forward_dynamics_gradient_kernel<T><<<1, g_num_threads, fdg_smem>>>(
             d_df_du, hd_data->d_workspace, d_q_qd_u_fdg, 3 * nq,
-            /*d_f_ext=*/nullptr, d_robot_model, gravity, 1);
+            d_robot_model, /*d_f_ext=*/nullptr, gravity, 1);
         gpuErrchk(cudaPeekAtLastError());
         gpuErrchk(cudaDeviceSynchronize());
         if (grid::GRID_FORWARD_DYNAMICS_GRADIENT_USES_WORKSPACE_ANY_TIER) {
@@ -605,7 +600,7 @@ void run() {
     // above carries q@[0,nq), qd@[nq,2nq), u@[2nq,3nq) — exactly what the u-input
     // forward_dynamics_gradient<T,false> wrapper consumes (it computes qdd/Minv).
     grid::forward_dynamics_gradient<T, false>(
-        hd_data, d_robot_model, gravity, B, block_dimms, thread_dimms, streams);
+        hd_data, d_robot_model, nullptr, gravity, B, block_dimms, thread_dimms, streams);
     gpuErrchk(cudaPeekAtLastError());
     for (int k = 0; k < B; ++k) {
         std::vector<T> blk(fdg_len);
@@ -629,7 +624,7 @@ void run() {
     // row must match the RBDReference oracle AND row 0 (the §1e nq-stride check).
     const int so_len = 4 * nv * nv * nv;
     grid::fdsva_so<T>(
-        hd_data, d_robot_model, gravity, B, block_dimms, thread_dimms, streams);
+        hd_data, d_robot_model, nullptr, gravity, B, block_dimms, thread_dimms, streams);
     gpuErrchk(cudaPeekAtLastError());
     for (int k = 0; k < B; ++k) {
         std::vector<T> blk(so_len);

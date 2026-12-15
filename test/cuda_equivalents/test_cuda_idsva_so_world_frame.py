@@ -232,7 +232,7 @@ def _flatten_idsva_blocks(tensors):
     ).reshape(1, -1)
 
 
-IDSVA_BLOCK_NAMES = ("d2tau_dq", "d2tau_dqd", "d2tau_dvdq", "dM_dq")
+IDSVA_BLOCK_NAMES = ("d2tau_dq", "d2tau_dvdq", "d2tau_dqd", "dM_dq")
 
 
 def _assert_blocks_close(actual, expected, nv, sample_name):

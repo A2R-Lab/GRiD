@@ -7,11 +7,14 @@ a.e.) and appear only in the FIRST-order inverse_dynamics_gradient output, which
 fdsva_so composes. Under FRICTION_MODEL="tanh" the idsva_so inner this file
 composes adds the smooth term's qd-qd triple diagonal, so fdsva_so follows.
 """
+from grid_codegen.helpers._call_arguments import call_arguments, ordered_arguments
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
+from grid_codegen.kernel_sigs import HostSpec, kernel_definition
 
 # Shared block-parallel emit primitives (also used by _idsva_so). See _mjx_blockpar.
 import os
 from ._mjx_blockpar import bpfor as _bpfor, stride_rc as _fbp
-from grid_codegen.helpers._code_generation_helpers import _gen_mjx_build_R_lines, gen_workspace_repoint_line, host_mode_flags, host_std_func_params, mangle_host_func_defs, wrap_host_single_call_timing
+from grid_codegen.helpers._code_generation_helpers import _gen_mjx_build_R_lines, gen_workspace_repoint_line, host_mode_flags, host_std_func_params, wrap_host_single_call_timing
 
 
 
@@ -249,7 +252,7 @@ def gen_fdsva_so_fd_gradient_inline(self, use_spill = False, spill_ptr_expr = "n
             s_qd_name = "s_qd",
             s_qdd_name = "s_qdd",
             s_temp_name = "s_fd_temp",
-            d_f_ext_name = "nullptr",  # fdsva_so does not support external forces
+            d_f_ext_name = "d_f_ext",
             gravity_name = "gravity",
         ),
     )
@@ -278,20 +281,10 @@ def gen_fdsva_so_fd_gradient_inline(self, use_spill = False, spill_ptr_expr = "n
     
 def gen_fdsva_so_contract_function_call(self, updated_var_names = None,
                                      scratch_in_smem_expr = "true"):
-    var_names = dict( \
-        s_df2_name = "s_df2", \
-        s_idsva_so_name = "s_idsva_so", \
-        s_Minv_name = "s_Minv", \
-        s_df_du_name = "s_df_du", \
-        s_temp_name = "s_temp", \
-        d_workspace_name = "nullptr", \
-        gravity_name = "gravity"
-    )
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
-    fdsva_so_code_start = "fdsva_so_contract<T, " + scratch_in_smem_expr + ">(" + var_names["s_df2_name"] + ", " + var_names["s_idsva_so_name"] + ", " + var_names["s_Minv_name"] + ", " + var_names["s_df_du_name"] + ", "
-    fdsva_so_code_end = var_names["s_temp_name"] + ", " + var_names["d_workspace_name"] + ", " + var_names["gravity_name"] + ");"
+    var_names = call_arguments(
+        updated_var_names, "s_df2", "s_idsva_so", "s_Minv", "s_df_du", "s_temp", "gravity", d_workspace="nullptr")
+    fdsva_so_code_start = "fdsva_so_contract<T, " + scratch_in_smem_expr + ">(" + ordered_arguments(var_names, "s_df2", "s_idsva_so", "s_Minv", "s_df_du") + ", "
+    fdsva_so_code_end = ordered_arguments(var_names, "s_temp", "d_workspace", "gravity") + ");"
     fdsva_so_code_middle = self.gen_insert_helpers_function_call()
     fdsva_so_code = fdsva_so_code_start + fdsva_so_code_middle + fdsva_so_code_end
     self.gen_add_code_line(fdsva_so_code)
@@ -306,7 +299,7 @@ def gen_fdsva_so_device_function_call(self,
                                           mujoco_output_expr = None,
                                           d_mjx_scratch_name = "nullptr",
                                           idsva_cold_in_smem_expr = "true",
-                                          d_idsva_cold_spill_name = "nullptr"):
+                                          d_idsva_cold_spill_name = "nullptr", force_expr = "nullptr"):
     """Emit the call to `fdsva_so_device`. Arg order MUST match the def in
     gen_fdsva_so_device. Pool/spill regions default to nullptr (unused under
     the matching if-constexpr); the kernel passes real pointers per tier.
@@ -337,7 +330,7 @@ def gen_fdsva_so_device_function_call(self,
     # mjx kernel). Only emit when active, so the legacy call stays byte-identical.
     cold_arg = (", " + d_idsva_cold_spill_name) if cold else ""
     end = ("s_temp, " + d_workspace_pool_name + ", " + d_fd_grad_spill_name + ", "
-           + s_fdsva_temp_name + ", d_robotModel, gravity" + mjx_arg + cold_arg + ");")
+           + s_fdsva_temp_name + ", d_robotModel, " + force_expr + ", gravity" + mjx_arg + cold_arg + ");")
     self.gen_add_code_line(start + middle + end)
 
 def gen_fdsva_so_device(self):
@@ -386,12 +379,12 @@ def gen_fdsva_so_device(self):
     mjx_inner_sig = self.robot.floating_base and not (self.robot_has_mimic_joints() or self.robot.robot_has_skew_axis())
     if mjx_inner_sig:
         func_def_end = ("T *s_temp, T *d_workspace, T *d_fd_grad_spill, T *s_fdsva_temp, "
-                        "const robotModel<T> *d_robotModel, const T gravity, T *d_mjx_scratch = nullptr, "
+                        "const robotModel<T> *d_robotModel, T *d_f_ext, const T gravity, T *d_mjx_scratch = nullptr, "
                         "T *d_idsva_cold_spill = nullptr) {")
         func_params.append("d_mjx_scratch is the mjx-epilogue scratch arena (SO-temp region of d_workspace; only read when MUJOCO_OUTPUT)")
     else:
         func_def_end = ("T *s_temp, T *d_workspace, T *d_fd_grad_spill, T *s_fdsva_temp, "
-                        "const robotModel<T> *d_robotModel, const T gravity, "
+                        "const robotModel<T> *d_robotModel, T *d_f_ext, const T gravity, "
                         "T *d_idsva_cold_spill = nullptr) {")
     func_params.append("d_idsva_cold_spill is the SO-temp d_workspace region backing the WORLD idsva_so inner's cold trio (only read when !IDSVA_COLD_IN_SMEM)")
     func_def_middle, func_params = self.gen_insert_helpers_func_def_params(func_def_middle, func_params, -2)
@@ -436,7 +429,7 @@ def gen_fdsva_so_device(self):
     # runtime_joint_dynamics: the reused ID inner's bias reads the mutable table
     # through d_robotModel (in scope here); the positional call used to stop at
     # gravity, so the ON build dereferenced the inner's nullptr default (2026-11-03).
-    fd_tail = "s_temp, nullptr, nullptr, gravity" + (", d_robotModel" if self._emits_model_ptr() else "") + ");"
+    fd_tail = "s_temp, nullptr, d_f_ext, gravity" + (", d_robotModel" if self._emits_model_ptr() else "") + ");"
     self.gen_add_code_line("forward_dynamics_inner<T, true>(s_qdd, s_q, s_qd, s_u, " + self.gen_insert_helpers_function_call() + fd_tail)
     self.gen_add_sync()
     # fd-gradient inline; the band-spill variant is a compile-time choice.
@@ -455,11 +448,11 @@ def gen_fdsva_so_device(self):
         # A4: thread the surgical cold-trio placement to the WORLD inner. Default true
         # (every legacy/non-cold rung) -> COLD_IN_SMEM=true (byte-identical). The cold
         # rung passes IDSVA_COLD_IN_SMEM=false + d_temp_spill (= d_idsva_cold_spill).
-        self.gen_idsva_so_world_frame_inner_function_call(cold_in_smem_expr="IDSVA_COLD_IN_SMEM")
+        self.gen_idsva_so_world_frame_inner_function_call(cold_in_smem_expr="IDSVA_COLD_IN_SMEM", force_expr="d_f_ext")
     else:
         # Body-frame (fixed-base non-spherical): keep existing defaults — the body inner
         # has no exposed cold trio (its surgical levers are BC/TP). A4 leaves it untouched.
-        self.gen_idsva_so_body_frame_inner_function_call()
+        self.gen_idsva_so_body_frame_inner_function_call({"d_f_ext_name": "d_f_ext"})
         self.gen_idsva_so_body_frame_public_dvdq_layout_repair()
     self.gen_fdsva_so_contract_function_call(
         updated_var_names = dict(d_workspace_name = "s_fdsva_temp"),
@@ -599,7 +592,7 @@ def _emit_fdsva_so_mjx_output(self):
     self.gen_add_code_line("// recompute Minv / qdd / dqdd_dq|dqdd_dqd FRESH (the spilled in-flight copies may be clobbered)")
     self.gen_forward_dynamics_inner_function_call(
         updated_var_names=dict(s_qdd_name="s_mjx_qdd", s_temp_name="s_mjx_tmp",
-                               d_workspace_name="nullptr", d_f_ext_name="nullptr"))
+                               d_workspace_name="nullptr", d_f_ext_name="d_f_ext"))
     self.gen_add_sync()
     # ---- 2) recompute dense M (crba_inner), then Minv = inv(M) (dense symmetric) ----
     self.gen_crba_inner_function_call(
@@ -614,7 +607,7 @@ def _emit_fdsva_so_mjx_output(self):
     self.gen_inverse_dynamics_inner_function_call(
         compute_c=False, use_qdd_input=True,
         updated_var_names=dict(s_vaf_name="s_vaf", s_qdd_name="s_mjx_qdd",
-                               s_temp_name="s_mjx_tmp", d_f_ext_name="nullptr"))
+                               s_temp_name="s_mjx_tmp", d_f_ext_name="d_f_ext"))
     self.gen_add_sync()
     self.gen_inverse_dynamics_gradient_inner_function_call(
         dict(s_dc_du_name="s_dc_du", s_vaf_name="s_vaf", s_temp_name="s_mjx_tmp",
@@ -812,6 +805,7 @@ def _emit_fdsva_so_kernel_body_for_flags(self, n, NUM_POS, use_global_tensors, u
             # Pool->global reuses the (non-concurrent) fdsva SO-temp region; the
             # contraction uses the same region in its later phase. See full inner.
         self.gen_fdsva_so_device_function_call(
+            force_expr="d_f_ext" if timing else "(d_f_ext ? d_f_ext + static_cast<size_t>(k)*6*NUM_BODIES : nullptr)",
             scratch_in_smem_expr = "false" if use_workspace_idsva_temp else "true",
             fd_grad_use_spill_expr = "true" if fd_grad_use_spill else "false",
             contract_in_smem_expr = "false" if use_workspace_temp else "true",
@@ -864,9 +858,7 @@ def gen_fdsva_so_kernel(self, single_call_timing = False):
                     "gravity is the gravity constant", \
                     "num_timesteps is the length of the trajectory points we need to compute over (or overloaded as test_iters for timing)"]
     func_notes = []
-    func_def_start = "void fdsva_so_kernel(T *d_df2, unsigned char *d_workspace, const T *d_q_qd_u, const int stride_q_qd_u, T *d_idsva_so, "
-    func_def_end = "const robotModel<T> *d_robotModel, const T gravity, const int NUM_TIMESTEPS) {"
-    func_def = func_def_start + func_def_end
+    func_def = kernel_definition("fdsva_so")
     if single_call_timing:
         func_def = func_def.replace("kernel(", "kernel_single_timing(")
     self.gen_add_func_doc("Compute the FDSVA_SO (Second Order of Forward Dynamics with Spacial Vector Algebra)", func_notes, func_params, None)
@@ -894,9 +886,7 @@ def gen_fdsva_so_host(self, mode = 0):
     # define function def and params
     func_params = host_std_func_params()
     func_notes = []
-    func_def_start = "void fdsva_so(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const T gravity, const int num_timesteps,"
-    func_def_end =   "                      const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec("fdsva_so")
     # then generate the code
     self.gen_add_func_doc("Compute the FDSVA_SO (Second Order of Forward Dynamics with Spacial Vector Algebra)",\
                           func_notes,func_params,None)
@@ -904,18 +894,12 @@ def gen_fdsva_so_host(self, mode = 0):
     # forwarded positionally to fdsva_so_kernel<T, TIER, MUJOCO_OUTPUT>. Binding
     # calls grid::fdsva_so<T, KIND, /*MUJOCO_OUTPUT=*/true>. Fixed-base unchanged.
     mjx_host = self.robot.floating_base and not (self.robot_has_mimic_joints() or self.robot.robot_has_skew_axis())
-    if mjx_host:
-        self.gen_add_code_line("template <typename T, gridDataKind KIND = GRID_DATA_ALL, bool MUJOCO_OUTPUT = false, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    else:
-        self.gen_add_code_line("template <typename T, gridDataKind KIND = GRID_DATA_ALL, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    self.gen_add_code_line("__host__")
-    self.gen_add_code_line(func_def_start)
-    self.gen_add_code_line(func_def_end, True)
-    self.gen_add_code_line("static_assert(KIND == GRID_DATA_ALL || KIND == GRID_DATA_DYNAMICS, \"fdsva_so requires all-data or dynamics gridData\");")
+    gen_host_wrapper(self, host, single_call_timing, compute_only,
+        mujoco=mjx_host, compressed=False)
 
     kernel_tmpl = "fdsva_so_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "fdsva_so_kernel<T, RESOURCE_TIER>"
     func_call_start = kernel_tmpl + "<<<block_dimms,thread_dimms,FDSVA_SO_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_df2,hd_data->d_workspace,hd_data->d_q_qd_u,stride_q_qd_qdd,hd_data->d_idsva_so,"
-    func_call_end = "d_robotModel,gravity,num_timesteps);"
+    func_call_end = "d_robotModel,d_f_ext,gravity,num_timesteps);"
     self.gen_add_code_line("int stride_q_qd_qdd = Q_QD_U_STRIDE;")
     if single_call_timing:
         func_call_start = func_call_start.replace("fdsva_so_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>","fdsva_so_kernel_single_timing<T, RESOURCE_TIER, MUJOCO_OUTPUT>").replace("fdsva_so_kernel<T, RESOURCE_TIER>","fdsva_so_kernel_single_timing<T, RESOURCE_TIER>")
@@ -1051,12 +1035,16 @@ def _emit_fdsva_so_mjx_blockpar_assembly(self, n):
     self.gen_add_end_control_flow()   # k
 
 
-def _fbp_writeback(self, n, src, Oname):
-    """Block-strided transpose writeback: O[i,j,k] = src[j*nv+i], over rows i."""
+def _fbp_writeback(self, n, src, Oname, k_is_middle = False):
+    """Block-strided transpose writeback: O[i,j,k] = src[j*nv+i], over rows i.
+    With ``k_is_middle`` the per-k index is the middle one, O[i,k,j] = src[j*nv+i]:
+    the force-configuration block is [output, force, configuration] and its per-k
+    direction is the force. One writer per element either way (row i, step k)."""
     N = str(n)
+    dst = ("[(i*" + N + " + k)*" + N + " + j]") if k_is_middle else ("[(i*" + N + " + j)*" + N + " + k]")
     self.gen_add_code_lines([
         _bpfor("i", n),
-        "  for (int j = 0; j < " + N + "; j++) " + Oname + "[(i*" + N + " + j)*" + N + " + k] = " + src + "[j*" + N + " + i];",
+        "  for (int j = 0; j < " + N + "; j++) " + Oname + dst + " = " + src + "[j*" + N + " + i];",
         "}",
     ]); self.gen_add_sync()
 
@@ -1214,7 +1202,7 @@ def _emit_fbp_slab_d2qd(self, n):
 def _emit_fbp_slab_dtdq(self, n):
     """dtdq slab, block-parallel. Transcribed from proto_fdsva_so_emit_spec.py. Final in s_work2."""
     N = str(n)
-    self.gen_add_code_line("// --- d2qdd/du dq slab[:,:,k] (force perturb, R fixed) (block-parallel) ---")
+    self.gen_add_code_line("// --- d2qdd/du dq slab[:,k,:] (force perturb k, R fixed; [output, force, configuration]) (block-parallel) ---")
     # du_dq[i,j] = sum_l T_dtdq[i,l,j]*juuk[l] -> s_work1 (over rows i)
     self.gen_add_code_lines([
         _bpfor("i", n),
@@ -1245,7 +1233,8 @@ def _emit_fbp_slab_dtdq(self, n):
         "  s_work2[(3+a)*" + N + "+2] += R[6]*w0 + R[7]*w1 + R[8]*w2;",
         "}",
     ]); self.gen_add_sync()
-    _fbp_writeback(self, n, "s_work2", "O_dtdq")
+    # s_work2[j*nv+i] is d(dqdd_i/dq_j)/du_k: the force direction k is the middle index
+    _fbp_writeback(self, n, "s_work2", "O_dtdq", k_is_middle = True)
 
 
 def _fdsva_reframe_cols(n, src, dst):

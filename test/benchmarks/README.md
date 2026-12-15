@@ -318,7 +318,7 @@ export GRID_PRE_GLASS_WORKTREE=../GRiD-A2R-pre-glass
 .venv/bin/python test/benchmarks/run_multi_version.py \
     --robots iiwa14 --bases fixed
 
-# Full sweep (~1.5 hours on an RTX 5090 per docs/source/user_guide/tutorials/benchmarks.rst;
+# Full sweep (~1.5 hours on an RTX 5090 per docs/source/contributing/benchmarks.rst;
 # dominated by the g1 pinocchio cppadcg compile):
 .venv/bin/python test/benchmarks/run_multi_version.py
 
@@ -406,9 +406,8 @@ of `release/README.md` (core and wrappers at 300 samples, the table at 30
 samples under the fp32-fd-warnings policy, the CPU and tensor baselines on
 the core operations), the fused control-step microbench
 (`examples/cuda/fused_control_step/build_and_time.sh`, recorded as skipped
-when the example is absent) and a CPU-only diagnostic report. The GPU-idle
-guard of `overnight_batch.sh` runs before every stage and aborts the run when
-another process holds the device. Each capture and each stage leaves a done
+when the example is absent) and a CPU-only diagnostic report. Before each collection and the microbench, the script checks GPU utilization,
+memory use and active compute processes. A busy GPU aborts the run. Each capture and each stage leaves a done
 marker under `<out>/markers/`, so a rerun skips completed work; an
 interrupted capture is set aside, never merged.
 
@@ -463,9 +462,9 @@ Tuning and analysis tools beside the runners:
 - `autotune_tier_matrix.py`: per-tier forced-probe matrix sweep; writes the launch config's `matrix` block
 - `bake_by_n_bucket.py`: batch-switch bake (`ffi_bases_by_n`); `autotune_bake_from_logs.py`: re-bake surface overlays from sweep logs
 - `collect_kernel_limits.py`: kernel limit collection (min_smem join for the matrix tool)
-- `gpu_resident_timing.py`: GPU-resident/no-transfer timing
+- `gpu_resident_timing.py`: GPU-resident/no-transfer timing; drives the workloads `jax_gpu_resident.py`, `torch_cuda_graphs.py` and their `_go2.py` twins as subprocesses and parses their timing lines
 - `analyze_competitive.py` / `plot_benchmarks.py` / `run_competitive_gpu_baselines.sh`: competitive pipeline
-- `run_tier_sweep_phased.sh` / `overnight_batch.sh`: sweep drivers
+- `run_tier_sweep_phased.sh`: phased tier sweep driver
 - `timing_night.sh`: the resumable overnight release timing run (gap cells, re-collection, microbench, report)
 - `release/`: the validation-gated release collector (see `release/README.md`)
 - `test_*.py`: CPU gates over the pickers/specs/timing contracts and the release collector; these run in the CPU lane (`make test-cpu`)

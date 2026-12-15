@@ -13,7 +13,7 @@
 #      wheel from TORCH_INDEX_URL (default cu128). The checkout must not appear
 #      on sys.path; the script asserts it.
 #   3. tools/check_installed_package.py from WORK: CPU with the GPU hidden,
-#      then --gpu, then --gpu --reload (RELEASING.md gates 1 to 3).
+#      then --gpu, then --gpu --reload (docs/RELEASING.md gates 1 to 3).
 #   4. Python-wrapper path: load_robot on iiwa14 (the URDF is copied out of
 #      grid_assets/robots; the wheel does not ship it), forward_dynamics on a
 #      batch of 8 checked against the bundled RBDReference oracle.
@@ -43,7 +43,7 @@ Usage: bash tools/release_fresh_install.sh [--work DIR] [--keep] [--python PATH]
 
 Build the sdist and wheel, install the repaired wheel into a throwaway venv
 outside the checkout and exercise the Python-wrapper and header-only entry
-points (RELEASING.md, "Installed-artifact gates"). Needs nvcc, nvidia-smi and
+points (docs/RELEASING.md, "Installed-artifact gates"). Needs nvcc, nvidia-smi and
 a GPU; downloads jax[cuda12] and a torch CUDA wheel into the venv.
 
   --work DIR     work directory (created; must not exist or must be empty).
@@ -59,7 +59,7 @@ Environment: TORCH_INDEX_URL (default https://download.pytorch.org/whl/cu128),
 GRID_RBD_BUILD_JOBS (bindings compile pool size), GRID_SM_ARCH (override the
 nvcc -arch for the header-only example; default from nvidia-smi).
 The build itself always uses ${REPO_ROOT}/.venv/bin/python, which needs the
-build, auditwheel, patchelf and twine packages (RELEASING.md, "Build and inspect").
+build, auditwheel, patchelf and twine packages (docs/RELEASING.md, "Build and inspect").
 EOF
 }
 

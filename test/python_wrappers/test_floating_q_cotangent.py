@@ -133,7 +133,7 @@ def _reference_cases(ref, h):
     assert len(leaves) == h.num_ees, (leaves, h.num_ees)
 
     def inverse_dynamics(q, qd, u):
-        c, *_ = ref.inverse_dynamics(_normalized_q(q, layout), np.asarray(qd, np.float64), GRAVITY=-9.81)
+        c, *_ = ref.inverse_dynamics(_normalized_q(q, layout), np.asarray(qd, np.float64), gravity=-9.81)
         return float(w_tau @ np.asarray(c, np.float64).reshape(-1))
 
     def forward_dynamics(q, qd, u):
@@ -405,7 +405,7 @@ def _torch_weighted_reference(ref, h, method, q, qd, u):
         out = np.concatenate([np.asarray(ref.end_effector_pose(qn, ee_joint_names=[leaf]),
                                          np.float64).reshape(-1) for leaf in leaves])
     elif method == "inverse_dynamics":
-        out, *_ = ref.inverse_dynamics(qn, qd, GRAVITY=-9.81)
+        out, *_ = ref.inverse_dynamics(qn, qd, gravity=-9.81)
     elif method == "integrator":
         out = ref.integrator(qn, qd, u, _DT, integrator_type="euler")
     else:

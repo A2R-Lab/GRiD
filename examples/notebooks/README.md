@@ -1,79 +1,64 @@
 # grid-rbd example notebooks
 
-A guided tour of the `grid_rbd` Python bindings and their register-then-run
-model: register a robot once (parses the URDF, generates `grid.cuh`, compiles a
-per-robot `.so` into a content-addressed cache), then call algorithms many
-times, all batched over axis 0.
-
-Every notebook validates its numbers with `assert` cells that cross-check
-GRiD against `RBDReference` or a finite-difference of its own forward map
-(notebook 07 ends with a scratch-dir cleanup cell after its asserts), so a
-green *Run All* validates the numbers, not only the absence of exceptions.
-They can be run headless as smoke tests (`pytest --nbval-lax examples/notebooks/`,
-needs a GPU + `grid-rbd` + `nbval`); they are not part of the default CI lanes
-or the GPU receipt.
-
-## Notebooks
+A tour of the `grid_rbd` Python package in the order a new user needs it.
+Each notebook covers one idea in at most twelve cells and ends on an `assert`
+that states a piece of physics, so a clean *Run All* means the numbers hold.
 
 | # | Notebook | Covers |
-|---|----------|--------|
-| 01 | [`01_quickstart_iiwa14`](01_quickstart_iiwa14.ipynb) | Register a robot; `inverse_dynamics` / `forward_dynamics` / `minv`, single + batched on one handle; `f_ext`; validate vs `RBDReference`. |
-| 02 | [`02_autograd_torch`](02_autograd_torch.ipynb) | The torch backend: autograd through `forward_dynamics`, analytic-vs-finite-difference VJP, a tiny IK descent. |
-| 03 | [`03_plant_control`](03_plant_control.ipynb) | The control surface: `plant_step`, quadratic state/input costs, end-effector cost, joint-limit log-barriers. |
-| 04 | [`04_kinematics`](04_kinematics.ipynb) | FK (`end_effector_pose` / `fk_batched`), `end_effector_pose_gradient` / `_hessian`, geometric `frame_jacobian` / `_dot` with runtime frame + target selection, `com` / `ccrba` / `osc_inertia`. |
-| 05 | [`05_gradients_secondorder`](05_gradients_secondorder.ipynb) | Analytic dynamics derivatives: `inverse_dynamics_gradient`, `forward_dynamics_gradient` (first order) and `idsva_so` / `fdsva_so` (second order), each vs finite-difference. |
-| 06 | [`06_jax_backend`](06_jax_backend.ipynb) | The JAX backend (`grid_rbd.jax`): `jax.jit` over dynamics, the native batch axis (vmap-equivalent), GRiD's analytic gradient kernels jitted + FD-validated, `idsva_so` vs the numpy handle. Needs the `[jax]` extra. |
-| 07 | [`07_inline_cuda`](07_inline_cuda.ipynb) | Inline CUDA: generate `grid.cuh`, write a kernel that calls `grid::inverse_dynamics_device`, compile with `nvcc` in-notebook, run, and validate vs `RBDReference`. The tutorial version of [`../cuda/`](../cuda/). |
+|---|---|---|
+| 01 | [`01_quickstart_iiwa14`](01_quickstart_iiwa14.ipynb) | Load a robot; forward and inverse dynamics, mass matrix; gravity, Coriolis and energy terms; external forces. Ends on `M qdd + h = u`. |
+| 02 | [`02_kinematics`](02_kinematics.ipynb) | End-effector pose and its Jacobian; `frame_jacobian` and `frame_velocity` with the frame and reference frame chosen per call. Ends on `v = J qd`. |
+| 03 | [`03_gradients_secondorder`](03_gradients_secondorder.ipynb) | Analytic first-order gradients and the second-order tensors of `idsva_so` and `fdsva_so`, read by field name. |
+| 04 | [`04_jax_backend`](04_jax_backend.ipynb) | JAX: `jit`, `vmap`, `grad`, and a `lax.scan` rollout that stays on the GPU. Needs the `jax` extra. |
+| 05 | [`05_autograd_torch`](05_autograd_torch.ipynb) | PyTorch: autograd through the dynamics, and inverse kinematics by `loss.backward()` through `end_effector_pose`. Needs the `torch` extra. |
+| 06 | [`06_floating_base_contacts`](06_floating_base_contacts.ipynb) | go2 with a floating base: the configuration layout, centre of mass and centroidal momentum, integration on the quaternion, and foot forces through `contact_fext`. Ends on the contact Jacobian predicting the torque change. |
+| 07 | [`07_plant_control`](07_plant_control.ipynb) | Building blocks for trajectory optimization: the discrete step, its linearization and second-order sensitivity, costs and barriers. |
+| 08 | [`08_inline_cuda`](08_inline_cuda.ipynb) | Optional last step: generate `grid.cuh`, compile a kernel that calls `grid::inverse_dynamics_device`, run it and compare with the reference. Runs from a checkout. |
 
-These notebooks (with the runnable scripts in `bindings/examples/`) are the
-"Easy: Python wrappers" entry point. The "Power user: header-only CUDA" entry
-point lives under [`../codegen/`](../codegen/) and [`../cuda/`](../cuda/);
-notebook 07 is the inline tutorial version of the latter. See the
-[`examples/` overview](../README.md) for how the four tracks map onto the two
-entry points.
+The scripts in [`../python/`](../python/) continue from here, one task each.
+[`../codegen/`](../codegen/) and [`../cuda/`](../cuda/) are the track for
+writing your own CUDA against the generated header.
 
 ## Setup
 
-The notebooks require a CUDA GPU and `nvcc` on PATH. They run against the
-released `grid-rbd` from PyPI; install editable from this repository only when
-you are developing GRiD and want the bindings that match your checkout:
+The notebooks need a CUDA GPU and `nvcc` on `PATH`. They run against the
+released package and load the iiwa14 and go2 models shipped inside it
+(`grid_rbd.example_urdf`). Install editable from this repository only when you
+are developing GRiD:
 
 ```bash
-pip install grid-rbd                           # numpy backend
-pip install "grid-rbd[jax]" "jax[cuda12]"      # + JAX FFI bridge — the extra pins CPU jax; install the CUDA wheel yourself (we run jax[cuda12]; cuda13 is untested)
-pip install "grid-rbd[torch]"                  # + torch autograd bridge (notebook 02) — needs a CUDA (cu1xx) torch wheel; torch >= 2.14 compiles the .so with C++20
+pip install grid-rbd                           # NumPy handle
+pip install "grid-rbd[jax]" "jax[cuda12]"      # JAX handle; the extra pins CPU jax, so install the CUDA wheel yourself
+pip install "grid-rbd[torch]"                  # PyTorch handle; needs a CUDA build of torch
 
-# developing GRiD instead? from the repo root:
-pip install -e ".[all]"                        # same extras, editable
-pip install -r install/requirements-dev.txt    # nbval, for running the notebooks as tests
+# developing GRiD instead, from the repository root:
+pip install -e ".[all]"
+pip install -r install/requirements-dev.txt    # nbval, to run the notebooks as tests
 ```
 
-The notebooks load the vendored URDFs under `grid_assets/robots/`, so run them
-from a checkout (or point `URDF` at your own file).
-
-If you keep multiple checkouts or worktrees, confirm that `import grid_rbd`
-resolves to this one: an editable install made from a different worktree
-silently shadows it. Check with:
+If you keep several checkouts, confirm that `import grid_rbd` resolves to the
+one you mean, because an editable install made from another worktree shadows
+it:
 
 ```bash
 python -c "import grid_rbd, inspect; print(inspect.getfile(grid_rbd))"
 ```
 
-Re-run `pip install -e .` from the checkout you want if it points elsewhere.
-
 ## Running
 
-Open any notebook and *Run All*, or run them headless as smoke tests:
+Open a notebook and *Run All*, or run them all headless:
 
 ```bash
-pytest --nbval-lax examples/notebooks/
+pytest --nbval-lax examples/notebooks/          # or: make test-notebooks
 ```
 
-The first `register_robot` of a robot pays a one-time `nvcc` build. The
-measured cold/warm numbers per robot are in the *Cold and warm build times*
-table of the
-[Fast Robot Setup](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/fast_robot_setup.html)
-page (iiwa14, the robot these notebooks use, is the cheapest). A kernel
-restart + Run All is a cache hit (no recompile). Humanoids (g1/h1_2) take
-minutes; pre-warm their cache out-of-band (`grid_rbd.precompile`). The cache
-lives under `~/.cache/grid-rbd/` (override with `$GRID_RBD_CACHE_DIR`).
+This lane is part of the release checklist. It does not skip: a missing
+prerequisite is an error, and a run of the directory fails if any notebook
+was not collected (`conftest.py`).
+
+The first load of a robot compiles its kernels once; a kernel restart and
+*Run All* then reuses the cache. Measured times per robot are in the build
+times table of the
+[Building and caching](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/building_and_caching.html#cold-and-warm-build-times)
+page. The cache is under `~/.cache/grid-rbd/` unless `GRID_RBD_CACHE_DIR` is
+set.

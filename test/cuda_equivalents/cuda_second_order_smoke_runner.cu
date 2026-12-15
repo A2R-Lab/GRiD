@@ -76,13 +76,13 @@ int run(const int req_threads) {
     read_vector(&hd_data->h_q_qd_u[2 * grid::NUM_POS], grid::NUM_VEL);
 
     grid::idsva_so_body_frame<T>(
-        hd_data, d_robot_model, gravity, 1, block_dimms, thread_dimms, streams
+        hd_data, d_robot_model, nullptr, gravity, 1, block_dimms, thread_dimms, streams
     );
     gpuErrchk(cudaPeekAtLastError());
 
 #if GRID_CUDA_SECOND_ORDER_ENABLE_FDSVA
     grid::fdsva_so<T>(
-        hd_data, d_robot_model, gravity, 1, block_dimms, thread_dimms, streams
+        hd_data, d_robot_model, nullptr, gravity, 1, block_dimms, thread_dimms, streams
     );
     gpuErrchk(cudaPeekAtLastError());
 #endif

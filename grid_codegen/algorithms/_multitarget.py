@@ -20,8 +20,11 @@ by ONE shared FK (all link world transforms) + a cheap parallel-over-targets
 extraction driven by a baked (anchor, offset) table — same table-driven idiom as the
 W1a hessian collapse. Subsumes backlog D (multi-named-EE-target).
 """
+from grid_codegen.helpers._call_arguments import call_arguments, ordered_arguments
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
+from grid_codegen.kernel_sigs import HostSpec, kernel_definition
 from grid_codegen._constants_arena import _tier2_bytes_line
-from grid_codegen.helpers._code_generation_helpers import gen_launch_pair, gen_emit_host_result_transfer, host_mode_flags, mangle_host_func_defs, wrap_host_single_call_timing
+from grid_codegen.helpers._code_generation_helpers import gen_launch_pair, gen_emit_host_result_transfer, host_mode_flags, wrap_host_single_call_timing
 from grid_codegen.helpers._code_generation_helpers import host_q_compressed_input_transfer_lines
 
 
@@ -157,20 +160,13 @@ def gen_multi_target_position_inner(self, batch, suffix=""):
 # Inner function-call helper (mirrors gen_end_effector_pose_inner_function_call).
 # ---------------------------------------------------------------------------
 def gen_multi_target_position_inner_function_call(self, updated_var_names=None, temp_in_smem_expr="true", suffix=""):
-    var_names = dict(
-        s_Xhom_name="s_XmatsHom",
-        s_out_pos_name="s_out_pos",
-        s_q_name="s_q",
-        s_topology_helpers_name="s_topology_helpers",
-        s_temp_name="s_temp",
-        d_workspace_name="nullptr",)
-    if updated_var_names is not None:
-        for key, value in updated_var_names.items():
-            var_names[key] = value
+    var_names = call_arguments(
+        updated_var_names, "s_out_pos", "s_q", "s_topology_helpers", "s_temp", s_Xhom="s_XmatsHom",
+        d_workspace="nullptr")
     code_start = ("multi_target_position" + suffix + "_inner<T, " + temp_in_smem_expr + ">(" +
-                  var_names["s_out_pos_name"] + ", " + var_names["s_q_name"] + ", ")
+                  ordered_arguments(var_names, "s_out_pos", "s_q") + ", ")
     code_middle = var_names["s_Xhom_name"] + ", "
-    code_end = var_names["s_temp_name"] + ", " + var_names["d_workspace_name"] + ");"
+    code_end = ordered_arguments(var_names, "s_temp", "d_workspace") + ");"
     # NO_XI: this family takes s_Xhom (not s_XImats); mirror the def's NO_XI_FLAG.
     code_middle += self.gen_insert_helpers_function_call(updated_var_names=var_names, NO_XI_FLAG=True)
     self.gen_add_code_line(code_start + code_middle + code_end)
@@ -369,20 +365,13 @@ def gen_multi_target_position_gradient_inner(self, batch, suffix=""):
 
 
 def gen_multi_target_position_gradient_inner_function_call(self, updated_var_names=None, temp_in_smem_expr="true", suffix=""):
-    var_names = dict(
-        s_Xhom_name="s_XmatsHom",
-        s_out_grad_name="s_out_grad",
-        s_q_name="s_q",
-        s_topology_helpers_name="s_topology_helpers",
-        s_temp_name="s_temp",
-        d_workspace_name="nullptr",)
-    if updated_var_names is not None:
-        for key, value in updated_var_names.items():
-            var_names[key] = value
+    var_names = call_arguments(
+        updated_var_names, "s_out_grad", "s_q", "s_topology_helpers", "s_temp", s_Xhom="s_XmatsHom",
+        d_workspace="nullptr")
     code_start = ("multi_target_position_gradient" + suffix + "_inner<T, " + temp_in_smem_expr + ">(" +
-                  var_names["s_out_grad_name"] + ", " + var_names["s_q_name"] + ", ")
+                  ordered_arguments(var_names, "s_out_grad", "s_q") + ", ")
     code_middle = var_names["s_Xhom_name"] + ", "
-    code_end = var_names["s_temp_name"] + ", " + var_names["d_workspace_name"] + ");"
+    code_end = ordered_arguments(var_names, "s_temp", "d_workspace") + ");"
     code_middle += self.gen_insert_helpers_function_call(updated_var_names=var_names, NO_XI_FLAG=True)
     self.gen_add_code_line(code_start + code_middle + code_end)
 
@@ -470,9 +459,7 @@ def _gen_mt_kernel(self, name, out_size, doc, out_doc, ws_doc, single_call_timin
         "stride_q is the stride between each q",
         "d_robotModel is the pointer to the initialized model specific helpers on the GPU (XImats, topology_helpers, etc.)",
         "num_timesteps is the length of the trajectory points we need to compute over (or overloaded as test_iters for timing)"]
-    func_def_start = "void " + name + "_kernel(T *" + d_out + ", unsigned char *d_workspace, const T *d_q, const int stride_q, "
-    func_def_end = "const robotModel<T> *d_robotModel, const int NUM_TIMESTEPS) {"
-    func_def = func_def_start + func_def_end
+    func_def = kernel_definition(name)
     if single_call_timing:
         func_def = func_def.replace("(", "_single_timing(")
     self.gen_add_func_doc(doc, [], func_params, None)
@@ -536,15 +523,10 @@ def _gen_mt_host(self, name, doc, out_size_expr, mode):
                    "d_robotModel is the pointer to the initialized model specific helpers on the GPU (XImats, topology_helpers, etc.)",
                    "num_timesteps is the length of the trajectory points we need to compute over (or overloaded as test_iters for timing)",
                    "streams are pointers to CUDA streams for async memory transfers (if needed)"]
-    func_def_start = "void " + name + "(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const int num_timesteps,"
-    func_def_end = "                            const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec(name, indent=28)
     self.gen_add_func_doc(doc, [], func_params, None)
-    self.gen_add_code_line("template <typename T, bool USE_COMPRESSED_MEM = false, gridDataKind KIND = GRID_DATA_ALL, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    self.gen_add_code_line("__host__")
-    self.gen_add_code_line(func_def_start)
-    self.gen_add_code_line(func_def_end, True)
-    self.gen_add_code_line("static_assert(KIND == GRID_DATA_ALL || KIND == GRID_DATA_KINEMATICS, \"" + name + " requires all-data or kinematics gridData\");")
+    gen_host_wrapper(self, host, single_call_timing, compute_only,
+        mujoco=False, kind_rule='kinematics')
     func_call_start = (name + "_kernel<T, RESOURCE_TIER><<<block_dimms,thread_dimms," + macro + ">>>"
                        "(hd_data->d_" + name + ",hd_data->d_workspace,hd_data->d_q,stride_q,")
     func_call_end = "d_robotModel,num_timesteps);"

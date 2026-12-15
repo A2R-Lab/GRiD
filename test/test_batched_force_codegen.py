@@ -22,6 +22,18 @@ def test_every_batched_force_consumer_uses_sample_row(tmp_path, robot, floating)
         gen = GRiDCodeGenerator(parsed, FILE_NAMESPACE="grid")
         gen.gen_all_code(output_path=str(header), algorithm_list=list(FAMILIES))
     text = header.read_text()
+    # Catch disagreements even on layers that use the same pointer/scalar types
+    # in multiple positions. A template definition alone need never instantiate.
+    checked = set()
+    for name, params in re.findall(r"\bvoid\s+(\w+)\s*\(([^(){}]*)\)\s*\{", text):
+        if not re.search(r"\bd_f_ext\b", params) or not re.search(r"\bgravity\b", params):
+            continue
+        assert params.index("d_f_ext") < params.index("gravity"), name
+        if re.search(r"\bdt\b", params):
+            assert params.index("gravity") < params.index("dt"), name
+        checked.add(name)
+    assert {"inverse_dynamics_inner", "forward_dynamics_device", "aba_kernel", "integrator"} <= checked
+
     found = set()
     for match in re.finditer(r"void (\w+_kernel(?:_single_timing)?(?:_mjx)?)\(", text):
         name = match[1]

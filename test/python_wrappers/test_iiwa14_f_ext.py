@@ -111,7 +111,7 @@ def test_inverse_dynamics_f_ext(handle, ref, samples):
     for i, (q, qd) in enumerate(zip(samples["q"], samples["qd"])):
         fe = _f_ext_list(samples["f_ext"][i], NB)
         c_ref, *_ = ref.inverse_dynamics(q.astype(np.float64), qd.astype(np.float64),
-                             GRAVITY=_GRAVITY, f_ext=fe)
+                             gravity=_GRAVITY, f_ext=fe)
         assert _max_err(grid[i], c_ref) < _TOL
 
 
@@ -124,7 +124,7 @@ def test_forward_dynamics_f_ext(handle, ref, samples):
         # qdd = Minv (u - inverse_dynamics(q,qd,0; f_ext)); reference forward_dynamics has no
         # f_ext arg, so recompute via the bias from inverse_dynamics(..., f_ext).
         c_ref, *_ = ref.inverse_dynamics(q.astype(np.float64), qd.astype(np.float64),
-                             GRAVITY=_GRAVITY, f_ext=fe)
+                             gravity=_GRAVITY, f_ext=fe)
         Minv = ref.minv(q.astype(np.float64))
         qdd_ref = Minv @ (u.astype(np.float64) - c_ref)
         assert _max_err(grid[i], qdd_ref) < _TOL
@@ -136,7 +136,7 @@ def test_aba_f_ext(handle, ref, samples):
     for i, (q, qd, u) in enumerate(zip(samples["q"], samples["qd"], samples["u"])):
         fe = _f_ext_list(samples["f_ext"][i], NB)
         qdd_ref = ref.aba(q.astype(np.float64), qd.astype(np.float64),
-                          u.astype(np.float64), f_ext=fe, GRAVITY=_GRAVITY)
+                          u.astype(np.float64), f_ext=fe, gravity=_GRAVITY)
         assert _max_err(grid[i], qdd_ref) < _TOL
 
 
@@ -187,7 +187,7 @@ def test_torch_inverse_dynamics_f_ext(handle, ref, samples):
         fel = _f_ext_list(samples["f_ext"][i], NB)
         c_ref, *_ = ref.inverse_dynamics(samples["q"][i].astype(np.float64),
                              samples["qd"][i].astype(np.float64),
-                             GRAVITY=_GRAVITY, f_ext=fel)
+                             gravity=_GRAVITY, f_ext=fel)
         assert _max_err(out[i], c_ref) < _TOL
 
     # parity with the numpy handle's f_ext path

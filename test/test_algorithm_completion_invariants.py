@@ -29,7 +29,20 @@ from grid_codegen.abi_specs import ABI_SPECS
 
 REPO = Path(__file__).resolve().parents[1]
 DOCS = REPO / "docs" / "source"
-TUTORIAL = DOCS / "user_guide" / "tutorials" / "python_wrappers.rst"
+
+
+class _Pages:
+    """The Python guide pages the python_wrappers tutorial was split into, read as one text."""
+
+    def __init__(self, *names):
+        self.paths = [DOCS / "user_guide" / "python" / f"{name}.rst" for name in names]
+
+    def read_text(self):
+        return "\n".join(path.read_text() for path in self.paths)
+
+
+TUTORIAL = _Pages("robot_handle", "differentiation", "jax_and_pytorch", "external_forces",
+                  "runtime_model_parameters")
 
 # Registry algorithms with NO per-algo bench row, each with the reason.
 BENCH_EXEMPT = {
@@ -49,6 +62,9 @@ ABI_PY_ALIAS = {
     "f_ext_gradient_dq": None,              # internal: same
     "forward_dynamics_parameter_gradient": "forward_dynamics_parameter_gradient",  # jax/torch only
     "forward_dynamics_wrt_params": "forward_dynamics_wrt_params",                  # jax/torch only
+    "integrator_world_wrench": "integrator",   # integrator(f_ext=xfrc) on the MuJoCo interfaces
+    "world_wrench_gradient_point": "world_wrench_gradient",   # world_wrench_gradient(point=...)
+    "world_wrench_hessian_point": "world_wrench_hessian",     # world_wrench_hessian(point=...)
     "inverse_dynamics_wrt_params": "inverse_dynamics_wrt_params",                  # jax/torch only
     "plant_com_cost": "com_cost",
     "plant_ee_pos_cost": "ee_pos_cost",
@@ -169,6 +185,10 @@ def _spec_differentiable_inputs(spec):
         inputs.append("u")
     if getattr(v, "param_grad_op", None):
         inputs.append("params")
+    if getattr(v, "qdd_via_mass", False):
+        inputs.append("qdd")
+    if getattr(v, "f_ext_via", None):
+        inputs.append("f_ext")
     return set(inputs)
 
 

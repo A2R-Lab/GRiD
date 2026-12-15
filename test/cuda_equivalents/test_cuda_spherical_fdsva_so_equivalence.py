@@ -162,16 +162,17 @@ def _random_q(robot, fixture, rng):
     return q
 
 
-def _oracle_fdsva_so_world(ref, q, qd, u, GRAVITY=-9.81):
+def _oracle_fdsva_so_world(ref, q, qd, u, gravity=-9.81):
     """WORLD-routed fdsva_so oracle: RBDReference.fdsva_so's einsum assembly with the
     inner second-order tensors taken from idsva_so_WORLD_frame (the frame the spherical
     fdsva_so_device composes), flattened to the 4 nv^3 blocks in the CUDA s_df2 order
     [daba_dqdq | daba_dvdq | daba_dvdv | daba_dtdq]."""
     Minv = ref.minv(q.copy())
-    qdd = ref.forward_dynamics(q.copy(), qd.copy(), u.copy())
-    di2_dq, di2_dqd, di2_dvdq, dm_dq = ref.idsva_so_world_frame(
-        q.copy(), qd.copy(), qdd.copy(), GRAVITY)
-    fd_dq, fd_dqd = ref.forward_dynamics_gradient(q.copy(), qd.copy(), u.copy())
+    qdd = ref.forward_dynamics(q.copy(), qd.copy(), u.copy(), gravity=gravity)
+    # Public block order: configuration, mixed (velocity then configuration), velocity, dM/dq.
+    di2_dq, di2_dvdq, di2_dqd, dm_dq = ref.idsva_so_world_frame(
+        q.copy(), qd.copy(), qdd.copy(), gravity=gravity)
+    fd_dq, fd_dqd = ref.forward_dynamics_gradient(q.copy(), qd.copy(), u.copy(), gravity=gravity)
 
     daba_dqdq = -np.einsum('il,ljk->ijk', Minv,
                            di2_dq + np.einsum('ilk,lj->ijk', dm_dq, fd_dq)

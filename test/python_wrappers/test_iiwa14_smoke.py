@@ -105,7 +105,7 @@ def test_metadata(handle):
 def test_inverse_dynamics(handle, ref, samples):
     grid = handle.inverse_dynamics(samples["q"], samples["qd"])
     for i, (q, qd) in enumerate(zip(samples["q"], samples["qd"])):
-        c_ref, *_ = ref.inverse_dynamics(q.astype(np.float64), qd.astype(np.float64), GRAVITY=-9.81)
+        c_ref, *_ = ref.inverse_dynamics(q.astype(np.float64), qd.astype(np.float64), gravity=-9.81)
         assert _max_err(grid[i], c_ref) < _TOL
 
 
@@ -119,7 +119,7 @@ def test_inverse_dynamics_honors_qdd(handle, ref, samples):
     tau = handle.inverse_dynamics(q, qd, qdd)
     for i, (qi, qdi, ai) in enumerate(zip(q, qd, qdd)):
         tau_ref, *_ = ref.inverse_dynamics(qi.astype(np.float64), qdi.astype(np.float64),
-                                           ai.astype(np.float64), GRAVITY=-9.81)
+                                           ai.astype(np.float64), gravity=-9.81)
         assert _max_err(tau[i], tau_ref) < _TOL, f"RNEA τ mismatch at sample {i}"
     # qdd=None must equal qdd=zeros (and match the bias), even right after a
     # nonzero-qdd call (no stale buffer reuse).
@@ -146,7 +146,7 @@ def test_forward_dynamics(handle, ref, samples):
 def test_aba(handle, ref, samples):
     grid = handle.aba(samples["q"], samples["qd"], samples["u"])
     for i, (q, qd, u) in enumerate(zip(samples["q"], samples["qd"], samples["u"])):
-        ref_qdd = ref.aba(q.astype(np.float64), qd.astype(np.float64), u.astype(np.float64), GRAVITY=-9.81)
+        ref_qdd = ref.aba(q.astype(np.float64), qd.astype(np.float64), u.astype(np.float64), gravity=-9.81)
         assert _max_err(grid[i], ref_qdd) < _TOL
 
 
@@ -173,7 +173,7 @@ def test_end_effector_pose_gradient(handle, ref, samples):
 def test_inverse_dynamics_gradient(handle, ref, samples):
     grid = handle.inverse_dynamics_gradient(samples["q"], samples["qd"])
     for i, (q, qd) in enumerate(zip(samples["q"], samples["qd"])):
-        dc_ref = ref.inverse_dynamics_gradient(q.astype(np.float64), qd.astype(np.float64), GRAVITY=-9.81)
+        dc_ref = ref.inverse_dynamics_gradient(q.astype(np.float64), qd.astype(np.float64), gravity=-9.81)
         assert _max_err(grid[i], dc_ref) < _TOL
 
 
@@ -246,14 +246,14 @@ def test_idsva_so_honors_qdd(handle, ref, samples):
     NV = handle.num_vel
     q, qd = samples["q"], samples["qd"]
     qdd = samples["u"]  # reuse as a nonzero acceleration
-    names = ("d2tau_dq", "d2tau_dqd", "d2tau_cross", "dM_dq")
+    names = ("d2tau_dqdq", "d2tau_dvdq", "d2tau_dvdv", "dM_dq")
     out = handle.idsva_so(q, qd, qdd)
-    assert_velocity_hessian_symmetric(out[1])
+    assert_velocity_hessian_symmetric(out[2])
     for name, t in zip(names, out):
         for i in range(q.shape[0]):
             ref_block = np.asarray(
                 ref.idsva_so(q[i].astype(np.float64), qd[i].astype(np.float64),
-                             qdd[i].astype(np.float64), GRAVITY=-9.81)[names.index(name)],
+                             qdd[i].astype(np.float64), gravity=-9.81)[names.index(name)],
                 dtype=np.float64)
             scale = max(1.0, float(np.max(np.abs(ref_block))))
             assert _max_err(t[i].astype(np.float64), ref_block) / scale < 5e-3, \
@@ -261,7 +261,7 @@ def test_idsva_so_honors_qdd(handle, ref, samples):
     # qdd=None ⇒ qdd=0 even right after a nonzero-qdd call (no stale buffer reuse).
     zero = handle.idsva_so(q, qd, None)[0]
     ref0 = np.asarray(ref.idsva_so(q[0].astype(np.float64), qd[0].astype(np.float64),
-                                   np.zeros(handle.num_joints), GRAVITY=-9.81)[0], np.float64)
+                                   np.zeros(handle.num_joints), gravity=-9.81)[0], np.float64)
     assert _max_err(zero[0].astype(np.float64), ref0) / max(1.0, np.abs(ref0).max()) < 5e-3
     # and the qdd-dependent block (d2tau_dq) genuinely depends on qdd.
     assert _max_err(out[0], zero) > 1e-2, "idsva_so d2tau_dq ignored qdd"

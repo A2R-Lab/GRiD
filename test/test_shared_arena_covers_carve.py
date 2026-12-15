@@ -168,11 +168,39 @@ def _kernel_carves(text: str) -> list[tuple[str, int | None, int, int]]:
     return carves
 
 
+def _check_regressor_carves(text, macros):
+    """Resolve the two regressors' constexpr output slots at each launch tier."""
+    for stem, selector in (
+        ("inverse_dynamics_regressor", "INVERSE_DYNAMICS_REGRESSOR_Y_IN_SMEM"),
+        ("forward_dynamics_parameter_gradient", "FD_PARAMETER_GRADIENT_Y_IN_SMEM"),
+    ):
+        choices = re.search(
+            rf"bool {selector}\(\) \{{ return \(TIER == TIER_SHARED\) \? (true|false)"
+            r" : \(TIER == TIER_LITE\) \? (true|false) : (true|false);", text)
+        assert choices, selector
+        for suffix in ("", "_single_timing"):
+            name = f"{stem}_kernel{suffix}"
+            body = text.split(f"void {name}(", 1)[1].split("extern __shared__", 1)[0]
+            slot = re.search(r"constexpr int (\w+) = (\w+) \? (\d+) : 0;", body)
+            assert slot and f"{slot[2]} = {selector}<RESOURCE_TIER>()" in body, name
+            regions = [match[2] for line in body.splitlines()
+                       if (match := _T_REGION.match(line.strip()))]
+            assert regions.count(slot[1]) == 1, name
+            fixed = sum(int(region) for region in regions if region != slot[1])
+            tiers = macros[stem.upper()]
+            assert len(tiers) == 3, name
+            for tier, enabled in enumerate(choices.groups()):
+                required = fixed + (int(slot[3]) if enabled == "true" else 0)
+                assert tiers[tier] >= required, (
+                    f"{name}, tier {tier}: allocated {tiers[tier]} T-elements, carved {required}")
+
+
 @pytest.mark.parametrize(("robot_id", "floating", "runtime_transform"), _CASES)
 def test_shared_mem_macro_covers_kernel_carve(robot_id, floating, runtime_transform, tmp_path):
     header = _generate(robot_id, floating, tmp_path / "grid.cuh", runtime_transform)
     text = header.read_text()
     macros = _macro_tier_counts(text)
+    _check_regressor_carves(text, macros)
     carves = _kernel_carves(text)
     assert carves, "parsed no kernel arena blocks -- the emitter's comment format changed"
     assert macros, "parsed no *_DYNAMIC_SHARED_MEM_BYTES definitions"

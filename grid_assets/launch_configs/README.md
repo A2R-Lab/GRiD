@@ -59,7 +59,7 @@ bash grid_assets/autotune_robot.sh <robot> [fixed floating]
 This runs the GRiD autotune sweep (single-call timing off by default; RAM-safe serial build for big robots) and
 writes `grid_assets/launch_configs/<robot>/<your_gpu>.json`. Re-run codegen + rebuild and the host launchers pick up your
 values. The "Autotune launch config for your robot / GPU" section of
-`docs/source/user_guide/tutorials/benchmarks.rst` has the full workflow.
+`docs/source/user_guide/performance/tuning.rst` has the full workflow.
 
 ## Contributing a (robot, GPU) config
 Contributed configs build up a complete matrix.

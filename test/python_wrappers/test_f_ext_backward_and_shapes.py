@@ -46,7 +46,7 @@ if not _IIWA.exists():
 
 pytestmark = pytest.mark.python_wrappers
 _ALGOS = ["inverse_dynamics", "inverse_dynamics_gradient", "forward_dynamics",
-          "forward_dynamics_gradient", "minv"]
+          "forward_dynamics_gradient", "minv", "aba"]
 _EPS = 1e-6
 _NP = {"float32": np.float32, "float64": np.float64}
 # Gradient-vs-oracle tolerances as (rtol, atol per unit of the oracle's scale).
@@ -128,14 +128,14 @@ def _reference_loss(ref, nb, w, method, u, f_ext):
         q0 = np.asarray(qq, dtype=np.float64)[0]
         qd0 = np.asarray(qqd, dtype=np.float64)[0]
         if method == "inverse_dynamics":
-            out, *_ = ref.inverse_dynamics(q0, qd0, GRAVITY=-9.81, f_ext=fe)
+            out, *_ = ref.inverse_dynamics(q0, qd0, gravity=-9.81, f_ext=fe)
         else:
             out = ref.forward_dynamics(q0, qd0, np.asarray(u, dtype=np.float64)[0], f_ext=fe)
         return float(w @ np.asarray(out, dtype=np.float64).reshape(-1))
     return loss
 
 
-@pytest.mark.parametrize("method", ["inverse_dynamics", "forward_dynamics"])
+@pytest.mark.parametrize("method", ["inverse_dynamics", "forward_dynamics", "aba"])
 def test_jax_gradient_is_taken_at_the_external_force(jax_iiwa, ref, dtype, method):
     import jax, jax.numpy as jnp
     h = jax_iiwa
@@ -147,7 +147,7 @@ def test_jax_gradient_is_taken_at_the_external_force(jax_iiwa, ref, dtype, metho
         if method == "inverse_dynamics":
             out = h.inverse_dynamics(qq, qqd, f_ext=fe)
         else:
-            out = h.forward_dynamics(qq, qqd, u, f_ext=fe)
+            out = getattr(h, method)(qq, qqd, u, f_ext=fe)
         return jnp.sum(jnp.asarray(w) * out)
 
     if dtype == "float64":
@@ -233,9 +233,15 @@ def test_torch_native_rejects_f_ext_batch_mismatch(torch_iiwa, dtype):
     q, qd, u, f_ext = (np.asarray(a, dtype=_NP[dtype])
                        for a in _sample(h.num_joints, h.num_bodies, seed=5, batch=8))
     T = lambda a: torch.as_tensor(a, dtype=getattr(torch, dtype), device="cuda")
-    with pytest.raises(RuntimeError, match="batch"):
-        h.inverse_dynamics(T(q), T(qd), f_ext=T(f_ext[:1]))
-    with pytest.raises(RuntimeError, match="last dim"):
+    q_dev, v_dev = T(q), T(qd)
+    expected = h.inverse_dynamics(q_dev, v_dev, f_ext=T(np.repeat(f_ext[:1], 8, axis=0)))
+    for shared in (f_ext[0], f_ext[:1], f_ext[0].reshape(h.num_bodies, 6)):
+        torch.testing.assert_close(h.inverse_dynamics(q_dev, v_dev, f_ext=T(shared)), expected)
+    different = h.inverse_dynamics(q_dev, v_dev, f_ext=T(f_ext.reshape(8, h.num_bodies, 6)))
+    torch.testing.assert_close(different, h.inverse_dynamics(q_dev, v_dev, f_ext=T(f_ext)))
+    with pytest.raises(ValueError, match="batch"):
+        h.inverse_dynamics(q_dev, v_dev, f_ext=T(f_ext[:3]))
+    with pytest.raises(ValueError, match="last dim"):
         h.inverse_dynamics(T(q), T(qd), f_ext=T(f_ext[:, :-6]))
     ok = h.inverse_dynamics(T(q), T(qd), f_ext=T(f_ext))
     assert tuple(ok.shape) == (8, h.num_joints)

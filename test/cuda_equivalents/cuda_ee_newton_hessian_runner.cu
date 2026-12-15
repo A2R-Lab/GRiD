@@ -24,7 +24,7 @@ using T = double;
 constexpr int NQ = grid::NUM_POS;
 constexpr int NV = grid::NUM_VEL;
 constexpr int NEE = grid::NUM_EES;   // the inner fills pose/grad/hess for ALL end-effectors
-constexpr int NX = NQ + NV;
+constexpr int NX = 2 * NV;
 constexpr int EE = 0;
 
 // The ee_pos_cost_{gradient,hessian} internal arena (s_scratch) is robot-sized —

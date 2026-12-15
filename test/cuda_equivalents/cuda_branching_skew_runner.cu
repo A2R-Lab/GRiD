@@ -80,7 +80,7 @@ void run() {
 
     // inverse_dynamics: tau = ID(q, qd, qdd) with USE_QDD_FLAG=true so the
     // Tier-B forward (S*qdd) + mxS branches run on the branching topology.
-    grid::inverse_dynamics<T, true>(hd_data, d_robot_model, gravity, 1, block_dimms, thread_dimms, streams);
+    grid::inverse_dynamics<T, true>(hd_data, d_robot_model, nullptr, gravity, 1, block_dimms, thread_dimms, streams);
     gpuErrchk(cudaPeekAtLastError());
     print_vector("inverse_dynamics", hd_data->h_c, grid::NUM_JOINTS);
 
@@ -88,11 +88,11 @@ void run() {
     gpuErrchk(cudaPeekAtLastError());
     print_matrix_col_major("minv", hd_data->h_Minv, grid::NUM_JOINTS, grid::NUM_JOINTS);
 
-    grid::aba<T>(hd_data, d_robot_model, gravity, 1, block_dimms, thread_dimms, streams);
+    grid::aba<T>(hd_data, d_robot_model, nullptr, gravity, 1, block_dimms, thread_dimms, streams);
     gpuErrchk(cudaPeekAtLastError());
     print_vector("aba", hd_data->h_qdd, grid::NUM_JOINTS);
 
-    grid::crba<T, true>(hd_data, d_robot_model, gravity, 1, block_dimms, thread_dimms, streams);
+    grid::crba<T, true>(hd_data, d_robot_model, 1, block_dimms, thread_dimms, streams);
     gpuErrchk(cudaPeekAtLastError());
     print_matrix_col_major("crba", hd_data->h_M, grid::NUM_JOINTS, grid::NUM_JOINTS);
 

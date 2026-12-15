@@ -8,17 +8,13 @@
 // single-block kernel we wrote ourselves, then batched one-block-per-timestep.
 //
 // -----------------------------------------------------------------------------
-// STEP 0. Generate the header for your robot (one line of Python).
+// STEP 0. Generate the header for your robot (one command).
 // -----------------------------------------------------------------------------
-//   from URDFParser import URDFParser
-//   from grid_codegen import GRiDCodeGenerator
-//   robot = URDFParser().parse("grid_assets/robots/iiwa14.urdf", floating_base=False)  # or your own URDF
-//   GRiDCodeGenerator(robot, FILE_NAMESPACE="grid").gen_all_code(
-//       algorithm_list=["inverse_dynamics"], output_path="grid.cuh")
+//   grid-generate grid_assets/robots/iiwa14.urdf --algorithm-list inverse_dynamics -o grid.cuh
 //
-// `algorithm_list` restricts codegen to just the kernels you need (smaller
+// `--algorithm-list` restricts codegen to just the kernels you need (smaller
 // header, faster nvcc). The build script for this example does exactly that; see
-// examples/cuda/README.md and examples/cuda/gen_iiwa14_header.py.
+// examples/cuda/README.md and examples/codegen/README.md.
 //
 // -----------------------------------------------------------------------------
 // STEP 1. Include the generated header. Everything lives in namespace `grid`.

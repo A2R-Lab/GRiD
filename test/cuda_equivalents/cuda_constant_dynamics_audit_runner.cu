@@ -9,6 +9,9 @@ namespace grid {
 template<class T> __device__ void audit_public_body_layout(T *s_idsva_so){
 BODY_OUTPUT_REPAIR
 }
+template<class T> __device__ void audit_public_slab_order(T *s_idsva_so){
+PUBLIC_SLAB_ORDER
+}
 }
 // The SO inners explicitly permit global output (their normal spill path).
 // Use private per-launch output, with guards and NaN-initialized scratch.
@@ -23,14 +26,18 @@ template<int MODE> __global__ void probe(T *out,const T *input,T *workspace,cons
     __syncthreads();
     if constexpr(MODE==0){
         grid::load_update_XImats_helpers<T>(xi,q,topology,model,scratch);
-        grid::crba_inner<T,true>(out+1,q,v,xi,topology,scratch,nullptr,T(-9.81));
+        grid::crba_inner<T,true>(out+1,q,xi,topology,scratch,nullptr);
     }
     if constexpr(MODE==1) grid::inverse_dynamics_gradient_device_qdd<T>(out+1,q,v,vaf,a,xi,topology,scratch,nullptr,nullptr,model,nullptr,T(-9.81));
     if constexpr(MODE==2){
-        grid::idsva_so_body_frame_inner<T>(out+1,q,v,a,xi,topology,scratch,workspace,model,T(-9.81));
+        grid::idsva_so_body_frame_inner<T>(out+1,q,v,a,xi,topology,scratch,workspace,model,nullptr,T(-9.81));
         grid::audit_public_body_layout<T>(out+1);
+        grid::audit_public_slab_order<T>(out+1);
     }
-    if constexpr(MODE==3) grid::idsva_so_world_frame_inner<T>(out+1,q,v,a,xi,topology,scratch,nullptr,model,T(-9.81));
+    if constexpr(MODE==3){
+        grid::idsva_so_world_frame_inner<T>(out+1,q,v,a,xi,topology,scratch,nullptr,model,nullptr,T(-9.81));
+        grid::audit_public_slab_order<T>(out+1);
+    }
 }
 int main(int argc,char **argv){
     if(argc!=4)return 1;

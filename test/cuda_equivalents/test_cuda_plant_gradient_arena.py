@@ -156,7 +156,7 @@ int main() {
             for dt, gravity in ((.01, -9.81), (.025, -3.7)):
                 step = handle.plant_step(x, u, dt, gravity=gravity)
                 for b in range(2):
-                    bias = reference.inverse_dynamics(q[b], qd[b], GRAVITY=gravity)[0]
+                    bias = reference.inverse_dynamics(q[b], qd[b], gravity=gravity)[0]
                     acceleration = np.linalg.solve(reference.crba(q[b]), u[b] - bias)
                     expected = np.concatenate([q[b] + dt * qd[b], qd[b] + dt * acceleration])
                     error = np.max(np.abs(step[b] - expected) / (np.abs(expected) + 1e-3))

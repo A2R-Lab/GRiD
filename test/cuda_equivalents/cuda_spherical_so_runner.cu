@@ -104,7 +104,7 @@ void run() {
     const dim3 block_dimms(1, 1, 1);
     const dim3 thread_dimms(g_num_threads, 1, 1);
     grid::idsva_so<T, grid::GRID_DATA_ALL>(
-        hd_data, d_robot_model, gravity, B, block_dimms, thread_dimms, streams);
+        hd_data, d_robot_model, nullptr, gravity, B, block_dimms, thread_dimms, streams);
     gpuErrchk(cudaPeekAtLastError());
 
     // Emit the first row as the canonical single result, then every batch row.

@@ -58,6 +58,7 @@ from __future__ import annotations
 
 from grid_codegen.env_knobs import GENERATION_ENV_KNOBS as _ALL_GENERATION_ENV_KNOBS, BINDINGS_ENV_KNOBS
 
+from functools import lru_cache
 import fcntl
 import hashlib
 import json
@@ -69,6 +70,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from ._consumer_toolchain import _host_selection
 from ._store import atomic_write_text
 
 try:
@@ -109,6 +111,10 @@ def _nvcc_flag_environment() -> dict[str, str]:
 def _scalar_nvcc_flags(value: str) -> bool:
     tokens = iter(value.split())
     for token in tokens:
+        if token in ("-ccbin", "--compiler-bindir"):
+            token += "=" + next(tokens, "")
+        if re.fullmatch(r"(?:-ccbin|--compiler-bindir)=[a-zA-Z0-9_./+][a-zA-Z0-9_./+-]*", token):
+            continue
         if token in ("-D", "-U", "--define-macro", "--undefine-macro"):
             separator = "=" if token.startswith("--") else ""
             token += separator + next(tokens, "")
@@ -121,6 +127,8 @@ def _untracked_compiler_environment() -> tuple[str, ...]:
     """Paths, injected includes, and forwarded compiler options can select unkeyed files."""
     includes = [name for name in _IMPLICIT_INCLUDE_ENV if name in os.environ]
     flags = [name for name, value in _nvcc_flag_environment().items() if not _scalar_nvcc_flags(value)]
+    if _wrapper_host_tag().startswith("unreadable:"):
+        flags.append("unreadable nvcc host compiler")
     return tuple(includes + flags)
 
 
@@ -426,8 +434,8 @@ BUILD_INPUTS_FILE = "build_inputs.json"
 
 
 def _host_cxx_tag() -> str:
-    """Host compiler nvcc drives (-ccbin default = c++ on PATH): path + the
-    first line of --version. Cached per process."""
+    """Legacy PATH tag retained in consumer cache keys alongside the pinned
+    consumer toolchain. Wrapper registrations use _wrapper_host_tag."""
     global _HOST_CXX_TAG
     _toolchain_memo_valid()
     if _HOST_CXX_TAG is None:
@@ -443,6 +451,63 @@ def _host_cxx_tag() -> str:
             except Exception:
                 _HOST_CXX_TAG = f"{cxx}:error"
     return _HOST_CXX_TAG
+
+
+@lru_cache(maxsize=32)
+def _host_binary_digest(path: str, stamp: tuple) -> str | None:
+    # The ctime/inode also change on an atomic replacement or a same-size edit
+    # with a restored mtime. A new process always measures the bytes afresh.
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except PermissionError:
+        return None
+
+
+def _host_driver_version(exe: str) -> str | None:
+    # A compiler launcher can switch its backend without changing its own file.
+    # Invoke it by the selected spelling (e.g. gcc -> ccache) on every check.
+    try:
+        result = subprocess.run([exe, "--version"], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=5, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = result.stdout.strip().splitlines()
+    return lines[0].decode(errors="backslashreplace") if lines else None
+
+
+def _wrapper_host_tag(command_flags=()) -> str:
+    """Identify the host drivers nvcc uses to compile and link Linux wrappers."""
+    env = _nvcc_flag_environment()
+    flags = [*env["NVCC_PREPEND_FLAGS"].split(), *command_flags, *env["NVCC_APPEND_FLAGS"].split()]
+    try:
+        _, explicit = _host_selection(flags)
+    except ValueError:
+        # Source registration bypasses reuse for unmodeled nvcc options; let
+        # nvcc itself diagnose invalid invocations on the direct path.
+        explicit = None
+    selected = explicit or os.environ.get("NVCC_CCBIN") or "gcc"
+    driver = os.path.join(selected, "gcc") if os.path.isdir(selected) else selected
+    # On Linux nvcc uses gcc for preprocessing/compilation, then g++ to link.
+    # A C driver named explicitly can select its C++ companion at link as well.
+    companion = {"gcc": "g++", "clang": "clang++"}.get(os.path.basename(driver))
+    commands = [driver]
+    if companion:
+        commands.append(os.path.join(os.path.dirname(driver), companion))
+    tags = []
+    for command in commands:
+        exe = shutil.which(command)
+        if exe is None:
+            tags.append([command, "missing"])
+            continue
+        real = os.path.realpath(exe)
+        st = os.stat(real)
+        stamp = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        digest = _host_binary_digest(real, stamp)
+        version = _host_driver_version(exe)
+        if digest is None or version is None:
+            return "unreadable:" + real
+        tags.append([os.path.abspath(exe), real, digest, version])
+    return json.dumps(tags, separators=(",", ":"))
 
 
 def _nvcc_identity() -> str:
@@ -492,6 +557,7 @@ def refresh_build_identity() -> None:
     global _GLASS_CONTENT_HASH, _GLASS_SNAPSHOT, _NVCC_VERSION_TAG, _HOST_CXX_TAG, _TOOLCHAIN_SNAPSHOT
     _GLASS_CONTENT_HASH = None; _GLASS_SNAPSHOT = None
     _NVCC_VERSION_TAG = None; _HOST_CXX_TAG = None; _TOOLCHAIN_SNAPSHOT = None
+    _host_binary_digest.cache_clear()
 
 
 def _glass_content_hash() -> str:
@@ -548,7 +614,14 @@ def _toolchain_memo_valid() -> bool:
 
 
 def _generation_env() -> dict[str, str | None]:
-    return {k: os.environ.get(k) for k in (*GENERATION_ENV_KNOBS, *BINDINGS_ENV_KNOBS)}
+    return {k: os.environ.get(k) for k in GENERATION_ENV_KNOBS}
+
+
+def _bindings_env() -> dict[str, str | None]:
+    # Both key stages must distinguish compilation options even when the
+    # generator emits identical bytes. Separating this field also invalidates
+    # old bykey pointers without changing the ABI of registered libraries.
+    return {k: os.environ.get(k) for k in BINDINGS_ENV_KNOBS}
 
 
 def _nvcc_kernel_flags() -> list[str]:
@@ -565,7 +638,7 @@ def build_identity(cuda_arch: int) -> dict[str, Any]:
         "wrapper_build_key_epoch": _WRAPPER_BUILD_KEY_EPOCH.decode("ascii"),
         "cuda_arch": int(cuda_arch),
         "nvcc": _nvcc_identity(),
-        "host_cxx": _host_cxx_tag(),
+        "host_cxx": _wrapper_host_tag(),
         "glass_content": _glass_content_hash(),
         "glass_commit": _glass_tag(),  # label only; content decides
         "compile_py": _compile_source_hash(),
@@ -573,6 +646,7 @@ def build_identity(cuda_arch: int) -> dict[str, Any]:
         "torch_abi": _torch_abi_tag(),
         "jax_ffi": _jax_ffi_tag(),
         "generation_env": _generation_env(),
+        "bindings_env": _bindings_env(),
         # The resolved shared nvcc list (grid_codegen/nvcc_flags.py), so a
         # GRID_NVCC_FP_FLAGS override never honours a pointer recorded under
         # another flag set.
@@ -692,14 +766,11 @@ def compute_content_key(source_dir: Path, options: dict[str, Any],
     # override, so the hash of _compile.py no longer covers it: fold the
     # resolved list.
     h.update(f"nvcc_kernel_flags={' '.join(_nvcc_kernel_flags())};".encode())
-    # Opt-in per-unit nvcc knobs change the SASS (register allocation), so a
-    # .so built under one setting must never be handed back under another.
-    h.update(f"split_compile={os.environ.get('GRID_RBD_SPLIT_COMPILE', '0')};"
-             f"split_units={os.environ.get('GRID_RBD_SPLIT_COMPILE_UNITS', '')};".encode())
+    h.update(canonical_options(_bindings_env()).encode())
     h.update(f"{_torch_abi_tag()}".encode())
     h.update(f"{_jax_ffi_tag()}".encode())
     h.update(f"nvcc={_nvcc_identity()}".encode())
-    h.update(f"host_cxx={_host_cxx_tag()}".encode())
+    h.update(f"host_cxx={_wrapper_host_tag()}".encode())
     # Content, not commit (W05): the vendored GLASS bytes are inside grid.cuh
     # already, so this mostly guards the -I include path — but a dirty
     # submodule must never share a key with the clean commit it sits on.

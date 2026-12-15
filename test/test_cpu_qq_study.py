@@ -116,3 +116,32 @@ def test_ordered_lie_root_hessian_is_not_symmetrized():
     m = model(); q = np.linspace(-.2, .3, m.nv)
     result = local_qq(m, q, q, q, np.float64)
     assert np.max(np.abs(result[:, :6, :6] - result[:, :6, :6].swapaxes(1, 2))) > 1
+
+
+def test_captured_block_order_is_normalized_and_checked():
+    """The archived captures store (qq, vv, vq, dm); the tool holds (qq, vq, vv, dm).
+    A capture read in the wrong order, or one that cannot be told apart, is an error."""
+    from tools.run_cpu_qq_study import (ARCHIVED_ORDER, PUBLISHED_ORDER, archived_order, captured_idsva,
+                                        check_block_order)
+    assert PUBLISHED_ORDER == ('qq', 'vq', 'vv', 'dm') and ARCHIVED_ORDER == ('qq', 'vv', 'vq', 'dm')
+    rng = np.random.default_rng(7)
+    n = 3
+    reference = rng.standard_normal((4, n, n, n))                       # published order
+    noise = 1e-6 * rng.standard_normal((4, n, n, n))
+    stored = (reference + noise)[[0, 2, 1, 3]].astype(np.float32)       # as the captures store it
+    device, report = captured_idsva({'idso': stored.reshape(-1)}, n, reference, 'case')
+    np.testing.assert_allclose(device, reference, atol=1e-5)
+    assert report['vq']['to_own_reference'] < 1e-5 < 1 < report['vq']['to_other_reference']
+    # back in the order the archived contraction reads
+    assert [block is device[i] or np.shares_memory(block, device[i])
+            for block, i in zip(archived_order(list(device)), (0, 2, 1, 3))] == [True] * 4
+    # a capture already in the published order is read with its middle blocks exchanged: refused
+    with pytest.raises(ValueError, match="block order cannot be confirmed"):
+        captured_idsva({'idso': (reference + noise).astype(np.float32).reshape(-1)}, n, reference, 'case')
+    with pytest.raises(ValueError, match="'vq'"):
+        check_block_order(reference[[0, 2, 1, 3]], reference, 'case')
+    # two middle blocks that coincide cannot confirm an order either
+    same = reference.copy()
+    same[2] = same[1]
+    with pytest.raises(ValueError, match="block order cannot be confirmed"):
+        check_block_order(same + noise, same, 'case')

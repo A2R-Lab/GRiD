@@ -41,11 +41,13 @@ def test_plan_includes_both_domains_once(planned):
         "test/python_wrappers/test_a.py::test_a"]
 
 
-@pytest.mark.parametrize("damage", ["missing", "duplicate", "unexpected"])
+@pytest.mark.parametrize("damage", ["missing", "empty", "duplicate", "unexpected"])
 def test_plan_refuses_partial_or_duplicated_partition(planned, damage):
     shards, ids = planned
     if damage == "missing":
         shards.clear()
+    elif damage == "empty":
+        shards.append(driver.ShardSpec("cuda_empty", "cuda", [], []))
     elif damage == "duplicate":
         shards[0].targets *= 2
     else:
@@ -80,3 +82,24 @@ def test_secondary_gpu_cannot_define_primary_manifest(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="primary"):
         driver.main()
     assert not (tmp_path / "scope").exists()
+
+
+def test_signed_wrapper_shards_match_marked_collection(tmp_path, monkeypatch):
+    wrappers = tmp_path / "test" / "python_wrappers"
+    wrappers.mkdir(parents=True)
+    monkeypatch.setattr(driver, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(driver, "WRAPPERS_DIR", wrappers)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    signed = "@pytest.mark.gpu_proof\ndef test_signed(): pass\n"
+    alpha = "@pytest.mark.fp64_alpha\ndef test_alpha(): pass\n"
+    for name, cases in {"signed": signed, "alpha": alpha, "mixed": signed + alpha}.items():
+        (wrappers / f"test_{name}.py").write_text("import pytest\n" + cases)
+    discovered = driver.discover_modules()
+    assert discovered == ["test_alpha", "test_mixed", "test_signed"]
+
+    modules, ids = driver.plan_wrapper_scope(discovered)
+    assert modules == ["test_mixed", "test_signed"]
+    assert ids == [f"test/python_wrappers/{mod}.py::test_signed" for mod in modules]
+    for spec, node in zip(driver.wrapper_specs(modules), ids, strict=True):
+        assert spec.apply_marker
+        assert driver.collect_wrapper_node_ids([spec]) == [node]

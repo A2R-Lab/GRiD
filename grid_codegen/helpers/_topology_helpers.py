@@ -1,3 +1,4 @@
+from grid_codegen.helpers._call_arguments import call_arguments, ordered_arguments
 import numpy as np
 from ._gpu_err import legacy_wrapper_lines
 import sympy as sp
@@ -142,7 +143,7 @@ def _varies_numerically(val):
     return abs(values[0] - values[1]) > 1e-6 * (1.0 + abs(values[0]) + abs(values[1]))
 
 
-def gen_checked_table_tail(self, h_name, d_name, size_expr, ctype, host_freed=True):
+def gen_checked_table_tail(self, h_name, d_name, size_expr, ctype, host_freed=True, *, wait_before_publish=False):
     """Tail of a `*_checked` table initializer: guarded cudaMalloc + cudaMemcpy
     of `h_name` (size_expr elements of ctype) into a fresh device buffer; on
     any failure every resource acquired by THIS call is released and the
@@ -155,6 +156,13 @@ def gen_checked_table_tail(self, h_name, d_name, size_expr, ctype, host_freed=Tr
         "_e = GRID_CUDA_CALL(cudaMemcpy(" + d_name + "," + h_name + "," + size_expr + "*sizeof(" + ctype + "),cudaMemcpyHostToDevice));",
         free_h.strip() if free_h else "",
         "if (_e != cudaSuccess) { grid_cleanup_free(" + d_name + ", \"cudaFree(" + d_name + ")\", nullptr, nullptr); return grid_fail(failed_op, \"cudaMemcpy(" + d_name + ")\", _e); }",
+    ])
+    if wait_before_publish:
+        self.gen_add_code_lines([
+            "_e = GRID_CUDA_CALL(cudaStreamSynchronize(0));",
+            f'if (_e != cudaSuccess) {{ grid_cleanup_free({d_name}, "cudaFree({d_name})", nullptr, nullptr); return grid_fail(failed_op, "cudaStreamSynchronize({d_name})", _e); }}',
+        ])
+    self.gen_add_code_lines([
         "*out = " + d_name + ";",
         "return cudaSuccess;",
     ])
@@ -200,11 +208,20 @@ def gen_init_XImats(self, include_base_inertia = False, include_homogenous_trans
     self.gen_checked_host_alloc("h_XImats", str(XI_size), "T")
     # loop through Xmats and add all constant values from the sp matrix (initialize non-constant to 0)
     Xmats = self.robot.get_Xmats_ordered_by_id()
+    # The loader evaluates a root translation joint at zero (_root_at_origin), which
+    # leaves its whole transform constant and never written at run time, so the
+    # table must hold that transform: the cells that vary with the coordinate are
+    # baked at zero here too. A zero placeholder there leaves a lower-left block
+    # that is no longer -E rx when the joint origin is off its parent's, and the
+    # kernels that compose transforms down the tree (second order) read it.
+    root_translation_joints = _root_translation_joints(self.robot, len(Xmats))
     for ind in range(len(Xmats)):
         self.gen_add_code_line("// X[" + str(ind) + "]")
         for col in range(6):
             for row in range(6):
                 val = Xmats[ind][row,col]
+                if ind in root_translation_joints:
+                    val = _root_at_origin(val, prismatic=True)
                 if not self.custom_is_constant(val): # initialize to 0
                     val = 0
                 str_val = expr_T(val)
@@ -321,6 +338,7 @@ def gen_set_inertia_params(self, include_base_inertia = False):
     self.gen_add_code_line("robotModel<T> h_robotModel;")
     self.gen_add_code_line("gpuErrchk(cudaMemcpy(&h_robotModel,d_robotModel,sizeof(robotModel<T>),cudaMemcpyDeviceToHost));")
     self.gen_add_code_line("gpuErrchk(cudaMemcpy(h_robotModel.d_inertia_params,h_params," + str(size) + "*sizeof(T),cudaMemcpyHostToDevice));")
+    self.gen_add_code_line("gpuErrchk(cudaStreamSynchronize(0));")
     self.gen_add_end_function()
 
 def gen_get_transform_params_size(self):
@@ -363,6 +381,7 @@ def gen_set_transform_params(self):
     self.gen_add_code_line("robotModel<T> h_robotModel;")
     self.gen_add_code_line("gpuErrchk(cudaMemcpy(&h_robotModel,d_robotModel,sizeof(robotModel<T>),cudaMemcpyDeviceToHost));")
     self.gen_add_code_line("gpuErrchk(cudaMemcpy(h_robotModel.d_transform_params,h_params," + str(size) + "*sizeof(T),cudaMemcpyHostToDevice));")
+    self.gen_add_code_line("gpuErrchk(cudaStreamSynchronize(0));")
     self.gen_add_end_function()
 
 def _joint_dynamics_folded_by_vslot(self):
@@ -500,7 +519,7 @@ def gen_init_armature_params(self):
 
 def gen_set_armature_params(self):
     # Native consumers and Python use the same validation and checked copies.
-    # Consumers own stream synchronization; the Python C ABI adds admission.
+    # Native callers must quiesce prior readers. The setter completes its own write.
     size = self.gen_get_armature_params_size()
     allowed = " || ".join(f"i == {slot}" for slot in self._armature_vslots()) or "false"
     self.gen_add_code_line("// Host-only validation. Reject before changing device bytes or model epochs.")
@@ -526,7 +545,9 @@ def gen_set_armature_params(self):
         "robotModel<T> h_robotModel;",
         "err = cudaMemcpy(&h_robotModel, d_robotModel, sizeof(robotModel<T>), cudaMemcpyDeviceToHost);",
         "if (err != cudaSuccess) return err;",
-        "return cudaMemcpy(h_robotModel.d_armature_params, h_params, count*sizeof(T), cudaMemcpyHostToDevice);",
+        "err = cudaMemcpy(h_robotModel.d_armature_params, h_params, count*sizeof(T), cudaMemcpyHostToDevice);",
+        "if (err != cudaSuccess) { return err; }",
+        "return cudaStreamSynchronize(0);",
     ])
     self.gen_add_end_function()
     self.gen_add_code_line("template <typename T> __host__")
@@ -568,6 +589,7 @@ def gen_set_joint_dynamics_params(self):
     self.gen_add_code_line("robotModel<T> h_robotModel;")
     self.gen_add_code_line("gpuErrchk(cudaMemcpy(&h_robotModel,d_robotModel,sizeof(robotModel<T>),cudaMemcpyDeviceToHost));")
     self.gen_add_code_line("gpuErrchk(cudaMemcpy(h_robotModel.d_joint_dynamics_params,h_params," + str(size) + "*sizeof(T),cudaMemcpyHostToDevice));")
+    self.gen_add_code_line("gpuErrchk(cudaStreamSynchronize(0));")
     self.gen_add_end_function()
 
 def _emit_runtime_transform_rebuild(self, n):
@@ -708,9 +730,18 @@ def _config_symbol_subst(self, str_val, ind, spherical):
             str_val = str_val.replace("theta","s_temp[" + str(ind) + "]")
         else:
             n_pos = self.robot.get_num_pos()
-            str_val = str_val.replace("sin(theta)","s_temp[" + str(ind + 6) + "]")
-            str_val = str_val.replace("cos(theta)","s_temp[" + str(ind + n_pos + 6) + "]")
-            str_val = str_val.replace("theta","s_q[" + str(ind + 6) + "]")
+            # A single-DoF body's q-slot is ind+6 behind a free-flyer root unless a
+            # ball joint (four coordinates, one body) precedes it; then read the
+            # parser's q-map (the fixed-base branch's rule). ind+6 is kept verbatim
+            # for all-cardinal floating robots.
+            qslot = ind + 6
+            if self.robot.robot_has_spherical():
+                qslot = self.robot.get_joint_index_q(ind)
+                if isinstance(qslot, (list, tuple)):
+                    qslot = qslot[0]
+            str_val = str_val.replace("sin(theta)","s_temp[" + str(qslot) + "]")
+            str_val = str_val.replace("cos(theta)","s_temp[" + str(qslot + n_pos) + "]")
+            str_val = str_val.replace("theta","s_q[" + str(qslot) + "]")
         str_val = str_val.replace("x_fb", "s_q[0]")
         str_val = str_val.replace("y_fb", "s_q[1]")
         str_val = str_val.replace("z_fb", "s_q[2]")
@@ -768,16 +799,8 @@ def gen_load_update_XImats_helpers_function_call(self, updated_var_names = None,
     keep the default False — they walk the root X. Has no effect on fixed-base
     robots.
     """
-    var_names = dict( \
-        s_XImats_name = "s_XImats", \
-        d_robotModel_name = "d_robotModel", \
-        s_q_name = "s_q", \
-        s_temp_name = "s_temp", \
-        s_topology_helpers_name = "s_topology_helpers", \
-    )
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
+    var_names = call_arguments(
+        updated_var_names, "s_XImats", "d_robotModel", "s_q", "s_temp", "s_topology_helpers")
     # D.4 / Phase 5: thread RUNTIME_INERTIA (3rd tparam) through every call-site
     # when self.runtime_inertia. SKIP_FLOATING_BASE_X (2nd tparam) must then be
     # spelled explicitly so the 3rd can be set. Baked default keeps the legacy
@@ -796,8 +819,8 @@ def gen_load_update_XImats_helpers_function_call(self, updated_var_names = None,
         tparams = "<T, " + skip_val + ", true>"
     else:
         tparams = "<T, true>" if (skip_floating_base_X and self.robot.floating_base) else "<T>"
-    code_start = "load_update_XImats_helpers" + tparams + "(" + var_names["s_XImats_name"] + ", " + var_names["s_q_name"] + ", "
-    code_end = var_names["d_robotModel_name"] + ", " + var_names["s_temp_name"] + ");"
+    code_start = "load_update_XImats_helpers" + tparams + "(" + ordered_arguments(var_names, "s_XImats", "s_q") + ", "
+    code_end = ordered_arguments(var_names, "d_robotModel", "s_temp") + ");"
     n = self.robot.get_num_pos()
     # Always pass s_topology_helpers (uniform signature; nullptr for serial chains).
     code_start += var_names["s_topology_helpers_name"] + ", "
@@ -1260,20 +1283,11 @@ def gen_load_update_XImats_helpers(self, include_base_inertia = False, include_h
     self.gen_add_end_function()
 
 def gen_load_update_XmatsHom_helpers_function_call(self, updated_var_names = None, include_gradients = False, include_hessians = False):
-    var_names = dict( \
-        s_XmatsHom_name = "s_XmatsHom", \
-        s_dXmatsHom_name = "s_dXmatsHom", \
-        s_d2XmatsHom_name = "s_d2XmatsHom", \
-        d_robotModel_name = "d_robotModel", \
-        s_q_name = "s_q", \
-        s_temp_name = "s_temp", \
-        s_topology_helpers_name = "s_topology_helpers", \
-    )
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
+    var_names = call_arguments(
+        updated_var_names, "s_XmatsHom", "s_dXmatsHom", "s_d2XmatsHom", "d_robotModel", "s_q", "s_temp",
+        "s_topology_helpers")
     code_start = "load_update_XmatsHom_helpers<T>(" + var_names["s_XmatsHom_name"] + ", "
-    code_end = var_names["s_q_name"] + ", " + var_names["d_robotModel_name"] + ", " + var_names["s_temp_name"] + ");"
+    code_end = ordered_arguments(var_names, "s_q", "d_robotModel", "s_temp") + ");"
     n = self.robot.get_num_pos()
     if include_gradients:
         code_start += var_names["s_dXmatsHom_name"] + ", "
@@ -1361,8 +1375,10 @@ def gen_load_update_XmatsHom_helpers(self, include_base_inertia = False, include
     func_params = ["s_XmatsHom is the (shared) memory destination location for the XmatsHom",\
         "s_q is the (shared) memory location of the current configuration",\
         "d_robotModel is the pointer to the initialized model specific helpers (XImats, mxfuncs, topology_helpers, etc.)", \
+        # this helper writes the sin/cos table only: the runtime_transform band of
+        # the XImats helper is not carved for it (gen_XmatsHom_helpers_temp_shared_memory_code)
         "s_temp is temporary (shared) memory used to compute sin and cos if needed of size: " + \
-                str(self.gen_load_update_XImats_helpers_temp_mem_size())]
+                str(_helpers_sincos_temp_floor(self))]
     if include_gradients:
         func_params.insert(1,"s_dXmatsHom is the (shared) memory destination location for the dXmatsHom")
         func_def_middle += "T *s_dXmatsHom, "
@@ -1649,10 +1665,8 @@ def gen_topology_helpers_pointers_for_cpp(self, inds = None, updated_var_names =
     here long after the OFFSET plumbing landed — registry item C3, cleared
     2026-07-30.)
     """
-    var_names = dict(jid_name = "jid", s_topology_helpers_name = "s_topology_helpers")
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
+    var_names = call_arguments(
+        updated_var_names, "jid", "s_topology_helpers")
     n = self.robot.get_num_vel()
     NJ = self.robot.get_num_joints()
     # Fixed-base mimic/spherical: helper sections are built NJ-wide, but the
@@ -1755,10 +1769,8 @@ def gen_topology_helpers_pointers_for_cpp(self, inds = None, updated_var_names =
         return parent_ind, S_ind, dva_col_offset_for_jid, df_col_offset_for_jid, dva_col_offset_for_parent, df_col_offset_for_parent, dva_col_offset_for_jid_p1, df_col_that_is_jid
 
 def gen_topology_S_sign_for_cpp(self, inds = None, updated_var_names = None, OFFSET = True):
-    var_names = dict(jid_name = "jid", s_topology_helpers_name = "s_topology_helpers")
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
+    var_names = call_arguments(
+        updated_var_names, "jid", "s_topology_helpers")
     n = self.robot.get_num_vel()
     NJ = self.robot.get_num_joints()
     # FIXED-BASE MIMIC: S_inds section is NJ-wide; use NJ stride (see the matching
@@ -1789,13 +1801,8 @@ def gen_insert_helpers_function_call(self, updated_var_names = None, NO_XI_FLAG 
     # of gen_insert_helpers_func_def_params so def + call can never drift: pass
     # NO_XI_FLAG=True for inners that take s_Xhom (homogeneous transforms) instead of
     # s_XImats (e.g. the end_effector_pose family) — same as the def helper.
-    var_names = dict( \
-        s_XImats_name = "s_XImats", \
-        s_topology_helpers_name = "s_topology_helpers", \
-    )
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
+    var_names = call_arguments(
+        updated_var_names, "s_XImats", "s_topology_helpers")
     func_call = ""
     if not NO_XI_FLAG:
         func_call += var_names["s_XImats_name"] + ", "
@@ -1807,13 +1814,8 @@ def gen_insert_helpers_function_call(self, updated_var_names = None, NO_XI_FLAG 
 
 def gen_insert_helpers_func_def_params(self, func_def, func_params, param_insert_position = -1, updated_var_names = None, NO_XI_FLAG = False):
     n = self.robot.get_num_pos()
-    var_names = dict( \
-        s_XImats_name = "s_XImats", \
-        s_topology_helpers_name = "s_topology_helpers", \
-    )
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
+    var_names = call_arguments(
+        updated_var_names, "s_XImats", "s_topology_helpers")
     n = self.robot.get_num_pos()
     if not NO_XI_FLAG:
         func_def += "T *" + var_names["s_XImats_name"] + ", "
@@ -1883,6 +1885,8 @@ def gen_init_robotModel(self):
                              "if (e != cudaSuccess) { release_robotModel_members<T>(h_robotModel); return grid_fail(failed_op, \"cudaMalloc(d_robotModel)\", e); }",
                              "e = GRID_CUDA_CALL(cudaMemcpy(d_robotModel,&h_robotModel,sizeof(robotModel<T>),cudaMemcpyHostToDevice));",
                              "if (e != cudaSuccess) { grid_cleanup_free(d_robotModel, \"cudaFree(d_robotModel)\", nullptr, nullptr); release_robotModel_members<T>(h_robotModel); return grid_fail(failed_op, \"cudaMemcpy(d_robotModel)\", e); }",
+                             "e = GRID_CUDA_CALL(cudaStreamSynchronize(0));",
+                             "if (e != cudaSuccess) { grid_cleanup_free(d_robotModel, \"cudaFree(d_robotModel)\", nullptr, nullptr); release_robotModel_members<T>(h_robotModel); return grid_fail(failed_op, \"cudaStreamSynchronize(robotModel)\", e); }",
                              "*out = d_robotModel;",
                              "return cudaSuccess;"])
     self.gen_add_end_function()
@@ -2033,5 +2037,6 @@ def gen_init_joint_limits(self):
         self.gen_add_code_line(f"h_joint_limits[{i}] = {lo_str};")
         self.gen_add_code_line(f"h_joint_limits[{i + n}] = {hi_str};")
 
-    self.gen_checked_table_tail("h_joint_limits", "d_joint_limits", str(total_size), "T", host_freed=False)
+    self.gen_checked_table_tail("h_joint_limits", "d_joint_limits", str(total_size), "T", host_freed=False,
+                                wait_before_publish=True)
     self.gen_legacy_init_wrapper("init_joint_limits", "T")

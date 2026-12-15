@@ -153,7 +153,7 @@ def _jax_step_block(key: str) -> list[str]:
     L += op["jax_comment"]
     L += [
         "template <grid::IntegratorType IT, bool MUJOCO>",
-        f"static void launch_{name}_jax(GridCtx *ctx, cudaStream_t stream, int batch, T gravity, T dt) {{",
+        f"static void launch_{name}_jax(GridCtx *ctx, cudaStream_t stream, int batch, T *force, T gravity, T dt) {{",
         "    GRID_RBD_CTX_LOCALS(ctx);",
         *op["launcher_decls"],
         "    dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);",
@@ -163,14 +163,14 @@ def _jax_step_block(key: str) -> list[str]:
         f"    grid_plant::{kern}<T, IT, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_dim, thr,",
         "        smem, stream>>>(",
         "            g_plant.d_grad, g_plant.d_in_a, g_plant.d_in_b,",
-        f"            {op['dim_args']}, g_robot, (T)gravity, (T)dt, batch);",
+        f"            {op['dim_args']}, g_robot, force, (T)gravity, (T)dt, batch);",
         "}",
         "",
         op["mjx_comment"],
         "template <bool MUJOCO>",
         f"static ffi::Error grid_rbd_jax_{name}_impl(",
         "    cudaStream_t stream,",
-        "    ffi::Buffer<GRID_FFI_T> x, ffi::Buffer<GRID_FFI_T> u,",
+        "    ffi::Buffer<GRID_FFI_T> x, ffi::Buffer<GRID_FFI_T> u, ffi::Buffer<GRID_FFI_T> f_ext,",
         f"    ffi::ResultBuffer<GRID_FFI_T> {op['out_name']},",
         "    T dt, int64_t it, T gravity, int64_t ctx_id)",
         "{",
@@ -189,6 +189,7 @@ def _jax_step_block(key: str) -> list[str]:
         "    int batch = (int)dims[0];",
         f'    if (batch < 1) return ffi::Error::InvalidArgument("{name}: batch must be >= 1");',
         f'    if (batch > kMaxBatch) return ffi::Error::InvalidArgument("{name}: batch > max_batch");',
+        f'    GRID_RBD_FFI_VALIDATE_ROWS(f_ext, "{name}: f_ext", 6 * grid::NUM_BODIES, batch);',
         f'    GRID_RBD_FFI_VALIDATE_ROWS(u, "{name}: u", nv, batch);',
         "    cudaMemcpyAsync(g_plant.d_in_a, x.typed_data(), (size_t)batch * nx * sizeof(T), cudaMemcpyDeviceToDevice, stream);",
         "    cudaMemcpyAsync(g_plant.d_in_b, u.typed_data(), (size_t)batch * nv * sizeof(T), cudaMemcpyDeviceToDevice, stream);",
@@ -197,22 +198,22 @@ def _jax_step_block(key: str) -> list[str]:
         L += [
             "    // mjx gradient is single-stage (euler/si) only; pin supports all integrator types.",
             "    if constexpr (MUJOCO) {",
-            f"        GRID_RBD_IT_DISPATCH_FFI_MJX_SS((int)it, launch_{name}_jax, true, stream, batch, gravity, dt);",
+            f"        GRID_RBD_IT_DISPATCH_FFI_MJX_SS((int)it, launch_{name}_jax, true, stream, batch, f_ext.typed_data(), gravity, dt);",
             "    } else {",
-            f"        GRID_RBD_IT_DISPATCH_FFI_MJX{'_GRAD' if 'gradient' in name else ''}((int)it, launch_{name}_jax, false, stream, batch, gravity, dt);",
+            f"        GRID_RBD_IT_DISPATCH_FFI_MJX{'_GRAD' if 'gradient' in name else ''}((int)it, launch_{name}_jax, false, stream, batch, f_ext.typed_data(), gravity, dt);",
             "    }",
         ]
     else:
-        L.append(f"    GRID_RBD_IT_DISPATCH_FFI_MJX((int)it, launch_{name}_jax, MUJOCO, stream, batch, gravity, dt);")
+        L.append(f"    GRID_RBD_IT_DISPATCH_FFI_MJX((int)it, launch_{name}_jax, MUJOCO, stream, batch, f_ext.typed_data(), gravity, dt);")
     L += [
         f'    GRID_RBD_FFI_CHECK_LAUNCH("{op["check"]}");',
         f"    cudaMemcpyAsync({op['out_name']}->typed_data(), g_plant.d_grad, (size_t)batch * {op['out_size']} * sizeof(T), cudaMemcpyDeviceToDevice, stream);",
         "    return ffi::Error::Success();",
         "}",
         "",
-        f"GRID_RBD_JAX_BIND_2IN_DT_IT_GRAV(grid_rbd_jax_{name}, grid_rbd_jax_{name}_impl<false>);",
+        f"GRID_RBD_JAX_BIND_3IN_DT_IT_GRAV(grid_rbd_jax_{name}, grid_rbd_jax_{name}_impl<false>);",
         "#ifdef GRID_RBD_WITH_MUJOCO",
-        f"GRID_RBD_JAX_BIND_2IN_DT_IT_GRAV(grid_rbd_jax_{name}_mujoco, grid_rbd_jax_{name}_impl<true>);",
+        f"GRID_RBD_JAX_BIND_3IN_DT_IT_GRAV(grid_rbd_jax_{name}_mujoco, grid_rbd_jax_{name}_impl<true>);",
         "#endif  // GRID_RBD_WITH_MUJOCO",
         f"#endif  // {op['gate']}",
     ]
@@ -264,7 +265,7 @@ def _jax_cost_block(key: str) -> list[str]:
     else:
         L += [
             "    const int nq = grid::NUM_POS;",
-            "    const int nx = grid::NUM_POS + grid::NUM_VEL;",
+            "    const int nx = 2 * grid::NUM_VEL;",
         ]
     L += [
         "    auto dims = q.dimensions();",
@@ -384,7 +385,7 @@ def _torch_step_block(key: str) -> list[str]:
     L = [f"#ifdef {op['gate']}"]
     L += [
         "template <grid::IntegratorType IT, bool MUJOCO>",
-        f"static void torch_launch_{name}(GridCtx *ctx, cudaStream_t stream, int batch, double gravity, double dt) {{",
+        f"static void torch_launch_{name}(GridCtx *ctx, cudaStream_t stream, int batch, T *force, double gravity, double dt) {{",
         "    GRID_RBD_CTX_LOCALS(ctx);",
     ]
     # torch launchers fold the decls onto one line for the gradient (historical)
@@ -400,11 +401,11 @@ def _torch_step_block(key: str) -> list[str]:
         f"    grid_plant::{kern}<T, IT, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_dim, thr,",
         "        smem, stream>>>(",
         "            g_plant.d_grad, g_plant.d_in_a, g_plant.d_in_b,",
-        f"            {op['dim_args'] if key != 'plant_step' else 'nx, grid::NUM_VEL'}, g_robot, (T)gravity, (T)dt, batch);",
+        f"            {op['dim_args'] if key != 'plant_step' else 'nx, grid::NUM_VEL'}, g_robot, force, (T)gravity, (T)dt, batch);",
         "}",
         "",
         "template <bool MUJOCO>",
-        f"static torch::Tensor torch_{name}(torch::Tensor x, torch::Tensor u, double dt, int64_t it, double gravity, int64_t ctx_id) {{",
+        f"static torch::Tensor torch_{name}(torch::Tensor x, torch::Tensor u, double dt, int64_t it, double gravity, c10::optional<torch::Tensor> f_ext, int64_t ctx_id) {{",
         "    GRID_RBD_CTX_OR_THROW(ctx_id);",
         "    grid_torch_plant_init(g_ctx);",
         "    const int nx = grid::NUM_POS + grid::NUM_VEL, nv = grid::NUM_VEL;",
@@ -416,6 +417,7 @@ def _torch_step_block(key: str) -> list[str]:
         f'    grid_torch_check_n(x, "{name}: x", nx);',
         f'    grid_torch_check_n(u, "{name}: u", nv);',
         "    int batch = grid_torch_batch(x);",
+        "    T *force = grid_torch_force_ptr(batch, f_ext);",
         f'    grid_torch_check_rows(u, batch, "{name}: u");',
         "    cudaStream_t stream = at::cuda::getCurrentCUDAStream();",
         "    cudaMemcpyAsync(g_plant.d_in_a, x.data_ptr<T>(), (size_t)batch * nx * sizeof(T), cudaMemcpyDeviceToDevice, stream);",
@@ -426,13 +428,13 @@ def _torch_step_block(key: str) -> list[str]:
         L += [
             "    // mjx gradient is single-stage (euler/si) only; pin supports all integrator types.",
             "    if constexpr (MUJOCO) {",
-            f"        GRID_RBD_IT_DISPATCH_TORCH_MJX_SS((int)it, torch_launch_{name}, true, stream, batch, gravity, dt);",
+            f"        GRID_RBD_IT_DISPATCH_TORCH_MJX_SS((int)it, torch_launch_{name}, true, stream, batch, force, gravity, dt);",
             "    } else {",
-            f"        GRID_RBD_IT_DISPATCH_TORCH_MJX{'_GRAD' if 'gradient' in name else ''}((int)it, torch_launch_{name}, false, stream, batch, gravity, dt);",
+            f"        GRID_RBD_IT_DISPATCH_TORCH_MJX{'_GRAD' if 'gradient' in name else ''}((int)it, torch_launch_{name}, false, stream, batch, force, gravity, dt);",
             "    }",
         ]
     else:
-        L.append(f"    GRID_RBD_IT_DISPATCH_TORCH_MJX((int)it, torch_launch_{name}, MUJOCO, stream, batch, gravity, dt);")
+        L.append(f"    GRID_RBD_IT_DISPATCH_TORCH_MJX((int)it, torch_launch_{name}, MUJOCO, stream, batch, force, gravity, dt);")
     L += [
         f'    grid_torch_check_launch("{op["check"]}");',
         f"    cudaMemcpyAsync(out.data_ptr<T>(), g_plant.d_grad, (size_t)batch * {op['out_size']} * sizeof(T), cudaMemcpyDeviceToDevice, stream);",
@@ -458,7 +460,7 @@ def _torch_cost_block(key: str) -> list[str]:
     if four_in:
         L.append("    const int nq = grid::NUM_POS, nv = grid::NUM_VEL, nx = nq + nv;")
     else:
-        L.append("    const int nq = grid::NUM_POS, nx = grid::NUM_POS + grid::NUM_VEL;")
+        L.append("    const int nq = grid::NUM_POS, nx = 2 * grid::NUM_VEL;")
     for n, d in op["ins"]:
         L.append(f'    grid_torch_check_n({n}, "{key}: {n}", {d.strip()});')
     first = op["ins"][0][0]

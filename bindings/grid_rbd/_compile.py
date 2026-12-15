@@ -149,7 +149,7 @@ def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path) 
     # so the spill-tier picks re-derive at the true fp64 footprint. Default
     # float32 -> codegen dtype "float" -> byte-identical fp32 path. The dtype is
     # in `options` so it re-keys the cache (fp32 vs fp64 .so coexist).
-    codegen_dtype = "double" if options.get("dtype") == "float64" else "float"
+    codegen_dtype = options.get("dtype", "float32")
 
     # Joint dynamics (viscous damping + Coulomb friction). options["use_joint_dynamics"]
     # (default absent/False) gates the codegen `USE_JOINT_DYNAMICS` flag, which emits
@@ -246,39 +246,9 @@ def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path) 
     # idsva_so / fdsva_so are always available — user paid for the compile,
     # may as well include the methods.
     #
-    # algorithm_list = the full "all" profile PLUS the opt-in frame_jacobian
-    # family (frame_jacobian / frame_jacobian_dot / osc_inertia /
-    # frame_velocity / frame_acceleration) AND
-    # integrator_hessian (the plant_step_hessian s_d2AB surface). These are NOT
-    # part of the default "all" profile (kept opt-in so the bench/default header
-    # stays byte-identical), but the grid_rbd surface binds them, so we request
-    # them explicitly here. The codegen emits `#define GRID_HAS_FRAME_JACOBIAN`
-    # and `#define GRID_PLANT_HAS_STEP_HESSIAN`, which gate the wrapper's
-    # corresponding C-ABI symbols. integrator_hessian pulls in fdsva_so +
-    # integrator and emits for BOTH bases (floating routes to the SE(3)-retract
-    # Hessian, gen_integrator_hessian_device_floating); only multi-stage RK
-    # static_asserts out (clean-break deferral). mimic robots
-    # refuse gradient algos inside gen_all_code; that refusal is unchanged (the
-    # opt-in frame family is non-gradient, so this addition is mimic-safe).
-    # Subset-build: by DEFAULT request the full "all" profile PLUS the opt-in
-    # extras the grid_rbd surface binds (this is the byte-identical historical
-    # list). When the caller threads a non-default `algorithm_list` through
-    # `options` (register_robot(algorithm_list=...)), request exactly that set
-    # instead — GRiDCodeGenerator._normalize_codegen_algorithms expands its
-    # transitive deps, and the wrapper's per-algo GRID_HAS_* macros (emitted to 0
-    # for the un-requested cores) ship clean rc=3 stubs for them. The default
-    # (None) path keeps the SAME list, so a default register_robot is
-    # byte-identical and reuses its existing .so (mirrors the inject-only-when-set
-    # discipline of use_joint_dynamics / runtime_inertia / dtype).
-    _DEFAULT_ALGORITHM_LIST = ["all", "frame_jacobian",
-                               "frame_jacobian_dot", "osc_inertia",
-                               "frame_velocity", "frame_acceleration",
-                               "frame_velocity_gradient", "frame_acceleration_gradient",
-                               "end_effector_pose_runtime",
-                               "end_effector_pose_gradient_runtime",
-                               "integrator_hessian"]
-    requested_algos = options.get("algorithm_list")
-    algorithm_list = list(requested_algos) if requested_algos else _DEFAULT_ALGORITHM_LIST
+    from grid_codegen.build_options import DEFAULT_ALGORITHMS
+    requested_algorithms = options.get("algorithm_list")
+    algorithm_list = list(DEFAULT_ALGORITHMS if requested_algorithms is None else requested_algorithms)
     # enable_mujoco_kernels=False builds a PIN-ONLY .so: the mjx (MuJoCo
     # output-convention) C-ABI entry points are dropped and, crucially, the mjx
     # kernel twins are never instantiated. On a big floating-base humanoid those
@@ -576,7 +546,7 @@ def _mjx_signature_flags(cuh_path: Path) -> list[str]:
     (fdsva_so/fd_gradient skip it on mimic/skew; id_gradient also on spherical)
     and does NOT depend on enable_mujoco_kernels — so the wrapper cannot infer
     the signature from GRID_RBD_WITH_MUJOCO (that macro is the mjx-KERNELS
-    gate: enable_mujoco_kernels AND floating AND non-mimic/skew). Keying the
+    gate: enable_mujoco_kernels AND floating AND non-mimic/skew/spherical). Keying the
     signature switch on it broke every pin-only floating build (TIER landed in
     the MUJOCO_OUTPUT bool slot: hard error at TIER=2, silently-wrong
     MUJOCO_OUTPUT=true at TIER=1).
@@ -804,7 +774,7 @@ def _unit_order(units: list[Path]) -> list[Path]:
     return sorted(units, key=lambda p: rank.get(p.name, len(rank)))
 
 
-def _unit_object_key(unit: Path, source_dir: Path, compile_cmd: list[str]) -> str:
+def _unit_object_key(unit: Path, source_dir: Path, compile_cmd: list[str], *, host_tag=None) -> str:
     """Content key of one unit's object: exactly what nvcc sees compiling it —
     the unit text, the two headers every unit includes (grid.cuh,
     wrapper_common.cuh), the flag list with the staging dir's own -I removed
@@ -826,7 +796,9 @@ def _unit_object_key(unit: Path, source_dir: Path, compile_cmd: list[str]) -> st
         h.update((source_dir / name).read_bytes())
         h.update(b"\0")
     h.update(unit.read_bytes())
-    h.update(f"nvcc={_cache._nvcc_identity()};host_cxx={_cache._host_cxx_tag()};"
+    if host_tag is None:
+        host_tag = _cache._wrapper_host_tag(compile_cmd[1:])
+    h.update(f"nvcc={_cache._nvcc_identity()};host_cxx={host_tag};"
              f"glass={_cache._glass_content_hash()};{_cache._torch_abi_tag()};"
              f"{_cache._jax_ffi_tag()};key_schema={_cache._KEY_SCHEMA}".encode())
     return h.hexdigest()
@@ -869,8 +841,18 @@ def _build_units(cmd: list[str], source_dir: Path, out_so: Path, arch: str,
         else:
             compile_cmd.append(a)
         i += 1
+    # Forward an explicit compile-time selector to the separate nvcc link.
+    # PREPEND/APPEND are already applied by nvcc on both invocations.
+    from ._consumer_toolchain import _host_selection
+    try:
+        _, explicit_host = _host_selection(compile_cmd[1:])
+    except ValueError:
+        explicit_host = None
+        object_cache_dir = None
+    if explicit_host:
+        link_flags.append(f"-ccbin={explicit_host}")
     nvcc = compile_cmd[0]
-    from ._cache import _untracked_compiler_environment
+    from ._cache import _untracked_compiler_environment, _wrapper_host_tag
     if _untracked_compiler_environment():
         object_cache_dir = None
     jobs = _build_jobs()
@@ -892,7 +874,11 @@ def _build_units(cmd: list[str], source_dir: Path, out_so: Path, arch: str,
             + _split_compile_flags(unit.stem)
         cached = None
         if object_cache_dir is not None:
-            cached = object_cache_dir / f"{unit.stem}-{_unit_object_key(unit, source_dir, ucmd)}.o"
+            host = _wrapper_host_tag(ucmd[1:])
+            if not host.startswith("unreadable:"):
+                key = _unit_object_key(unit, source_dir, ucmd, host_tag=host)
+                cached = object_cache_dir / f"{unit.stem}-{key}.o"
+        if cached is not None:
             if reuse_objects and cached.is_file():
                 record_cache_event("wrapper-object", "hit")
                 os.utime(cached)   # a hit is a use: keeps it out of _prune_object_cache
@@ -909,6 +895,8 @@ def _build_units(cmd: list[str], source_dir: Path, out_so: Path, arch: str,
         with lock, log_path.open("a") as log:
             log.write(f"[{unit.stem}] rc={r.returncode} {secs:.1f}s\n")
         if r.returncode == 0 and cached is not None:
+            if _wrapper_host_tag(ucmd[1:]) != host:
+                raise RuntimeError("nvcc host compiler changed during compilation; object was not cached")
             # publish atomically (another build may be producing the same key)
             publish_object(obj, cached)
             obj = cached

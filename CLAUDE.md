@@ -29,9 +29,10 @@ numpy oracle in `RBDReference` (validated against Pinocchio) and the generated C
   algebra, Pinocchio-validated reference dynamics, URDF parsing). **Four separate peer products** with
   GRiD, all under `A2R-Lab`; grouped here so the top level stays about GRiD itself.
 - `bindings/` — the `grid-rbd` Python package: `register_robot(...)` → numpy / jax / torch handles.
-  Agent-facing API tour: `bindings/examples/AGENT_INTEGRATION_GUIDE.md`.
-- `examples/` — start here: `examples/notebooks/` (Python-wrapper walkthroughs, the "start here" track;
-  see `examples/README.md`), `examples/codegen/` + `examples/cuda/` (generate + validate walkthroughs).
+  Agent-facing API tour: `docs/AGENT_INTEGRATION_GUIDE.md`.
+- `examples/` — the one examples root: `examples/notebooks/` (Python-wrapper walkthroughs, the "start here" track;
+  see `examples/README.md`), `examples/python/` (runnable gallery scripts), `examples/codegen/` + `examples/cuda/`
+  (generate + validate walkthroughs). Debugging printers live in `tools/`; benchmark workloads in `test/benchmarks/`.
 - `test/` — pytest suites (see markers below); `test/cuda_equivalents/` (CUDA equivalence runners),
   `test/python_wrappers/` (jax/torch), `test/benchmarks/` (timing harness + orchestration scripts).
 - `docs/source/` — Sphinx docs (published to https://a2r-lab.org/GRiD/).
@@ -44,8 +45,9 @@ numpy oracle in `RBDReference` (validated against Pinocchio) and the generated C
 ```bash
 bash install/base_install.sh && source .venv/bin/activate      # single `pip install -e .` + `grid-generate` CLI
 grid-generate path/to/robot.urdf [-f | -p] [-t EE_JOINT] [-n NAMESPACE] [-c] [-d]
-.venv/bin/python examples/codegen/generate_iiwa14.py             # fixed-base example
-.venv/bin/python examples/codegen/generate_go2_floating.py       # floating-base example
+grid-generate grid_assets/robots/iiwa14.urdf -t iiwa_joint_ee -o grid.cuh          # fixed-base example
+grid-generate grid_assets/robots/go2.urdf -f --algorithm-list dynamics -o grid.cuh  # floating-base example
+# examples/codegen/README.md lists more commands; test/test_codegen_examples.py runs them
 ```
 
 Always use `.venv/bin/python` (never bare `python`). The editable install puts `grid_codegen`,
@@ -86,16 +88,11 @@ The full launcher checks exact scope before any builds. This avoids a preliminar
 recording merely to discover IDs; the manifest remains a fingerprint path.
 
 Prefer the crash-isolated split driver for full GPU passes:
-`test/run_validation.py` (the receipt launcher) strips `GRID_*` from its env and sets its own
-(`GRID_SPLIT_RESOURCE_PROFILE=serial`, one compile-pool worker, one GPU shard,
-and `GRID_RBD_BUILD_JOBS=2`, by default). Prewarm finishes before shards start, so inline
-compiles cannot overlap the pool. Admission reserves 14 GiB plus a predicted
-whole-process allowance from identity-qualified history and conservative class
-floors (6/8/12/16 GiB, plus the 1.3 margin; see `resource_history.py`); insufficient memory
-creates a resumable PAUSE, including for the first job. This is conservative
-admission, not a hard RSS limit or protection against later external pressure.
-Tests that deliberately exercise concurrent builds retain their internal
-concurrency; the two-unit cap is per build, not a global process limit.
+`test/run_validation.py` clears inherited `GRID_*` settings. A fresh primary run
+uses the adaptive profile with one GPU shard by default. The driver sizes
+compiler work from measured build peaks and available host memory. Use
+`--shard-jobs 3` to repeat the 0.7.5 primary receipt configuration. Explicit
+`--resource-profile serial` drains prewarm before starting GPU shards.
 It refuses a dirty tree and requires HEAD
 unchanged for the whole run — the main checkout must stay BYTE-CLEAN (no edits, docs included, no
 commits) until it prints "Recording complete" (use a worktree for side work).
@@ -132,19 +129,23 @@ native test that compiles its own program does it through `cached_nvcc_run`
 (`test/cuda_equivalents/command_cache.py`), never a bare `subprocess.run([nvcc, ...])`.
 `GRID_SPLIT_COMPILE_JOBS` sizes the pool (default 5;
 `0` = legacy serial inline warm). The tracked primary receipt launcher selects
-the conservative serial profile by default. Its opt-in `--resource-profile
+adaptive admission by default. Its opt-in `--resource-profile
 bounded-overlap` uses one shared memory-admission authority for two pool builds
 and one whole shard, including inline compilation, with two compiler units per
-build. With that profile only, `--compile-slots N`, `--build-jobs N` and
+build. With that profile or `adaptive`, `--compile-slots N`, `--build-jobs N` and
 `--memory-cap GIB` change the slots, the units per build and a ceiling on held
 allowances (`GRID_SPLIT_MEMORY_CAP_GIB`; it lowers the budget, never raises it);
 resume must repeat them. `--print-resources` reports cores, memory, budget and
-both profiles' settings without compiling. An experimental third profile,
-`adaptive`, charges measured per-class peaks, scales the reserve and the build
-width to the machine and waits under memory pressure (`RELEASING.md`). Require a cold pilot before choosing
-bounded overlap, or any wider setting, for a release. Pressure drains
+profile settings without compiling. Adaptive admission
+charges measured per-class peaks, scales the reserve and the build
+width to the machine and waits under memory pressure (`docs/RELEASING.md`); its
+`--shard-jobs N` runs N GPU shards at once, and it recorded the 0.7.5 release
+receipt with three. A test must not write inside the checkout: a shard that
+finishes meanwhile records a dirty tree and the release verify refuses it
+(resume re-runs those shards). Require a cold pilot before choosing
+bounded overlap for a release. Pressure drains
 owned work, never peers. Resume preserves the profile; serial fallback starts
-a fresh full run without carried outcomes. See `RELEASING.md` for admission,
+a fresh full run without carried outcomes. See `docs/RELEASING.md` for admission,
 pause/resume and fallback provenance.
 **Receipt policies (two-tier, user decision 2026-08-20).** The committed
 `gpu-proof.json` goes stale — and CI's verify-receipt job goes RED — the
@@ -205,7 +206,8 @@ seconds of regeneration, never an nvcc rebuild.
   twins; referee `test/test_runner_registration.py`): the h1_2 second-order cell went 3021 s / 15 GB →
   81 s / 2.1 GB, and a mimic robot's flagship cells (one full shared header) no longer each compile
   the whole robot. A NEW runner must register per algorithm too, never `grid::init_grid<T>()`.
-- **Big floating-base builds are mjx-dominated.** On a floating, non-mimic robot GRiD also emits a
+- **Big floating-base builds are mjx-dominated.** On a floating robot with no mimic joint, skew
+  joint axis or ball joint (`grid_codegen/_feature_macros.py`) GRiD also emits a
   MuJoCo-convention ("mjx") twin of each kernel; the second-order twins used to dwarf their pin
   kernels (`idsva_so_world_frame` twin was **28x** raw, cut to 5.5x by rolling, then to **2.42x** by
   block-parallelizing the epilogue; `fdsva_so` **1.41x**; first-order twins ~1.0x). That — not
@@ -224,6 +226,7 @@ seconds of regeneration, never an nvcc rebuild.
 
 ## Deeper reading
 
-`docs/source/user_guide/concepts/{design_principles,codegen_architecture,resource_tier_system}.rst`
+`docs/source/contributing/{design_principles,codegen_architecture}.rst` and
+`docs/source/user_guide/cuda/resource_tier_system.rst`
 for the codegen architecture (the `*_inner`/`*_device`/`*_kernel`/host layer stack, the shared-memory
 tier/spill system) and `docs/agent_debugging_guide.md` for the accumulated bug classes.

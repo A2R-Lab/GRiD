@@ -40,7 +40,8 @@ def test_miss_with_urdf_registers_then_hit_ignores_it(stubs, monkeypatch):
     monkeypatch.setattr(grid_rbd, "register_robot", rec)
     monkeypatch.setattr(grid_rbd, "RobotHandle", _Handle)
     h = grid_rbd.get_robot("jit", cache_dir=stubs.cache_dir, urdf_path="/robots/jit.urdf", floating_base=True)
-    assert calls == [("jit", "/robots/jit.urdf", {"cache_dir": stubs.cache_dir, "floating_base": True})]
+    assert calls == [("jit", "/robots/jit.urdf", {"cache_dir": stubs.cache_dir, "floating_base": True,
+                                               "output_convention": "pinocchio"})]
     assert h.name == "jit"
     # a hit never re-registers, even with a urdf_path
     grid_rbd.get_robot("jit", cache_dir=stubs.cache_dir, urdf_path="/elsewhere.urdf")
@@ -113,3 +114,34 @@ def test_framework_handle_keeps_base_artifact_if_registration_changes(stubs, mon
     assert path == base._so_path
     assert key == Path(base._so_path).parent.name
     assert grid_rbd.manifest_lookup(stubs.cache_dir, "probe")["cache_key"] != key
+
+
+@pytest.mark.parametrize("backend", ["numpy", "jax", "torch"])
+@pytest.mark.parametrize("convention,override,expected", [
+    ("pinocchio", None, False), ("mujoco", None, True),
+    ("mujoco", False, False), ("pinocchio", True, True),
+])
+def test_get_robot_miss_matches_registration_physics(tmp_path, monkeypatch, backend, convention, override, expected):
+    """Stop at the resolved generation options, before toolchain discovery."""
+    from importlib import import_module
+
+    if backend != "numpy":
+        framework = import_module(f"grid_rbd.{backend}")
+        monkeypatch.setattr(framework, f"_require_{backend}", lambda: None)
+
+    class Captured(Exception):
+        pass
+
+    def capture(urdf, options, arch):
+        raise Captured(options)
+
+    monkeypatch.setattr(grid_rbd, "build_identity", lambda arch: {})
+    monkeypatch.setattr(grid_rbd, "compute_cache_key", capture)
+    opts = dict(backend=backend, urdf_path=grid_rbd.example_urdf("iiwa14"),
+                cache_dir=tmp_path, cuda_arch=120, output_convention=convention)
+    if override is not None:
+        opts["use_joint_dynamics"] = override
+    for build in (grid_rbd.register_robot, grid_rbd.get_robot):
+        with pytest.raises(Captured) as exc:
+            build("arm", **opts)
+        assert exc.value.args[0].get("use_joint_dynamics", False) is expected

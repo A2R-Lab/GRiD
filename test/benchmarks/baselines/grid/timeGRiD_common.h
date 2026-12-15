@@ -235,9 +235,9 @@ __host__ void run_all_tests_body(bool floating_base, DispatcherFn do_timings,
         double _elapsed = 0.0;
         do {
 #if GRID_HAS_INVERSE_DYNAMICS
-            grid::inverse_dynamics<T,false,true>(hd_data,d_robotModel,GRAVITY,MAX_TIMESTEPS,dim3(MAX_TIMESTEPS,1,1),dimms,streams);
+            grid::inverse_dynamics<T,false,true>(hd_data,d_robotModel,nullptr,GRAVITY,MAX_TIMESTEPS,dim3(MAX_TIMESTEPS,1,1),dimms,streams);
 #elif GRID_HAS_CRBA
-            grid::crba<T>(hd_data,d_robotModel,GRAVITY,MAX_TIMESTEPS,dim3(MAX_TIMESTEPS,1,1),dimms,streams);
+            grid::crba<T>(hd_data,d_robotModel,MAX_TIMESTEPS,dim3(MAX_TIMESTEPS,1,1),dimms,streams);
 #else
             (void)dimms; break;   // no core algo in this subset: nothing to warm with
 #endif

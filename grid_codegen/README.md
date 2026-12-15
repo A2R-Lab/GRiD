@@ -24,6 +24,7 @@ For command-line generation, use `grid-generate robot.urdf`. Subset builds
 | Shared/workspace arena sizing | `_constants_arena.py` |
 | Generated C ABI, framework handlers and pybind bodies | `wrapper_body_gen.py`, `wrapper_plant_gen.py`, `core_body_gen.py` |
 | Collision model preparation | `algorithms/_spherize.py`, `spherize.py` |
+| Sphere overlap report and exclusion policy | `sphere_overlap.py`, `sphere_overlap_policy.py` |
 
 Regenerate binding regions with `make gen`; verify them with `make gen-check`.
 Never hand-edit inside generated BEGIN/END markers. `make build` regenerates
@@ -31,14 +32,14 @@ before rebuilding the pybind extension.
 
 ## Canonical guides
 
-- [Architecture](../docs/source/user_guide/concepts/codegen_architecture.rst):
+- [Architecture](../docs/source/contributing/codegen_architecture.rst):
   three external layers (device, kernel, host), plus internal compositional
   helpers. Scratch arguments vary by algorithm; consult generated signatures.
-- [Adding an algorithm](../docs/source/user_guide/tutorials/adding_an_algorithm.rst):
+- [Adding an algorithm](../docs/source/contributing/adding_an_algorithm.rst):
   reference implementation, emitter, descriptors, ABI rows, tests and docs.
-- [CUDA support](../docs/source/user_guide/tutorials/cuda_support_status.rst):
+- [CUDA support](../docs/source/api_reference/cuda_support_status.rst):
   operation-specific joint/model restrictions.
-- [Collision workflow](../docs/source/user_guide/tutorials/collisions.rst):
+- [Collision workflow](../docs/source/user_guide/cuda/collisions.rst):
   geometry preparation, fidelity reporting, and warp/block interfaces.
 
 Byte-identical refactors should pass the byte gate. Numerical changes need

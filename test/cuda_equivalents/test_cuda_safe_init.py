@@ -64,11 +64,15 @@ def _build(name, floating, options, build_dir):
     shutil.copyfile(RUNNER_SOURCE, runner)
     arch = _detect_cuda_arch()
     exes = {}
+    table_flags = []
+    if all(options.get("runtime_" + name) for name in ("inertia", "transform", "joint_dynamics")):
+        table_flags = [f"-DGRID_TEST_INERTIA_COUNT={gen.gen_get_inertia_params_size()}",
+                       f"-DGRID_TEST_TRANSFORM_COUNT={gen.gen_get_transform_params_size()}"]
     for tag, extra in (("default", []), ("noexit", ["-DGRID_GPUERRCHK_NO_EXIT"])):
         exe = build_dir / f"runner_{tag}.exe"
         cmd = ["nvcc", *kernel_flags(), f"-arch=sm_{arch}", "-I", str(build_dir),
                f"-DGRID_TEST_XI_SIZE={xi.group(1)}", f"-DGRID_TEST_JL_SIZE={jl.group(1)}",
-               *extra, "-o", str(exe), str(runner)]
+               *table_flags, *extra, "-o", str(exe), str(runner)]
         r = cached_nvcc_run(cmd, capture_output=True, text=True)
         assert r.returncode == 0, f"runner compilation ({tag}) failed:\n{r.stderr[-4000:]}"
         exes[tag] = exe

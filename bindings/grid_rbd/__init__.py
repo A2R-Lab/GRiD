@@ -29,6 +29,7 @@ import warnings
 from pathlib import Path
 from typing import Any, Iterable
 
+from . import _cache
 from ._cache import (
     has_quaternion_coordinates,
     build_identity,
@@ -170,6 +171,25 @@ def _warn_if_no_ffi_autotune(robot_ident: str, floating_base: bool) -> None:
 # ─── public API ──────────────────────────────────────────────────────────────
 
 
+def _validate_build_options(output_convention, floating_base, planar_base, enable_mujoco_kernels, dtype):
+    """Apply the same preflight before planning, warming or creating a handle."""
+    if output_convention not in ("pinocchio", "mujoco"):
+        raise ValueError(
+            f"output_convention must be 'pinocchio' or 'mujoco'; got {output_convention!r}")
+    if floating_base and planar_base:
+        raise ValueError("floating_base and planar_base are mutually exclusive")
+    if output_convention == "mujoco" and floating_base and not enable_mujoco_kernels:
+        # Caught here rather than at call time: on a floating base enable_mujoco_kernels=False
+        # drops the mjx kernels from the .so entirely, so a 'mujoco' handle over that .so would
+        # build fine and then fail on every derivative call with a bare rc=3.
+        raise ValueError(
+            "output_convention='mujoco' is incompatible with "
+            "enable_mujoco_kernels=False (the mjx kernels are not built into the .so). "
+            "Pass enable_mujoco_kernels=True, or use output_convention='pinocchio'.")
+    if dtype not in ("float32", "float64"):
+        raise ValueError(f"dtype must be 'float32' or 'float64'; got {dtype!r}")
+
+
 def register_robot(
     name: str,
     urdf_path: str | None = None,
@@ -188,7 +208,7 @@ def register_robot(
     runtime_transform: bool = False,
     runtime_joint_dynamics: bool = False,
     runtime_armature: bool = False,
-    use_joint_dynamics: bool = False,
+    use_joint_dynamics: bool | None = None,
     armature=None,
     friction_model: str = "sign",
     friction_width=None,
@@ -355,9 +375,10 @@ def register_robot(
         Model joint-local viscous damping + Coulomb friction in the value paths
         (inverse_dynamics / forward_dynamics / aba): ``tau -= damping*qd +
         friction*sign(qd)``, per joint, using the damping/friction declared in the
-        URDF. Default False ⇒ the historical no-op build (byte-identical header, same
-        cache key, and consistent with the bare-Pinocchio oracle which ignores
-        damping/friction). When True the bias is emitted ONLY for robots that declare
+        URDF. With the default None, MuJoCo registration enables joint dynamics
+        and Pinocchio registration disables them. A later convention switch only
+        changes coordinates. Explicit True or False overrides the build default.
+        When True the bias is emitted only for robots that declare
         nonzero damping/friction; it re-keys the cache (the damped .so coexists with
         the baked no-op one). Match against ``RBDReference(..., use_joint_dynamics=True)``.
     friction_model : str, optional
@@ -409,13 +430,16 @@ def register_robot(
     output_convention : str, optional
         Default IO convention for the returned handle: ``"pinocchio"`` (default,
         GRiD-native) or ``"mujoco"`` (mjx parity — wxyz quat, global-linear free-joint
-        velocity). A runtime setting (NOT in the cache key — the .so is identical); it
-        is a byte-identical no-op on a fixed base (mjx≡pinocchio with no free-flyer), so
-        it is accepted on fixed AND floating robots alike for a uniform interface. The
-        value methods (id/fd/aba/crba/minv) and the native-mjx derivative/second-order
-        surfaces (id_gradient / fd_gradient / idsva_so / fdsva_so, floating base) honor
-        it. Equivalent to setting ``handle.output_convention`` after registration, or
-        using the per-call thread-safe ``handle.mujoco`` view.
+        velocity). At registration, the convention also chooses the default for
+        the baked damping and friction option. An explicit ``use_joint_dynamics``
+        overrides that choice. Later changes to the handle's IO convention
+        or use of its per-call ``mujoco`` view preserve the baked physics.
+        On a fixed base without ball joints the two conventions share the same
+        coordinates, and ``"mujoco"`` still changes three things: an ``f_ext`` is
+        read as MuJoCo ``xfrc_applied`` rows, fixed in the world at each body
+        centre of mass, unless the call passes
+        ``wrench_convention="grid_link_origin"``; the quaternion of every ball
+        joint is ``wxyz``; and ``use_joint_dynamics`` defaults to ``True``.
     assume_unit_quaternions : bool, optional
         Default ``False``: the generated code normalises the quaternion of the floating
         base and of every spherical joint wherever it is read, so a quaternion that has
@@ -432,10 +456,11 @@ def register_robot(
         was 28x its pin kernel raw; block-parallelizing the epilogue cut it to 2.42x pin on
         go2-floating), so pin-only builds g1 in ~33 min at ~11 GB peak. Use it if you
         do not need the MuJoCo output convention (GATO / PDDP second-order DDP, or
-        anything reading Pinocchio-convention derivatives). No-op on fixed-base and
-        mimic robots, which never get mjx twins. On a FLOATING base it is mutually
-        exclusive with ``output_convention="mujoco"`` (that needs the twins); on a fixed
-        base ``output_convention="mujoco"`` is itself a no-op, so the two compose freely.
+        anything reading Pinocchio-convention derivatives). No-op on a fixed base and
+        on a robot with a mimic joint, a skew joint axis or a ball joint, which never
+        get mjx twins. On a FLOATING base it is mutually exclusive with
+        ``output_convention="mujoco"`` (that needs the twins). A fixed base needs no
+        twins under ``output_convention="mujoco"``, so the two compose freely there.
         Codegen-affecting: it participates in the ``.so`` cache key only when ``False``,
         so existing caches stay valid.
 
@@ -446,27 +471,7 @@ def register_robot(
     """
     if backend not in ("numpy", "jax", "torch"):
         raise ValueError(f"backend must be 'numpy', 'jax', or 'torch'; got {backend!r}")
-    if output_convention not in ("pinocchio", "mujoco"):
-        raise ValueError(
-            f"output_convention must be 'pinocchio' or 'mujoco'; got {output_convention!r}")
-    # mjx and pinocchio COINCIDE on a fixed base (no free-flyer): output_convention="mujoco"
-    # is a provable byte-identical no-op there (handle._mjx_active gates on floating_base), so
-    # accept it silently -- generic code that registers every robot with
-    # output_convention="mujoco" then works on fixed AND floating robots alike (same interface).
-    # The mjx kernels/symbols are only needed (and only emitted) on a FLOATING base, so the
-    # enable_mujoco_kernels compatibility guard below applies only there.
-    if floating_base and planar_base:
-        raise ValueError("floating_base and planar_base are mutually exclusive")
-    if output_convention == "mujoco" and floating_base and not enable_mujoco_kernels:
-        # Caught here rather than at call time: on a floating base enable_mujoco_kernels=False
-        # drops the mjx kernels from the .so entirely, so a 'mujoco' handle over that .so would
-        # build fine and then fail on every derivative call with a bare rc=3.
-        raise ValueError(
-            "output_convention='mujoco' is incompatible with "
-            "enable_mujoco_kernels=False (the mjx kernels are not built into the .so). "
-            "Pass enable_mujoco_kernels=True, or use output_convention='pinocchio'.")
-    if dtype not in ("float32", "float64"):
-        raise ValueError(f"dtype must be 'float32' or 'float64'; got {dtype!r}")
+    _validate_build_options(output_convention, floating_base, planar_base, enable_mujoco_kernels, dtype)
     if dtype == "float64":
         _warn_fp64_alpha()   # alpha tier: one UserWarning per process
     # Wave 2a: dtype="float64" is supported on ALL backends — the fp64 .so now
@@ -497,29 +502,12 @@ def register_robot(
     # FFI handlers are per-CORE-algo gated (#if GRID_HAS_<ALGO>), so a reduced profile
     # builds only the requested cores on those surfaces too, and the backend wrappers
     # map a missing-symbol AttributeError to the same clean subset error numpy raises.
-    if backend == "jax":
-        from . import jax as _jax_backend
-        return _jax_backend.register_robot(
-            name, urdf_path, urdf_string=urdf_string, floating_base=floating_base,
-            planar_base=planar_base,
-            ee_joint_names=ee_joint_names, max_batch_size=max_batch_size,
-            cache_dir=cache_dir, force_rebuild=force_rebuild, cuda_arch=cuda_arch,
-            output_convention=output_convention, algorithm_list=algorithm_list,
-            collision=collision, collision_res=collision_res, exclude_always_overlapping=exclude_always_overlapping,
-            overlap_named_poses=overlap_named_poses, overlap_margin_m=overlap_margin_m,
-            use_joint_dynamics=use_joint_dynamics,
-            friction_model=friction_model, friction_width=friction_width,
-            cost_frames=cost_frames,
-            runtime_joint_dynamics=runtime_joint_dynamics,
-            runtime_armature=runtime_armature, armature=armature,
-            runtime_inertia=runtime_inertia,
-            runtime_transform=runtime_transform, enable_tool=enable_tool,
-            contact_frames=contact_frames,
-            enable_mujoco_kernels=enable_mujoco_kernels,
-            assume_unit_quaternions=assume_unit_quaternions, dtype=dtype)
-    if backend == "torch":
-        from . import torch as _torch_backend
-        return _torch_backend.register_robot(
+    if backend in ("jax", "torch"):
+        if backend == "jax":
+            from . import jax as framework
+        else:
+            from . import torch as framework
+        return framework.register_robot(
             name, urdf_path, urdf_string=urdf_string, floating_base=floating_base,
             planar_base=planar_base,
             ee_joint_names=ee_joint_names, max_batch_size=max_batch_size,
@@ -547,6 +535,7 @@ def register_robot(
         runtime_transform=runtime_transform,
         runtime_joint_dynamics=runtime_joint_dynamics,
         runtime_armature=runtime_armature, armature=armature,
+        output_convention=output_convention,
         use_joint_dynamics=use_joint_dynamics, enable_tool=enable_tool,
         friction_model=friction_model, friction_width=friction_width,
         contact_frames=contact_frames, cost_frames=cost_frames,
@@ -556,8 +545,8 @@ def register_robot(
         assume_unit_quaternions=assume_unit_quaternions,
     )
     handle = RobotHandle(name, str(so_path), meta)
-    # output_convention is a runtime IO setting (no effect on the cached .so), so it
-    # is applied to the handle rather than the cache key. mjx is a no-op on fixed base.
+    # The convention has already selected the joint-dynamics build default. It
+    # also selects the handle’s coordinate and wrench conventions at runtime.
     handle.output_convention = output_convention
     # E6 per-algo threads overlay: the numpy/pybind surface defaults to "pybind"; the
     # jax/torch surfaces pass _profile_overlay=None/"torch" (jax's baked default IS
@@ -582,7 +571,13 @@ def _build_notice_start(name: str, meta: dict, gen_dir: Path, cache_dir: Path,
     from ._compile import _build_jobs
     nv = int(meta.get("num_vel", meta.get("NUM_VEL", 0)) or 0)
     units = len(list(gen_dir.glob("wrapper_*.cu")))
-    size = "6 to 10 min for a humanoid" if nv >= 20 else "typically 1–3 min for an arm or quadruped"
+    if nv >= 20:
+        size = "6 to 10 min for a humanoid"
+    elif meta.get("floating_base"):
+        # A floating base also builds the MuJoCo-convention kernels.
+        size = "typically 3 to 12 min for a floating-base robot, longer on few cores"
+    else:
+        size = "typically 1 to 3 min for a fixed-base arm"
     if untracked_inputs:
         build = "a fresh nvcc build"
         reuse = f"Registration rebuilds because of untracked compiler inputs ({', '.join(untracked_inputs)})"
@@ -622,7 +617,8 @@ def warm_robot(
     runtime_transform: bool = False,
     runtime_joint_dynamics: bool = False,
     runtime_armature: bool = False,
-    use_joint_dynamics: bool = False,
+    output_convention: str = "pinocchio",
+    use_joint_dynamics: bool | None = None,
     enable_tool: bool = False,
     armature=None,
     contact_frames: list[str] | tuple[str, ...] | None = None,
@@ -651,6 +647,9 @@ def warm_robot(
     driver's compile-warm phase; needs only nvcc (pass ``cuda_arch=`` explicitly
     to skip the nvidia-smi arch probe).
     """
+    _validate_build_options(output_convention, floating_base, planar_base, enable_mujoco_kernels, dtype)
+    if use_joint_dynamics is None:
+        use_joint_dynamics = output_convention == "mujoco"
     cache_dir = Path(cache_dir).expanduser() if cache_dir else default_cache_dir()
     if not plan_only:
         # Review R3 (2026-09-23): a plan is read-only — an absent cache root
@@ -703,107 +702,23 @@ def warm_robot(
         code_options["collision_meshes"] = _collision_mesh_identity(urdf_p) if urdf_p else []
         code_options["sphere_overlap_inputs"] = overlap_input_identity()
         code_options.update(sampling)
-    # Planar base: the parser adds the planar_base_joint chain at the root, so
-    # the generated code differs from the fixed-base build of the same URDF.
-    # In the cache key only when True, so every existing entry keeps its key.
-    if type(planar_base) is not bool:
-        raise TypeError("planar_base must be bool")
-    if planar_base:
-        if floating_base:
-            raise ValueError("floating_base and planar_base are mutually exclusive")
-        code_options["planar_base"] = True
-    # fp64 (Phase 8): only inject dtype into the cache key for the fp64 build so
-    # existing fp32 cache entries (keyed without a dtype field) stay valid — an
-    # fp32 register_robot is byte-identical to pre-Phase-8 and reuses its .so.
-    if dtype == "float64":
-        code_options["dtype"] = "float64"
-    # D.4 / Phase 5: runtime-mutable inertia. Only inject the flag (and thus re-key
-    # the cache) when True, so a default register_robot is byte-identical to before
-    # and reuses its existing fp32 .so. A runtime_inertia .so lands in its own entry.
-    # enable_tool (welded tool / payload): a convenience that turns on the pieces
-    # attach_tool needs in one flag — the runtime-mutable inertia table (to compose
-    # the payload) AND the runtime single-contact f_ext surface (tip forces). The
-    # runtime EE pose/gradient surfaces are already in the default build. Only inject
-    # the extra flag (re-keying the cache) when set, so a default build is unchanged.
     if enable_tool:
         runtime_inertia = True
         code_options["enable_contact_runtime"] = True
-    # Multi-contact f_ext (wrapper window 2): contact_frames names URDF FIXED
-    # joints to bake as contact frames (registration order == the contact_fext
-    # f_c column order). Injected only when set, so a default build stays
-    # byte-identical and reuses its .so; a contact_frames .so gets its own
-    # cache entry (the baked family + GRID_HAS_CONTACT_FRAMES change the header).
+    from grid_codegen.build_options import BuildOptions
+    model_options = BuildOptions(
+        floating_base=floating_base, planar_base=planar_base, algorithm_list=algorithm_list,
+        enable_mujoco_kernels=enable_mujoco_kernels, use_joint_dynamics=use_joint_dynamics,
+        friction_model=friction_model, friction_width=friction_width, runtime_inertia=runtime_inertia,
+        runtime_transform=runtime_transform, runtime_joint_dynamics=runtime_joint_dynamics,
+        runtime_armature=runtime_armature, armature=armature)
+    code_options.update(model_options.code_options())
+    if dtype == "float64":
+        code_options["dtype"] = "float64"
     if contact_frames:
         code_options["contact_frames"] = list(contact_frames)
-    # Cost frames (plant menu): named frames baked for the frame residuals; inject only
-    # when given so a default build keeps its cache entry.
     if cost_frames:
         code_options["cost_frames"] = [str(n) for n in cost_frames]
-    if runtime_inertia:
-        code_options["runtime_inertia"] = True
-    # runtime_transform (mirror of runtime_inertia): runtime-mutable joint-frame
-    # <origin>. Only inject the flag (re-keying the cache) when True so a default
-    # register_robot is byte-identical and reuses its existing .so; a
-    # runtime_transform .so lands in its own cache entry.
-    if runtime_transform:
-        code_options["runtime_transform"] = True
-    # Joint dynamics (viscous damping + Coulomb friction). Only inject the flag (and
-    # thus re-key the cache) when True, so a default register_robot is byte-identical
-    # to before and reuses its existing .so. A use_joint_dynamics .so lands in its own
-    # entry — a damped build never collides with the historical no-op build.
-    if use_joint_dynamics:
-        code_options["use_joint_dynamics"] = True
-    # Smooth friction: friction_model="tanh" (and its width) re-key the cache only
-    # when requested, so the default sign-model build reuses its existing .so.
-    if friction_model not in ("sign", "tanh"):
-        raise ValueError(f"friction_model must be 'sign' or 'tanh', got {friction_model!r}")
-    if friction_model == "tanh" or friction_width is not None:
-        if not use_joint_dynamics:
-            raise ValueError("friction_model='tanh' / friction_width require use_joint_dynamics=True")
-        if friction_model != "tanh":
-            raise ValueError("friction_width applies to friction_model='tanh' only")
-        code_options["friction_model"] = "tanh"
-        if friction_width is not None:
-            try:
-                code_options["friction_width"] = [float(w) for w in friction_width]
-            except TypeError:
-                code_options["friction_width"] = float(friction_width)
-    # runtime_joint_dynamics (C5, mirror of runtime_inertia): runtime-mutable
-    # damping/friction table (set_joint_dynamics). Inject the flag (re-keying the
-    # cache) only when True, so a default register_robot is byte-identical and reuses
-    # its existing .so; a runtime_joint_dynamics .so lands in its own cache entry.
-    if runtime_joint_dynamics:
-        code_options["runtime_joint_dynamics"] = True
-    # runtime_armature: the mutable per-v-slot armature table (set_armature);
-    # in the cache key only when True, so a default build reuses its .so.
-    if runtime_armature:
-        code_options["runtime_armature"] = True
-    if armature is not None:
-        from grid_codegen.armature import option_vector
-        code_options["armature"] = option_vector(armature)
-    # Subset-build: only inject the algorithm_list into the cache key (and thus
-    # re-key the cache) when the caller requests a non-default subset, so a default
-    # register_robot is byte-identical to before and reuses its existing full .so.
-    # A subset .so lands in its own entry, keyed by the (normalized) requested set.
-    # Normalize to a canonical list-of-strings so equivalent spellings (comma string
-    # vs list, ordering) dedupe to the same cache entry.
-    if algorithm_list is not None:
-        if isinstance(algorithm_list, str):
-            algos = [a.strip() for a in algorithm_list.replace(";", ",").split(",") if a.strip()]
-        else:
-            algos = [str(a).strip() for a in algorithm_list if str(a).strip()]
-        if not algos:
-            raise ValueError("algorithm_list must name at least one algorithm or profile")
-        code_options["algorithm_list"] = sorted(set(algos))
-    # Pin-only build: drop the mjx (MuJoCo output-convention) kernel twins. On a big
-    # floating-base non-mimic robot the second-order mjx twins are the largest kernels
-    # (idsva_so_world_frame's twin was 28x its pin kernel raw, cut to 2.42x by block-
-    # parallelizing the epilogue), still the bulk of a humanoid build. Inject-only-when-False so
-    # every existing cache entry (keyed without this field) stays valid and a default
-    # register_robot still reuses its .so. No-op on fixed-base and mimic robots, which
-    # never get mjx twins -- but still re-keys, so it is only injected when asked for.
-    if not enable_mujoco_kernels:
-        code_options["enable_mujoco_kernels"] = False
     # Quaternions (the floating base, spherical joints) are normalised inside the generated
     # code unless the caller states that every input is already unit. In the cache key only
     # when True, and only for a model that carries a quaternion, where it changes the header.
@@ -872,6 +787,16 @@ def warm_robot(
             "store_dir": str(entry_dir) if cached else None,
             "would": would,
         }
+    def bind_registration(key, so_path, meta):
+        # Two URDF revisions can emit identical code. Keep the compile record
+        # immutable, but attribute the named report to this registration.
+        if "sphere_overlap" in meta:
+            report = meta["sphere_overlap"]
+            identity = dict(report["artifact_identity"], urdf_sha256=hashlib.sha256(urdf_bytes).hexdigest())
+            meta = dict(meta, sphere_overlap=dict(report, artifact_identity=identity))
+        manifest_register(cache_dir, name, key, meta)
+        return key, so_path, meta
+
     if not (force_rebuild or untracked_inputs):
         mapped = keymap_lookup(cache_dir, input_key)
         if mapped:
@@ -886,8 +811,7 @@ def warm_robot(
             stale = stale or stale_hit_reasons(entry_dir, identity)
             if not stale:
                 record_cache_event("wrapper", "hit")
-                manifest_register(cache_dir, name, mapped, meta)
-                return mapped, so_path, meta
+                return bind_registration(mapped, so_path, meta)
             _log.info("grid_rbd: cache pointer for %s rejected (%s); regenerating",
                       name, "; ".join(stale))
 
@@ -905,13 +829,16 @@ def warm_robot(
         meta = generate_sources(gen_urdf_path, code_options, gen_dir)
         if gen_urdf_path.read_bytes() != urdf_bytes:
             raise RuntimeError("URDF changed during generation; retry with immutable inputs")
-        def check_collision_inputs():
+        def check_build_inputs():
+            if _cache._wrapper_host_tag() != identity["host_cxx"]:
+                raise RuntimeError("nvcc host compiler changed during the build; retry with a stable compiler")
+
             if "sphere_overlap_inputs" in code_options and overlap_input_identity() != code_options["sphere_overlap_inputs"]:
                 raise RuntimeError("sphere-overlap inputs changed during the build; retry with immutable inputs")
             if code_options.get("collision_meshes") and _collision_mesh_identity(urdf_p) != code_options["collision_meshes"]:
                 raise RuntimeError("collision meshes changed during the build; retry with immutable inputs")
 
-        check_collision_inputs()
+        check_build_inputs()
         content_key = compute_content_key(
             gen_dir, code_options, cuda_arch, max_batch_size)
         if sampling:
@@ -949,7 +876,7 @@ def warm_robot(
             if gen_urdf_path.read_bytes() != urdf_bytes:
                 raise RuntimeError("URDF changed during compilation; no artifact published")
             _build_notice_end(name, time.monotonic() - t_build, cache_dir, untracked_inputs)
-            check_collision_inputs()
+            check_build_inputs()
             write_build_inputs(gen_dir, identity)  # published with the entry
             meta = publish_entry(gen_dir, entry_dir, "robot.so", force=force_rebuild)
     finally:
@@ -957,18 +884,19 @@ def warm_robot(
 
     if not untracked_inputs:
         keymap_record(cache_dir, input_key, content_key)
-    manifest_register(cache_dir, name, content_key, meta)
-    return content_key, so_path, meta
+    return bind_registration(content_key, so_path, meta)
 
 
-def _register_on_miss(name: str, cache_dir, urdf_path: str | None, register_opts: dict) -> None:
+def _register_on_miss(name: str, cache_dir, urdf_path: str | None, register_opts: dict,
+                      *, output_convention: str) -> None:
     """get_robot's just-in-time path: a miss with a URDF registers it (the
     build notice tells the user what is happening); a hit is untouched."""
     if urdf_path is None:
         return
     cd = Path(cache_dir).expanduser() if cache_dir else default_cache_dir()
     if manifest_lookup(cd, name) is None:
-        register_robot(name, urdf_path, cache_dir=cache_dir, **register_opts)
+        register_robot(name, urdf_path, cache_dir=cache_dir,
+                       output_convention=output_convention, **register_opts)
 
 
 def get_robot(name: str, cache_dir: str | Path | None = None, *,
@@ -988,9 +916,9 @@ def get_robot(name: str, cache_dir: str | Path | None = None, *,
     it returns the matching backend handle for the same cached ``.so`` (the
     cache is shared across backends). Default 'numpy' keeps the historical
     return type.
-    ``output_convention`` ('pinocchio' or 'mujoco') is a runtime IO setting
-    mirroring :py:func:`register_robot`; it can also be set later via
-    ``handle.output_convention``.
+    ``output_convention`` ('pinocchio' or 'mujoco') sets the default for joint
+    dynamics on a new build, as in :py:func:`register_robot`. On a hit it
+    changes only the handle's IO convention, preserving the registered physics.
     """
     if backend not in ("numpy", "jax", "torch"):
         raise ValueError(f"backend must be 'numpy', 'jax', or 'torch'; got {backend!r}")
@@ -1007,7 +935,7 @@ def get_robot(name: str, cache_dir: str | Path | None = None, *,
             f"get_robot() received build options {sorted(register_opts)} but no urdf_path=. "
             f"A registered robot is looked up by name only; pass urdf_path= to build it "
             f"on a miss, or drop the build options.")
-    _register_on_miss(name, cache_dir, urdf_path, register_opts)
+    _register_on_miss(name, cache_dir, urdf_path, register_opts, output_convention=output_convention)
     cache_dir = Path(cache_dir).expanduser() if cache_dir else default_cache_dir()
     entry = manifest_lookup(cache_dir, name)
     if entry is None:
@@ -1134,6 +1062,52 @@ def precompile(
     return results
 
 
+_EXAMPLE_MODELS = ("iiwa14", "go2")
+
+
+def example_urdf(name: str) -> str:
+    """Return the path of an example robot model shipped with the package.
+
+    Two models are included so that a first run needs no checkout and no
+    download: ``"iiwa14"``, a seven-joint arm for a fixed base, and ``"go2"``,
+    a twelve-joint quadruped for ``floating_base=True``. The result is the
+    path of a URDF file inside the installed package, ready for
+    :py:func:`load_robot`::
+
+        robot = grid_rbd.load_robot(grid_rbd.example_urdf("iiwa14"))
+
+    The files are unchanged copies of their upstream models, without meshes;
+    dynamics and kinematics do not read meshes. Their licenses are in
+    ``THIRD_PARTY_LICENSES`` in the same directory.
+
+    Parameters
+    ----------
+    name : str
+        ``"iiwa14"`` or ``"go2"``.
+
+    Returns
+    -------
+    str
+        Filesystem path of the URDF.
+
+    Raises
+    ------
+    ValueError
+        If ``name`` is not one of the shipped models.
+    """
+    if name not in _EXAMPLE_MODELS:
+        raise ValueError(
+            f"unknown example model {name!r}; the models shipped with grid_rbd are "
+            + ", ".join(repr(model) for model in _EXAMPLE_MODELS))
+    from importlib import resources
+    path = resources.files(__name__) / "example_models" / f"{name}.urdf"
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"the example model {name!r} is missing from this installation of grid_rbd ({path}); "
+            "reinstall the package")
+    return str(path)
+
+
 def load_robot(
     urdf_path: str | None = None,
     *,
@@ -1144,46 +1118,48 @@ def load_robot(
     cache_dir: str | Path | None = None,
     **opts: Any,
 ):
-    """One-call convenience: load a URDF and return a ready-to-use handle.
+    """Load a URDF and return a handle that is ready to use.
 
-    This is the frictionless entry point — no name ceremony, no two-call
-    precompile→get_robot dance. It is a THIN wrapper over
+    The shortest way in: one call, with no name to choose and no separate
+    precompile and ``get_robot`` steps. It is a thin wrapper over
     :py:func:`register_robot`:
 
-      1. Derives a stable, content-addressed ``name`` from the URDF bytes (so
-         the caller never types a name, and re-loading the SAME urdf returns the
-         SAME cached robot — no recompile). Override with ``name=`` if you want a
-         human-friendly handle.
-      2. Calls ``register_robot`` (which is itself idempotent on the cache key —
-         a matching ``.so`` is reused, no nvcc).
-      3. Returns a handle on the requested ``backend``: ``"numpy"`` → the pybind
-         :class:`RobotHandle`, ``"jax"`` → a ``grid_rbd.jax`` handle, ``"torch"``
-         → a ``grid_rbd.torch`` handle.
+      1. It derives a stable ``name`` from the URDF bytes, so the caller never
+         types one and loading the same URDF again returns the same cached
+         robot without recompiling. Pass ``name=`` for a readable one.
+      2. It calls ``register_robot``, which reuses a compiled ``.so`` whose
+         cache key matches and does not run ``nvcc`` again.
+      3. It returns a handle on the requested ``backend``: the pybind
+         :class:`RobotHandle` for ``"numpy"``, a ``grid_rbd.jax`` handle for
+         ``"jax"``, a ``grid_rbd.torch`` handle for ``"torch"``.
 
     Parameters
     ----------
     urdf_path : str | None
         Path to the robot URDF. Mutually exclusive with ``urdf_string``.
     backend : str
-        ``"numpy"`` (default) / ``"jax"`` / ``"torch"``.
+        ``"numpy"`` (default), ``"jax"`` or ``"torch"``.
     floating_base : bool
-        Treat the robot as floating-base (default fixed). Folded into the
-        derived name, so the fixed and floating loads of one URDF get distinct,
-        stable handles (they already compile to distinct cache entries).
+        Treat the robot as floating-base (default fixed). The choice is part
+        of the derived name, so the fixed and floating loads of one URDF get
+        distinct, stable handles (they already compile to distinct cache entries).
     urdf_string : str | None
         Inline URDF text instead of a file. Mutually exclusive with ``urdf_path``.
     name : str | None
-        Override the auto-derived handle name. Default ``None`` ⇒
-        ``f"{stem}_{floating|planar|fixed}_{sha256(urdf)[:12]}"`` (collision-resistant:
-        a 48-bit content hash + the base flag).
+        Override the derived handle name. The default, ``None``, gives
+        ``f"{stem}_{floating|planar|fixed}_{sha256(urdf)[:12]}"``: the base
+        flag and a 48-bit hash of the URDF contents. If you look up builds by
+        name later, give variants such as contact-enabled builds distinct names.
+        Registering a variant with the same name updates that name's entry.
     cache_dir : str | Path | None
         Cache root override (see :py:func:`register_robot`).
     **opts
         Any other :py:func:`register_robot` keyword (``ee_joint_names``,
         ``max_batch_size``, ``runtime_inertia``, ``runtime_transform``,
         ``output_convention``, ``algorithm_list``, ``dtype``, ``force_rebuild``,
-        ``cuda_arch``, …) — passed straight through. ``backend``-incompatible
-        options raise the same clear error ``register_robot`` already gives.
+        ``cuda_arch`` and the rest), passed through unchanged. An option the
+        chosen ``backend`` does not support raises the error ``register_robot``
+        gives for it.
 
     Returns
     -------
@@ -1253,6 +1229,7 @@ __all__ = [
     "StaleRobotError",
     "register_robot",
     "load_robot",
+    "example_urdf",
     "get_robot",
     "list_registered",
     "precompile",

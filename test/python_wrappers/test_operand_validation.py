@@ -72,11 +72,18 @@ def test_numpy_coerces_layout_and_dtype(iiwa):
     assert np.allclose(iiwa.forward_dynamics(qT, qd.astype(np.float64), u), ref, atol=1e-6)
 
 
-def test_numpy_refuses_a_broadcast_force_and_the_padded_width(iiwa, go2):
+def test_numpy_broadcasts_one_shared_force_and_refuses_the_padded_width(iiwa, go2):
     q, qd, u = _state(iiwa)
-    fe1 = np.zeros((1, 6 * iiwa.num_bodies), np.float32)
-    with pytest.raises((ValueError, RuntimeError)):
-        iiwa.forward_dynamics(q, qd, u, f_ext=fe1)
+    # one shared load broadcasts, unbatched or with a batch of one, as on jax and torch
+    fe1 = np.linspace(-1.0, 1.0, 6 * iiwa.num_bodies, dtype=np.float32)
+    full = iiwa.forward_dynamics(q, qd, u, f_ext=np.tile(fe1, (q.shape[0], 1)))
+    assert np.array_equal(iiwa.forward_dynamics(q, qd, u, f_ext=fe1), full)
+    assert np.array_equal(iiwa.forward_dynamics(q, qd, u, f_ext=fe1[None]), full)
+    # a batch that is neither one nor the state batch is refused
+    with pytest.raises(ValueError, match="cannot broadcast"):
+        iiwa.forward_dynamics(q, qd, u, f_ext=np.tile(fe1, (q.shape[0] + 1, 1)))
+    with pytest.raises(ValueError, match="last dim"):
+        iiwa.forward_dynamics(q, qd, u, f_ext=fe1[:-1])
     q, qd, u = _state(go2)
     # velocity-like inputs are nv-wide; the old nq-wide padded layout is refused
     with pytest.raises(ValueError, match="tangent width"):
@@ -106,8 +113,8 @@ def test_torch_native_checks(iiwa):
     big = torch.zeros(MAX_BATCH + 1, iiwa.nq, device="cuda")
     with pytest.raises(RuntimeError, match="max_batch"):
         tv.forward_dynamics(big, big, big)
-    with pytest.raises(RuntimeError, match="f_ext: batch 1 must equal"):
-        tv.forward_dynamics(q, qd, u, f_ext=torch.zeros(1, 6 * iiwa.num_bodies, device="cuda"))
+    with pytest.raises(ValueError, match="state batch"):
+        tv.forward_dynamics(q, qd, u, f_ext=torch.zeros(3, 6 * iiwa.num_bodies, device="cuda"))
 
 
 # ─── JAX: Python pre-checks, then the NATIVE handler with them bypassed ───────

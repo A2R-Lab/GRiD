@@ -15,9 +15,9 @@ void run(T *out, T *jac, T *x, T *force, grid::robotModel<T> *model, int threads
     const size_t jac_bytes=grid_plant::PLANT_STEP_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>();
     CK(cudaFuncSetAttribute(grid_plant::plant_step_kernel<T,IT>,cudaFuncAttributeMaxDynamicSharedMemorySize,value_bytes));
     CK(cudaFuncSetAttribute(grid_plant::plant_step_gradient_kernel<T,IT>,cudaFuncAttributeMaxDynamicSharedMemorySize,jac_bytes));
-    grid_plant::plant_step_kernel<T,IT><<<BATCH,threads,value_bytes>>>(out,x,force,NX,NV,model,T(-9.81),dt,BATCH);
+    grid_plant::plant_step_kernel<T,IT><<<BATCH,threads,value_bytes>>>(out,x,force,NX,NV,model,nullptr,T(-9.81),dt,BATCH);
     CK(cudaGetLastError());
-    grid_plant::plant_step_gradient_kernel<T,IT><<<BATCH,threads,jac_bytes>>>(jac,x,force,NX,NV,model,T(-9.81),dt,BATCH);
+    grid_plant::plant_step_gradient_kernel<T,IT><<<BATCH,threads,jac_bytes>>>(jac,x,force,NX,NV,model,nullptr,T(-9.81),dt,BATCH);
     CK(cudaGetLastError());CK(cudaDeviceSynchronize());
 }
 

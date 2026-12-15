@@ -12,7 +12,7 @@
 PY := .venv/bin/python
 RECEIPT_BUDGET ?= 30
 
-.PHONY: help gen gen-check build test-cpu test-gpu test-fp64 receipt-refresh receipt-pr verify verify-all release-check clean-pycache
+.PHONY: help gen gen-check build test-cpu test-examples test-notebooks test-gpu test-fp64 receipt-refresh receipt-pr verify verify-all release-check clean-pycache
 
 help:
 	@echo "GRiD targets:"
@@ -31,21 +31,44 @@ help:
 gen:
 	$(PY) -m grid_codegen.wrapper_body_gen
 	$(PY) -m grid_codegen.core_body_gen
+	$(PY) -m grid_codegen.mujoco_view_gen
 
 gen-check:
 	$(PY) -m grid_codegen.wrapper_body_gen --check
 	$(PY) -m grid_codegen.core_body_gen --check
+	$(PY) -m grid_codegen.mujoco_view_gen --check
 
 # build DEPENDS on gen: rebuilding _core against a stale generated region is
 # the silent-trap this Makefile exists to kill.
 build: gen
 	.venv/bin/pip install -e . --no-deps
 
-# The SAME file list CI's cpu-lane runs (.github/workflows/verify-gpu-proof.yml).
-CPU_TESTS = test/test_*.py test/benchmarks/test_*.py test/cuda_equivalents/test_pin_only_default.py test/cuda_equivalents/test_cuda_matmul_blockwrap_regression.py bindings/tests/test_mujoco_view.py bindings/tests/test_mujoco_transforms.py bindings/tests/test_register_forwarding.py docs/test_doc_examples.py
+# Both local and hosted CPU runs use this selector. In mixed modules,
+# name the CPU cases explicitly so the GPU cases stay on the receipt path.
+CPU_TESTS = \
+	test/test_*.py \
+	test/benchmarks/test_*.py \
+	test/cuda_equivalents/test_pin_only_default.py \
+	test/cuda_equivalents/test_cuda_matmul_blockwrap_regression.py \
+	bindings/tests/test_mujoco_view.py \
+	bindings/tests/test_mujoco_transforms.py \
+	bindings/tests/test_register_forwarding.py \
+	docs/test_doc_examples.py \
+	test/cuda_equivalents/test_cuda_collision_native.py::test_parse_native_rows \
+	test/cuda_equivalents/test_cuda_collision_native.py::test_broad_tier_covering_property \
+	test/cuda_equivalents/test_cuda_multi_target_raw_evaluators.py::test_header_without_a_multi_target_batch_emits_no_raw_evaluators \
+	test/cuda_equivalents/test_cuda_vendor_glass_alias.py::test_default_is_byte_identical_with_explicit_defaults \
+	test/cuda_equivalents/test_cuda_vendor_glass_alias.py::test_supplied_revision_matching_git_is_byte_identical_and_wrong_one_is_refused
 
 test-cpu:
 	$(PY) -m pytest -q $(CPU_TESTS)
+
+# The example lanes (GPU): every script in a fresh process, then every notebook in a fresh kernel.
+test-examples:
+	$(PY) -m pytest -q test/python_wrappers/test_examples_gallery.py test/python_wrappers/test_examples_gallery_new.py test/python_wrappers/test_first_result_examples.py
+
+test-notebooks:
+	$(PY) -m pytest -q --nbval-lax examples/notebooks/
 
 # Full GPU receipt pass (SPLIT = crash-isolated shards; see test/run_gpu_proof.sh --help).
 test-gpu:
@@ -76,7 +99,7 @@ verify:
 verify-all:
 	$(PY) test/receipt_integrity.py --verify-all
 
-# Required release gate (RELEASING.md, "Installed-artifact gates"): the fresh
+# Required release gate (docs/RELEASING.md, "Installed-artifact gates"): the fresh
 # install of the repaired wheel, exercised from outside the checkout.
 release-check:
 	bash tools/release_fresh_install.sh

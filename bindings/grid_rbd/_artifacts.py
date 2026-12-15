@@ -148,7 +148,7 @@ def artifact_identity(cuda_arch: int) -> dict[str, Any]:
         "compile_py": _cache._compile_source_hash(),
         "artifacts_py": _artifact_module_hash(),
         "grid_rbd": package_version(),
-        "generation_env": _cache._generation_env(),
+        "generation_env": {**_cache._generation_env(), **_cache._bindings_env()},
         # The resolved shared nvcc list, so a GRID_NVCC_FP_FLAGS override re-keys the request.
         "nvcc_kernel_flags": _cache._nvcc_kernel_flags(),
     }
@@ -242,53 +242,22 @@ def _code_options(urdf_path: Path, cuda_arch: int, *, floating_base, ee_joint_na
         "ee_joint_names": list(ee_joint_names) if ee_joint_names else [],
         "cuda_arch": int(cuda_arch),
     }
-    # In the key only when True, so existing artifacts keep their keys.
-    if type(planar_base) is not bool:
-        raise TypeError("planar_base must be bool")
-    if planar_base:
-        if floating_base:
-            raise ValueError("floating_base and planar_base are mutually exclusive")
-        opts["planar_base"] = True
+    from grid_codegen.build_options import BuildOptions
+    model_options = BuildOptions(
+        floating_base=floating_base, planar_base=planar_base, algorithm_list=algorithm_list,
+        enable_mujoco_kernels=enable_mujoco_kernels, use_joint_dynamics=use_joint_dynamics,
+        friction_model=friction_model, friction_width=friction_width, runtime_inertia=runtime_inertia,
+        runtime_transform=runtime_transform, runtime_joint_dynamics=runtime_joint_dynamics,
+        runtime_armature=runtime_armature, armature=armature)
+    opts.update(model_options.code_options())
     if dtype == "float64":
         opts["dtype"] = "float64"
-    if algorithm_list is not None:
-        if isinstance(algorithm_list, str):
-            algos = [a.strip() for a in algorithm_list.replace(";", ",").split(",") if a.strip()]
-        else:
-            algos = [str(a).strip() for a in algorithm_list if str(a).strip()]
-        if not algos:
-            raise ValueError("algorithm_list must name at least one algorithm or profile")
-        opts["algorithm_list"] = sorted(set(algos))
-    if not enable_mujoco_kernels:
-        opts["enable_mujoco_kernels"] = False
     if assume_unit_quaternions and _cache.has_quaternion_coordinates(Path(urdf_path).read_bytes(), floating_base):
         opts["assume_unit_quaternions"] = True
     if cost_frames:
         opts["cost_frames"] = [str(n) for n in cost_frames]
     if contact_frames:
         opts["contact_frames"] = [str(n) for n in contact_frames]
-    if use_joint_dynamics:
-        opts["use_joint_dynamics"] = True
-    if friction_model not in ("sign", "tanh"):
-        raise ValueError(f"friction_model must be 'sign' or 'tanh', got {friction_model!r}")
-    if friction_model == "tanh" or friction_width is not None:
-        if not use_joint_dynamics:
-            raise ValueError("friction_model='tanh' / friction_width require use_joint_dynamics=True")
-        if friction_model != "tanh":
-            raise ValueError("friction_width applies to friction_model='tanh' only")
-        opts["friction_model"] = "tanh"
-        if friction_width is not None:
-            try:
-                opts["friction_width"] = [float(w) for w in friction_width]
-            except TypeError:
-                opts["friction_width"] = float(friction_width)
-    for flag, value in (("runtime_inertia", runtime_inertia), ("runtime_transform", runtime_transform),
-                        ("runtime_joint_dynamics", runtime_joint_dynamics), ("runtime_armature", runtime_armature)):
-        if value:
-            opts[flag] = True
-    if armature is not None:
-        from grid_codegen.armature import option_vector
-        opts["armature"] = option_vector(armature)
     if emit_plant is not None:
         opts["emit_plant"] = bool(emit_plant)
     else:

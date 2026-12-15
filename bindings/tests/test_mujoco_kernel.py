@@ -696,7 +696,7 @@ def test_native_mjx_idsva_so_matches_oracle(go2_floating):
             exp = second_order_id_pin_to_mjx(
                 so_t, pin_g[b, :, :nv], pin_g[b, :, nv:], M[b], tau[b, :nv],
                 qd_pin[b, :nv], qdd_pin[b, :nv], R[b], layout)
-            for ti, name in enumerate(("d2tau_dq", "d2tau_dqd", "d2tau_cross", "dM_dq")):
+            for ti, name in enumerate(("d2tau_dqdq", "d2tau_dvdq", "d2tau_dvdv", "dM_dq")):
                 nt = np.asarray(native[ti][b], np.float64)
                 assert np.allclose(nt, exp[ti], rtol=1e-2, atol=1e-1), \
                     f"idsva_so[{name}] mjx != oracle (B={B},b={b}): max|d|={np.abs(nt-exp[ti]).max():.3e}"

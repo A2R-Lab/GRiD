@@ -12,9 +12,12 @@ registration after everyone closed re-initializes cleanly.
 """
 from __future__ import annotations
 
+import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
+from textwrap import dedent
 
 import numpy as np
 import pytest
@@ -154,3 +157,28 @@ def test_late_framework_view_preserves_live_inertia(backend):
     finally:
         if b is not None: b.close()
         a.close()
+
+
+def test_retained_jax_pool_at_interpreter_shutdown():
+    """A framework owner can outlive Python module cleanup in an embedding."""
+    pytest.importorskip("jax")
+    name = "w04_jax_pool_shutdown"
+    _register(name).close()
+    script = dedent("""
+        import gc
+        import sys
+        import grid_rbd
+
+        robot = grid_rbd.get_robot(sys.argv[1], backend="jax")
+        assert robot._base._runner.has_owned_device_pool()
+        # Keep a real JAX pool reachable from a frozen cycle at interpreter exit.
+        live = [robot]
+        live.append(live)
+        gc.freeze()
+        """)
+    result = subprocess.run(
+        [sys.executable, "-c", script, name],
+        env={**os.environ, "XLA_PYTHON_CLIENT_PREALLOCATE": "false"},
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr

@@ -12,7 +12,7 @@
 #             core operations), one fresh capture directory each.
 #   tutorial  examples/cuda/fused_control_step/build_and_time.sh when present.
 #   report    a CPU-only diagnostic export of every capture of this run.
-# The GPU-idle guard of overnight_batch.sh runs before every stage.
+# The GPU-idle guard runs before each collection and the tutorial microbench.
 #
 # Launch (the maintainer coordinates other projects' timing before this):
 #   nohup bash test/benchmarks/timing_night.sh > <out>/night.log 2>&1 &
@@ -68,7 +68,7 @@ log() { echo "[$(date -u +%FT%TZ)] $*"; }
 echo "timing_night: the maintainer is responsible for coordinating other projects' timing before launch; this script holds no lock."
 log "root=$ROOT out=$OUT stages='$STAGES' dry_run=$DRY"
 
-# --- GPU-idle guard (same thresholds as overnight_batch.sh) -------------------
+# --- GPU-idle guard -----------------------------------------------------------
 gpu_guard() {
   local util mem nproc
   util=$(nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' ')

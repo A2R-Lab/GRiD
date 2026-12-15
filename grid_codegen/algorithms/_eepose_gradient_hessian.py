@@ -4,9 +4,11 @@ End effector pose, gradient, and hessian codegen.
 Fixed-joint targets are supported (including on branched trees and multiple
 fixed targets at once) via the ``fixed_target_name`` variants.
 """
+from grid_codegen.helpers._call_arguments import call_arguments, ordered_arguments
+from grid_codegen.kernel_sigs import HostSpec, kernel_definition
 from ..helpers._code_generation_helpers import ident_suffix
-from grid_codegen.helpers._code_generation_helpers import gen_launch_pair, gen_emit_host_result_transfer, _gen_mjx_build_R_lines, gen_workspace_repoint_line, host_mode_flags, host_std_func_params, mangle_host_func_defs, wrap_host_single_call_timing
-from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper_head
+from grid_codegen.helpers._code_generation_helpers import gen_launch_pair, gen_emit_host_result_transfer, _gen_mjx_build_R_lines, gen_workspace_repoint_line, host_mode_flags, host_std_func_params, wrap_host_single_call_timing
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
 from grid_codegen.helpers._code_generation_helpers import host_q_compressed_input_transfer_lines
 from grid_codegen.helpers._expr_printer import expr_T
 
@@ -21,20 +23,12 @@ def gen_end_effector_pose_inner_temp_mem_size(self, fixed_target_name = ""):
 
 def gen_end_effector_pose_inner_function_call(self, updated_var_names = None, fixed_target_name = "",
                                               temp_in_smem_expr = "true"):
-    var_names = dict( \
-        s_Xhom_name = "s_XmatsHom", \
-        s_end_effector_pose_name = "s_end_effector_pose", \
-        s_q_name = "s_q", \
-        s_topology_helpers_name = "s_topology_helpers", \
-        s_temp_name = "s_temp", \
-        d_workspace_name = "nullptr", \
-    )
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
-    code_start = "end_effector_pose_inner" + ident_suffix(fixed_target_name) + "<T, " + temp_in_smem_expr + ">(" + var_names["s_end_effector_pose_name"] + ", " + var_names["s_q_name"] + ", "
+    var_names = call_arguments(
+        updated_var_names, "s_end_effector_pose", "s_q", "s_topology_helpers", "s_temp", s_Xhom="s_XmatsHom",
+        d_workspace="nullptr")
+    code_start = "end_effector_pose_inner" + ident_suffix(fixed_target_name) + "<T, " + temp_in_smem_expr + ">(" + ordered_arguments(var_names, "s_end_effector_pose", "s_q") + ", "
     code_middle = var_names["s_Xhom_name"] + ", "
-    code_end =  var_names["s_temp_name"] + ", " + var_names["d_workspace_name"] + ");"
+    code_end =  ordered_arguments(var_names, "s_temp", "d_workspace") + ");"
     # account for thread group and serial chains
     # Canonical: append the shared topology-helper arg via the central helper
     # (NO_XI: the ee_pose family takes s_Xhom, not s_XImats). Mirrors the def's
@@ -263,9 +257,7 @@ def gen_end_effector_pose_kernel(self, single_call_timing = False, fixed_target_
                    "d_robotModel is the pointer to the initialized model specific helpers on the GPU (XImats, topology_helpers, etc.)", \
                    "num_timesteps is the length of the trajectory points we need to compute over (or overloaded as test_iters for timing)"]
     func_notes = []
-    func_def_start = "void end_effector_pose_kernel" + ident_suffix(fixed_target_name) + "(T *d_end_effector_pose, const T *d_q, const int stride_q, "
-    func_def_end = "const robotModel<T> *d_robotModel, const int NUM_TIMESTEPS) {"
-    func_def = func_def_start + func_def_end
+    func_def = kernel_definition("end_effector_pose", symbol="end_effector_pose_kernel" + ident_suffix(fixed_target_name))
     if single_call_timing:
         func_def = func_def.replace("(", "_single_timing(")
     # then generate the code
@@ -333,10 +325,7 @@ def gen_end_effector_pose_host(self, mode = 0, fixed_target_name = ""):
     # define function def and params
     func_params = host_std_func_params(with_gravity=False)
     func_notes = []
-    func_def_start = "void end_effector_pose" + ident_suffix(fixed_target_name) + \
-                            "(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const int num_timesteps,"
-    func_def_end =   "                            const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec("end_effector_pose", indent=28, name="end_effector_pose" + ident_suffix(fixed_target_name))
     # then generate the code
     self.gen_add_func_doc("Compute the End Effector Pose",\
                           func_notes,func_params,None)
@@ -344,7 +333,8 @@ def gen_end_effector_pose_host(self, mode = 0, fixed_target_name = ""):
     # (naming the tier positionally to reach the trailing flag). end_effector_pose is
     # frame-INVARIANT (no output epilogue) but the kernel still input-converts the
     # quaternion under the flag. Default false -> byte-identical pin codegen.
-    mjx_host = gen_host_wrapper_head(self, "end_effector_pose", func_def_start, func_def_end, kind_rule="kinematics")
+    mjx_host = gen_host_wrapper(self, host, single_call_timing, compute_only,
+        kind_rule='kinematics')
     eep_kernel_tmpl = ("end_effector_pose_kernel" + ident_suffix(fixed_target_name) +
                        ("<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "<T, RESOURCE_TIER>"))
     func_call_start = eep_kernel_tmpl + \
@@ -405,21 +395,12 @@ def gen_end_effector_pose_gradient_inner_temp_mem_size(self, fixed_target_name =
 
 def gen_end_effector_pose_gradient_inner_function_call(self, updated_var_names = None, fixed_target_name = "",
                                                        temp_in_smem_expr = "true"):
-    var_names = dict( \
-        s_Xhom_name = "s_XmatsHom", \
-        s_dXhom_name = "s_dXmatsHom", \
-        s_end_effector_pose_gradient_name = "s_end_effector_pose_gradient", \
-        s_q_name = "s_q", \
-        s_topology_helpers_name = "s_topology_helpers", \
-        s_temp_name = "s_temp", \
-        d_workspace_name = "nullptr", \
-    )
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
-    code_start = "end_effector_pose_gradient_inner" + ident_suffix(fixed_target_name) + "<T, " + temp_in_smem_expr + ">(" + var_names["s_end_effector_pose_gradient_name"] + ", " + var_names["s_q_name"] + ", "
-    code_middle = var_names["s_Xhom_name"] + ", " + var_names["s_dXhom_name"] + ", "
-    code_end =  var_names["s_temp_name"] + ", " + var_names["d_workspace_name"] + ");"
+    var_names = call_arguments(
+        updated_var_names, "s_end_effector_pose_gradient", "s_q", "s_topology_helpers", "s_temp",
+        s_Xhom="s_XmatsHom", s_dXhom="s_dXmatsHom", d_workspace="nullptr")
+    code_start = "end_effector_pose_gradient_inner" + ident_suffix(fixed_target_name) + "<T, " + temp_in_smem_expr + ">(" + ordered_arguments(var_names, "s_end_effector_pose_gradient", "s_q") + ", "
+    code_middle = ordered_arguments(var_names, "s_Xhom", "s_dXhom") + ", "
+    code_end =  ordered_arguments(var_names, "s_temp", "d_workspace") + ");"
     # account for thread group
     # Canonical: append the shared topology-helper arg via the central helper
     # (NO_XI: the ee_pose family takes s_Xhom, not s_XImats). Mirrors the def's
@@ -1030,9 +1011,7 @@ def gen_end_effector_pose_gradient_kernel(self, single_call_timing = False, fixe
                    "d_robotModel is the pointer to the initialized model specific helpers on the GPU (XImats, topology_helpers, etc.)", \
                    "num_timesteps is the length of the trajectory points we need to compute over (or overloaded as test_iters for timing)"]
     func_notes = []
-    func_def_start = "void end_effector_pose_gradient_kernel" + ident_suffix(fixed_target_name) + "(T *d_end_effector_pose_gradient, unsigned char *d_workspace, const T *d_q, const int stride_q, "
-    func_def_end = "const robotModel<T> *d_robotModel, const int NUM_TIMESTEPS) {"
-    func_def = func_def_start + func_def_end
+    func_def = kernel_definition("end_effector_pose_gradient", symbol="end_effector_pose_gradient_kernel" + ident_suffix(fixed_target_name))
     if single_call_timing:
         func_def = func_def.replace("(", "_single_timing(")
     self.gen_add_func_doc("Computes the Gradient of the End Effector Pose with respect to joint position",\
@@ -1065,9 +1044,7 @@ def gen_end_effector_pose_gradient_host(self, mode = 0, fixed_target_name = ""):
     # define function def and params
     func_params = host_std_func_params(with_gravity=False)
     func_notes = []
-    func_def_start = "void end_effector_pose_gradient" + ident_suffix(fixed_target_name) + "(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const int num_timesteps,"
-    func_def_end =   "                            const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec("end_effector_pose_gradient", indent=28, name="end_effector_pose_gradient" + ident_suffix(fixed_target_name))
     # then generate the code
     self.gen_add_func_doc("Computes the Gradient of the End Effector Pose with respect to joint position",\
                           func_notes,func_params,None)
@@ -1075,7 +1052,8 @@ def gen_end_effector_pose_gradient_host(self, mode = 0, fixed_target_name = ""):
     # (naming the tier positionally to reach the trailing flag). The EE-pose Jacobian
     # base-linear columns reframe by R^T under the flag. Default false -> byte-
     # identical pin codegen.
-    mjx_host = gen_host_wrapper_head(self, "end_effector_pose_gradient", func_def_start, func_def_end, kind_rule="kinematics")
+    mjx_host = gen_host_wrapper(self, host, single_call_timing, compute_only,
+        kind_rule='kinematics')
     eepg_kernel_tmpl = ("end_effector_pose_gradient_kernel" + ident_suffix(fixed_target_name) +
                         ("<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "<T, RESOURCE_TIER>"))
     func_call_start = eepg_kernel_tmpl + "<<<block_dimms,thread_dimms,END_EFFECTOR_POSE_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_end_effector_pose_gradient,hd_data->d_workspace,hd_data->d_q,stride_q,"
@@ -1157,22 +1135,12 @@ def gen_end_effector_pose_hessian_inner_temp_mem_size(self, fixed_target_name = 
 def gen_end_effector_pose_hessian_inner_function_call(self, updated_var_names = None,
                                                                out_in_smem_expr = "true",
                                                                fixed_target_name = ""):
-    var_names = dict( \
-        s_Xhom_name = "s_XmatsHom", \
-        s_end_effector_pose_gradient_name = "s_end_effector_pose_gradient", \
-        s_end_effector_pose_hessian_name = "s_end_effector_pose_hessian", \
-        s_q_name = "s_q", \
-        s_topology_helpers_name = "s_topology_helpers", \
-        s_temp_name = "s_temp", \
-        d_workspace_name = "nullptr", \
-        d_robotModel_name = "d_robotModel", \
-    )
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
-    code_start = "end_effector_pose_hessian_inner" + ident_suffix(fixed_target_name) + "<T, " + out_in_smem_expr + ">(" + var_names["s_end_effector_pose_hessian_name"] + ", " + var_names["s_end_effector_pose_gradient_name"] + ", " + var_names["s_q_name"] + ", "
+    var_names = call_arguments(
+        updated_var_names, "s_end_effector_pose_gradient", "s_end_effector_pose_hessian", "s_q",
+        "s_topology_helpers", "s_temp", "d_robotModel", s_Xhom="s_XmatsHom", d_workspace="nullptr")
+    code_start = "end_effector_pose_hessian_inner" + ident_suffix(fixed_target_name) + "<T, " + out_in_smem_expr + ">(" + ordered_arguments(var_names, "s_end_effector_pose_hessian", "s_end_effector_pose_gradient", "s_q") + ", "
     code_middle = var_names["s_Xhom_name"] + ", "
-    code_end = var_names["s_temp_name"] + ", " + var_names["d_workspace_name"] + ", " + var_names["d_robotModel_name"] + ");"
+    code_end = ordered_arguments(var_names, "s_temp", "d_workspace", "d_robotModel") + ");"
     # account for thread group
     # Canonical: append the shared topology-helper arg via the central helper
     # (NO_XI: the ee_pose family takes s_Xhom, not s_XImats). Mirrors the def's
@@ -2581,9 +2549,7 @@ def gen_end_effector_pose_hessian_kernel(self, single_call_timing = False, fixed
                    "d_robotModel is the pointer to the initialized model specific helpers on the GPU (XImats, topology_helpers, etc.)", \
                    "num_timesteps is the length of the trajectory points we need to compute over (or overloaded as test_iters for timing)"]
     func_notes = ["Output d^2(pose)/dv^2 is in tangent-space convention (d/dv), shape 6 x nv x nv per ee, C-order. Matches pinocchio."]
-    func_def_start = "void end_effector_pose_hessian_kernel" + ident_suffix(fixed_target_name) + "(T *d_end_effector_pose_hessian, T *d_end_effector_pose_gradient, unsigned char *d_workspace, const T *d_q, const int stride_q, "
-    func_def_end = "const robotModel<T> *d_robotModel, const int NUM_TIMESTEPS) {"
-    func_def = func_def_start + func_def_end
+    func_def = kernel_definition("end_effector_pose_hessian", symbol="end_effector_pose_hessian_kernel" + ident_suffix(fixed_target_name))
     if single_call_timing:
         func_def = func_def.replace("(", "_single_timing(")
     self.gen_add_func_doc("Computes the Hessian (and Jacobian) of the End Effector Pose with respect to generalized velocity (d^2/dv^2 tangent, pinocchio convention)",\
@@ -2617,9 +2583,7 @@ def gen_end_effector_pose_hessian_host(self, mode = 0, fixed_target_name = ""):
     # define function def and params
     func_params = host_std_func_params(with_gravity=False)
     func_notes = []
-    func_def_start = "void end_effector_pose_hessian" + ident_suffix(fixed_target_name) + "(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const int num_timesteps,"
-    func_def_end =   "                            const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec("end_effector_pose_hessian", indent=28, name="end_effector_pose_hessian" + ident_suffix(fixed_target_name))
     # then generate the code
     self.gen_add_func_doc("Computes the Hessian (and Jacobian) of the End Effector Pose with respect to generalized velocity (d^2/dv^2 tangent, pinocchio convention)",\
                           func_notes,func_params,None)
@@ -2627,7 +2591,8 @@ def gen_end_effector_pose_hessian_host(self, mode = 0, fixed_target_name = ""):
     # (naming the tier positionally to reach the trailing flag). The pin Hessian +
     # bundled pose-gradient transform to the mjx convention under the flag. Default
     # false -> byte-identical pin codegen.
-    mjx_host = gen_host_wrapper_head(self, "end_effector_pose_hessian", func_def_start, func_def_end, kind_rule="kinematics")
+    mjx_host = gen_host_wrapper(self, host, single_call_timing, compute_only,
+        kind_rule='kinematics')
     eeph_kernel_tmpl = ("end_effector_pose_hessian_kernel" + ident_suffix(fixed_target_name) +
                         ("<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "<T, RESOURCE_TIER>"))
     func_call_start = eeph_kernel_tmpl + "<<<block_dimms,thread_dimms,END_EFFECTOR_POSE_HESSIAN_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_end_effector_pose_hessian,hd_data->d_end_effector_pose_gradient,hd_data->d_workspace,hd_data->d_q,stride_q,"

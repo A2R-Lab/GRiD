@@ -32,7 +32,30 @@ required_fingerprint_paths:
   - MANIFEST.in
   - tools/check_installed_package.py
   - tools/check_installed_numerics.py
-  - bindings/examples/consumer_artifact_migration.py
+  - examples/first_result_iiwa14.py
+  - examples/first_result_go2.py
+  - examples/cuda/build_and_validate.sh
+  - examples/cuda/fused_control_step/build_and_time.sh
+  - examples/cuda/fused_control_step/fused_control_step.cu
+  - examples/cuda/idsva_so_host_example.cu
+  - examples/cuda/inverse_dynamics_kernel_example.cu
+  - examples/cuda/validate.py
+  - examples/cuda/validate_so.py
+  - examples/python/armature_identification.py
+  - examples/python/go2_self_clearance.cu
+  - examples/python/go2_self_clearance.py
+  - examples/python/ik_gradient_descent.py
+  - examples/python/named_ee_targets.py
+  - examples/python/runtime_params.py
+  - examples/python/system_identification.py
+  - examples/python/tool_payload.py
+  - examples/python/torch_cuda_graphs.py
+  - examples/notebooks/06_floating_base_contacts.ipynb
+  - examples/notebooks/conftest.py
+  - examples/python/joint_dynamics_and_armature.py
+  - examples/python/mimic_and_ball_joints.py
+  - examples/python/mujoco_convention.py
+  - examples/python/performance_knobs.py
   - bindings/tests/test_mujoco_kernel.py
   - test/cuda_equivalents
   - test/python_wrappers
@@ -63,6 +86,9 @@ required_fingerprint_paths:
   - test/gpu-proof-receipts.yaml
   - test/run_validation.py
   - test/provisional_receipt.py
+  - test/receipt_cache_counts.py
+  - test/build_ledger.py
+  - test/test_armature_mixed_spherical.py
   - test/host_memory.py
   - test/gpu-proof-policy-provisional.yaml
   - test/gpu-proof-provisional-smoke.txt

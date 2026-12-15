@@ -61,7 +61,7 @@ it is exactly Path A in the flagship example.
 ### 3. `_kernel`: launchable `__global__`
 ```cpp
 inverse_dynamics_kernel<T><<<B, threads, INVERSE_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T>()>>>(
-    d_c, d_q_qd, stride_q_qd, d_qdd, d_f_ext, d_robotModel, gravity, NUM_TIMESTEPS);
+    d_c, d_q_qd, stride_q_qd, d_qdd, d_robotModel, d_f_ext, gravity, NUM_TIMESTEPS);
 ```
 A ready-made `__global__` that reads packed device inputs (`d_q_qd` with a
 `stride_q_qd`), runs the per-timestep block loop (`for k in NUM_TIMESTEPS` at
@@ -76,7 +76,7 @@ buffers + memcpy yourself and do not want the `gridData` bookkeeping.
 ### 4. The host function (no suffix): gridData orchestration + memcpy (`__host__`)
 ```cpp
 inverse_dynamics<T, /*USE_QDD_FLAG=*/false, /*USE_COMPRESSED_MEM=*/true>(
-    hd_data, d_robotModel, gravity, num_timesteps,
+    hd_data, d_robotModel, d_f_ext, gravity, num_timesteps,
     block_dimms, thread_dimms, streams);
 ```
 The top of the stack, spelled `grid::<algo><T, ...>` with no suffix (there is

@@ -191,14 +191,14 @@ def test_cuda_regressor_matches_reference(robot_id, base_mode, tmp_path):
         # numpy reference (verified _RegressorMixin); GRiD and the reference now
         # share one gravity convention (-9.81), so the runner passes -9.81 too.
         Y_ref = np.asarray(
-            reference.inverse_dynamics_regressor(q, qd, qdd, GRAVITY=-9.81), dtype=np.float64
+            reference.inverse_dynamics_regressor(q, qd, qdd, gravity=-9.81), dtype=np.float64
         )
         assert Y_cuda.shape == Y_ref.shape, (
             f"{robot_id}: CUDA Y shape {Y_cuda.shape} != ref {Y_ref.shape}"
         )
 
         # structural identity Y @ pi == inverse_dynamics(q,qd,qdd)
-        tau = np.asarray(reference.inverse_dynamics(q, qd, qdd, GRAVITY=-9.81)[0], dtype=np.float64)
+        tau = np.asarray(reference.inverse_dynamics(q, qd, qdd, gravity=-9.81)[0], dtype=np.float64)
 
         tol = get_tolerance("inverse_dynamics", robot_id=robot_id)
         scale = max(1.0, float(np.max(np.abs(Y_ref))) if Y_ref.size else 1.0)

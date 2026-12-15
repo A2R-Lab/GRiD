@@ -76,6 +76,7 @@ def test_plant_launches_are_clamped():
 # inside their void bodies -- see the GRID_RBD_IT_DISPATCH* assertion below.
 _DISPATCHED_VOID_LAUNCHERS = (
     "launch_integrator_host", "launch_integrator_host_mujoco",
+    "launch_integrator_world_wrench",
     "launch_integrator_grad_host", "launch_integrator_grad_host_mujoco",
     "launch_plant_step", "launch_plant_step_mujoco",
     "launch_plant_step_gradient", "launch_plant_step_gradient_mujoco",

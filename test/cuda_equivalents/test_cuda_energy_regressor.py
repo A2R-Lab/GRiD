@@ -3,7 +3,7 @@
 Validates `gen_kinetic_energy_regressor` / `gen_potential_energy_regressor` (CUDA)
 against the verified numpy references
 `RBDReference.kinetic_energy_regressor(q, qd)` /
-`RBDReference.potential_energy_regressor(q, GRAVITY=-9.81)` and the structural
+`RBDReference.potential_energy_regressor(q, gravity=-9.81)` and the structural
 identities `y_KE @ pi == kinetic_energy` and `y_PE @ pi == potential_energy`.
 
 Both regressors are length 10*NUM_BODIES row vectors (per-body 10 standard
@@ -173,7 +173,7 @@ def test_cuda_energy_regressor_matches_reference(robot_id, base_mode, tmp_path):
 
         # numpy references (verified vs pinocchio); shared -9.81 gravity convention.
         y_ke_ref = np.asarray(reference.kinetic_energy_regressor(q, qd), dtype=np.float64)
-        y_pe_ref = np.asarray(reference.potential_energy_regressor(q, GRAVITY=-9.81), dtype=np.float64)
+        y_pe_ref = np.asarray(reference.potential_energy_regressor(q, gravity=-9.81), dtype=np.float64)
         assert y_ke_cuda.shape == y_ke_ref.shape, (
             f"{robot_id}: CUDA y_KE shape {y_ke_cuda.shape} != ref {y_ke_ref.shape}"
         )

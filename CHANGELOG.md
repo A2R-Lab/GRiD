@@ -10,9 +10,177 @@ Rigid Body Dynamics with Analytical Gradients*. That implementation is preserved
 in the archival [robot-acceleration/GRiD](https://github.com/robot-acceleration/GRiD)
 repository. Everything below describes the packaged A2R-Lab releases.
 
-## Unreleased
+## [0.7.6] — 2026-12-10
 
-## [0.7.5] — 2026-12-03
+Public interfaces are uniform across the generated header, the NumPy, PyTorch
+and JAX handles and the CPU reference. See the 0.7.5 to 0.7.6 migration guide
+for the ordered checklist.
+
+- Fixed a first-call race observed with JAX forward dynamics on a busy GPU in
+  0.7.5. Context initialization now completes its staging-buffer writes before
+  handing the buffers to a framework stream. Native C++ constructors and
+  runtime table setters also complete their writes before returning.
+- Ball-joint models continue to require an explicit supported algorithm subset.
+  Automatic subset selection and a public acceleration converter between
+  spatial conventions are deferred to the 0.7.7 planning cycle.
+- Development: the GPU receipt covers the MuJoCo external-force surface in
+  single precision (`test/python_wrappers/test_mujoco_world_wrench_fp32.py`):
+  values and steps against MuJoCo itself, derivatives against differences of
+  MuJoCo taken in double precision and against the reference's analytic
+  results, on the NumPy, JAX and PyTorch handles, for a fixed arm, the same arm
+  on a floating base with the MuJoCo kernel twins, and a fixed arm with a ball
+  joint. `mujoco` is therefore listed in `install/requirements-dev.txt`. It is
+  not a runtime dependency. The double-precision tests of the same surface stay
+  in the fp64 lane, outside the receipt.
+- Breaking: `idsva_so` returns its blocks in the order of `fdsva_so`
+  (configuration-configuration, velocity-configuration, velocity-velocity,
+  fourth). Code that unpacks the 0.7.5 order by position keeps running and uses
+  the wrong block. The fields of both results are renamed to say what they hold.
+- Breaking: with `output_convention="mujoco"`, `use_joint_dynamics` defaults to
+  on, including when `get_robot` registers a missing name. An explicit value
+  wins. Existing registrations keep their baked settings. Re-register a
+  model to change its damping and friction defaults.
+- Batched MuJoCo force derivatives now keep each application point paired
+  with its sample when splitting the calculation into smaller batches.
+- Wrapper cache keys now track C++ standard overrides. Registrations that
+  share a compiled wrapper report the source hash of their own URDF.
+- The [first example](examples/preview_go2.py) checks a packaged go2 model
+  on CPU without a CUDA toolkit or repository checkout.
+- Breaking: `ee_pos_cost` and `com_cost` return tangent-state derivatives of
+  width `2*nv`.
+- Breaking: `crba`, `coriolis_matrix` and `kinetic_energy_regressor` no longer
+  accept `gravity`, which they never used.
+- External force `f_ext` is accepted by the second-order methods, nonlinear
+  effects, the integrators, the plant step and its derivatives, and the
+  parameter gradients, with one validated layout.
+- The MuJoCo interfaces take MuJoCo's `xfrc_applied` rows as `f_ext`
+  (`wrench_convention="mujoco_world_com"`, their default) and hold the force
+  fixed in the world. The NumPy handle implements it for the value methods, the
+  first- and second-order dynamics derivatives, the integrators, the step
+  Jacobians and the step Hessian on fixed and floating bases. On a floating
+  base the steps and their derivatives cover Euler and semi-implicit Euler.
+  The PyTorch and JAX handles take the same load with the same signatures and
+  results. Their value methods and steps run on the device, work under
+  `jax.jit` and `jax.vmap`, and are differentiable to first order in `q`, `qd`,
+  `u` and the load with the force held fixed in the world; on a floating base
+  they need the MuJoCo kernel twins. Their derivative methods run the NumPy
+  handle's composition on concrete arrays. The migration guide lists what
+  raises.
+- Breaking: on the PyTorch and JAX handles `inverse_dynamics` is differentiated
+  in `qdd`, with `d tau / d qdd = M(q)` in the convention of the call, and
+  every differentiable method is differentiated in a link-frame `f_ext`. Through
+  0.7.5 both gradients were zero on JAX and absent on PyTorch, without an
+  error. A step is differentiated in the load for the schemes that evaluate the
+  dynamics once; a multistage scheme raises when that cotangent is requested.
+  The `qdd` gradient needs `crba` in the build and raises by name without it.
+  A backward pass launches only the kernels of the inputs it differentiates.
+- Breaking: on the PyTorch handle a forward-only method raises
+  `NotImplementedError`, naming the method, when grad mode is enabled and an
+  input requires a gradient. Through 0.7.5 it returned a result without a
+  gradient, so a larger computation lost that gradient without an error. Detach
+  the inputs or call the method under `torch.no_grad()` to take the value.
+  `grid_rbd.torch.FORWARD_ONLY_METHODS` lists the methods; the JAX handle
+  already refused to differentiate the same ones. `plant_step` without a load
+  is one of them on both handles (`integrator` returns the same step and is
+  differentiable).
+- Fixed: the cotangents added in this release check the model-version stamp of
+  the forward, like every other backward pass: the `qdd` cotangent of
+  `inverse_dynamics`, the cotangent of a link-frame `f_ext`, the backward of a
+  world-fixed load and, on JAX, the backward of a multistage step under that
+  load. A runtime model edit between the forward and the backward raises
+  `model mutated between forward and backward`. The PyTorch ops `crba`,
+  `xfrc_to_link_wrench`, `world_wrench_jacobian` and `world_wrench_gradient`
+  take the optional stamp arguments, and the JAX library exports the matching
+  `_stamped` and `_checked` handlers, so a robot library is rebuilt on first
+  use.
+- Fixed: the JAX error for a gradient kernel missing from a subset build names
+  the algorithm to add, not the internal handler.
+- `point=` on the MuJoCo interfaces moves the point of application of a
+  world-fixed load from the baked centre of mass to a caller's link-frame point
+  per body, on the conversion and on every method that takes the load. New
+  adapters carry the reference's names: `link_wrench_to_xfrc`,
+  `project_body_names`, `xfrc_from_mujoco`, `xfrc_to_mujoco`; `xfrc_points`
+  returns the baked points.
+- `f_ext_gradient(q)` returns the derivatives of the dynamics in a link-frame
+  load, including the mixed block `dqdd_dfext_dq`; `xfrc_gradient(q)` returns
+  the same for a world-fixed load. `world_wrench_jacobian(q)` returns the
+  generalized force of world-fixed rows per unit row. All three handles.
+- On a floating base `world_wrench_jacobian`, `world_wrench_gradient` and
+  `world_wrench_hessian` take their moments about the base origin, so they
+  return the same single-precision bits at any distance of the base from the
+  world origin, like the dynamics kernels since 0.7.3. Every result under a
+  world-fixed load that is composed from them inherits this: the gradients and
+  second-order blocks in MuJoCo coordinates, and the JAX and PyTorch values and
+  cotangents.
+- `plant_step_hessian` is available on the PyTorch and JAX handles, computed
+  through the NumPy handle on concrete arrays.
+- Fixed: under the MuJoCo convention a ball joint's quaternion is read and
+  returned in MuJoCo's order (`wxyz`) on fixed and floating bases, on the NumPy,
+  PyTorch and JAX handles. Through 0.7.5 only the free root was reordered, so a
+  fixed-base robot with a ball joint read `xyzw` there. Derivatives are
+  unchanged.
+- Fixed: under the MuJoCo convention on a floating base, an omitted acceleration
+  is a zero `qacc` on every handle. Through 0.7.5 the NumPy `inverse_dynamics`
+  evaluated it at a zero acceleration in GRiD's coordinates, which differs at a
+  moving, turning base, and the NumPy `inverse_dynamics_gradient` refused it.
+  The PyTorch and JAX handles already used a zero `qacc`.
+- Fixed: under the MuJoCo convention on a floating base, the last block of
+  `fdsva_so` (`d2qdd_dudq`) was returned as [output, configuration, force]. It
+  is now [output, force, configuration], the documented layout and the one
+  every other path returns. The values are unchanged; the last two indices
+  were swapped. This affects the NumPy, PyTorch and JAX handles, the generated
+  `fdsva_so` MuJoCo kernel and `second_order_fd_pin_to_mjx` in RBDReference,
+  and is present in 0.7.5. The other three blocks, `idsva_so` and the step
+  Hessian were correct.
+- Fixed: a caller-owned `out` passed to a first-order gradient under a
+  world-fixed load on a floating base is validated like every other `out`
+  (dtype, shape, contiguity, writeable) before anything is computed.
+- Fixed: a fixed-base robot with a ball joint followed by a scalar joint with
+  a skew axis generates inverse dynamics, forward dynamics, their gradients,
+  and second order (`idsva_so`, `fdsva_so` and the step Hessian). The
+  world-frame second-order inner reads the whole joint axis on that layout.
+  Second order with a skew axis is still refused by name on a floating base
+  and where a fixed-base robot without a ball joint uses the world-frame
+  inner.
+- Fixed: second order (`idsva_so`, `fdsva_so` and the step Hessian) was wrong
+  on a fixed base whose first joints are prismatic when such a joint is mounted
+  at an offset with a rotated origin or slides along a skew axis. The joint is
+  evaluated at zero since 0.7.3, and the transform table kept a zero in the
+  cells that vary with its coordinate. The table now holds the transform at
+  zero. Values, first order and robots whose root prismatic joint is unrotated
+  and axis-aligned (a planar root, Fetch's torso) were not affected.
+- Fixed: `nonlinear_effects`, `generalized_gravity` and the plant's
+  `gravity_torque` wrote past their shared-memory arena on a fixed-base robot
+  with mimic joints (an illegal memory access on a small coupled chain).
+- Fixed: on a robot with a polynomial joint coupling, the derivative of a
+  world-fixed load (`world_wrench_jacobian`, `world_wrench_gradient`,
+  `world_wrench_hessian`, `xfrc_gradient` and the gradients under
+  `wrench_convention="mujoco_world_com"`) raises the documented
+  `NotImplementedError`; it reported a kernel missing from the algorithm list.
+  The refusals for the missing MuJoCo kernel twins name a ball joint among
+  their causes.
+- Development: the receipt's single-precision force tests also cover a
+  floating base with a ball joint, a prismatic root far from the world origin
+  and coupled chains
+  (`test/python_wrappers/test_mujoco_world_wrench_classes.py`).
+- Fixed: the PyTorch parameter-gradient backward pass ignored `f_ext`.
+- Fixed: a PyTorch call that raised after loading an external force could leave
+  that force applied to the next call.
+- Fixed: the floating-base parameter-gradient kernel could write past its
+  shared-memory arena.
+- Fixed: a JAX or PyTorch handle that outlived Python shutdown could abort the
+  interpreter.
+- RBDReference: `gravity` and `f_ext` are keyword-only on every method that
+  depends on them, and the forward-dynamics, integrator and plant-step methods
+  accept `gravity`. `fdsva_so` and `forward_dynamics_parameter_gradient`
+  evaluated part of their result at the default gravity in 0.7.5. A force of
+  the wrong shape, which was silently ignored, now raises.
+
+- Fixed stale wrapper libraries and object files when NVCC's host compiler changes.
+  Registration now tracks the compiler selected by `NVCC_CCBIN` or an explicit
+  `-ccbin`, including changes to its executable or its resolution through `PATH`.
+
+## [0.7.5] — 2026-12-05
 
 Sphere generation reports eligible self-collision pairs that overlap at every
 sampled pose. The optional JSON report records the samples, link and sphere
@@ -30,6 +198,14 @@ The wrapper keys also record `NVCC_PREPEND_FLAGS` and `NVCC_APPEND_FLAGS`.
 Repeated numeric defines and other supported scalar options can reuse a build.
 Options such as `-I` or `-include` that can read untracked files trigger a
 fresh registration.
+
+JAX and PyTorch handles bind to the compiled artifact that their base handle
+opened, so a later registration under the same name cannot redirect them.
+
+The second-order tests compare every entry of the end-effector position
+Hessian to Pinocchio on the built kinematic model. The development pins move
+to pytest-gpu-proof 0.5.3 and GLASS `e0654132`; the GLASS headers are
+unchanged.
 
 ## [0.7.4] — 2026-12-01
 
@@ -944,6 +1120,7 @@ update on top of that, organised here by theme:
 - Closed kinematic loops are unsupported.
 - No Windows, macOS, Jetson or precompiled-robot wheels.
 
+[0.7.6]: https://github.com/A2R-Lab/GRiD/compare/v0.7.5...v0.7.6
 [0.7.5]: https://github.com/A2R-Lab/GRiD/compare/v0.7.4...v0.7.5
 [0.7.4]: https://github.com/A2R-Lab/GRiD/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/A2R-Lab/GRiD/compare/v0.7.2...v0.7.3

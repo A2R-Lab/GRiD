@@ -1,36 +1,46 @@
 GRiD documentation
 ==================
 
-`GRiD <https://github.com/A2R-Lab/GRiD>`_ generates optimized, robot-specific
-CUDA C++ from a URDF: dynamics, kinematics and collisions, their analytical
-derivatives and Hessians, and a plant layer for trajectory optimization. The
-Python interfaces are a numpy handle, a ``jax.jit``-able FFI surface and
-``torch.autograd``-aware ops, all backed by one content-addressed ``.so``
-cache. GRiD is the dynamics layer underneath
-`GATO <http://a2r-lab.org/GATO/>`_, `MPCGPU <https://a2r-lab.org/publication/mpcgpu/>`_,
-`HJCD-IK <https://a2r-lab.org/publication/hjcdik/>`_ and other A2R Lab GPU
-solvers, built on `GLASS <http://a2r-lab.org/GLASS/>`_ (block-local linear
-algebra), `RBDReference <https://github.com/A2R-Lab/RBDReference>`_ (the
-Pinocchio-validated numpy oracle every kernel is tested against) and
-`URDFParser <https://github.com/A2R-Lab/URDFParser>`_.
+GRiD generates CUDA from a robot description (URDF). Use it to compute
+dynamics, kinematics, collisions and analytical derivatives in batches.
+
+* **New here?** :doc:`Install GRiD <user_guide/getting_started/installation>`
+  and :doc:`run the first example <user_guide/getting_started/first_result>`
+  on a bundled robot. Start on CPU. The dynamics check needs CUDA.
+* **Upgrading?** :doc:`Check the 0.7.6 migration guide <user_guide/getting_started/migrating_to_0_7_6>`
+  before unpacking second derivatives.
+* **Building a CUDA application?** :doc:`Generate a header <user_guide/cuda/codegen>`
+  and call GRiD from your own kernel.
+
+.. _library-overview:
+
+RBDReference supplies NumPy reference algorithms for dynamics, kinematics, derivatives, state integration and optimization costs.
+URDFParser builds the robot model consumed by the reference and generator: joint ordering, motion subspaces, spatial inertias, transforms and limits.
+The generator emits ``grid.cuh`` and derives wrapper entry points from a shared ABI specification.
+`GLASS <https://a2r-lab.org/GLASS/>`__ supplies device-side linear and spatial algebra, including dot products, matrix-vector products and matrix-matrix products.
 
 Collision routines use the generated CUDA interface; see
-:doc:`the collision workflow <user_guide/tutorials/collisions>` for geometry
+:doc:`the collision workflow <user_guide/cuda/collisions>` for geometry
 coverage and integration. Start with the installation guide and the examples
 below, or visit the `project homepage <../>`_ for an overview.
 
 Every algorithm runs as a single CUDA block per sample with in-block
 parallelism, so a batch of 16 or of 4096 states uses the same kernel design on
 a Jetson or on an RTX 5090. There are no multi-block reductions and no
-cooperative groups; results are bit-deterministic and independent of the
-thread count. Artifacts are built per target architecture (``sm_XX``): the
-model, the API and the generated code carry over, the binary does not.
+cooperative groups. The thread count of a launch is a performance setting,
+and the kernels are tested against the reference at several thread counts.
+Byte-identical results are asserted for a stated set of native kernels and
+launch configurations, listed under :ref:`repeatability`. They are not
+asserted for the JAX and PyTorch backward passes, for every kernel, or
+across GPU architectures. Artifacts are built per target architecture
+(``sm_XX``): the model, the API and the generated code carry over, the
+binary does not.
 
 .. grid:: 1 2 4 4
    :gutter: 3
 
    .. grid-item-card:: numpy
-      :link: user_guide/tutorials/python_wrappers
+      :link: user_guide/python/robot_handle
       :link-type: doc
 
       ``load_robot(urdf)`` returns a handle with more than 20 batched
@@ -45,14 +55,14 @@ model, the API and the generated code carry over, the binary does not.
       gradient kernels rather than finite differences.
 
    .. grid-item-card:: torch
-      :link: user_guide/tutorials/python_wrappers
+      :link: user_guide/python/jax_and_pytorch
       :link-type: doc
 
       ``backend="torch"`` gives autograd-aware ops on the current CUDA
       stream, plus CUDA-graph capture for fixed-batch replay.
 
    .. grid-item-card:: header-only CUDA
-      :link: user_guide/tutorials/codegen
+      :link: user_guide/cuda/codegen
       :link-type: doc
 
       ``grid-generate robot.urdf`` writes one self-contained ``grid.cuh``
@@ -61,7 +71,7 @@ model, the API and the generated code carry over, the binary does not.
 
 Complete, copy-paste examples for the Python surfaces are in the
 :ref:`quickstart <landing-quickstart>` below; the header-only path is on
-:doc:`user_guide/tutorials/codegen`.
+:doc:`user_guide/cuda/codegen`.
 
 What you get per robot
 ----------------------
@@ -81,12 +91,12 @@ What you get per robot
   with gradients and Hessians, ready for a trajectory optimizer.
 * Collisions: self- and environment-collision checks with covering-sphere
   or native-primitive representations and coarse-to-fine evaluation in CUDA.
-* Conventions: Pinocchio by default; MuJoCo/mjx-convention twins of
-  values and derivatives on floating-base robots (``handle.mujoco.<op>``).
+* Conventions: Pinocchio by default; MuJoCo-convention values and
+  derivatives on fixed and floating bases (``handle.mujoco.<op>``).
 
 The test suites compare generated CUDA with CPU references and record GPU
-results in signed receipts. See :doc:`validation <user_guide/tutorials/cuda_validation>`
-for the test workflow and :doc:`backend coverage <user_guide/tutorials/backend_coverage>`
+results in signed receipts. See :doc:`validation <contributing/cuda_validation>`
+for the test workflow and :doc:`support matrix <api_reference/cuda_support_status>`
 for operation-specific support.
 
 Performance and release measurements
@@ -97,7 +107,7 @@ collection: three robots, fifteen operations and batch sizes 16 to 1024, with
 GRiD through every surface beside Pinocchio, MJX, MuJoCo Warp, MuJoCo CPU, BARD
 and Frax. It states the protocol, every cell's validation status and the cases
 GRiD loses.
-The :doc:`benchmarks page <user_guide/tutorials/benchmarks>` retains dated
+The :doc:`benchmarks page <contributing/benchmarks>` retains dated
 development experiments and harness guidance; those results are not release
 evidence.
 
@@ -122,11 +132,12 @@ tested deployment platform of this release is Linux x86_64; see
 Quickstart
 ----------
 
-Start with the :ref:`go2 walkthrough <go2-first-run>`. Download the URDF, Python script and CUDA source.
+Start with :doc:`First result <user_guide/getting_started/first_result>`.
+For collisions, the :ref:`go2 walkthrough <go2-first-run>` has a URDF, Python script and CUDA source to download.
 Inspect the robot on CPU, then compute self-clearance on the GPU and check
 the minimum independently in NumPy using the same world centres.
 
-The backend examples below use models from a recursive GRiD checkout.
+The backend examples below use models bundled with the Python package.
 For source setup and CUDA-enabled JAX or PyTorch extras, see
 :doc:`installation <user_guide/getting_started/installation>`. The first
 robot registration compiles CUDA; later compatible loads reuse the build.
@@ -140,7 +151,7 @@ robot registration compiles CUDA; later compatible loads reuse the build.
          import numpy as np
          import grid_rbd
 
-         r = grid_rbd.load_robot("grid_assets/robots/iiwa14.urdf")
+         r = grid_rbd.load_robot(grid_rbd.example_urdf("iiwa14"))
          q = np.zeros((8, r.nq), np.float32)
          qd, u = (np.zeros((8, r.nv), np.float32) for _ in range(2))
          qdd = r.forward_dynamics(q, qd, u)                 # (8, 7)
@@ -155,7 +166,7 @@ robot registration compiles CUDA; later compatible loads reuse the build.
          import jax.numpy as jnp
          import grid_rbd
 
-         r = grid_rbd.load_robot("grid_assets/robots/go2.urdf", backend="jax",
+         r = grid_rbd.load_robot(grid_rbd.example_urdf("go2"), backend="jax",
                                  floating_base=True)
          q = jnp.zeros((8, r.nq), jnp.float32).at[:, 6].set(1.0)   # unit quaternion (x, y, z, w)
          qd = jnp.zeros((8, r.nv), jnp.float32)                    # nv-wide: the tangent width
@@ -171,7 +182,7 @@ robot registration compiles CUDA; later compatible loads reuse the build.
          import torch
          import grid_rbd
 
-         r = grid_rbd.load_robot("grid_assets/robots/iiwa14.urdf", backend="torch")
+         r = grid_rbd.load_robot(grid_rbd.example_urdf("iiwa14"), backend="torch")
          q = torch.zeros(8, r.nq, device="cuda", requires_grad=True)
          qd = torch.zeros(8, r.nv, device="cuda")
          u = torch.zeros(8, r.nv, device="cuda")
@@ -193,12 +204,12 @@ Go deeper
       One table that routes every task: calling, generating, testing,
       benchmarking and debugging.
 
-   .. grid-item-card:: Concepts
-      :link: user_guide/concepts/index
+   .. grid-item-card:: Algorithms
+      :link: user_guide/algorithms/index
       :link-type: doc
 
-      Design principles, the codegen architecture, resource tiers, runtime
-      contexts, operand validation, the I/O ABI, mjx conventions.
+      Dynamics, kinematics, centroidal quantities, integrators and the plant
+      layer.
 
 .. grid:: 1 1 3 3
    :gutter: 3
@@ -211,14 +222,14 @@ Go deeper
       the code generator.
 
    .. grid-item-card:: Benchmarks
-      :link: user_guide/tutorials/benchmarks
+      :link: contributing/benchmarks
       :link-type: doc
 
       Competitive and historical sweeps, the with-memory comparison, and
       how to re-measure on your hardware.
 
    .. grid-item-card:: Validation and CI
-      :link: user_guide/tutorials/cuda_validation
+      :link: contributing/cuda_validation
       :link-type: doc
 
       The CUDA-vs-numpy equivalence suite, the signed GPU receipt and the
@@ -254,38 +265,74 @@ research, cite the original paper and record the software commit or release:
    :caption: Get started
 
    user_guide/getting_started/installation
-   user_guide/getting_started/fast_robot_setup
-   user_guide/getting_started/library_overview
+   user_guide/getting_started/first_result
+   user_guide/getting_started/building_and_caching
    user_guide/getting_started/compatibility
    user_guide/getting_started/migrating_to_0_7
+   user_guide/getting_started/migrating_to_0_7_6
    user_guide/glossary
 
 .. toctree::
    :hidden:
-   :caption: Examples
+   :caption: Python guide
 
-   user_guide/tutorials/index
-
-.. toctree::
-   :hidden:
-   :caption: Concepts
-
-   user_guide/concepts/index
-
-.. toctree::
-   :hidden:
-   :caption: API Reference
-
-   api_reference/index
+   user_guide/python/robot_handle
+   user_guide/python/differentiation
+   user_guide/python/jax_and_pytorch
+   user_guide/python/coordinate_conventions
+   user_guide/python/mjx_convention
+   user_guide/python/external_forces
+   user_guide/python/runtime_model_parameters
+   user_guide/python/runtime_contexts
+   user_guide/python/jax_ik_gradient_descent
 
 .. toctree::
    :hidden:
-   :caption: Performance and validation
+   :caption: Algorithms
+
+   user_guide/algorithms/index
+
+.. toctree::
+   :hidden:
+   :caption: Header-only CUDA
+
+   user_guide/cuda/codegen
+   user_guide/cuda/fused_cuda_control_step
+   user_guide/cuda/collisions
+   user_guide/cuda/resource_tier_system
+   user_guide/cuda/library_safe_initialization
+   user_guide/cuda/workspace_composition
+   user_guide/cuda/input_output_abi
+
+.. toctree::
+   :hidden:
+   :caption: Performance
 
    release_measurements
+   user_guide/performance/tuning
 
 .. toctree::
    :hidden:
-   :caption: Project info
+   :caption: Reference
 
-   contribution_guidelines
+   api_reference/index
+   api_reference/grid_rbd
+   api_reference/rbd
+   api_reference/urdf
+   api_reference/gridcodegen
+   api_reference/model_coordinates
+   api_reference/integration_conventions
+   api_reference/operand_validation
+   api_reference/cuda_support_status
+
+.. toctree::
+   :hidden:
+   :caption: Contributing
+
+   contributing/contribution_guidelines
+   contributing/design_principles
+   contributing/codegen_architecture
+   contributing/parallelism_patterns
+   contributing/adding_an_algorithm
+   contributing/cuda_validation
+   contributing/benchmarks

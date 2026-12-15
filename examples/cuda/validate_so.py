@@ -3,7 +3,7 @@
 
 The example prints the flat 4*NV^3 tensor; this reconstructs the SAME fold the
 CUDA equivalence harness uses (the four NVxNVxNV blocks back-to-back, C-order):
-    [ d2tau_dq | d2tau_dqd | d2tau_dvdq | dM_dq ]
+    [ d2tau_dqdq | d2tau_dvdq | d2tau_dvdv | dM_dq ]
 and diffs block by block against RBDReference.equivalents.
 
     .venv/bin/python examples/cuda/validate_so.py < so_output.txt
@@ -20,7 +20,7 @@ from URDFParser import URDFParser
 from RBDReference import RBDReference
 
 GRAVITY = -9.81
-BLOCK_NAMES = ("d2tau_dq", "d2tau_dqd", "d2tau_dvdq", "dM_dq")
+BLOCK_NAMES = ("d2tau_dqdq", "d2tau_dvdq", "d2tau_dvdv", "dM_dq")
 
 
 def parse_block(text: str) -> np.ndarray:
@@ -46,8 +46,8 @@ def main() -> int:
     qdd = np.array([0.02 * (i + 1) for i in range(n)])
 
     ref_model = RBDReference(robot)
-    # (d2tau_dq, d2tau_dqd, d2tau_dvdq, dM_dq), each NVxNVxNV
-    blocks = ref_model.idsva_so_body_frame(q, qd, qdd, GRAVITY=GRAVITY)
+    # (d2tau_dqdq, d2tau_dvdq, d2tau_dvdv, dM_dq), each NVxNVxNV
+    blocks = ref_model.idsva_so_body_frame(q, qd, qdd, gravity=GRAVITY)
     ref = np.concatenate([np.asarray(b, dtype=np.float64).reshape(-1) for b in blocks])
 
     got = parse_block(sys.stdin.read())
@@ -63,12 +63,15 @@ def main() -> int:
     worst = 0.0
     for bi, name in enumerate(BLOCK_NAMES):
         sl = slice(bi * bs, (bi + 1) * bs)
-        denom = max(np.linalg.norm(ref[sl]), 1e-9)
-        rel = np.linalg.norm(got[sl] - ref[sl]) / denom
-        worst = max(worst, rel)
-        status = "OK" if rel < 1e-3 else "FAIL"
-        if rel >= 1e-3:
-            ok = False
+        rel = np.inf
+        if got[sl].shape == ref[sl].shape and np.isfinite(got[sl]).all() and np.isfinite(ref[sl]).all():
+            norm = np.linalg.norm(ref[sl])
+            if np.isfinite(norm):
+                rel = np.linalg.norm(got[sl] - ref[sl]) / max(norm, 1e-9)
+        passed = np.isfinite(rel) and rel < 1e-3
+        ok = ok and passed
+        worst = max(worst, rel if np.isfinite(rel) else np.inf)
+        status = "OK" if passed else "FAIL"
         print(f"[{status}] {name:12s} rel_err={rel:.3e}")
 
     print(f"\nworst rel_err = {worst:.3e}  (float32 second-order, tol 1e-3)")

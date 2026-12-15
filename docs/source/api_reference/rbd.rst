@@ -1,14 +1,18 @@
 RBDReference
 ============
 
-RBDReference provides CPU implementations of dynamics, kinematics, derivatives
-and integration for prototyping and checking generated CUDA. It lives in
-``external/RBDReference``; it is not the GPU runtime wrapper.
+RBDReference is the CPU reference implementation of the dynamics,
+kinematics, derivative and integration algorithms. It takes the same parsed
+model as the code generator, works on one state at a time, and is the oracle
+the generated CUDA is tested against. It lives in ``external/RBDReference``.
+It is not the batched GPU handle.
+
+.. _run-a-reference-calculation:
 
 Quick start
 -----------
 
-After the :doc:`source installation <../user_guide/getting_started/installation>`,
+After the :ref:`source installation <source-install-for-contributors>`,
 run from the GRiD repository root:
 
 .. code-block:: python
@@ -25,10 +29,10 @@ run from the GRiD repository root:
    M = rbd.crba(q)
    qdd = rbd.forward_dynamics(q, qd, tau)
 
-Configurations have width ``NQ``; velocities, forces and tangent perturbations
-have width ``NV``. Floating and spherical joints use quaternions, so an
-all-zero configuration is not valid for those models. Use ``integrate`` and
-``difference`` for configuration perturbations and errors.
+A configuration has width ``NQ``. Velocities, forces and tangent
+perturbations have width ``NV``. Floating and spherical joints use
+quaternions, so an all-zero configuration is not valid for those models. Use
+``integrate`` and ``difference`` for configuration perturbations and errors.
 
 Dynamics and derivatives
 ------------------------
@@ -54,47 +58,69 @@ Dynamics and derivatives
    * - Second-order forward dynamics
      - ``rbd.fdsva_so(q, qd, u)``
 
-``idsva_so`` selects the body-frame implementation for fixed-base models
-and the world-frame implementation for floating-base models. This dispatch
-is not a universal performance ranking. See
-:doc:`../user_guide/concepts/algorithms/idsva`.
+``gravity`` and ``f_ext`` are keyword-only where a method takes them.
+``idsva_so`` calls the body-frame implementation for a fixed base and the
+world-frame implementation for a floating base. The generated code also uses
+the world-frame kernel for any robot with a spherical joint and for a fixed
+base with 20 or more degrees of freedom; see :ref:`dynamics-idsva`.
 
 Kinematics, centroidal quantities and energy
 ------------------------------------------------
 
-* ``rbd.end_effector_pose(q)`` returns end-effector poses;
-  ``end_effector_pose_gradient(q)`` returns geometric Jacobians with tangent
-  columns. ``end_effector_pose_hessian(q)`` is a finite-difference reference
-  with tangent-space shape ``(6, NV, NV)`` per end effector; the separate
-  ``end_effector_pose_hessian_analytic`` supplies the analytical path.
-* ``rbd.frame_jacobian(q, frame_name, reference_frame)`` and
-  ``frame_jacobian_dot(q, qd, ...)`` support general frames.
-* ``rbd.com(q)`` returns a position of shape ``(3,)``;
-  ``rbd.jacobian_com(q)`` returns a ``(3, NV)`` Jacobian.
-* ``A, h = rbd.ccrba(q, qd)`` returns the centroidal momentum matrix and
-  momentum. ``dccrba(q)`` differentiates the matrix;
-  ``cmm_time_variation(q, qd)`` returns its time derivative.
-* Gravity, nonlinear effects, Coriolis matrix, energy and inertial-parameter
-  regressors are described in :doc:`../user_guide/concepts/algorithms/centroidal_and_bias`.
+.. list-table::
+   :header-rows: 1
+   :widths: 46 54
+
+   * - Call
+     - Result
+   * - ``rbd.end_effector_pose(q)``
+     - end-effector poses
+   * - ``rbd.end_effector_pose_gradient(q)``
+     - geometric Jacobians with tangent columns
+   * - ``rbd.end_effector_pose_hessian(q)``
+     - finite-difference reference, ``(6, NV, NV)`` per end effector
+   * - ``rbd.end_effector_pose_hessian_analytic(q)``
+     - the analytical Hessian
+   * - ``rbd.frame_jacobian(q, frame_name, reference_frame)``,
+       ``rbd.frame_jacobian_dot(q, qd, ...)``
+     - Jacobian of a general frame and its time derivative
+   * - ``rbd.com(q)``, ``rbd.jacobian_com(q)``
+     - centre of mass ``(3,)`` and its Jacobian ``(3, NV)``
+   * - ``A, h = rbd.ccrba(q, qd)``
+     - centroidal momentum matrix and momentum
+   * - ``rbd.dccrba(q)``, ``rbd.cmm_time_variation(q, qd)``
+     - derivative of the matrix with respect to ``q``, and its time
+       derivative
+
+Gravity, nonlinear effects, the Coriolis matrix, energy and the
+inertial-parameter regressors are on
+:doc:`../user_guide/algorithms/centroidal_and_bias`.
 
 State operations and plant
 --------------------------
 
-``integrate(q, delta)`` retracts a tangent perturbation; ``difference(q_from,
-q_to)`` returns a tangent error. ``integrator(q, qd, u, dt, integrator_type=...)``
-supports Euler, semi-implicit Euler, constant acceleration, midpoint, Heun
-(``trapezoidal``), and RK4. See
-:doc:`../user_guide/concepts/algorithms/integrators_and_plant` for orders, supported
-derivatives and plant costs.
+``integrate(q, delta)`` retracts a tangent perturbation, and
+``difference(q_from, q_to)`` returns a tangent error. ``integrator(q, qd, u,
+dt, integrator_type=...)`` supports Euler, semi-implicit Euler, constant
+acceleration, midpoint, Heun (``trapezoidal``) and RK4. Orders, supported
+derivatives and plant costs are on
+:doc:`../user_guide/algorithms/integrators_and_plant`.
+
+.. _methods-and-validation:
+.. _rbdreference-dependencies:
 
 Source and validation
 ---------------------
 
 The `RBDReference README <https://github.com/A2R-Lab/RBDReference#readme>`_
-lists the full method families and standalone installation instructions.
-Signatures and per-pass helpers are in ``RBDReference.py`` and its topic
-mixins. Reference availability does not imply support on every GPU surface;
-check :doc:`../user_guide/tutorials/backend_coverage`.
+lists every method family and the standalone installation. Signatures and
+the per-pass helpers are in ``RBDReference.py`` and its topic mixins. A
+method in the reference is not necessarily available on a GPU handle; check
+:ref:`python-backend-interfaces`.
 
-For tests and numerical checks, see :doc:`../user_guide/tutorials/cuda_validation`
-and ``external/RBDReference/tests/README.md``.
+The reference needs NumPy, SymPy and URDFParser. The Pinocchio-backed
+validation and the second-order extensions need more; follow the repository
+installation rather than assuming NumPy alone is a complete oracle
+environment. The tests are described on
+:doc:`../contributing/cuda_validation` and in
+``external/RBDReference/tests/README.md``.

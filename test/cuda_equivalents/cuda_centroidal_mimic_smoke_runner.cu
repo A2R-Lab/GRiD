@@ -84,7 +84,7 @@ __global__ void centroidal_bias_kernel(const T *g_q, const T *g_qd,
 
     grid::generalized_gravity_device<T>(s_grav, s_q, s_qd, d_robotModel, gravity);
     __syncthreads();
-    grid::nonlinear_effects_device<T>(s_nle, s_q, s_qd, d_robotModel, gravity);
+    grid::nonlinear_effects_device<T>(s_nle, s_q, s_qd, d_robotModel, nullptr, gravity);
     __syncthreads();
 
     for (int i = tid; i < NV; i += nth) { o_grav[i] = s_grav[i]; o_nle[i] = s_nle[i]; }

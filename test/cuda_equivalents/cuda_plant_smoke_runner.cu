@@ -155,17 +155,15 @@ __global__ void plant_kernel(const T *g_q, const T *g_qd, const T *g_u, T dt,
     // ---- quadratic state cost ----
     grid_plant::quadratic_state_cost<T>(s_out, s_x, s_xdes, s_Q, s_scratch);
     __syncthreads(); if (tid == 0) o_state_val[0] = s_out[0]; __syncthreads();
-    // FLOATING base: the STATE cost grad/hess gain a trailing `s_q` (xyzw config,
-    // used ONLY to build R under MUJOCO_OUTPUT). On the pin path (<T,false>) it is
-    // unused, so the config prefix s_x is a valid pass. Fixed-base has no such arg
-    // (the signatures differ by ARG COUNT), so gate compile-time on NUM_POS!=NUM_VEL.
-    if constexpr (grid::NUM_POS != grid::NUM_VEL) {
-        grid_plant::quadratic_state_cost_gradient<T, false>(s_grad, s_x, s_xdes, s_Q, s_x);
-        grid_plant::quadratic_state_cost_hessian<T, false>(s_hess, s_Q, s_x);
-    } else {
-        grid_plant::quadratic_state_cost_gradient<T, false>(s_grad, s_x, s_xdes, s_Q);
-        grid_plant::quadratic_state_cost_hessian<T, false>(s_hess, s_Q);
-    }
+    // Only a floating root takes the extra configuration argument. Mid-chain
+    // spherical joints can also have unequal position and velocity dimensions.
+#if GRID_TEST_FLOATING_BASE
+    grid_plant::quadratic_state_cost_gradient<T, false>(s_grad, s_x, s_xdes, s_Q, s_x);
+    grid_plant::quadratic_state_cost_hessian<T, false>(s_hess, s_Q, s_x);
+#else
+    grid_plant::quadratic_state_cost_gradient<T, false>(s_grad, s_x, s_xdes, s_Q);
+    grid_plant::quadratic_state_cost_hessian<T, false>(s_hess, s_Q);
+#endif
     __syncthreads();
     for (int i = tid; i < NX; i += nth) o_state_grad[i] = s_grad[i];
     for (int i = tid; i < NX * NX; i += nth) o_state_hess[i] = s_hess[i];
@@ -186,14 +184,14 @@ __global__ void plant_kernel(const T *g_q, const T *g_qd, const T *g_u, T dt,
     __syncthreads(); if (tid == 0) { o_ee_val[0] = s_out[0]; for (int r = 0; r < 3; ++r) o_eepos[r] = s_eePos[6 * PLANT_EE + r]; } __syncthreads();
     grid_plant::ee_pos_cost_gradient<T, PLANT_EE, false>(s_grad, s_x, s_pdes, s_W, s_eePos, s_deePos, s_ee_arena, d_robotModel);
     __syncthreads();
-    for (int i = tid; i < NX; i += nth) o_ee_grad[i] = s_grad[i];
+    for (int i = tid; i < (2 * NV); i += nth) o_ee_grad[i] = s_grad[i];
     __syncthreads();
     // GAUSS_NEWTON=true pinned (template <T, EE, ACCUMULATE, GAUSS_NEWTON>): this leg
     // checks the ratified GN surface the solver composites use; the full-Newton default
     // is validated separately (newton-vs-FD of the analytic gradient).
     grid_plant::ee_pos_cost_hessian<T, PLANT_EE, false, true>(s_hess, s_x, nullptr, s_W, nullptr, s_deePos, nullptr, s_ee_arena, d_robotModel);
     __syncthreads();
-    for (int i = tid; i < NX * NX; i += nth) o_ee_hess[i] = s_hess[i];
+    for (int i = tid; i < (2 * NV) * (2 * NV); i += nth) o_ee_hess[i] = s_hess[i];
     __syncthreads();
 
     // ---- joint position barrier (q block of x) ----
@@ -260,7 +258,7 @@ __global__ void plant_step_kernel(const T *g_q, const T *g_qd, const T *g_u, T d
     for (int i = tid; i < NU; i += nth) s_u[i] = g_u[i];
     __syncthreads();
 
-    grid_plant::plant_step<T, grid::IntegratorType::EULER>(s_xkp1, s_x, s_u, d_robotModel, gravity, dt);
+    grid_plant::plant_step<T, grid::IntegratorType::EULER>(s_xkp1, s_x, s_u, d_robotModel, nullptr, gravity, dt);
     __syncthreads();
     for (int i = tid; i < NX; i += nth) o_plant_xkp1[i] = s_xkp1[i];
     __syncthreads();
@@ -270,7 +268,7 @@ __global__ void plant_step_kernel(const T *g_q, const T *g_qd, const T *g_u, T d
         s_q_orig, s_qd_orig, s_stage_grad_qdd, s_D_qdd_stage,
         s_dInt_q_6x6, s_dInt_v_6x6, s_XImats, /*s_topology_helpers*/ nullptr,
         s_temp, /*d_workspace*/ nullptr, /*d_temp_spill*/ nullptr,
-        d_robotModel, gravity, dt);
+        d_robotModel, nullptr, gravity, dt);
     __syncthreads();
     for (int i = tid; i < 2 * NV * 3 * NV; i += nth) o_plant_dAB[i] = s_dAB[i];
     __syncthreads();
@@ -323,8 +321,8 @@ __global__ void plant_centroidal_kernel(const T *g_q, const T *g_qd,
     __syncthreads();
     grid_plant::com_cost_hessian<T, false>(s_hess, s_q, s_cW, s_cent_arena, d_robotModel);
     __syncthreads();
-    for (int i = tid; i < NX; i += nth) o_com_grad[i] = s_grad[i];
-    for (int i = tid; i < NX * NX; i += nth) o_com_hess[i] = s_hess[i];
+    for (int i = tid; i < (2 * NV); i += nth) o_com_grad[i] = s_grad[i];
+    for (int i = tid; i < (2 * NV) * (2 * NV); i += nth) o_com_hess[i] = s_hess[i];
     __syncthreads();
 
 }
@@ -347,10 +345,15 @@ __global__ void tracking_preset_kernel(const T *g_q, const T *g_qd, const T *g_u
     __shared__ T s_lo_q[NQ], s_hi_q[NQ], s_lo_v[NV], s_hi_v[NV], s_lo_u[NU], s_hi_u[NU];
     __shared__ T s_eePos[6 * grid::NUM_EES], s_deePos[6 * NV * grid::NUM_EES];
     extern __shared__ __align__(16) T s_arena[];
+#if defined(GRID_PLANT_TRACKING_TANGENT)
+    // Use the caller's output directly; avoids static O(nv^2) shared storage.
+    T *s_pv=o_pv, *s_pqk=o_pqk, *s_prk=o_prk, *s_pQk=o_pQk, *s_pRk=o_pRk;
+#else
     __shared__ T s_pv[1], s_pqk[NX], s_prk[NU], s_pQk[NX * NX], s_pRk[NU * NU];
     __shared__ T s_rv[1], s_rqk[NX], s_rrk[NU], s_rQk[NX * NX], s_rRk[NU * NU];
     __shared__ T s_tv[1], s_tg[NX], s_th[NX * NX];
 
+#endif
     const int tid = threadIdx.x + threadIdx.y * blockDim.x;
     const int nth = blockDim.x * blockDim.y;
     const T mu = static_cast<T>(0.1);
@@ -364,6 +367,20 @@ __global__ void tracking_preset_kernel(const T *g_q, const T *g_qd, const T *g_u
     for (int i = tid; i < NU; i += nth) { s_lo_u[i] = g_u[i] - static_cast<T>(1); s_hi_u[i] = g_u[i] + static_cast<T>(1); }
     __syncthreads();
 
+#ifdef GRID_PLANT_TRACKING_TANGENT
+    if (tid == 0) {
+        for (int k=0; k<grid::model::coordinate_block_count; ++k) {
+            grid::model::coordinate_block_record b{};
+            grid::model::coordinate_block(k,b);
+            if (b.nq == b.nv) continue;
+            const int q0 = b.q_start + b.nq-4;
+            for (int j=0; j<4; ++j) s_xdes[q0+j] = T(j==3);
+        }
+        // Asymmetric raw bounds expose the second derivative of the retraction.
+        for (int i=0; i<NQ; ++i) s_hi_q[i]=g_q[i]+T(1.4);
+    }
+    __syncthreads();
+#endif
     // ===== PRESET (chained ACCUMULATE) =====
     grid_plant::tracking_cost<T, PLANT_EE>(s_pv, s_x, s_u, s_xdes, s_udes, s_eedes, s_Q, s_R, s_W,
         s_lo_q, s_hi_q, mu, s_lo_v, s_hi_v, mu, s_lo_u, s_hi_u, mu, s_eePos, s_arena, d_robotModel);
@@ -371,10 +388,15 @@ __global__ void tracking_preset_kernel(const T *g_q, const T *g_qd, const T *g_u
     grid_plant::tracking_cost_gradient<T, PLANT_EE>(s_pqk, s_prk, s_x, s_u, s_xdes, s_udes, s_eedes, s_Q, s_R, s_W,
         s_lo_q, s_hi_q, mu, s_lo_v, s_hi_v, mu, s_lo_u, s_hi_u, mu, s_eePos, s_deePos, s_arena, d_robotModel);
     __syncthreads();
-    grid_plant::tracking_cost_hessian<T, PLANT_EE>(s_pQk, s_pRk, s_x, s_u, s_Q, s_R, s_W,
+    grid_plant::tracking_cost_hessian<T, PLANT_EE>(s_pQk, s_pRk, s_x, s_u,
+#ifdef GRID_PLANT_TRACKING_TANGENT
+        s_xdes,
+#endif
+        s_Q, s_R, s_W,
         s_lo_q, s_hi_q, mu, s_lo_v, s_hi_v, mu, s_lo_u, s_hi_u, mu, s_deePos, s_arena, d_robotModel);
     __syncthreads();
 
+#ifndef GRID_PLANT_TRACKING_TANGENT
     // ===== INDEPENDENT REFERENCE (each term standalone, summed explicitly) =====
     if (tid == 0) s_rv[0] = static_cast<T>(0);
     for (int i = tid; i < NX; i += nth) s_rqk[i] = static_cast<T>(0);
@@ -444,6 +466,7 @@ __global__ void tracking_preset_kernel(const T *g_q, const T *g_qd, const T *g_u
     for (int i = tid; i < NU; i += nth) { o_prk[i] = s_prk[i]; o_rrk[i] = s_rrk[i]; }
     for (int i = tid; i < NX * NX; i += nth) { o_pQk[i] = s_pQk[i]; o_rQk[i] = s_rQk[i]; }
     for (int i = tid; i < NU * NU; i += nth) { o_pRk[i] = s_pRk[i]; o_rRk[i] = s_rRk[i]; }
+#endif
 }
 #endif  // GRID_PLANT_HAS_TRACKING_COST
 
@@ -982,10 +1005,10 @@ void run() {
         cudaFuncSetAttribute(grid_plant::plant_step_hessian_kernel<T, grid::IntegratorType::SEMI_IMPLICIT_EULER>,
                              cudaFuncAttributeMaxDynamicSharedMemorySize, (int)h2_smem);
         grid_plant::plant_step_hessian_kernel<T, grid::IntegratorType::EULER><<<1, nthreads, h2_smem>>>(
-            o_h2_eu, g_h2_ws, g_x, g_u, NX, NU, d_robotModel, gravity, dt, 1);
+            o_h2_eu, g_h2_ws, g_x, g_u, NX, NU, d_robotModel, nullptr, gravity, dt, 1);
         gpuErrchkKernel();
         grid_plant::plant_step_hessian_kernel<T, grid::IntegratorType::SEMI_IMPLICIT_EULER><<<1, nthreads, h2_smem>>>(
-            o_h2_si, g_h2_ws, g_x, g_u, NX, NU, d_robotModel, gravity, dt, 1);
+            o_h2_si, g_h2_ws, g_x, g_u, NX, NU, d_robotModel, nullptr, gravity, dt, 1);
         gpuErrchkKernel();
         if (g_h2_ws) cudaFree(g_h2_ws);
         cudaFree(g_x);
@@ -1013,10 +1036,10 @@ void run() {
         for (int i = 0; i < NV; ++i) { packed[NQ + i] = h_qd[i]; packed[NQ + NV + i] = h_u[i]; }
         const dim3 bd(1, 1, 1), td(nthreads, 1, 1);
         std::memcpy(hd_data->h_q_qd_u, packed.data(), input_count * sizeof(T));
-        grid::integrator<T, grid::IntegratorType::EULER>(hd_data, d_robotModel, gravity, dt, 1, bd, td, streams);
+        grid::integrator<T, grid::IntegratorType::EULER>(hd_data, d_robotModel, nullptr, gravity, dt, 1, bd, td, streams);
         print_vector("integrator_x_kp1", hd_data->h_x_kp1, NX);
         std::memcpy(hd_data->h_q_qd_u, packed.data(), input_count * sizeof(T));
-        grid::integrator_gradient<T, grid::IntegratorType::EULER>(hd_data, d_robotModel, gravity, dt, 1, bd, td, streams);
+        grid::integrator_gradient<T, grid::IntegratorType::EULER>(hd_data, d_robotModel, nullptr, gravity, dt, 1, bd, td, streams);
         print_matrix_col_major("integrator_dAB", hd_data->h_dAB, 2 * NV, 3 * NV);
     } else {
         std::cout << "BEGIN plant_step_skipped 1 1\n1\nEND plant_step_skipped\n";
@@ -1030,8 +1053,8 @@ void run() {
     dcopy_out("input_cost_grad", o_ig, 1, NU);
     dcopy_out("input_cost_hess", o_ih, NU, NU);
     dcopy_out("ee_cost_value", o_ev, 1, 1);
-    dcopy_out("ee_cost_grad", o_eg, 1, NX);
-    dcopy_out("ee_cost_hess", o_eh, NX, NX);
+    dcopy_out("ee_cost_grad", o_eg, 1, (2 * NV));
+    dcopy_out("ee_cost_hess", o_eh, (2 * NV), (2 * NV));
     dcopy_out("pos_barrier_value", o_pbv, 1, 1);
     dcopy_out("pos_barrier_grad", o_pbg, 1, NX);
     dcopy_out("pos_barrier_hess_diag", o_pbh, 1, NQ);
@@ -1046,8 +1069,8 @@ void run() {
     dcopy_out("ee_pos", o_eepos, 1, 3);
 #if defined(GRID_PLANT_HAS_COM_COST)
     dcopy_out("com_cost_value", o_comv, 1, 1);
-    dcopy_out("com_cost_grad", o_comg, 1, NX);
-    dcopy_out("com_cost_hess", o_comh, NX, NX);
+    dcopy_out("com_cost_grad", o_comg, 1, (2 * NV));
+    dcopy_out("com_cost_hess", o_comh, (2 * NV), (2 * NV));
 #else
     // Centroidal costs are not emitted for this robot/config (com/ccrba absent,
     // e.g. a mimic robot). Emit a parseable sentinel so the Python centroidal test
@@ -1056,15 +1079,17 @@ void run() {
 #endif
 #if defined(GRID_PLANT_HAS_TRACKING_COST)
     dcopy_out("tracking_preset_value", o_tpv, 1, 1);
-    dcopy_out("tracking_preset_qk", o_tpqk, 1, NX);
+    dcopy_out("tracking_preset_qk", o_tpqk, 1, 2*NV);
     dcopy_out("tracking_preset_rk", o_tprk, 1, NU);
-    dcopy_out("tracking_preset_Qk", o_tpQk, NX, NX);
+    dcopy_out("tracking_preset_Qk", o_tpQk, 2*NV, 2*NV);
     dcopy_out("tracking_preset_Rk", o_tpRk, NU, NU);
+#ifndef GRID_PLANT_TRACKING_TANGENT
     dcopy_out("tracking_ref_value", o_trv, 1, 1);
     dcopy_out("tracking_ref_qk", o_trqk, 1, NX);
     dcopy_out("tracking_ref_rk", o_trrk, 1, NU);
     dcopy_out("tracking_ref_Qk", o_trQk, NX, NX);
     dcopy_out("tracking_ref_Rk", o_trRk, NU, NU);
+#endif
 #else
     std::cout << "BEGIN tracking_preset_skipped 1 1\n1\nEND tracking_preset_skipped\n";
 #endif

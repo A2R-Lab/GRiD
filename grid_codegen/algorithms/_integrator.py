@@ -12,11 +12,11 @@ each configuration from the initial configuration with the previous stage's
 velocity. RK4 has classical fourth order on Euclidean configurations; the
 base-point rotational retraction has second order, not Lie-group RK4 order.
 """
+from grid_codegen.helpers._call_arguments import call_arguments, ordered_arguments
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
+from grid_codegen.kernel_sigs import HostSpec, INTEGRATOR_TYPES as _INTEGRATOR_TYPES, kernel_definition
 from grid_codegen.helpers._code_generation_helpers import gen_workspace_repoint_line, wrap_host_single_call_timing
 
-
-# integrator name <-> codegen-side string constant
-_INTEGRATOR_TYPES = ("EULER", "SEMI_IMPLICIT_EULER", "MIDPOINT", "RK4", "TRAPEZOIDAL", "CONSTANT_ACCELERATION")
 
 # Number of forward-dynamics evaluations each integrator type requires.
 # Used at codegen time to size shared-memory buffers (per-stage qdd) and to
@@ -378,22 +378,10 @@ def _emit_q_update(self, scale_expr, dst_name, src_q_name="s_q", src_v_name="s_s
 
 
 def gen_integrator_finish_function_call(self, integrator_type="IT", updated_var_names=None):
-    var_names = dict(
-        s_x_kp1_name="s_x_kp1",
-        s_q_name="s_q",
-        s_qd_name="s_qd",
-        s_qdd_name="s_qdd",
-        dt_name="dt",
-    )
-    if updated_var_names is not None:
-        for key, value in updated_var_names.items():
-            var_names[key] = value
+    var_names = call_arguments(
+        updated_var_names, "s_x_kp1", "s_q", "s_qd", "s_qdd", "dt")
     code = ("integrator_finish<T, " + _integrator_type_token(integrator_type) + ">(" +
-            var_names["s_x_kp1_name"] + ", " +
-            var_names["s_q_name"] + ", " +
-            var_names["s_qd_name"] + ", " +
-            var_names["s_qdd_name"] + ", " +
-            var_names["dt_name"] + ");")
+            ordered_arguments(var_names, "s_x_kp1", "s_q", "s_qd", "s_qdd", "dt") + ");")
     self.gen_add_code_line(code)
 
 
@@ -464,44 +452,31 @@ def gen_integrator_finish(self):
 
 
 def gen_integrator_inner_function_call(self, integrator_type="IT", updated_var_names=None,
-                                       minv_f_in_smem_expr="true"):
-    var_names = dict(
-        s_x_kp1_name="s_x_kp1",
-        s_q_name="s_q",
-        s_qd_name="s_qd",
-        s_u_name="s_u",
-        s_qdd_name="s_qdd",
-        s_stage_qdd_name="s_stage_qdd",
-        s_stage_point_name="s_stage_point",
-        d_robotModel_name="d_robotModel",
-        s_temp_name="s_temp",
-        d_workspace_name="nullptr",
-        d_f_ext_name="nullptr",
-        dt_name="dt",
-        gravity_name="gravity",
-    )
-    if updated_var_names is not None:
-        for key, value in updated_var_names.items():
-            var_names[key] = value
-    code_start = ("integrator_inner<T, " + _integrator_type_token(integrator_type) + ", " + minv_f_in_smem_expr + ">(" +
-                  var_names["s_x_kp1_name"] + ", " +
-                  var_names["s_q_name"] + ", " +
-                  var_names["s_qd_name"] + ", " +
-                  var_names["s_u_name"] + ", " +
-                  var_names["s_qdd_name"] + ", " +
-                  var_names["s_stage_qdd_name"] + ", " +
-                  var_names["s_stage_point_name"] + ", ")
-    code_end = (var_names["d_robotModel_name"] + ", " +
-                var_names["s_temp_name"] + ", " +
-                var_names["d_workspace_name"] + ", " +
-                var_names["d_f_ext_name"] + ", " +
-                var_names["gravity_name"] + ", " +
-                var_names["dt_name"] + ");")
+                                       minv_f_in_smem_expr="true", world_wrench=False):
+    var_names = call_arguments(
+        updated_var_names, "s_x_kp1", "s_q", "s_qd", "s_u", "s_qdd", "s_stage_qdd", "s_stage_point", "d_robotModel",
+        "s_temp", "dt", "gravity", "d_xfrc", d_workspace="nullptr", d_f_ext="nullptr")
+    code_start = (_inner_name(world_wrench) + "<T, " + _integrator_type_token(integrator_type) + ", " + minv_f_in_smem_expr + ">(" +
+                  ordered_arguments(var_names, "s_x_kp1", "s_q", "s_qd", "s_u", "s_qdd", "s_stage_qdd", "s_stage_point") + ", ")
+    force_slots = ("d_f_ext", "d_xfrc") if world_wrench else ("d_f_ext",)
+    code_end = (ordered_arguments(var_names, "d_robotModel", "s_temp", "d_workspace", *force_slots, "gravity", "dt") + ");")
     code_middle = self.gen_insert_helpers_function_call()
     self.gen_add_code_line(code_start + code_middle + code_end)
 
 
-def gen_integrator_inner(self):
+def _inner_name(world_wrench):
+    return "integrator_world_wrench_inner" if world_wrench else "integrator_inner"
+
+
+def _emit_stage_wrench(self, world_wrench):
+    """World-fixed wrench twin: refresh the link-frame force buffer from the
+    world rows for the configuration s_XImats currently holds, so every stage
+    sees the force where and how it acts in the world at that stage."""
+    if world_wrench:
+        self.gen_add_code_line("xfrc_to_link_wrench_inner<T>(d_f_ext, d_xfrc, s_XImats);")
+
+
+def gen_integrator_inner(self, world_wrench=False):
     """Templated inner: invokes forward_dynamics_inner(es) then either the
     single-stage integrator_finish or a multi-stage weighted assembly.
 
@@ -544,24 +519,33 @@ def gen_integrator_inner(self):
                    "s_qdd is shared memory for the stage-1 joint accelerations (size NUM_VEL)",
                    "s_stage_qdd is shared memory for stages 2..N qdd outputs (size " + str(extra_qdd_count) + ")",
                    "s_stage_point is shared memory for stages 2..N intermediate (q,qd) states (size " + str(extra_point_count) + ")",
-                   "s_temp is the pointer to the shared memory needed of size: " +
-                       str(self.gen_integrator_inner_temp_mem_size(minv_f_in_smem=True)),
+                   "s_temp is the pointer to the shared memory needed; size INTEGRATOR_INNER_SMEM_BYTES<T, MINV_F_IN_SMEM>() (= " +
+                       str(self.gen_integrator_inner_temp_mem_size(minv_f_in_smem=True)) + " elements of T when MINV_F_IN_SMEM, else " +
+                       str(self.gen_integrator_inner_temp_mem_size(minv_f_in_smem=False)) + ")",
                    "gravity is the gravity constant",
                    "dt is the integration timestep"]
-    func_def_start = ("void integrator_inner(T *s_x_kp1, const T *s_q, const T *s_qd, const T *s_u, "
+    func_def_start = ("void " + _inner_name(world_wrench) + "(T *s_x_kp1, const T *s_q, const T *s_qd, const T *s_u, "
                       "T *s_qdd, T *s_stage_qdd, T *s_stage_point, ")
     # d_robotModel is needed by multi-stage integrators to recompute s_XImats
     # at intermediate states. For single-stage (Euler / SI Euler) it's unused.
     # d_workspace holds the surgically-spilled Minv F-region (6*NV*NV) at the
     # LITE/MINIMAL tiers (MINV_F_IN_SMEM=false); nullptr / unused at PERF.
     func_def_end = "const robotModel<T> *d_robotModel, T *s_temp, T *d_workspace, T *d_f_ext, const T gravity, const T dt) {"
+    if world_wrench:
+        func_def_end = func_def_end.replace("T *d_f_ext, ", "T *d_f_ext, const T *d_xfrc, ")
     func_def_start, func_params = self.gen_insert_helpers_func_def_params(func_def_start, func_params, -3)
     func_params.append("d_workspace is the L2-pinned global scratch for the spilled Minv F-region (LITE/MINIMAL); nullptr at PERF")
-    func_params.append("d_f_ext is the (optional) GLOBAL external forces, body-major 6*NUM_BODIES local-frame, or nullptr")
     func_notes = ["Assumes s_XImats is updated already for the current s_q",
                   "MINV_F_IN_SMEM selects where the FD inner's Minv 6*NV*NV F-region lives (s_temp vs d_workspace)",
                   "For Midpoint/TRAPEZOIDAL/RK4, re-runs forward_dynamics at intermediate states and weights stage qdd outputs."]
-    self.gen_add_func_doc("Computes a single integrator step (x_{k+1} = integrator(x_k, u_k, dt))",
+    if world_wrench:
+        func_params.append("d_f_ext is GLOBAL scratch, 6*NUM_BODIES: the link-frame wrenches of the stage being evaluated")
+        func_params.append("d_xfrc is the GLOBAL world-fixed wrench (MuJoCo xfrc_applied), body-major 6*NUM_BODIES, [force; torque] world-aligned at each body centre of mass")
+        func_notes.append("The wrench is converted to the link frame again at every stage configuration, so it stays fixed in the world across the step")
+    else:
+        func_params.append("d_f_ext is the (optional) GLOBAL external forces, body-major 6*NUM_BODIES local-frame, or nullptr")
+    self.gen_add_func_doc("Computes a single integrator step (x_{k+1} = integrator(x_k, u_k, dt))" +
+                          (" under a world-fixed wrench" if world_wrench else ""),
                           func_notes, func_params, None)
     self.gen_add_code_line("template <typename T, IntegratorType IT, bool MINV_F_IN_SMEM = true>")
     self.gen_add_code_line("__device__")
@@ -570,6 +554,7 @@ def gen_integrator_inner(self):
     # Stage 1: always run forward dynamics on (q, qd, u). Thread the Minv-F
     # placement + global scratch through every FD inner call (stages reuse the
     # same F bytes sequentially).
+    _emit_stage_wrench(self, world_wrench)
     self.gen_forward_dynamics_inner_function_call(
         updated_var_names=dict(d_workspace_name="d_workspace", d_f_ext_name="d_f_ext"), minv_f_in_smem_expr="MINV_F_IN_SMEM")
     self.gen_add_sync()
@@ -612,6 +597,7 @@ def gen_integrator_inner(self):
     self.gen_load_update_XImats_helpers_function_call(updated_var_names=dict(s_q_name="s_p1_q"))
     self.gen_add_sync()
     # FD at p1.
+    _emit_stage_wrench(self, world_wrench)
     self.gen_forward_dynamics_inner_function_call(updated_var_names=dict(
         s_q_name="s_p1_q", s_qd_name="s_p1_qd", s_qdd_name="s_qdd_2", d_workspace_name="d_workspace", d_f_ext_name="d_f_ext",
     ), minv_f_in_smem_expr="MINV_F_IN_SMEM")
@@ -629,6 +615,7 @@ def gen_integrator_inner(self):
         self.gen_add_sync()
         self.gen_load_update_XImats_helpers_function_call(updated_var_names=dict(s_q_name="s_p2_q"))
         self.gen_add_sync()
+        _emit_stage_wrench(self, world_wrench)
         self.gen_forward_dynamics_inner_function_call(updated_var_names=dict(
             s_q_name="s_p2_q", s_qd_name="s_p2_qd", s_qdd_name="s_qdd_3", d_workspace_name="d_workspace", d_f_ext_name="d_f_ext",
         ), minv_f_in_smem_expr="MINV_F_IN_SMEM")
@@ -647,6 +634,7 @@ def gen_integrator_inner(self):
         self.gen_add_sync()
         self.gen_load_update_XImats_helpers_function_call(updated_var_names=dict(s_q_name="s_p3_q"))
         self.gen_add_sync()
+        _emit_stage_wrench(self, world_wrench)
         self.gen_forward_dynamics_inner_function_call(updated_var_names=dict(
             s_q_name="s_p3_q", s_qd_name="s_p3_qd", s_qdd_name="s_qdd_4", d_workspace_name="d_workspace", d_f_ext_name="d_f_ext",
         ), minv_f_in_smem_expr="MINV_F_IN_SMEM")
@@ -758,7 +746,7 @@ def gen_integrator_arena_carve_struct(self):
               "bytes (e.g. an external solver's own smem block) and call carve(base).")
 
 
-def _emit_integrator_kernel_body_for_flags(self, nq, nv, spill_minv_F, single_call_timing):
+def _emit_integrator_kernel_body_for_flags(self, nq, nv, spill_minv_F, single_call_timing, world_wrench=False):
     """Emit integrator_kernel body for one tier's Minv-F spill flag.
     spill_minv_F=False: the FD inner's Minv F-region lives in smem (s_temp);
     spill_minv_F=True:  it lives in the L2-pinned d_workspace (surgical spill,
@@ -785,6 +773,8 @@ def _emit_integrator_kernel_body_for_flags(self, nq, nv, spill_minv_F, single_ca
     if not single_call_timing:
         self.gen_add_parallel_loop("k", "NUM_TIMESTEPS", block_level=True)
         self.gen_add_code_line("T *d_f_ext_k = d_f_ext ? d_f_ext + static_cast<size_t>(k) * 6 * NUM_BODIES : nullptr;")
+        if world_wrench:
+            self.gen_add_code_line("const T *d_xfrc_k = d_xfrc + static_cast<size_t>(k) * 6 * NUM_BODIES;")
         self.gen_kernel_load_inputs("q_qd_u",str(input_count),stride="stride_q_qd_u")
         if spill_minv_F:
             self.gen_add_code_line(gen_workspace_repoint_line("int_d_workspace", "GRID_MINV_F_WORKSPACE_OFFSET_BYTES<T>()", batch_indexed=True, declare=True))
@@ -804,9 +794,11 @@ def _emit_integrator_kernel_body_for_flags(self, nq, nv, spill_minv_F, single_ca
             self.gen_add_end_control_flow()
         self.gen_add_code_line("// compute")
         self.gen_load_update_XImats_helpers_function_call()
-        self.gen_integrator_inner_function_call(integrator_type="IT",
-            updated_var_names=(dict(d_workspace_name="int_d_workspace", d_f_ext_name="d_f_ext_k") if spill_minv_F else dict(d_f_ext_name="d_f_ext_k")),
-            minv_f_in_smem_expr=minv_f_expr)
+        _names = dict(d_f_ext_name="d_f_ext_k", d_xfrc_name="d_xfrc_k")
+        if spill_minv_F:
+            _names["d_workspace_name"] = "int_d_workspace"
+        self.gen_integrator_inner_function_call(integrator_type="IT", updated_var_names=_names,
+            minv_f_in_smem_expr=minv_f_expr, world_wrench=world_wrench)
         self.gen_add_sync()
         # mjx output: the MuJoCo velocity step (world-linear qd_{k+1} = R (qd_{k+1,pin}
         # + dt omega x v), the omega x v term of the MuJoCo-frame acceleration), the
@@ -836,7 +828,7 @@ def _emit_integrator_kernel_body_for_flags(self, nq, nv, spill_minv_F, single_ca
         self.gen_kernel_save_result("x_kp1",str(out_count))
 
 
-def gen_integrator_kernel(self, single_call_timing=False):
+def gen_integrator_kernel(self, single_call_timing=False, world_wrench=False):
     nq = self.robot.get_num_pos()
     nv = self.robot.get_num_vel()
     func_params = ["d_x_kp1 is a pointer to memory for the next state (size 2*NUM_VEL per timestep)",
@@ -848,13 +840,17 @@ def gen_integrator_kernel(self, single_call_timing=False):
                    "gravity is the gravity constant",
                    "dt is the integration timestep",
                    "num_timesteps is the length of the trajectory (or overloaded as test_iters for timing)"]
-    func_def_start = "void integrator_kernel(T *d_x_kp1, unsigned char *d_workspace, const T *d_q_qd_u, const int stride_q_qd_u, "
-    func_def_end = "const robotModel<T> *d_robotModel, T *d_f_ext, const T gravity, const T dt, const int NUM_TIMESTEPS) {"
-    func_def = func_def_start + func_def_end
+    func_def = kernel_definition("integrator_world_wrench" if world_wrench else "integrator")
     if single_call_timing:
         func_def = func_def.replace("kernel(", "kernel_single_timing(")
-    self.gen_add_func_doc("Computes a single integrator step per timestep (Euler by default)",
-                          [], func_params, None)
+    func_notes = []
+    if world_wrench:
+        func_params[5] = "d_f_ext is GLOBAL scratch, 6*NUM_BODIES per timestep: the link-frame wrenches of the stage being evaluated"
+        func_params.insert(6, "d_xfrc is the GLOBAL world-fixed wrench (MuJoCo xfrc_applied), 6*NUM_BODIES per timestep, [force; torque] world-aligned at each body centre of mass")
+        func_notes = ["Same arena, tiers and launch size as integrator_kernel; the wrench is converted at every stage configuration"]
+    self.gen_add_func_doc("Computes a single integrator step per timestep (Euler by default)" +
+                          (" under a world-fixed wrench" if world_wrench else ""),
+                          func_notes, func_params, None)
     # MUJOCO_OUTPUT (floating only): compile-time mjx output-convention flag, LAST
     # after RESOURCE_TIER so existing positional <T,IT,TIER> call sites are
     # unaffected; default false if-constexpr-elides the mjx retract epilogue ->
@@ -874,7 +870,7 @@ def gen_integrator_kernel(self, single_call_timing=False):
     # emit a single body; else gate per tier on RESOURCE_TIER (mirrors fd).
     picks = getattr(self, "integrator_spill_tier_3way", (0, 0, 0))
     self.gen_tier_dispatch(picks, lambda pick:
-        _emit_integrator_kernel_body_for_flags(self, nq, nv, bool(pick), single_call_timing))
+        _emit_integrator_kernel_body_for_flags(self, nq, nv, bool(pick), single_call_timing, world_wrench))
     self.gen_add_end_function()
 
 
@@ -887,31 +883,18 @@ def gen_integrator_host(self, mode=0):
                    "dt is the integration timestep",
                    "num_timesteps is the length of the trajectory (or overloaded as test_iters for timing)",
                    "streams are pointers to CUDA streams for async memory transfers (if needed)"]
-    func_def_start = "void integrator(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const T gravity, const T dt, const int num_timesteps,"
-    func_def_end = "                  const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    if single_call_timing:
-        func_def_start = func_def_start.replace("(", "_single_timing(", 1)
-        func_def_end = "              " + func_def_end
-    if compute_only:
-        func_def_start = func_def_start.replace("(", "_compute_only(", 1)
-        func_def_end = "             " + func_def_end.replace(", cudaStream_t *streams", "")
+    host = HostSpec("integrator", indent=18)
     self.gen_add_func_doc("Run a single integrator step (default Euler) per timestep",
                           [], func_params, None)
     # MUJOCO_OUTPUT (floating only) host flag, LAST: forwarded to the kernel
     # launch (naming IT + the tier positionally to reach the trailing flag).
     # Default false -> byte-identical pin codegen.
     mjx_host = self.robot.floating_base
-    if mjx_host:
-        self.gen_add_code_line("template <typename T, IntegratorType IT = IntegratorType::EULER, gridDataKind KIND = GRID_DATA_ALL, bool MUJOCO_OUTPUT = false, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    else:
-        self.gen_add_code_line("template <typename T, IntegratorType IT = IntegratorType::EULER, gridDataKind KIND = GRID_DATA_ALL, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    self.gen_add_code_line("__host__")
-    self.gen_add_code_line(func_def_start)
-    self.gen_add_code_line(func_def_end, True)
-    self.gen_add_code_line("static_assert(KIND == GRID_DATA_ALL || KIND == GRID_DATA_DYNAMICS, \"integrator requires all-data or dynamics gridData\");")
+    gen_host_wrapper(self, host, single_call_timing, compute_only,
+        mujoco=mjx_host, compressed=False, extra_tparams='IntegratorType IT = IntegratorType::EULER, ')
     integrator_kernel_tmpl = "integrator_kernel<T, IT, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "integrator_kernel<T, IT, RESOURCE_TIER>"
     func_call_start = integrator_kernel_tmpl + "<<<block_dimms,thread_dimms,INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_x_kp1,hd_data->d_workspace,hd_data->d_q_qd_u,stride_q_qd_u,"
-    func_call_end = "d_robotModel,hd_data->d_f_ext,gravity,dt,num_timesteps);"
+    func_call_end = "d_robotModel,d_f_ext,gravity,dt,num_timesteps);"
     if single_call_timing:
         func_call_start = func_call_start.replace("integrator_kernel<", "integrator_kernel_single_timing<")
     self.gen_add_code_line("int stride_q_qd_u = 3*NUM_JOINTS;")
@@ -978,3 +961,11 @@ def gen_integrator(self):
     self.gen_integrator_host(0)
     self.gen_integrator_host(1)
     self.gen_integrator_host(2)
+    # World-fixed MuJoCo wrench twin (inner + batched kernel): the same stage
+    # loop with the wrench converted at every stage. Launched by the bindings'
+    # generated world-wrench body. Needs the conversion emitted with
+    # inverse_dynamics.
+    if "inverse_dynamics" in getattr(self, "generated_algorithms", ()):
+        self.gen_add_code_line("#define GRID_HAS_INTEGRATOR_WORLD_WRENCH 1")
+        self.gen_integrator_inner(world_wrench=True)
+        self.gen_integrator_kernel(world_wrench=True)

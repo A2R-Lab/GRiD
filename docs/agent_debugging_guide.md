@@ -76,6 +76,22 @@ writes **body-indexed** (stride over NB) MUST be sized by `get_num_joints()`/NB,
   sizes its fd_du kernel. Also remember `alpha*s_sign` (the mimic multiplier + motion-subspace
   sign) folds — dropping it is the OTHER recurring mimic gradient bug.
 - **Grep:** `s_vaf|s_XImats`-adjacent temps, `18*n`, `6*n` per-body buffers across `algorithms/*.py`.
+- **Caller-carved scratch (2026-12-08).** The same mistake hides one level up: a caller hands an
+  inner a region it sized itself. `nonlinear_effects`, `generalized_gravity` and `gravity_torque`
+  gave `inverse_dynamics_inner` `6*num_pos` (it writes `6*NB`); `minv_inner` on the inv(CRBA) path
+  gave `crba_inner` its own no-F region, `43*NV + 72*bfs_width` on a fixed base (it writes `36*NB`),
+  which overruns once a robot has several followers per coordinate (one coordinate, four bodies:
+  115 against 144, through `s_F` and out of the arena of `minv`, `forward_dynamics` and `aba`).
+  fr3 and h1_2 fit, so no shipped robot showed it. Rule: a caller's region is at least the
+  callee's own `*_inner_temp_mem_size()`.
+- **memcheck is blind to most of these.** `s_temp` is followed by `s_topology_helpers` in every
+  arena, so a short overrun lands inside the launch's shared memory (fr3's bias kernels overran by
+  24 bytes into 220 bytes of topology ints: zero memcheck errors, no fault).
+  `test/cuda_equivalents/mimic_scratch_model.py::scratch_last` rewrites a generated header so
+  `s_temp` is carved last; the same overrun then leaves the arena and memcheck reports it.
+  `test_cuda_mimic_scratch_bounds.py` runs both layouts; `test/test_inner_scratch_covers_callee.py`
+  is the static twin. `test_shared_arena_covers_carve.py` cannot see this class: launch size and
+  carve agree on the wrong number.
 
 ### 1b. Shared linalg-helper bugs (one bug, fleet-wide blast radius)
 `gen_matmul` in `helpers/_lin_alg_helpers.py` used `36*((index/num)%NUM_JOINTS)` — for mimic
@@ -828,7 +844,7 @@ are. So prefer MORE parallelism (more threads/blocks) even for single-block accu
 work serial to "save" SM occupancy. Justify every serial block.
 
 **The three structural parallelism levers — AUDIT every algorithm against all three (canonical doc:
-`docs/source/user_guide/concepts/parallelism_patterns.rst`; status table: `docs/open-tasks/archive/parallelism_audit.md`).
+`docs/source/contributing/parallelism_patterns.rst`; status table: `docs/open-tasks/archive/parallelism_audit.md`).
 A serial block with no P1/P2/P3 justification is a bug to file, not a style choice:**
 - **P1 — Depth/BFS-level batching of tree recursions.** Bodies at the same tree DEPTH are independent;
   emit the recursion as a serial loop over LEVELS (O(depth)) and fan all bodies in a level across
@@ -1047,7 +1063,7 @@ A serial block with no P1/P2/P3 justification is a bug to file, not a style choi
   with `GPU_KEY=`), writes the override JSON via `grid_assets/autotune_to_launch_config.py`, then you re-codegen +
   rebuild to pick it up, and optionally PR the JSON (`grid_assets/launch_configs/README.md`) to crowdsource the matrix.
   Run it on a QUIET GPU (timing must be isolated). Full workflow:
-  `docs/source/user_guide/tutorials/benchmarks.rst` ("Autotune launch config for your robot / GPU").
+  `docs/source/user_guide/performance/tuning.rst` ("Autotune launch config for your robot / GPU").
 
 ---
 
@@ -1162,7 +1178,7 @@ A serial block with no P1/P2/P3 justification is a bug to file, not a style choi
   reframe `J·G⁻¹`), `congruence` (`G·X·Gᵀ`). The `ω×v` trap recurs anywhere a quantity is "evaluated at
   qacc_mjx=0" or reads qd: `nonlinear_effects` (=`G·ID(q,qd,−ω×v)`, naive covector off by 32.7),
   `dccrba` dh/dq (needs `+A·_cross_cols(v_lin,−1)`, naive off by 23.6), the hdot/gradient families. The
-  full convention map (formula + class + verified error per function) is the *Convention map* section of `docs/source/user_guide/concepts/mjx_convention.rst` (promoted 09-23 from the gitignored ledger).
+  full convention map (formula + class + verified error per function) is the *Convention map* section of `docs/source/user_guide/python/mjx_convention.rst` (promoted 09-23 from the gitignored ledger).
 - **Test the HOST-WRAPPER BATCH path, not just the single-timestep device fn (2026-06-08).** The
   floating nq-vs-nv matrix-buffer stride bug (Minv/M/dc_du/df_du host malloc+copy at nq² while the
   kernel writes nv²) corrupted only BATCHED floating (`init_gridData<T,B>`, B>1, slot k>0) — silent
@@ -1589,7 +1605,7 @@ is their tombstone):
   cells. Classify each token: **Tier-1** pure-Python identifiers (byte-identical output) / **Tier-2**
   abbreviations inside emitted COMMENT strings (`gen_add_func_doc`) (equiv-safe, comment-only diff) /
   **Tier-3** emitted SYMBOLS — struct fields/buffers (`d_eePos`, `d_did_du_dfext`), printf labels —
-  which are the C-ABI surface referenced by bindings (`wrapper_template.cu`/`_handle.py`) + `printGRiD.cu`
+  which are the C-ABI surface referenced by bindings (`wrapper_template.cu`/`_handle.py`) + `tools/printGRiD.cu`
   + example notebooks; renaming those is high-blast-radius and MUST be a single lockstep change across
   emit+bindings+printGRiD+examples with full re-validation (NEVER piecemeal). Before a blind substring
   replace, SENTINEL-PROTECT the Tier-3 emitted symbols so the rename can't corrupt the ABI.
@@ -4618,3 +4634,72 @@ For the shared-memory poison smoke test, inspect the nested JUnit results.
 Each robot should pass all six selected value cells at 32 threads. A dynamics
 gradient produces both q and qd blocks from one launch, so count launches by
 enabled algorithm when checking how many times shared memory was poisoned.
+
+### A ball joint behind a free-flyer breaks every `jid + 5` and `jid + 6` (2026-12-06)
+
+Removing the generator gate for the parameter identification family on
+spherical joints (`inverse_dynamics_regressor`, its state gradient,
+`forward_dynamics_parameter_gradient`) took one projection branch on a fixed
+base: the regressor walk had the free-flyer, skew and cardinal projections and
+no branch for a ball joint, whose three angular-identity columns are row picks
+onto its three velocity slots. The floating layout failed earlier and for a
+different reason. No dynamics kernel had ever generated for a floating root with
+a ball joint inside the chain, although the gate listed the algorithms as
+supported. Four sites assumed that body `jid` owns velocity slot `jid + 5` and
+position slot `jid + 6`:
+
+- the transform update read `sin`/`cos` of `s_q[jid + 6]` for every single-DoF
+  body (`_config_symbol_subst`), so the joint after the ball joint used a
+  quaternion component as its angle. Outputs were finite and wrong only in the
+  columns of the bodies after the ball joint, which is how it was found: print
+  the error per (row, body) block, not the maximum;
+- inverse dynamics read `s_qd[jid + 5]` in the level sweep and in the Coriolis
+  term, called the single-index topology helper on the ball joint's level in
+  the backward pass, and had no free-flyer branch in the spherical bias
+  extraction;
+- floating CRBA walked scalar joints by `jid + 5`. It now ends in the
+  generalized-block fold of the fixed spherical inner, with the root as a
+  six-column joint from the parser's motion subspace, which also gives the
+  public [linear; angular] order without a separate reindex.
+
+Fix pattern: on a robot with a ball joint read the parser's maps
+(`get_joint_index_q`, `get_joint_index_v`, `get_S_by_id`) on both bases and
+keep the `jid + 5` spelling only for all-cardinal floating robots, where it is
+byte-identical. Two fixed-base sites had the same mistake and no robot that
+reached them: the Coriolis term of a skew joint after a ball joint, and of a
+level with several scalar joints after one, read `s_qd[jid]`.
+Audit rule: grep an emitter for `+ 5`, `+ 6` and bare `s_qd[jid` before
+trusting it on a model whose bodies and velocity slots are not in step.
+Once inverse dynamics generated on that layout, every algorithm that composes
+it started to generate too (integrator, second-order kernels, armature
+gradient), none of them checked there. The gate now has a second list for a
+ball joint behind a floating base, holding only what is validated against the
+reference; the rest raise `NotImplementedError` as they effectively did before.
+Widening an emitter that others compose widens them all: probe the whole
+supported list on the new layout and gate what is not validated.
+Not covered: the MuJoCo-convention twins on a floating robot with a ball joint
+(the tests build pin-only), and any robot with both a skew axis and a ball
+joint through `gen_all_code`, which stops in the second-order sizing
+(`_idsva_so_floating_velocity_metadata`) whatever algorithm is requested.
+
+### A stamp check only refuses what reads its kernel's output (2026-12-07)
+
+The `_checked` FFI twins refuse a stale model by returning an error from the
+handler. On JAX that error reaches the caller only through an array computed
+from the handler's output. Eagerly the call is dispatched and its error is
+raised when a dependent array is awaited; if nothing depends on it, the error
+appears at interpreter exit ("Exception ignored in atexit callback ...
+model mutated between forward and backward") and the backward returns as if
+nothing happened. Under `jax.jit` the call is removed as dead code. Two
+backward rules of the world-fixed load hit this. The rows cotangent `G^T ct`
+was read from the Jacobian saved by the forward, so a checked gradient kernel
+launched next to it protected only the `q` cotangent. A checked launch placed
+in front of the re-evaluated multistage recurrence as a gate protected nothing.
+The rule: every cotangent a backward returns is computed from the output of a
+checked kernel. The rows cotangent now launches the Jacobian again under the
+stamp, and the recurrence takes its applied force from checked kernels
+(`force_under`). torch does not have the problem: its ops run when called and
+`TORCH_CHECK` raises on the spot. Test a stamp check by differentiating in one
+input alone, eagerly and through `jax.jit` of the pullback, so no other
+checked kernel can raise in its place
+(`test_runtime_contexts.py::test_jax_new_cotangents_reject_a_mutated_model`).

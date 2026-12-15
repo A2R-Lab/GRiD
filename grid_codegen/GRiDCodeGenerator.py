@@ -66,7 +66,7 @@ class GRiDCodeGenerator:
                          gen_topology_S_sign_for_cpp, gen_insert_helpers_function_call, gen_insert_helpers_func_def_params, gen_init_robotModel, gen_free_robotModel, gen_joint_limits_size, gen_init_joint_limits, gen_checked_table_tail, gen_legacy_init_wrapper, gen_checked_host_alloc, _robotModel_members, \
                          gen_grid_linalg_backend_helpers, _gen_vendored_glass, _gen_linalg_wrappers, gen_invert_matrix, gen_matmul, gen_matmul_trans, gen_crm_mul, gen_crm, gen_mxS_general, custom_is_constant, \
                          gen_mjx_input_convert, gen_mjx_quat_reorder, gen_mjx_base_rotate, gen_mjx_symmetrize_full, gen_mjx_accel_out, gen_mjx_congruence, gen_mjx_column_reframe, gen_mjx_retract, gen_mjx_integrator_output, \
-                         robot_has_mimic_joints, _v_slot_cpp, _alpha_for_jid, _id_S_desc, gen_add_fragment_mark, \
+                         robot_has_mimic_joints, gen_vaf_band_size, gen_vaf_band_doc, _v_slot_cpp, _alpha_for_jid, _id_S_desc, gen_add_fragment_mark, \
                             robot_has_variable_couplings, _alpha_is_variable, gen_alpha_table, _coupling_leader_qslot, _coupling_alpha_cpp, _coupling_value_cpp, gen_coupling_evaluators, _jd_fold_cpp
 
     # then import all of the algorithms
@@ -215,7 +215,7 @@ class GRiDCodeGenerator:
         self._code_parts.append(text)
         self._code_cache = None
 
-    def __init__(self, robotObj, DEBUG_MODE = False, NEED_PRINT_MAT = False, FILE_NAMESPACE = "grid", USE_JOINT_DYNAMICS = False, dtype = "float", MUJOCO_OUTPUT = False, LAUNCH_CONFIG_ROBOT = None, LAUNCH_CONFIG_PROFILE = "host", runtime_joint_dynamics = False, LAUNCH_CONFIG_GPU = None, FRICTION_MODEL = "sign", FRICTION_WIDTH = 0.03, runtime_armature = False, armature = None):
+    def __init__(self, robotObj, DEBUG_MODE = False, NEED_PRINT_MAT = False, FILE_NAMESPACE = "grid", USE_JOINT_DYNAMICS = False, dtype = "float32", MUJOCO_OUTPUT = False, LAUNCH_CONFIG_ROBOT = None, LAUNCH_CONFIG_PROFILE = "host", runtime_joint_dynamics = False, LAUNCH_CONFIG_GPU = None, FRICTION_MODEL = "sign", FRICTION_WIDTH = 0.03, runtime_armature = False, armature = None):
         self.robot = robotObj
         # runtime_joint_dynamics: when True, the id/fd/aba/*_gradient bias reads
         # the per-DOF damping/friction coefficients from a mutable device table
@@ -338,13 +338,14 @@ class GRiDCodeGenerator:
         # are already sizeof(T)-correct, so this is the ONLY codegen byte constant to flip.
         # The env var still overrides (e.g. to force a spill tier on a small robot); dtype
         # sets the default. ints stay 32-bit regardless (int_count term is *4 below).
-        if dtype not in ("float", "double"):
-            raise ValueError(f"GRiDCodeGenerator dtype must be 'float' or 'double', got {dtype!r}")
-        self.armature_dtype = "float64" if dtype == "double" else "float32"
+        # Existing direct C++ emitter callers may also pass a CUDA scalar spelling.
+        self.armature_dtype = {"float": "float32", "double": "float64"}.get(dtype, dtype)
+        if self.armature_dtype not in ("float32", "float64"):
+            raise ValueError(f"GRiDCodeGenerator dtype must be 'float32' or 'float64', got {dtype!r}")
         self.initial_armature = validated_armature(
             [0] * self.robot.get_num_vel() if armature is None else armature,
             self.robot.get_num_vel(), supported_slots(self.robot), self.armature_dtype).tolist()
-        _default_t_bytes = "8" if dtype == "double" else "4"
+        _default_t_bytes = "8" if self.armature_dtype == "float64" else "4"
         self.cuda_shared_mem_type_size_bytes = int(os.environ.get("GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES", _default_t_bytes))
 
     def get_joint_dynamics_baked(self):
@@ -577,7 +578,7 @@ class GRiDCodeGenerator:
         # Reject any other requested algorithm for a robot with a spherical joint so we
         # fail loudly instead of emitting a wrong aba/gradient/SO kernel.
         if self.robot.robot_has_spherical():
-            _SPHERICAL_OK = {"inverse_dynamics", "crba", "minv", "forward_dynamics",
+            _SPHERICAL_OK = {"inverse_dynamics", "nonlinear_effects", "crba", "minv", "forward_dynamics",
                              "end_effector_pose", "frame_jacobian", "integrator",
                              "inverse_dynamics_gradient", "forward_dynamics_gradient",
                              "aba", "idsva_so_body_frame", "idsva_so_world_frame",
@@ -595,7 +596,19 @@ class GRiDCodeGenerator:
                              # intra-joint rev-rev pair blocks the floating root
                              # uses. Requires the URDFParser forward hom composition
                              # (origin ∘ exp(q), pinocchio placement convention).
-                             "end_effector_pose_gradient", "end_effector_pose_hessian"}
+                             "end_effector_pose_gradient", "end_effector_pose_hessian",
+                             # inertial-parameter identification slice (2026-12-06):
+                             # the regressor walk projects a ball joint's three
+                             # angular-identity S columns onto its three v-slots (the
+                             # ID s_c extraction's rule); the state gradient reads the
+                             # dense id_du staging; the forward parameter gradient
+                             # composes the CRBA-inverse minv with that regressor.
+                             "inverse_dynamics_regressor", "inverse_dynamics_regressor_gradient",
+                             "forward_dynamics_parameter_gradient",
+                             # the step Hessian is composed from fdsva_so and the
+                             # single-stage integrator, both ported above; checked
+                             # against the reference in test_mujoco_world_wrench.py
+                             "integrator_hessian"}
             _unported = sorted(a for a in algorithms if a not in _SPHERICAL_OK)
             if _unported:
                 raise NotImplementedError(
@@ -604,10 +617,37 @@ class GRiDCodeGenerator:
                     f"end_effector_pose + its gradient/hessian + frame_jacobian + integrator + "
                     f"integrator_gradient/with_gradient (single-stage IT) + "
                     f"inverse_dynamics_gradient + forward_dynamics_gradient + aba + "
-                    f"idsva_so + fdsva_so + forward_dynamics_armature_gradient; requested unsupported algorithm(s) "
+                    f"idsva_so + fdsva_so + forward_dynamics_armature_gradient + "
+                    f"inverse_dynamics_regressor + its gradient + forward_dynamics_parameter_gradient + "
+                    f"integrator_hessian (single-stage IT); "
+                    f"requested unsupported algorithm(s) "
                     f"{_unported}. Remaining algorithms are follow-on slices "
                     "(see docs/open-tasks/archive/joint_types_plan.md)."
                 )
+            # A ball joint BEHIND A FREE-FLYER ROOT (2026-12-06): the root owns six
+            # velocity slots and the ball joint three, so every later body's slot is
+            # neither jid+5 nor its fixed-base slot. Only the algorithms below read the
+            # parser's q/v maps on this layout and are validated against the reference
+            # (test_cuda_spherical_regressor_equivalence.py); before this slice every
+            # dynamics request for such a robot raised inside the inverse-dynamics
+            # emitter. The pose family is listed because it generated before and is
+            # left as it was. The rest stay refused instead of emitted unvalidated.
+            if self.robot.floating_base:
+                _SPHERICAL_FLOATING_OK = {
+                    "inverse_dynamics", "crba", "minv", "forward_dynamics",
+                    "inverse_dynamics_gradient", "forward_dynamics_gradient",
+                    "inverse_dynamics_regressor", "inverse_dynamics_regressor_gradient",
+                    "forward_dynamics_parameter_gradient",
+                    "end_effector_pose", "end_effector_pose_gradient", "end_effector_pose_hessian"}
+                _unported = sorted(a for a in algorithms if a not in _SPHERICAL_FLOATING_OK)
+                if _unported:
+                    raise NotImplementedError(
+                        "Spherical (ball) joint behind a floating base: CUDA codegen currently supports "
+                        "inverse_dynamics + crba + minv + forward_dynamics + inverse_dynamics_gradient + "
+                        "forward_dynamics_gradient + inverse_dynamics_regressor + its gradient + "
+                        "forward_dynamics_parameter_gradient; requested unsupported algorithm(s) "
+                        f"{_unported}. They are ported for a fixed base only."
+                    )
         if "idsva_so_world_frame" in algorithms:
             enable_idsva_so_world_frame = True
         # A6 (2026-09-08): the body-frame family defaults OFF when it is dead code —
@@ -696,6 +736,26 @@ class GRiDCodeGenerator:
         # body gate) — only that second-order was requested at all. The new legal
         # combination is world WITHOUT body (floating/spherical/high-DOF default).
         self.generate_idsva_so_world_frame = bool(enable_idsva_so_world_frame) and requested_second_order
+        # The world-frame second-order inner forms the world-frame joint columns
+        # S_vel = Xdown @ S_local once. On a fixed base with a ball joint it takes
+        # the whole column of a scalar joint with a skew axis (validated against
+        # the reference in test_armature_mixed_spherical.py). The floating-base
+        # path (its MuJoCo epilogue and the body-frame reference inner) and the
+        # high-DOF fixed-base route still read one signed unit row per joint
+        # axis and are not validated with a skew axis, so second order is refused
+        # there, and only when it is requested: every other algorithm sizes its
+        # arena from column counts and generates.
+        if (self.generate_idsva_so_world_frame and self.robot.robot_has_skew_axis()
+                and (self.robot.floating_base or not self.robot.robot_has_spherical())):
+            _second_order = sorted({"idsva_so_body_frame", "idsva_so_world_frame", "fdsva_so"} & set(algorithms))
+            raise NotImplementedError(
+                "idsva_so_world_frame (second-order inverse dynamics in the world frame, which also "
+                "serves idsva_so, fdsva_so and the step Hessian on a floating base and on a high-DOF "
+                "fixed base) is not generated for a scalar joint with a skew axis on a floating base "
+                "or on a fixed base without a ball joint: it is validated with a skew axis only on a "
+                f"fixed base with a ball joint. Requested second-order algorithm(s): {_second_order}. "
+                "Remove them from algorithm_list; inverse_dynamics, forward_dynamics and their "
+                "gradients generate for this robot.")
         # fdsva_so on floating-base's body calls idsva_so_world_frame_inner<T>(...)
         # unconditionally — without world_frame emission we'd produce a header
         # that fails at link time. Catch the misconfiguration early so the
@@ -739,72 +799,13 @@ class GRiDCodeGenerator:
             named_poses=overlap_named_poses, margin_m=overlap_margin_m)
         self.assume_unit_quaternions = bool(assume_unit_quaternions)
         algorithms, include_any_kinematics, include_homogenous_transforms = self._resolve_emission_plan(include_base_inertia=include_base_inertia, include_homogenous_transforms=include_homogenous_transforms, fixed_target_name=fixed_target_name, output_path=output_path, codegen_profile=codegen_profile, algorithm_list=algorithm_list, enable_floating_second_order=enable_floating_second_order, enable_idsva_so_world_frame=enable_idsva_so_world_frame, enable_idsva_so_body_frame=enable_idsva_so_body_frame, runtime_inertia=runtime_inertia, runtime_transform=runtime_transform, runtime_joint_dynamics=runtime_joint_dynamics, runtime_armature=runtime_armature, multi_target_batch=multi_target_batch, collision_spec=collision_spec, contact_frames=contact_frames, enable_contact_runtime=enable_contact_runtime, enable_mujoco_kernels=enable_mujoco_kernels, emit_alloc_gating=emit_alloc_gating, fragments_dir=fragments_dir, vendor_glass=vendor_glass, glass_revision=glass_revision, cost_frames=cost_frames)
-        file_notes = [ "Interface is:", \
-            "    __host__   robotModel<T> *d_robotModel = init_robotModel<T>()", \
-            "    __host__   cudaStream_t streams = init_grid<T>()", \
-            "    __host__   gridData<T> *hd_ata = init_gridData<T,NUM_TIMESTEPS>();"
-            "    __host__   close_grid<T>(cudaStream_t *streams, robotModel<T> *d_robotModel, gridData<T> *hd_data)", \
-            "",\
-            "    __device__ inverse_dynamics_inner<T>(T *s_c,  T *s_vaf, const T *s_q, const T *s_qd, const T *s_qdd, T *s_XImats, int *s_topology_helpers, T *s_temp, const T gravity)",\
-            "    __device__ inverse_dynamics_inner<T>(T *s_c,  T *s_vaf, const T *s_q, const T *s_qd, T *s_XImats, int *s_topology_helpers, T *s_temp, const T gravity)",\
-            "    __device__ inverse_dynamics_device<T>(T *s_c, const T *s_q, const T *s_qd, const robotModel<T> *d_robotModel, const T gravity)", \
-            "    __device__ inverse_dynamics_device<T>(T *s_c, const T *s_q, const T *s_qd, const T *s_qdd, const robotModel<T> *d_robotModel, const T gravity)", \
-            "    __global__ inverse_dynamics_kernel<T>(T *d_c, const T *d_q_qd, const robotModel<T> *d_robotModel, const T gravity, const int NUM_TIMESTEPS)", \
-            "    __global__ inverse_dynamics_kernel<T>(T *d_c, const T *d_q_qd, const T *d_qdd, const robotModel<T> *d_robotModel, const T gravity, const int NUM_TIMESTEPS)", \
-            "    __host__   inverse_dynamics<T,USE_QDD_FLAG=false,USE_COMPRESSED_MEM=false>(gridData<T> *hd_data, const robotModel<T> *d_robotModel, const T gravity, const int num_timesteps, const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams)", \
-            "",\
-            "    __device__ inverse_dynamics_inner_vaf<T>(T *s_vaf, const T *s_q, const T *s_qd, const T *s_qdd, T *s_XImats, int *s_topology_helpers, T *s_temp, const T gravity)",\
-            "    __device__ inverse_dynamics_inner_vaf<T>(T *s_vaf, const T *s_q, const T *s_qd, T *s_XImats, int *s_topology_helpers, T *s_temp, const T gravity)",\
-            "    __device__ inverse_dynamics_vaf_device<T>(T *s_vaf, const T *s_q, const T *s_qd, const robotModel<T> *d_robotModel, const T gravity)", \
-            "    __device__ inverse_dynamics_vaf_device<T>(T *s_vaf, const T *s_q, const T *s_qd, const T *s_qdd, const robotModel<T> *d_robotModel, const T gravity)", \
-            "",\
-            "    __device__ minv_inner<T>(T *s_Minv, T *s_F, const T *s_q, T *s_XImats, int *s_topology_helpers, T *s_temp)",\
-            "    __device__ minv_device<T>(T *s_Minv, const T *s_q, const robotModel<T> *d_robotModel)", \
-            "    __global__ minv_Kernel<T>(T *d_Minv, unsigned char *d_workspace, const T *d_q, const robotModel<T> *d_robotModel, const int NUM_TIMESTEPS)", \
-            "    __host__   minv<T,USE_COMPRESSED_MEM=false>(gridData<T> *hd_data, const robotModel<T> *d_robotModel, const int num_timesteps, const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams)", \
-            "",\
-            "    __device__ forward_dynamics_inner<T>(T *s_qdd, const T *s_q, const T *s_qd, const T *s_u, T *s_minv_F, T *s_XImats, int *s_topology_helpers, T *s_temp, const T gravity)",\
-            "    __device__ forward_dynamics_device<T, RESOURCE_TIER=TIER_SHARED>(T *s_qdd, const T *s_q, const T *s_qd, const T *s_u, const robotModel<T> *d_robotModel, const T gravity, T *d_workspace = nullptr)", \
-            "    __global__ forward_dynamics_kernel<T>(T *d_qdd, unsigned char *d_workspace, const T *d_q_qd_u, const robotModel<T> *d_robotModel, const T gravity, const int NUM_TIMESTEPS)", \
-            "    __host__   forward_dynamics<T>(gridData<T> *hd_data, const robotModel<T> *d_robotModel, const T gravity, const int num_timesteps, const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams)", \
-            "",\
-            "    __device__ inverse_dynamics_gradient_inner<T>(T *s_dc_du, const T *s_q, const T *s_qd, const T *s_vaf, T *s_XImats, int *s_topology_helpers, T *s_temp, const T gravity)",\
-            "    __device__ inverse_dynamics_gradient_device<T>(T *s_dc_du, const T *s_q, const T *s_qd, const T *robotModel<T> *d_robotModel, const T gravity)", \
-            "    __device__ inverse_dynamics_gradient_device<T>(T *s_dc_du, const T *s_q, const T *s_qd, const T *s_qdd, const robotModel<T> *d_robotModel, const T gravity)", \
-            "    __global__ inverse_dynamics_gradient_kernel<T>(T *d_dc_du, const T *d_q_qd, const robotModel<T> *d_robotModel, const T gravity, const int NUM_TIMESTEPS)", \
-            "    __global__ inverse_dynamics_gradient_kernel<T>(T *d_dc_du, const T *d_q_qd, const T *d_qdd, const robotModel<T> *d_robotModel, const T gravity, const int NUM_TIMESTEPS)", \
-            "    __host__   inverse_dynamics_gradient<T,USE_QDD_FLAG=false,USE_COMPRESSED_MEM=false>(gridData<T> *hd_data, const robotModel<T> *d_robotModel, const T gravity, const int num_timesteps, const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams)", \
-            "",\
-            "    __device__ forward_dynamics_gradient_device<T>(T *s_df_du, const T *s_q, const T *s_qd, const T *s_u, const robotModel<T> *d_robotModel, const T gravity)",\
-            "    __device__ forward_dynamics_gradient_device<T>(T *s_df_du, const T *s_q, const T *s_qd, const T *s_qdd, const T *s_Minv, const robotModel<T> *d_robotModel, const T gravity)", \
-            "    __global__ forward_dynamics_gradient_kernel<T>(T *d_df_du, const T *d_q_qd_u, const robotModel<T> *d_robotModel, const T gravity, const int NUM_TIMESTEPS)", \
-            "    __global__ forward_dynamics_gradient_kernel<T>(T *d_df_du, const T *d_q_qd, const T *d_qdd, const T *d_Minv, const robotModel<T> *d_robotModel, const T gravity, const int NUM_TIMESTEPS)", \
-            "    __host__   forward_dynamics_gradient<T,USE_QDD_MINV_FLAG=false>(gridData<T> *hd_data, const robotModel<T> *d_robotModel, const T gravity, const int num_timesteps, const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams)", \
-            "",\
-            "    __device__ end_effector_pose_inner<T,TEMP_IN_SMEM=true>(T *s_end_effector_pose, const T *s_q, const T *s_Xhom, int *s_topology_helpers, T *s_temp, T *d_workspace)", \
-            "    __device__ end_effector_pose_device<T>(T *s_end_effector_pose, const T *s_q, const robotModel<T> *d_robotModel)", \
-            "    __global__ end_effector_pose_kernel<T>(T *d_end_effector_pose, const T *d_q, const robotModel<T> *d_robotModel, const int NUM_TIMESTEPS)", \
-            "    __host__   end_effector_pose<T,USE_COMPRESSED_MEM=false>(gridData<T> *hd_data, const robotModel<T> *d_robotModel, const int num_timesteps, const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams)", \
-            "",\
-            "    __device__ end_effector_pose_gradient_inner<T>(T *s_end_effector_pose_gradient, const T *s_q, const T *s_Xhom, const T *s_dXhom, int *s_topology_helpers, T *s_temp)", \
-            "    __device__ end_effector_pose_gradient_device<T>(T *s_end_effector_pose_gradient, const T *s_q, const robotModel<T> *d_robotModel)", \
-            "    __global__ end_effector_pose_gradient_kernel<T>(T *d_end_effector_pose_gradient, unsigned char *d_workspace, const T *d_q, const int stride_q, const robotModel<T> *d_robotModel, const int NUM_TIMESTEPS)", \
-            "    __host__   end_effector_pose_gradient<T,USE_COMPRESSED_MEM=false>(gridData<T> *hd_data, const robotModel<T> *d_robotModel, const int num_timesteps, const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams)", \
-            "",\
-            "    __device__ end_effector_pose_hessian_inner<T>(T *s_end_effector_pose_gradient, const T *s_q, const T *s_Xhom, const T *s_dXhom, int *s_topology_helpers, T *s_temp)", \
-            "    __device__ end_effector_pose_hessian_device<T>(T *s_end_effector_pose_gradient, const T *s_q, const robotModel<T> *d_robotModel)", \
-            "    __global__ end_effector_pose_hessian_kernel<T>(T *d_end_effector_pose_gradient, const T *d_q, const robotModel<T> *d_robotModel, const int NUM_TIMESTEPS)", \
-            "    __host__   end_effector_pose_hessian<T,USE_COMPRESSED_MEM=false>(gridData<T> *hd_data, const robotModel<T> *d_robotModel, const int num_timesteps, const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams)", \
-            "",\
-            "    __device__ idsva_so_body_frame_inner(T *s_idsva_so, const T *s_q, const T *s_qd, T *s_qdd, T *s_XImats, T *s_mem, const T gravity)",\
-            "    __global__ idsva_so_body_frame_kernel(T *d_idsva_so, const T *d_q_qd_u, const int stride_q_qd_u, const robotModel<T> *d_robotModel, const T gravity, const int NUM_TIMESTEPS)", \
-            "    __host__   idsva_so_body_frame<T>(gridData<T> *hd_data, const robotModel<T> *d_robotModel, const T gravity, const int num_timesteps, const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams)", \
-            "",\
-            "    __device__ fdsva_so_contract(T *s_df2, T *s_idsva_so, T *s_Minv, T *s_df_du, T *s_q, T *s_qd, const T *s_qdd, const T *s_tau, T *s_XImats, T *s_temp, const T gravity)",\
-            "    __device__ fdsva_so_device(T *s_df2, T *s_df_du, const T *s_q, const T *s_qd, const T *s_u, const robotModel<T> *d_robotModel, const T gravity)", \
-            "    __global__ fdsva_so_kernel(T *d_df2, const T *d_q_qd_qdd_tau, const int stride_q_qd_qdd, const robotModel<T> *d_robotModel, const T gravity, const int NUM_TIMESTEPS)", \
-            "    __host__   fdsva_so<T>(gridData<T> *hd_data, const robotModel<T> *d_robotModel, const T gravity, const int num_timesteps, const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams)", \
-            "",\
+        # The interface index is filled in from the emitted definitions once the
+        # whole header exists (_interface_index.fill_interface_index, below).
+        from ._interface_index import PLACEHOLDER as _INTERFACE_INDEX_PLACEHOLDER
+        file_notes = [ "Interface, generated from the definitions in this file, each documented where it is defined. An entry reads", \
+            "name(parameters) -> return type, with the template parameters in brackets when they are not just <typename T>:", \
+            "    " + _INTERFACE_INDEX_PLACEHOLDER, \
+            "    __host__   init_grid_kernel_attr_<algorithm>_checked<T>() registers the kernels of one algorithm; init_grid_kernel_attrs<T>() registers all of them", \
             "","Suggested Type T is float",\
             "","Additional helper functions and ALGORITHM_inner functions which take in __shared__ memory temp variables exist -- see function descriptions in the file",\
             "","By default device and kernels need to be launched with dynamic shared mem of size <FUNC_CODE>_DYNAMIC_SHARED_MEM_COUNT where <FUNC_CODE> = [INVERSE_DYNAMICS, MINV, FORWARD_DYNAMICS, INVERSE_DYNAMICS_GRADIENT, FORWARD_DYNAMICS_GRADIENT]"]
@@ -1032,6 +1033,10 @@ class GRiDCodeGenerator:
         # then generate the dynamics algorithms
         if "inverse_dynamics" in algorithms:
             self.gen_inverse_dynamics()
+            # World-fixed MuJoCo wrench (xfrc_applied) -> the link-frame force
+            # path. Additive: nothing emitted above or below reads it.
+            from .algorithms._world_wrench import gen_world_wrench
+            gen_world_wrench(self)
         self.gen_add_fragment_mark("regressors")
         # E1: joint-torque regressor Y (tau = Y . pi). Additive; reuses the RNEA
         # forward sweep emitted by gen_inverse_dynamics (requires "inverse_dynamics").
@@ -1302,8 +1307,16 @@ class GRiDCodeGenerator:
         # integrators, fdsva_so, the end-effector pose derivatives, com, ccrba,
         # dccrba), cost frames, contact frames or a multi-target batch, and whenever the caller
         # passes emit_plant=True; a kinematics-only header carries no plant block.
+        tracking_chart = False
         if plant_block_requested(emit_plant, codegen_profile, algorithm_list, algorithms,
                                  cost_frames, contact_frames, multi_target_batch):
+            tracking_chart = (self.robot.using_quaternion
+                              and self.robot.get_num_pos() != self.robot.get_num_vel()
+                              and {"end_effector_pose", "end_effector_pose_gradient"} <= algorithms)
+            if tracking_chart:
+                self.gen_add_code_line(f"namespace {self.file_namespace} {{ namespace configuration_detail {{")
+                self.gen_add_code_line("template<bool DERIVATIVE, class T> __device__ inline bool tracking_block(int, const T *, const T *, int &, int &, int &, int &, T *, T *);")
+                self.gen_add_code_line("} }")
             self.gen_grid_plant(algorithms)
         else:
             self.gen_add_code_line("")
@@ -1331,7 +1344,7 @@ class GRiDCodeGenerator:
             from .model_primitives import emit_joint_transforms, emit_configuration_primitives
             self.gen_add_code_line('// Model thread primitives begin.')
             self.gen_add_code_lines(emit_joint_transforms(self).splitlines())
-            if algorithms & {"integrator", "integrator_gradient", "integrator_with_gradient", "fdsva_so"}:
+            if tracking_chart or algorithms & {"integrator", "integrator_gradient", "integrator_with_gradient", "fdsva_so"}:
                 self.gen_add_code_lines(emit_configuration_primitives(self.model_descriptor, self.file_namespace).splitlines())
             self.gen_add_code_line('// Model thread primitives end.')
             self.gen_add_code_line('// Model descriptor ends.')
@@ -1359,6 +1372,8 @@ class GRiDCodeGenerator:
         # would invalidate recorded offsets, while sentinel LINES ride through
         # it untouched. fragments_dir (opt-in) writes one grid_frag_<name>.cuh
         # per fragment; self.header_fragments always holds the ordered slices.
+        from ._interface_index import fill_interface_index as _fill_interface_index
+        self.code_str = _fill_interface_index(self.code_str)
         self.header_fragments, self.code_str = split_fragment_sentinels(self.code_str)
         if fragments_dir is not None:
             os.makedirs(fragments_dir, exist_ok=True)
