@@ -95,6 +95,8 @@ jobs:
         run: |
           pip install -e . && pip install pytest matplotlib pyyaml "setuptools>=77"
           pip install "$(grep -o '^pytest-gpu-proof==[0-9.]*' install/requirements-dev.txt)"
+          # The CPU marker check collects the GPU modules that import MuJoCo.
+          pip install "$(grep -o '^mujoco>=[0-9.]*' install/requirements-dev.txt)"
           # The Pinocchio anchors of the CPU lane (test_manifold_conventions,
           # test_urdf_oracle) import pinocchio; the same load-bearing pins as
           # install/requirements-dev.txt and the RBDReference peer suite.
