@@ -1949,7 +1949,7 @@ def get_robot(
             f"get_robot() received build options {sorted(register_opts)} but no urdf_path=. "
             f"A registered robot is looked up by name only; pass urdf_path= to build it "
             f"on a miss, or drop the build options.")
-    _grid_rbd._register_on_miss(name, cache_dir, urdf_path, register_opts)   # just-in-time compile on a miss
+    _grid_rbd._register_on_miss(name, cache_dir, urdf_path, register_opts, output_convention=output_convention)   # just-in-time compile on a miss
     base = _grid_rbd.get_robot(name, cache_dir=cache_dir, _profile_overlay=None)  # jax baked default = ffi
     base.apply_batch_overlay("ffi")  # E6 batch-switch (no-op without a by-n block)
     _install_xla_device_pool(base)  # arena carved from XLA's pool (see register_robot)

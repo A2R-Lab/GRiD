@@ -882,14 +882,16 @@ def warm_robot(
     return content_key, so_path, meta
 
 
-def _register_on_miss(name: str, cache_dir, urdf_path: str | None, register_opts: dict) -> None:
+def _register_on_miss(name: str, cache_dir, urdf_path: str | None, register_opts: dict,
+                      *, output_convention: str) -> None:
     """get_robot's just-in-time path: a miss with a URDF registers it (the
     build notice tells the user what is happening); a hit is untouched."""
     if urdf_path is None:
         return
     cd = Path(cache_dir).expanduser() if cache_dir else default_cache_dir()
     if manifest_lookup(cd, name) is None:
-        register_robot(name, urdf_path, cache_dir=cache_dir, **register_opts)
+        register_robot(name, urdf_path, cache_dir=cache_dir,
+                       output_convention=output_convention, **register_opts)
 
 
 def get_robot(name: str, cache_dir: str | Path | None = None, *,
@@ -909,9 +911,9 @@ def get_robot(name: str, cache_dir: str | Path | None = None, *,
     it returns the matching backend handle for the same cached ``.so`` (the
     cache is shared across backends). Default 'numpy' keeps the historical
     return type.
-    ``output_convention`` ('pinocchio' or 'mujoco') is a runtime IO setting
-    mirroring :py:func:`register_robot`; it can also be set later via
-    ``handle.output_convention``.
+    ``output_convention`` ('pinocchio' or 'mujoco') sets the default for joint
+    dynamics on a new build, as in :py:func:`register_robot`. On a hit it
+    changes only the handle's IO convention, preserving the registered physics.
     """
     if backend not in ("numpy", "jax", "torch"):
         raise ValueError(f"backend must be 'numpy', 'jax', or 'torch'; got {backend!r}")
@@ -928,7 +930,7 @@ def get_robot(name: str, cache_dir: str | Path | None = None, *,
             f"get_robot() received build options {sorted(register_opts)} but no urdf_path=. "
             f"A registered robot is looked up by name only; pass urdf_path= to build it "
             f"on a miss, or drop the build options.")
-    _register_on_miss(name, cache_dir, urdf_path, register_opts)
+    _register_on_miss(name, cache_dir, urdf_path, register_opts, output_convention=output_convention)
     cache_dir = Path(cache_dir).expanduser() if cache_dir else default_cache_dir()
     entry = manifest_lookup(cache_dir, name)
     if entry is None:
