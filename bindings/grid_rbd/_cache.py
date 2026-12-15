@@ -614,7 +614,14 @@ def _toolchain_memo_valid() -> bool:
 
 
 def _generation_env() -> dict[str, str | None]:
-    return {k: os.environ.get(k) for k in (*GENERATION_ENV_KNOBS, *BINDINGS_ENV_KNOBS)}
+    return {k: os.environ.get(k) for k in GENERATION_ENV_KNOBS}
+
+
+def _bindings_env() -> dict[str, str | None]:
+    # Both key stages must distinguish compilation options even when the
+    # generator emits identical bytes. Separating this field also invalidates
+    # old bykey pointers without changing the ABI of registered libraries.
+    return {k: os.environ.get(k) for k in BINDINGS_ENV_KNOBS}
 
 
 def _nvcc_kernel_flags() -> list[str]:
@@ -639,6 +646,7 @@ def build_identity(cuda_arch: int) -> dict[str, Any]:
         "torch_abi": _torch_abi_tag(),
         "jax_ffi": _jax_ffi_tag(),
         "generation_env": _generation_env(),
+        "bindings_env": _bindings_env(),
         # The resolved shared nvcc list (grid_codegen/nvcc_flags.py), so a
         # GRID_NVCC_FP_FLAGS override never honours a pointer recorded under
         # another flag set.
@@ -758,10 +766,7 @@ def compute_content_key(source_dir: Path, options: dict[str, Any],
     # override, so the hash of _compile.py no longer covers it: fold the
     # resolved list.
     h.update(f"nvcc_kernel_flags={' '.join(_nvcc_kernel_flags())};".encode())
-    # Opt-in per-unit nvcc knobs change the SASS (register allocation), so a
-    # .so built under one setting must never be handed back under another.
-    h.update(f"split_compile={os.environ.get('GRID_RBD_SPLIT_COMPILE', '0')};"
-             f"split_units={os.environ.get('GRID_RBD_SPLIT_COMPILE_UNITS', '')};".encode())
+    h.update(canonical_options(_bindings_env()).encode())
     h.update(f"{_torch_abi_tag()}".encode())
     h.update(f"{_jax_ffi_tag()}".encode())
     h.update(f"nvcc={_nvcc_identity()}".encode())

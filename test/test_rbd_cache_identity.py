@@ -592,3 +592,16 @@ def test_convention_resolves_joint_dynamics_before_build_identity(stubs):
     for convention in ("pinocchio", "mujoco"):
         assert key(convention, use_joint_dynamics=True) == mujoco
         assert key(convention, use_joint_dynamics=False) == standard
+
+
+def test_cpp_standard_separates_identical_generated_sources(stubs, monkeypatch):
+    # A stage-1 miss alone is insufficient. The content store must not
+    # return an earlier binary when the generated sources did not change.
+    keys = []
+    for std in ("c++17", "c++20", "c++17"):
+        monkeypatch.setenv("GRID_RBD_CXX_STD", std)
+        keys.append(_warm(stubs)[0])
+        assert _warm(stubs, plan_only=True)["cached"]
+    assert keys[0] != keys[1]
+    assert keys[0] == keys[2]
+    assert (stubs.generate_calls, stubs.compile_calls) == (2, 2)

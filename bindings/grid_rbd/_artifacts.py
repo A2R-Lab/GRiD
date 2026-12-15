@@ -148,7 +148,7 @@ def artifact_identity(cuda_arch: int) -> dict[str, Any]:
         "compile_py": _cache._compile_source_hash(),
         "artifacts_py": _artifact_module_hash(),
         "grid_rbd": package_version(),
-        "generation_env": _cache._generation_env(),
+        "generation_env": {**_cache._generation_env(), **_cache._bindings_env()},
         # The resolved shared nvcc list, so a GRID_NVCC_FP_FLAGS override re-keys the request.
         "nvcc_kernel_flags": _cache._nvcc_kernel_flags(),
     }
