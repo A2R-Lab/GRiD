@@ -73,7 +73,7 @@ def test_mass_matrix_fixed_base_identity():
 
 @pytest.mark.skipif(importlib.util.find_spec("mujoco") is None, reason="needs mujoco")
 def test_against_real_mujoco_mass_matrix():
-    """G·M·G^T (from a known SPD M) reproduces mj_fullM's free-joint block rotation
+    """G·M·G^T (from a known SPD M) reproduces MuJoCo's free-joint block rotation
     on a minimal free body — confirms the G direction and quat order."""
     import mujoco
     xml = """<mujoco><worldbody><body><freejoint/>
@@ -84,7 +84,10 @@ def test_against_real_mujoco_mass_matrix():
     q_pin = np.concatenate([rng.standard_normal(3), quat])[None]
     R = bm.base_rotation(q_pin)
     d.qpos[:] = bm.q_pin_to_mjx(q_pin, True)[0]; mujoco.mj_forward(m, d)
-    M_mj = np.zeros((6, 6)); mujoco.mj_fullM(m, M_mj, d.qM)
+    # Ask for M applied to each basis vector, independent of sparse storage.
+    M_mj = np.empty((6, 6), order="F")
+    for j, basis in enumerate(np.eye(6)):
+        mujoco.mj_mulM(m, d, M_mj[:, j], basis)
     # pin mass matrix of a single free body at origin = diag(m,m,m,Ix,Iy,Iz)
     M_pin = np.diag([2., 2., 2., 0.1, 0.2, 0.3])[None]
     M_grid = bm.mass_matrix_pin_to_mjx(M_pin, R, True)[0]
