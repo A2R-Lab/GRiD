@@ -68,11 +68,13 @@ def request_record(urdf_path, kwargs: dict) -> dict | None:
     return {"urdf": text, "options": options}
 
 
-def install_recorder(path: str | os.PathLike) -> None:
+def install_recorder(path: str | os.PathLike, grid_rbd) -> None:
     """Wrap ``grid_rbd.warm_robot`` so each successful shared-cache build request
-    of this process is appended to ``path``, one JSON object per line."""
-    import grid_rbd  # noqa: PLC0415
+    of this process is appended to ``path``, one JSON object per line.
 
+    The caller passes the package. test/conftest.py reads this module in every
+    test process, so an import here would make the bindings an input of every
+    CUDA shard (test/shard_inputs.py)."""
     real = grid_rbd.warm_robot
     if getattr(real, "_records_builds", False):
         return
@@ -147,16 +149,15 @@ def _asset_names() -> dict[str, str]:
     return names
 
 
-def _option_defaults() -> dict:
-    import grid_rbd  # noqa: PLC0415
-
-    real = inspect.unwrap(grid_rbd.warm_robot)
+def _option_defaults(warm_robot) -> dict:
+    real = inspect.unwrap(warm_robot)
     return {name: parameter.default for name, parameter in inspect.signature(real).parameters.items()
             if parameter.default is not inspect.Parameter.empty}
 
 
-def entries(module: str, module_path: Path, path: Path | None = None) -> list[dict]:
+def entries(module: str, module_path: Path, path: Path | None = None, *, warm_robot) -> list[dict]:
     """Pool entries for ``module``'s stored requests; none when the module changed.
+    ``warm_robot`` is ``grid_rbd.warm_robot``, whose defaults are left out of an entry.
 
     An entry is the driver's warm form: ``robot`` (a label), ``urdf_string`` and
     the options that differ from the defaults, so an entry equal to one the
@@ -168,7 +169,7 @@ def entries(module: str, module_path: Path, path: Path | None = None) -> list[di
     if not (isinstance(stored, dict) and stored.get("module_sha256") == module_hash(module_path)
             and isinstance(stored.get("builds"), list)):
         return []
-    assets, defaults, out = _asset_names(), _option_defaults(), []
+    assets, defaults, out = _asset_names(), _option_defaults(warm_robot), []
     for record in stored["builds"]:
         if not (isinstance(record, dict) and isinstance(record.get("urdf"), str)
                 and isinstance(record.get("options"), dict)):

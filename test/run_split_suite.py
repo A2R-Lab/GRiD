@@ -1270,9 +1270,10 @@ def module_warm(mod: str) -> list[dict]:
     is what keeps a module with computed options out of its own shard's compile
     time without a hand-kept list."""
     import build_ledger  # noqa: PLC0415
+    import grid_rbd  # noqa: PLC0415
     entries = list(WARM_MANIFEST.get(mod, []))
     seen = {_warm_desc(e) for e in entries}
-    for entry in build_ledger.entries(mod, WRAPPERS_DIR / f"{mod}.py"):
+    for entry in build_ledger.entries(mod, WRAPPERS_DIR / f"{mod}.py", warm_robot=grid_rbd.warm_robot):
         if _warm_desc(entry) not in seen:
             seen.add(_warm_desc(entry))
             entries.append(entry)

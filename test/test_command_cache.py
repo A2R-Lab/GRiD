@@ -336,3 +336,18 @@ def test_receipt_counts_captured_inline_decisions(kit, capsys, monkeypatch):
     assert kit.builds() == 2
     with capture_cache_counts(kit.root) as next_attempt:
         assert next_attempt != path and not next_attempt.read_bytes()
+        # The CUDA suite and the bindings each write the line without importing
+        # the other. The driver reads both from this one file.
+        from grid_rbd._cache_events import record_cache_event as from_bindings
+        from test.receipt_cache_counts import record_cache_event as from_suite
+        monkeypatch.delenv("GRID_RECEIPT_CACHE_PHASE")
+        for phase in (None, "inline"):
+            if phase:
+                monkeypatch.setenv("GRID_RECEIPT_CACHE_PHASE", phase)
+            from_bindings("header", "hit")
+            from_suite("header", "hit")
+        lines = next_attempt.read_bytes().splitlines(keepends=True)
+        assert lines == [b"prewarm header hit\n"] * 2 + [b"inline header hit\n"] * 2
+    monkeypatch.delenv("GRID_RECEIPT_CACHE_EVENTS", raising=False)
+    from_suite("header", "hit")  # No file is named: nothing is written.
+    assert len(next_attempt.read_bytes().splitlines()) == 4

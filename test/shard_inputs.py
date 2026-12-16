@@ -117,9 +117,9 @@ def _cuda_inputs(root: Path, mod: str):
         yield f"{CUDA}/test_cuda_executable_equivalence.py"
     if mod in {"test_cuda_executable_equivalence", "test_cuda_executable_equivalence_fp64"}:
         # EE Hessian oracle inputs can change with identical generated headers.
-        yield from ("bindings/grid_rbd", "grid_codegen/model_descriptor.py",
-                    "grid_codegen/model_origins.py", "grid_codegen/algorithms/_spherize.py",
-                    "external/URDFParser")
+        # The bindings package is an input through ee_hessian_oracle's import.
+        yield from ("grid_codegen/model_descriptor.py", "grid_codegen/model_origins.py",
+                    "grid_codegen/algorithms/_spherize.py", "external/URDFParser")
         for extra in ("cuda_equivalence_runner.cu", "grid_runner_select.cuh"):
             if (root / CUDA / extra).is_file():
                 yield f"{CUDA}/{extra}"

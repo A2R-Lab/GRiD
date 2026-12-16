@@ -1028,10 +1028,12 @@ def test_fingerprint_follows_named_runners_and_local_helpers():
     # A module that uses neither keeps its narrow fingerprint.
     narrow = R._shard_fingerprint_paths({"test_cuda_kinematics_thread_invariance"})
     assert "test/cuda_equivalents/executable_cache.py" not in narrow
-    assert "bindings/grid_rbd" in narrow  # imported by the shared harness
+    # No file shared by every CUDA shard reads the bindings package. The pose
+    # Hessian oracle does, and only the flagship modules import it.
     for flagship in (R._FLAGSHIP, R._FLAGSHIP + "_fp64"):
         oracle_inputs = R._shard_fingerprint_paths({flagship})
-        for path in ("grid_codegen/model_descriptor.py",
+        assert "test/cuda_equivalents/ee_hessian_oracle.py" in oracle_inputs
+        for path in ("bindings/grid_rbd", "grid_codegen/model_descriptor.py",
                      "grid_codegen/model_origins.py", "grid_codegen/algorithms/_spherize.py",
                      "external/URDFParser"):
             assert path in oracle_inputs
@@ -1443,7 +1445,9 @@ def test_real_indirect_inputs_and_telemetry_are_narrow():
     ("test/python_wrappers", "test_consumer_artifact", "test/python_wrappers/consumer_artifact_kernel.cu"),
     (_P, "test_cuda_menu_workspace", f"{_P}/consumer_indy7.urdf"),
     (_P, "test_cuda_plant_workspace", f"{_P}/consumer_acrobot.urdf"),
-    (_P, "test_cuda_kinematics_thread_invariance", "bindings/grid_rbd"),
+    (_P, "test_cuda_executable_equivalence", "bindings/grid_rbd"),
+    (_P, "test_smem_poison", "bindings/grid_rbd"),  # nested run of the flagship module
+    (_P, "test_cuda_plant_gradient_arena", "bindings/grid_rbd"),
 ])
 def test_real_shard_refuses_carry_without_local_input(suite, module, required):
     paths = (rss._shard_fingerprint_paths({module}) if suite == _P

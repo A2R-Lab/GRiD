@@ -1601,23 +1601,6 @@ def _parser_joint_origin_model(resolved, build_dir):
     return replace(resolved, urdf_path=str(path))
 
 
-def _built_ee_hessian_oracle(spec, resolved, base_mode, build_dir):
-    """Differentiate the geometry GRiD exports using independent Pinocchio FK."""
-    from bs4 import BeautifulSoup
-    from grid_rbd.conventions import built_geometry, kinematic_urdf
-
-    # Read the same XML tree as URDFParser. Some simulator extensions (e.g.
-    # Fetch's sensor:camera) have undeclared prefixes in the source asset.
-    source = build_dir / "oracle-source.urdf"
-    source.write_text(str(BeautifulSoup(Path(resolved.urdf_path).read_bytes(), "xml")))
-    built = build_dir / "oracle-kinematics.urdf"
-    built.write_text(kinematic_urdf(built_geometry(source)))
-    # The export is the tree below the root. The adapter adds the free flyer
-    # for floating cases; the caller keeps its inertial model for dynamics.
-    return build_adapter(spec, replace(resolved, urdf_path=str(built)),
-                         base_mode=base_mode, backend="pinocchio")
-
-
 def _expected_output(reference_model, project_model, sample, name: str):
     # reference_model is the oracle (default pinocchio) for every algorithm, d2ee
     # included. EE targets are enumerated from the model-under-test `robot` so the
@@ -1918,7 +1901,8 @@ def _flagship_selected_algorithms(base_mode) -> set:
     return set(FIXED_CUDA_ALGORITHMS)
 
 
-def _run_flagship_split_cell(spec, base_mode, cell, num_threads, tmp_path, request, dtype="float"):
+def _run_flagship_split_cell(spec, base_mode, cell, num_threads, tmp_path, request, dtype="float",
+                             ee_hessian_oracle=None):
     """Validate ONE flagship split cell: codegen its subset header + compile the runner
     gated to its RUN token(s), then compare only this cell's algorithm(s) vs the oracle.
     ``dtype`` "double" is the fp64_alpha lane (test_cuda_executable_equivalence_fp64):
@@ -1966,6 +1950,7 @@ def _run_flagship_split_cell(spec, base_mode, cell, num_threads, tmp_path, reque
         codegen_algorithm_list=codegen_list,
         run_tokens=cell.run_tokens,
         dtype=dtype,
+        ee_hessian_oracle=ee_hessian_oracle,
     )
 
 
@@ -1991,11 +1976,17 @@ def _run_cuda_equivalence_case(
     codegen_algorithm_list=None,
     run_tokens=None,
     dtype="float",
+    ee_hessian_oracle=None,
 ):
     """``dtype`` ("float" | "double") selects the scalar of the whole chain: the
     header's codegen dtype and cache key, the runner's cache key and GRID_EQUIV_T,
     the stdin precision, the input echo check and the tolerance class. "float" is
-    the receipt's path and leaves every call below exactly as it was."""
+    the receipt's path and leaves every call below exactly as it was.
+
+    ``ee_hessian_oracle`` is ``ee_hessian_oracle.built_ee_hessian_oracle``, passed
+    by the modules that compare the end-effector pose Hessian. It reads the
+    bindings package, so the harness does not import it: only those modules'
+    shards carry that input."""
     if dtype not in ("float", "double"):
         raise ValueError(f"dtype must be 'float' or 'double', got {dtype!r}")
     if sample_selection is None:
@@ -2066,7 +2057,10 @@ def _run_cuda_equivalence_case(
 
     hessian_reference = reference_model
     if "end_effector_pose_hessian" in algorithms and oracle_backend == "pinocchio":
-        hessian_reference = _built_ee_hessian_oracle(spec, resolved, base_mode, build_dir)
+        if ee_hessian_oracle is None:
+            raise ValueError("comparing end_effector_pose_hessian needs ee_hessian_oracle="
+                             "built_ee_hessian_oracle (test/cuda_equivalents/ee_hessian_oracle.py)")
+        hessian_reference = ee_hessian_oracle(spec, resolved, base_mode, build_dir)
     # The dtype kwarg is passed only for double: the float call keeps its exact
     # historical shape (test/cuda_equivalents/conftest.py wraps this function
     # for the receipt's header-key records with that signature).
