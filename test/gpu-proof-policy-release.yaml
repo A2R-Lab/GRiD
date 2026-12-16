@@ -72,6 +72,7 @@ required_fingerprint_paths:
   - test/run_gpu_proof.sh
   - test/run_split_suite.py
   - test/shard_inputs.py
+  - test/test_codegen_examples.py
   - test/compile_sched.py
   - test/resource_admission.py
   - test/resource_history.py

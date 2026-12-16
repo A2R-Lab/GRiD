@@ -7,7 +7,7 @@ inside the test process). Package initializers and pytest conftests execute too.
 from __future__ import annotations
 
 import ast
-import re
+import sys
 from dataclasses import dataclass
 from functools import lru_cache
 from importlib.util import resolve_name
@@ -15,7 +15,15 @@ from pathlib import Path
 
 CUDA = "test/cuda_equivalents"
 WRAPPERS = "test/python_wrappers"
-_NATIVE_SOURCE = re.compile(r"""["']([A-Za-z0-9_]+\.(?:cu|cuh))["']""")
+# Only explicit external dependencies can be ignored. GRiD's generator,
+# bundled robot URDFs and URDFParser have a separate byte-neutrality gate.
+# The two consumer URDFs beside the tests have no replayable asset identity.
+_EXTERNAL = {"bs4", "jax", "mujoco", "numpy", "pinocchio", "pybind11",
+             "pytest", "scipy", "torch", "trimesh"}
+_GENERATOR = {"grid_codegen", "URDFParser"}
+_PACKAGES = {"grid_rbd": "bindings/grid_rbd", "grid_assets": "grid_assets/__init__.py",
+             "RBDReference": "external/RBDReference"}
+
 # These probes load the extension just built by the test from the fingerprinted
 # wrapper sources, not another Python source file from the checkout.
 _GENERATED_PROBES = {
@@ -54,18 +62,28 @@ def _parents(path: str):
 def _references(path: str, source: bytes):
     """Cache parsing by content only. Recheck file existence on every walk."""
     names = set()
+    members = set()
+    literals = set()
     unresolved = []
     package = path.rsplit("/", 1)[0].replace("/", ".")
     tree = ast.parse(source, filename=path)
     loaders = {name: name for name in ("__import__", "import_module", "spec_from_file_location",
                                        "run_module", "run_path")}
     for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            # Never stat arbitrary absolute paths, parent traversals or source
+            # text. Check existence outside the AST cache, including new files.
+            value = node.value
+            if (value and len(value.encode("utf-8", "replace")) <= 255
+                    and value.isprintable() and not value.startswith("/")
+                    and ".." not in value.split("/")):
+                literals.add(value)
+        elif isinstance(node, ast.Import):
             names.update(a.name for a in node.names)
         elif isinstance(node, ast.ImportFrom):
             base = resolve_name("." * node.level + (node.module or ""), package)
             names.add(base)
-            names.update(f"{base}.{a.name}" for a in node.names if a.name != "*")
+            members.update(f"{base}.{a.name}" for a in node.names if a.name != "*")
             if base in {"importlib", "importlib.util", "builtins", "runpy"}:
                 for alias in node.names:
                     if alias.name in loaders and alias.asname:
@@ -90,7 +108,7 @@ def _references(path: str, source: bytes):
             if name == "URDFParser":  # Pinned peer, handled by the generator gate.
                 continue
         unresolved.append(f"{path}:{node.lineno}")
-    return names, unresolved
+    return names, members, literals, unresolved
 
 
 def _cuda_inputs(root: Path, mod: str):
@@ -112,19 +130,34 @@ def _cuda_inputs(root: Path, mod: str):
         yield runner
 
 
-def _local_modules(root: Path, directory: str, names: set[str]):
-    for name in names:
+def _local_modules(root: Path, path: str, names: set[str], members: set[str], unresolved: list[str]):
+    directory = path.rsplit("/", 1)[0]
+    for name in names | members:
+        top = name.partition(".")[0]
+        if top in _PACKAGES:
+            yield _PACKAGES[top]
+            continue
+        if top in _GENERATOR or name == "external.URDFParser" or name.startswith("external.URDFParser."):
+            continue
+        if top in _EXTERNAL or top in sys.stdlib_module_names:
+            continue
         stem = name.replace(".", "/")
-        if name.partition(".")[0] in {"test", "tools", "bindings"}:
+        if top in {"test", "tools", "bindings"}:
             stems = [stem]
         else:
             # The conftests add test/ to sys.path (e.g. import build_ledger).
             # Also recognize helpers loaded from a script's own directory.
             stems = [f"test/{stem}", f"{directory}/{stem}"]
+        found = False
         for local in stems:
             for candidate in (f"{local}.py", f"{local}/__init__.py"):
                 if (root / candidate).is_file():
+                    found = True
                     yield candidate
+        # In "from foo import bar", foo must resolve but bar may be
+        # an attribute. Namespace packages have a directory and no init.
+        if not found and name in names and not any((root / stem).is_dir() for stem in stems):
+            unresolved.append(f"{path}: import {name}")
 
 
 def resolve_inputs(root: Path, modules: set[str], wrapper_helpers: dict) -> Inputs:
@@ -163,12 +196,14 @@ def resolve_inputs(root: Path, modules: set[str], wrapper_helpers: dict) -> Inpu
         if not (root / path).is_file():
             continue
         source = (root / path).read_bytes()
-        # Helpers such as the harness also own runners used by other tests.
-        if directory == CUDA:
-            for name in _NATIVE_SOURCE.findall(source.decode()):
-                if (root / CUDA / name).is_file():
-                    pending.add(f"{CUDA}/{name}")
-        names, unknown = _references(path, source)
+        names, members, literals, unknown = _references(path, source)
+        # Test fixtures may have any suffix. Outside test/ (examples and
+        # tools), the explicit helper table owns the executable selection.
+        if path.startswith("test/"):
+            for value in literals:
+                candidates = (Path(value),) if value.startswith("test/") else (
+                    Path(directory) / value, Path("test") / value)
+                pending.update(p.as_posix() for p in candidates if (root / p).is_file())
         unresolved.extend(unknown)
-        pending.update(_local_modules(root, directory, names))
+        pending.update(_local_modules(root, path, names, members, unresolved))
     return Inputs(sorted(seen), sorted(unresolved))

@@ -1028,9 +1028,10 @@ def test_fingerprint_follows_named_runners_and_local_helpers():
     # A module that uses neither keeps its narrow fingerprint.
     narrow = R._shard_fingerprint_paths({"test_cuda_kinematics_thread_invariance"})
     assert "test/cuda_equivalents/executable_cache.py" not in narrow
+    assert "bindings/grid_rbd" in narrow  # imported by the shared harness
     for flagship in (R._FLAGSHIP, R._FLAGSHIP + "_fp64"):
         oracle_inputs = R._shard_fingerprint_paths({flagship})
-        for path in ("bindings/grid_rbd", "grid_codegen/model_descriptor.py",
+        for path in ("grid_codegen/model_descriptor.py",
                      "grid_codegen/model_origins.py", "grid_codegen/algorithms/_spherize.py",
                      "external/URDFParser"):
             assert path in oracle_inputs
@@ -1358,7 +1359,7 @@ def test_real_tensor_parser_edit_demotes_its_shard_and_consumers(tmp_path, monke
     paths = {mod: rss._shard_fingerprint_paths({mod}) for mod in modules}
     for name in set().union(*paths.values()):
         target = tmp_path / name
-        if name == "external/RBDReference":
+        if (rss.REPO_ROOT / name).is_dir():
             target.mkdir(parents=True)
             (target / "source").write_text("oracle")
         else:
@@ -1436,3 +1437,49 @@ def test_real_indirect_inputs_and_telemetry_are_narrow():
     assert f"{_P}/cuda_harness.py" in centroidal
     for helper in ("test/receipt_cache_counts.py", f"{_P}/command_cache.py"):
         assert helper in centroidal and helper not in unrelated
+
+
+@pytest.mark.parametrize("suite,module,required", [
+    ("test/python_wrappers", "test_consumer_artifact", "test/python_wrappers/consumer_artifact_kernel.cu"),
+    (_P, "test_cuda_menu_workspace", f"{_P}/consumer_indy7.urdf"),
+    (_P, "test_cuda_plant_workspace", f"{_P}/consumer_acrobot.urdf"),
+    (_P, "test_cuda_kinematics_thread_invariance", "bindings/grid_rbd"),
+])
+def test_real_shard_refuses_carry_without_local_input(suite, module, required):
+    paths = (rss._shard_fingerprint_paths({module}) if suite == _P
+             else rss.wrapper_fingerprint_paths(module))
+    assert required in paths
+    shard = _mk_shard(module, [f"{suite}/{module}.py::test_x"], paths, "same")
+    assert rss._current_inputs_covered(shard)
+    shard["fingerprint"]["included_paths"] = [p for p in paths if p != required]
+    assert not rss._current_inputs_covered(shard)
+
+
+def test_data_files_and_unowned_imports_cross_suite(tmp_path, monkeypatch):
+    monkeypatch.setattr(rss, "REPO_ROOT", tmp_path)
+    cuda = tmp_path / _P
+    wrapper = tmp_path / "test/python_wrappers"
+    cuda.mkdir(parents=True)
+    wrapper.mkdir()
+    (cuda / "test_x.py").write_text("from test.python_wrappers import helper\n")
+    helper = wrapper / "helper.py"
+    code = ("from pathlib import Path\nimport numpy as np\n"
+            "p = Path(__file__).with_name('model.v2.data')\n"
+            "fixture = 'fixtures/marker.json'\n")
+    helper.write_text(code)
+    data = wrapper / "model.v2.data"
+    fixture = tmp_path / "test/fixtures/marker.json"
+    fixture.parent.mkdir()
+    fixture.touch()
+    paths = rss._shard_fingerprint_paths({"test_x"})
+    assert "test/fixtures/marker.json" in paths
+    shard = _mk_shard("cuda", [f"{_P}/test_x.py::t"], paths, "same")
+    assert rss._current_inputs_covered(shard)
+    data.touch()  # Recheck existence even with the same cached AST.
+    assert not rss._current_inputs_covered(shard)
+    shard["fingerprint"]["included_paths"].append("test/python_wrappers/model.v2.data")
+    assert rss._current_inputs_covered(shard)
+    for statement in ("import future_peer.api", "from future_peer import another",
+                      "from importlib import import_module as load\nload('future_peer')"):
+        helper.write_text(code + statement + "\n")
+        assert not rss._current_inputs_covered(shard)
