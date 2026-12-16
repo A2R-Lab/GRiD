@@ -498,36 +498,10 @@ def register_robot(
     except Exception:
         pass
 
-    # Subset build (algorithm_list) is now supported on ALL backends: the jax/torch
-    # FFI handlers are per-CORE-algo gated (#if GRID_HAS_<ALGO>), so a reduced profile
-    # builds only the requested cores on those surfaces too, and the backend wrappers
-    # map a missing-symbol AttributeError to the same clean subset error numpy raises.
-    if backend in ("jax", "torch"):
-        if backend == "jax":
-            from . import jax as framework
-        else:
-            from . import torch as framework
-        return framework.register_robot(
-            name, urdf_path, urdf_string=urdf_string, floating_base=floating_base,
-            planar_base=planar_base,
-            ee_joint_names=ee_joint_names, max_batch_size=max_batch_size,
-            cache_dir=cache_dir, force_rebuild=force_rebuild, cuda_arch=cuda_arch,
-            output_convention=output_convention, algorithm_list=algorithm_list,
-            collision=collision, collision_res=collision_res, exclude_always_overlapping=exclude_always_overlapping,
-            overlap_named_poses=overlap_named_poses, overlap_margin_m=overlap_margin_m,
-            use_joint_dynamics=use_joint_dynamics,
-            friction_model=friction_model, friction_width=friction_width,
-            cost_frames=cost_frames,
-            runtime_joint_dynamics=runtime_joint_dynamics,
-            runtime_armature=runtime_armature, armature=armature,
-            runtime_inertia=runtime_inertia,
-            runtime_transform=runtime_transform, enable_tool=enable_tool,
-            contact_frames=contact_frames,
-            enable_mujoco_kernels=enable_mujoco_kernels,
-            assume_unit_quaternions=assume_unit_quaternions, dtype=dtype)
-
-    cache_key, so_path, meta = warm_robot(
-        name, urdf_path, urdf_string=urdf_string, floating_base=floating_base,
+    # Forward the same build request to every backend. Leave an omitted
+    # dynamics override unset until warm_robot resolves the build identity.
+    options = dict(
+        urdf_string=urdf_string, floating_base=floating_base,
         planar_base=planar_base,
         ee_joint_names=ee_joint_names, max_batch_size=max_batch_size,
         cache_dir=cache_dir, force_rebuild=force_rebuild, cuda_arch=cuda_arch,
@@ -544,6 +518,14 @@ def register_robot(
         overlap_named_poses=overlap_named_poses, overlap_margin_m=overlap_margin_m,
         assume_unit_quaternions=assume_unit_quaternions,
     )
+    if backend in ("jax", "torch"):
+        if backend == "jax":
+            from . import jax as framework
+        else:
+            from . import torch as framework
+        return framework.register_robot(name, urdf_path, **options)
+
+    cache_key, so_path, meta = warm_robot(name, urdf_path, **options)
     handle = RobotHandle(name, str(so_path), meta)
     # The convention has already selected the joint-dynamics build default. It
     # also selects the handle’s coordinate and wrench conventions at runtime.
@@ -892,6 +874,11 @@ def _register_on_miss(name: str, cache_dir, urdf_path: str | None, register_opts
     """get_robot's just-in-time path: a miss with a URDF registers it (the
     build notice tells the user what is happening); a hit is untouched."""
     if urdf_path is None:
+        if register_opts:
+            raise TypeError(
+                f"get_robot() received build options {sorted(register_opts)} but no urdf_path=. "
+                "A registered robot is looked up by name only; pass urdf_path= to build it "
+                "on a miss, or drop the build options.")
         return
     cd = Path(cache_dir).expanduser() if cache_dir else default_cache_dir()
     if manifest_lookup(cd, name) is None:
@@ -930,11 +917,6 @@ def get_robot(name: str, cache_dir: str | Path | None = None, *,
         from . import torch as _torch_backend
         return _torch_backend.get_robot(name, cache_dir, output_convention=output_convention,
                                         urdf_path=urdf_path, **register_opts)
-    if register_opts and urdf_path is None:
-        raise TypeError(
-            f"get_robot() received build options {sorted(register_opts)} but no urdf_path=. "
-            f"A registered robot is looked up by name only; pass urdf_path= to build it "
-            f"on a miss, or drop the build options.")
     _register_on_miss(name, cache_dir, urdf_path, register_opts, output_convention=output_convention)
     cache_dir = Path(cache_dir).expanduser() if cache_dir else default_cache_dir()
     entry = manifest_lookup(cache_dir, name)

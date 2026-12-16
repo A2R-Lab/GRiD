@@ -1785,11 +1785,6 @@ def get_robot(name: str, cache_dir: str | Path | None = None, *,
     ``output_convention`` ('pinocchio' or 'mujoco') mirrors register_robot and
     can also be set later via the handle's ``output_convention`` property."""
     _require_torch()  # fail early with install guidance if torch is missing
-    if register_opts and urdf_path is None:
-        raise TypeError(
-            f"get_robot() received build options {sorted(register_opts)} but no urdf_path=. "
-            f"A registered robot is looked up by name only; pass urdf_path= to build it "
-            f"on a miss, or drop the build options.")
     _grid_rbd._register_on_miss(name, cache_dir, urdf_path, register_opts, output_convention=output_convention)   # just-in-time compile on a miss
     base = _grid_rbd.get_robot(name, cache_dir=cache_dir, _profile_overlay="torch")  # E6
     _install_torch_device_pool(base)
