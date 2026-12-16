@@ -1,8 +1,10 @@
 """Test-side inputs for split receipts. Never import or execute the modules.
 
-Generator/asset changes have separate replay gates. Track named imports within
-test, tools and bindings here, including telemetry (receipt_cache_counts runs
-inside the test process). Package initializers and pytest conftests execute too.
+Generator and bundled-model changes have separate replay gates, for CUDA shards
+only: a wrapper shard carries across a generator edit (the stated limit of the
+everyday policy, closed by the release pass). Track named imports within test,
+tools and bindings here, including telemetry (receipt_cache_counts runs inside
+the test process). Package initializers and pytest conftests execute too.
 """
 from __future__ import annotations
 
@@ -15,14 +17,17 @@ from pathlib import Path
 
 CUDA = "test/cuda_equivalents"
 WRAPPERS = "test/python_wrappers"
-# Only explicit external dependencies can be ignored. GRiD's generator,
-# bundled robot URDFs and URDFParser have a separate byte-neutrality gate.
-# The two consumer URDFs beside the tests have no replayable asset identity.
+# Only explicit external dependencies can be ignored. For CUDA shards the
+# generator, the bundled robot URDFs and URDFParser's code have a separate
+# byte-neutrality gate. Models that gate cannot identify are inputs here: the
+# two consumer URDFs beside the tests, and the fixture models inside the
+# URDFParser checkout (PARSER below), which header replay records without a hash.
 _EXTERNAL = {"bs4", "jax", "mujoco", "numpy", "pinocchio", "pybind11",
              "pytest", "scipy", "torch", "trimesh"}
 _GENERATOR = {"grid_codegen", "URDFParser"}
 _PACKAGES = {"grid_rbd": "bindings/grid_rbd", "grid_assets": "grid_assets/__init__.py",
              "RBDReference": "external/RBDReference"}
+PARSER = "external/URDFParser"
 
 # These probes load the extension just built by the test from the fingerprinted
 # wrapper sources, not another Python source file from the checkout.
@@ -64,6 +69,7 @@ def _references(path: str, source: bytes):
     names = set()
     members = set()
     literals = set()
+    parts = set()
     unresolved = []
     package = path.rsplit("/", 1)[0].replace("/", ".")
     tree = ast.parse(source, filename=path)
@@ -74,6 +80,8 @@ def _references(path: str, source: bytes):
             # Never stat arbitrary absolute paths, parent traversals or source
             # text. Check existence outside the AST cache, including new files.
             value = node.value
+            if len(value) <= 255:
+                parts.update(value.split("/"))
             if (value and len(value.encode("utf-8", "replace")) <= 255
                     and value.isprintable() and not value.startswith("/")
                     and ".." not in value.split("/")):
@@ -108,7 +116,11 @@ def _references(path: str, source: bytes):
             if name == "URDFParser":  # Pinned peer, handled by the generator gate.
                 continue
         unresolved.append(f"{path}:{node.lineno}")
-    return names, members, literals, unresolved
+    # A fixture model is reached as <URDFParser>/tests/fixtures/<name>.urdf, with
+    # the checkout named by a path string or by the imported package's __file__.
+    parser = "URDFParser" in parts or any(
+        n.partition(".")[0] == "URDFParser" or n.startswith("external.URDFParser") for n in names)
+    return names, members, literals, unresolved, parser and "fixtures" in parts
 
 
 def _cuda_inputs(root: Path, mod: str):
@@ -119,7 +131,7 @@ def _cuda_inputs(root: Path, mod: str):
         # EE Hessian oracle inputs can change with identical generated headers.
         # The bindings package is an input through ee_hessian_oracle's import.
         yield from ("grid_codegen/model_descriptor.py", "grid_codegen/model_origins.py",
-                    "grid_codegen/algorithms/_spherize.py", "external/URDFParser")
+                    "grid_codegen/algorithms/_spherize.py", PARSER)
         for extra in ("cuda_equivalence_runner.cu", "grid_runner_select.cuh"):
             if (root / CUDA / extra).is_file():
                 yield f"{CUDA}/{extra}"
@@ -196,7 +208,7 @@ def resolve_inputs(root: Path, modules: set[str], wrapper_helpers: dict) -> Inpu
         if not (root / path).is_file():
             continue
         source = (root / path).read_bytes()
-        names, members, literals, unknown = _references(path, source)
+        names, members, literals, unknown, parser_fixtures = _references(path, source)
         # Test fixtures may have any suffix. Outside test/ (examples and
         # tools), the explicit helper table owns the executable selection.
         if path.startswith("test/"):
@@ -204,6 +216,8 @@ def resolve_inputs(root: Path, modules: set[str], wrapper_helpers: dict) -> Inpu
                 candidates = (Path(value),) if value.startswith("test/") else (
                     Path(directory) / value, Path("test") / value)
                 pending.update(p.as_posix() for p in candidates if (root / p).is_file())
+            if parser_fixtures:
+                pending.add(PARSER)
         unresolved.extend(unknown)
         pending.update(_local_modules(root, path, names, members, unresolved))
     return Inputs(sorted(seen), sorted(unresolved))

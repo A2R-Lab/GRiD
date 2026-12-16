@@ -1448,6 +1448,12 @@ def test_real_indirect_inputs_and_telemetry_are_narrow():
     (_P, "test_cuda_executable_equivalence", "bindings/grid_rbd"),
     (_P, "test_smem_poison", "bindings/grid_rbd"),  # nested run of the flagship module
     (_P, "test_cuda_plant_gradient_arena", "bindings/grid_rbd"),
+    # Fixture models inside the URDFParser checkout: replay records no hash for them.
+    (_P, "test_cuda_spherical_equivalence", "external/URDFParser"),  # path parts
+    (_P, "test_cuda_model_descriptor", "external/URDFParser"),  # directory string
+    (_P, "test_cuda_plant_workspace", "external/URDFParser"),  # whole path
+    ("test/python_wrappers", "test_assume_unit_quaternions", "external/URDFParser"),  # package __file__
+    ("test/python_wrappers", "test_loaded_bias", "external/URDFParser"),
 ])
 def test_real_shard_refuses_carry_without_local_input(suite, module, required):
     paths = (rss._shard_fingerprint_paths({module}) if suite == _P
@@ -1487,3 +1493,24 @@ def test_data_files_and_unowned_imports_cross_suite(tmp_path, monkeypatch):
                       "from importlib import import_module as load\nload('future_peer')"):
         helper.write_text(code + statement + "\n")
         assert not rss._current_inputs_covered(shard)
+
+
+def test_parser_fixture_models_make_the_parser_pin_an_input(tmp_path, monkeypatch):
+    monkeypatch.setattr(rss, "REPO_ROOT", tmp_path)
+    cuda = tmp_path / _P
+    cuda.mkdir(parents=True)
+    (tmp_path / "external/URDFParser").mkdir(parents=True)
+    forms = {
+        "parts": 'from pathlib import Path\nD = Path("external") / "URDFParser" / "tests" / "fixtures"\n',
+        "string": "F = 'external/URDFParser/tests/fixtures/arm.urdf'\n",
+        "package": 'import URDFParser as parser\nF = parser.__file__ + "/../tests/fixtures/arm.urdf"\n',
+        "helper": "from test.cuda_equivalents import oracle\n",
+        # A parser import alone is generator code. Another fixtures directory is not the parser's.
+        "code_only": "from URDFParser import URDFParser\n",
+        "other_fixtures": 'from pathlib import Path\nF = Path(__file__).with_name("fixtures") / "a.cuh"\n',
+    }
+    (cuda / "oracle.py").write_text("FIX = 'URDFParser/tests/fixtures'\n")
+    for name, source in forms.items():
+        (cuda / f"test_{name}.py").write_text(source)
+        paths = rss._shard_fingerprint_paths({f"test_{name}"})
+        assert ("external/URDFParser" in paths) == (name not in {"code_only", "other_fixtures"}), name
