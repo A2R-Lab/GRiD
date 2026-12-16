@@ -40,6 +40,16 @@ def test_mujoco_force_keywords_follow_cabi_inputs():
     from grid_codegen.abi_specs import ABI_SPECS
     from grid_codegen.mujoco_view_gen import DERIVATIVE_KEYS, VALUE_KEYS, view_method
 
+    # Adding force arguments to a MuJoCo view needs a reviewed world-frame
+    # conversion in its implementation, even if the ABI already accepts f_ext.
+    force_views = {
+        "inverse_dynamics", "forward_dynamics", "aba",
+        "inverse_dynamics_gradient", "forward_dynamics_gradient",
+        "idsva_so", "fdsva_so", "integrator", "integrator_gradient",
+        "plant_step", "plant_step_gradient",
+    }
+    assert {key for key in (*VALUE_KEYS, *DERIVATIVE_KEYS)
+            if ABI_SPECS[key].f_ext_mode == "optional"} == force_views
     force_keywords = {"f_ext", "wrench_convention", "point"}
     # Exercise a producer as a negative control without adding it to the view.
     for key in (*VALUE_KEYS, *DERIVATIVE_KEYS, "f_ext_contact"):
