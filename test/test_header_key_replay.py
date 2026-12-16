@@ -116,12 +116,10 @@ def test_plan_refresh_per_shard_replay(monkeypatch, tmp_path):
            "test/cuda_equivalents/test_c.py::t3"]
     old = {"repo": {"commit_sha": "deadbeef"},
            "shards": [
-               {"name": "cuda_clean", "domain": "cuda", "node_ids": [ids[0]],
-                "fingerprint": {"included_paths": ["p"], "digest": "F"}},
-               {"name": "cuda_rotated", "domain": "cuda", "node_ids": [ids[1]],
-                "fingerprint": {"included_paths": ["p"], "digest": "F"}},
-               {"name": "cuda_norec", "domain": "cuda", "node_ids": [ids[2]],
-                "fingerprint": {"included_paths": ["p"], "digest": "F"}}],
+               {"name": name, "domain": "cuda", "node_ids": [nid],
+                "fingerprint": {"included_paths": rss._shard_fingerprint_paths({rss._atom_key(nid)[0]}),
+                                "digest": "F"}}
+               for name, nid in zip(("cuda_clean", "cuda_rotated", "cuda_norec"), ids)],
            "tests": []}
     monkeypatch.setattr(codegen_neutrality, "codegen_inputs_changed",
                         lambda sha: True)

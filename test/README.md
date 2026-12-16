@@ -50,7 +50,8 @@ The split driver stack:
 everyday refresh, `--full` a fresh release receipt, `--finalize <run>` verifies
 a committed run; it strips `GRID_*` from its env and holds the timing lock),
 `run_split_suite.py` (the driver the launcher runs: shard
-partition/resume/carry), `run_gpu_proof.sh` (a thin wrapper over that driver
+partition/resume/carry), `shard_inputs.py` (transitive local imports, pytest
+hooks and per-shard files for both GPU suites), `run_gpu_proof.sh` (a thin wrapper over that driver
 for ad-hoc runs; `SPLIT=1` selects it, `SCOPE=smoke|curated` narrows a local
 diagnostic that is never a candidate receipt),
 `receipt_integrity.py` (header-key verification, `--write-manifest` for

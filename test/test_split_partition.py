@@ -54,17 +54,23 @@ def test_branched_clearance_oracle_and_device_caller_are_shard_inputs():
 def test_wrapper_fingerprints_follow_local_imports():
     """Every repo-local module a wrapper test imports is in its shard paths
     and in the receipt-level lists, so an edit to a helper stales its users."""
-    listed = (rss.REPO_ROOT / "pyproject.toml").read_text()
-    release = (rss.REPO_ROOT / "test/gpu-proof-policy-release.yaml").read_text()
+    import yaml
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        import tomli as tomllib
+
+    listed = tomllib.loads((rss.REPO_ROOT / "pyproject.toml").read_text())["tool"]["gpu_proof"]
+    release = yaml.safe_load((rss.REPO_ROOT / "test/gpu-proof-policy-release.yaml").read_text())
+    scope = set(listed["fingerprint_paths"]) & set(release["required_fingerprint_paths"])
+    assert "test/shard_inputs.py" in scope
     seen = {}
     for source in sorted(rss.WRAPPERS_DIR.glob("test_*.py")):
-        helpers = rss._wrapper_local_imports(source.stem)
-        assert set(helpers) <= set(rss.wrapper_fingerprint_paths(source.stem))
+        helpers = rss.wrapper_fingerprint_paths(source.stem)
+        assert helpers == sorted(set(helpers))
         seen[source.stem] = helpers
         for path in helpers:
-            covered = any(path == root or path.startswith(root + "/")
-                          for root in ("test/cuda_equivalents", "test/python_wrappers"))
-            assert covered or (path in listed and path in release), path
+            assert any(path == root or path.startswith(root + "/") for root in scope), path
     assert "test/test_armature_mixed_spherical.py" in seen["test_armature_mixed_spherical"]
     assert "test/python_wrappers/test_runtime_inertia.py" in seen["test_tool"]
     assert "test/python_wrappers/_cabi_canary.py" in seen["test_numpy_host_transfer"]
@@ -669,11 +675,12 @@ def test_plan_refresh_stale_detection_and_repack(monkeypatch, capsys):
     # the carried/stale wrapper fixtures record the NEW-style path lists.
     _W1 = rss.wrapper_fingerprint_paths("test_w1")
     _W2 = rss.wrapper_fingerprint_paths("test_w2")
-    now = {("a.py",): "d1", ("b.py",): "d2", tuple(_W1): "w1", tuple(_W2): "NEW"}
+    current = rss._shard_fingerprint_paths({FLAGSHIP})
+    now = {tuple(current): "d1", ("b.py",): "d2", tuple(_W1): "w1", tuple(_W2): "NEW"}
     clean_ids = [_fid("iiwa14", "fixed", "crba", t) for t in (1, 32)]
     stale_ids = [_fid("go2", "floating", "aba", t) for t in (1, 32)]
     old = {"shards": [
-        _mk_shard("cuda_00_clean", clean_ids, ["a.py"], "d1"),
+        _mk_shard("cuda_00_clean", clean_ids, current, "d1"),
         _mk_shard("cuda_01_stale", stale_ids, ["b.py"], "CHANGED"),
         _mk_shard("test_w1", ["test/python_wrappers/test_w1.py::t"], _W1, "w1"),
         _mk_shard("test_w2", ["test/python_wrappers/test_w2.py::t"], _W2, "OLD"),
@@ -719,10 +726,10 @@ def test_plan_refresh_edge_cases(monkeypatch):
     monkeypatch.setattr(codegen_neutrality, "cuda_carry_soundness",
                         lambda r: (True, "stubbed neutral"))
     ids = [_fid("iiwa14", "fixed", "crba", 1)]
-    fn = {"a.py": "d1", "b.py": "CHANGED"}.__getitem__
-    fn1 = lambda paths: fn(paths[0])
+    current = rss._shard_fingerprint_paths({FLAGSHIP})
+    fn1 = lambda paths: "d1" if paths == current else "CHANGED"
     # stale cuda shard with ZERO fresh atoms to fill its name -> refuse
-    old = {"shards": [_mk_shard("cuda_00_crba", ids, ["a.py"], "d1"),
+    old = {"shards": [_mk_shard("cuda_00_crba", ids, current, "d1"),
                       _mk_shard("cuda_00_misc", ["x::y"], ["b.py"], "d2")]}
     with pytest.raises(RuntimeError, match="cannot shadow"):
         rss.plan_refresh(old, ids, [], {}, 7200.0, _plan(old, fn1))
@@ -772,8 +779,8 @@ def test_plan_refresh_asset_change_demotes_covering_shards(monkeypatch):
     hit_ids = [_fid("rizon4", "fixed", "inverse_dynamics", t) for t in (1, 32)]
     safe_ids = [_fid("iiwa14", "fixed", "crba", t) for t in (1, 32)]
     old = {"repo": {"commit_sha": "0" * 40},
-           "shards": [_mk_shard("cuda_00_rizon4", hit_ids, ["a.py"], "d1"),
-                      _mk_shard("cuda_01_iiwa14", safe_ids, ["a.py"], "d1")]}
+           "shards": [_mk_shard("cuda_00_rizon4", hit_ids, rss._shard_fingerprint_paths({FLAGSHIP}), "d1"),
+                      _mk_shard("cuda_01_iiwa14", safe_ids, rss._shard_fingerprint_paths({FLAGSHIP}), "d1")]}
     stale, carried, _, fresh = rss.plan_refresh(
         old, hit_ids + safe_ids, [], {}, 7200.0, _plan(old, lambda paths: "d1"))
     assert set(stale) == {"cuda_00_rizon4"}
@@ -826,8 +833,8 @@ def test_plan_refresh_cuda_carry_gate(monkeypatch):
     ids = [_fid("iiwa14", "fixed", "crba", 1), _fid("go2", "fixed", "crba", 1)]
     _W = rss.wrapper_fingerprint_paths("test_w")
     old = {"repo": {"commit_sha": "deadbeef", "dirty": False}, "shards": [
-        _mk_shard("cuda_00_x", [ids[0]], ["test/cuda_equivalents/a.py"], "SAME"),
-        _mk_shard("cuda_01_y", [ids[1]], ["test/cuda_equivalents/b.py"], "SAME"),
+        _mk_shard("cuda_00_x", [ids[0]], rss._shard_fingerprint_paths({FLAGSHIP}), "SAME"),
+        _mk_shard("cuda_01_y", [ids[1]], rss._shard_fingerprint_paths({FLAGSHIP}), "SAME"),
         _mk_shard("test_w", ["test/python_wrappers/test_w.py::t"], _W, "SAME"),
     ]}
     same = lambda paths: "SAME"
@@ -920,8 +927,8 @@ def test_plan_refresh_never_carries_recorded_failures(monkeypatch):
            "tests": [{"node_id": ids[0], "outcome": "failed"},
                      {"node_id": ids[1], "outcome": "passed"}],
            "shards": [
-        _mk_shard("cuda_00_bad", [ids[0]], ["test/cuda_equivalents/a.py"], "SAME"),
-        _mk_shard("cuda_01_good", [ids[1]], ["test/cuda_equivalents/b.py"], "SAME"),
+        _mk_shard("cuda_00_bad", [ids[0]], rss._shard_fingerprint_paths({FLAGSHIP}), "SAME"),
+        _mk_shard("cuda_01_good", [ids[1]], rss._shard_fingerprint_paths({FLAGSHIP}), "SAME"),
     ]}
     stale, carried, wrap_run, cuda_fresh = rss.plan_refresh(
         old, ids, [], {}, 7200.0, _plan(old, lambda paths: "SAME"))
@@ -1072,9 +1079,10 @@ def test_plan_refresh_dirty_old_receipt_carries_nothing(monkeypatch):
                         lambda r: (True, "stubbed neutral"))
     _W = rss.wrapper_fingerprint_paths("test_w")
     ids = [_fid("iiwa14", "fixed", "crba", t) for t in (1, 32)]
-    shards = [_mk_shard("cuda_00_x", ids, ["a.py"], "d1"),
+    current = rss._shard_fingerprint_paths({FLAGSHIP})
+    shards = [_mk_shard("cuda_00_x", ids, current, "d1"),
               _mk_shard("test_w", ["test/python_wrappers/test_w.py::t"], _W, "w")]
-    now = {("a.py",): "d1", tuple(_W): "w"}
+    now = {tuple(current): "d1", tuple(_W): "w"}
     fn = lambda paths: now[tuple(paths)]
     clean = {"repo": {"commit_sha": "abc", "dirty": False}, "shards": shards}
     stale, carried, wrap_run, cuda_fresh = rss.plan_refresh(
@@ -1114,6 +1122,7 @@ def test_plan_refresh_uses_the_real_plan_carry(tmp_path, monkeypatch):
     from pytest_gpu_proof.merge import plan_carry
 
     repo = tmp_path / "repo"
+    monkeypatch.setattr(rss, "REPO_ROOT", repo)
     (repo / "test/python_wrappers").mkdir(parents=True)
     (repo / "bindings/grid_rbd").mkdir(parents=True)
     (repo / "test/python_wrappers/test_a.py").write_text("def test_a(): pass\n")
@@ -1248,7 +1257,8 @@ def test_fingerprint_follows_package_form_helper_imports(tmp_path, monkeypatch):
     helper import too; it used to escape the fingerprint (revolute_mimic_
     mechanics.py, test_cuda_frame_jacobian.py), so an edit to the helper left
     the importing shard carried against stale bytes."""
-    cuda = tmp_path / "cuda"; cuda.mkdir()
+    cuda = tmp_path / _P
+    cuda.mkdir(parents=True)
     (cuda / "helper_a.py").write_text("A = 1\n")
     (cuda / "helper_b.py").write_text("B = 1\n")
     (cuda / "cuda_harness.py").write_text("H = 1\n")
@@ -1258,6 +1268,171 @@ def test_fingerprint_follows_package_form_helper_imports(tmp_path, monkeypatch):
         "from test.cuda_equivalents import cuda_harness\n"
         "import numpy as np\n"
         "def f():\n    from test.cuda_equivalents import helper_missing\n")
-    monkeypatch.setattr(rss, "CUDA_DIR", cuda)
-    deps = rss._module_local_dependencies("test_cuda_x", set())
-    assert deps == ["test/cuda_equivalents/helper_a.py", "test/cuda_equivalents/helper_b.py"]
+    monkeypatch.setattr(rss, "REPO_ROOT", tmp_path)
+    deps = rss._shard_fingerprint_paths({"test_cuda_x"})
+    assert deps == ["external/RBDReference", f"{_P}/cuda_harness.py", f"{_P}/helper_a.py",
+                    f"{_P}/helper_b.py", f"{_P}/test_cuda_x.py"]
+
+
+def test_nested_cross_suite_imports_conftests_and_cycles(tmp_path, monkeypatch):
+    files = {
+        "test/conftest.py": "from test import fixture_helper\n",
+        "test/fixture_helper.py": "",
+        f"{_P}/conftest.py": "from . import cuda_setup\n",
+        f"{_P}/cuda_setup.py": "",
+        f"{_P}/test_cuda_x.py": "def check():\n    from . import helper as h\n",
+        f"{_P}/cuda_x_runner.cu": "",
+        f"{_P}/helper.py": "from ..python_wrappers import bridge as b\n",
+        "test/python_wrappers/__init__.py": "import tools.init_helper\n",
+        "test/python_wrappers/conftest.py": "",
+        "test/python_wrappers/bridge.py": "import test.cuda_equivalents.helper as h, tools.reader\n",
+        "tools/init_helper.py": "",
+        "tools/reader.py": "from bindings.tests import model\n",
+        "bindings/tests/model.py": "",
+    }
+    for name, source in files.items():
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(source)
+    monkeypatch.setattr(rss, "REPO_ROOT", tmp_path)
+    paths = rss._shard_fingerprint_paths({"test_cuda_x"})
+    # Importing a helper doesn't run the other suite's pytest hooks.
+    expected = set(files) - {"test/python_wrappers/conftest.py"}
+    assert paths == sorted(expected | {"external/RBDReference"})
+    wrapper = rss.wrapper_fingerprint_paths("bridge")
+    assert "test/python_wrappers/conftest.py" in wrapper and f"{_P}/conftest.py" not in wrapper
+    assert {f"{_P}/helper.py", "bindings/tests/model.py", "tools/init_helper.py"} <= set(wrapper)
+    # The same process must see a helper edit, including a new dependency.
+    (tmp_path / "tools/reader.py").write_text("from tools import later\n")
+    (tmp_path / "tools/later.py").write_text("")
+    assert "tools/later.py" in rss._shard_fingerprint_paths({"test_cuda_x"})
+
+
+def test_dynamic_import_requires_known_input(tmp_path, monkeypatch):
+    cuda = tmp_path / _P
+    cuda.mkdir(parents=True)
+    monkeypatch.setattr(rss, "REPO_ROOT", tmp_path)
+    source = cuda / "test_cuda_x.py"
+    (cuda / "helper.py").write_text("")
+    source.write_text("import importlib as i\ni.import_module('test.cuda_equivalents.helper')\n")
+    paths = rss._shard_fingerprint_paths({"test_cuda_x"})
+    assert f"{_P}/helper.py" in paths
+    shard = _mk_shard("cuda", [f"{_P}/test_cuda_x.py::t"], paths, "same")
+    assert rss._current_inputs_covered(shard)
+    source.write_text("from importlib import import_module as load\nload(module_name)\n")
+    assert not rss._current_inputs_covered(shard)
+
+
+def test_refresh_cuda_requires_current_inputs_for_every_member(monkeypatch):
+    import codegen_neutrality
+    monkeypatch.setattr(codegen_neutrality, "cuda_carry_soundness", lambda _: (True, "neutral"))
+    mods = {"test_cuda_polynomial_coupling", "test_cuda_base_force"}
+    ids = [f"{_P}/{m}.py::test_x" for m in sorted(mods)]
+    current = rss._shard_fingerprint_paths(mods)
+    for helper in (f"{_P}/test_cuda_dccrba.py", f"{_P}/cuda_dccrba_smoke_runner.cu",
+                   f"{_P}/free_body_contract.urdf", f"{_P}/conftest.py", "test/conftest.py",
+                   "test/build_ledger.py", "test/receipt_cache_counts.py"):
+        assert helper in current
+        shard = _mk_shard("recycled", ids, [p for p in current if p != helper], "same")
+        old = {"shards": [shard]}
+        plan = _plan(old, lambda _: "same")
+        stale, carried, _, fresh = rss.plan_refresh(old, ids, [], {}, 7200, plan)
+        assert stale == ["recycled"] and not carried
+        assert sorted(n for s in fresh for n in s.targets) == ids
+        shard["fingerprint"]["included_paths"] = current + ["test/helpers.py"]
+        assert rss.plan_refresh(old, ids, [], {}, 7200, plan) == ([], ["recycled"], [], [])
+        shard["fingerprint"]["excluded_paths"] = [helper]
+        assert not rss._current_inputs_covered(shard)
+
+
+def test_real_tensor_parser_edit_demotes_its_shard_and_consumers(tmp_path, monkeypatch):
+    """Use real sources and the plugin's actual git digest, without importing CUDA."""
+    import shutil
+    import subprocess
+    import codegen_neutrality
+    from pytest_gpu_proof.fingerprint import compute_fingerprint
+    from pytest_gpu_proof.merge import plan_carry
+
+    modules = ("test_cuda_dccrba", "test_cuda_polynomial_coupling",
+               "test_cuda_kinematics_thread_invariance")
+    paths = {mod: rss._shard_fingerprint_paths({mod}) for mod in modules}
+    for name in set().union(*paths.values()):
+        target = tmp_path / name
+        if name == "external/RBDReference":
+            target.mkdir(parents=True)
+            (target / "source").write_text("oracle")
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(rss.REPO_ROOT / name, target)
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    git("init", "-q")
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.invalid")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    monkeypatch.setattr(rss, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(codegen_neutrality, "REPO_ROOT", tmp_path)
+    ids = [f"{_P}/{mod}.py::test_x" for mod in modules]
+    old = {"schema_version": "3", "repo": {"commit_sha": git("rev-parse", "HEAD"), "dirty": False},
+           "shards": [{"name": mod, "node_ids": [nid], "dirty": False, "carried": None,
+                       "fingerprint": compute_fingerprint(paths[mod], root=str(tmp_path))}
+                      for mod, nid in zip(modules, ids)]}
+
+    def refresh():
+        return rss.plan_refresh(old, ids, [], {}, 7200, plan_carry(old, repo_root=str(tmp_path)))
+
+    assert refresh() == ([], list(modules), [], [])
+    helper = tmp_path / _P / "test_cuda_dccrba.py"
+    original = helper.read_text()
+    assert "t[row, k, m] =" in original
+    helper.write_text(original.replace("t[row, k, m] =", "t[row, m, k] ="))
+    git("commit", "-qam", "transpose tensor helper")
+    stale, carried, _, fresh = refresh()
+    assert stale == list(modules[:2]) and carried == [modules[2]]
+    assert sorted(n for s in fresh for n in s.targets) == sorted(ids[:2])
+
+
+def test_recorded_directory_must_cover_required_files_without_exclusions():
+    from test.shard_inputs import Inputs
+
+    inputs = Inputs(["test/helpers/model.py", "bindings/grid_rbd"], [])
+    scope = {"included_paths": ["test", "bindings/grid_rbd"]}
+    assert inputs.covered_by(scope)
+    assert inputs.covered_by(dict(scope, excluded_paths=["test/helpers/unused.py", "bindings/grid_rbd2"]))
+    assert not inputs.covered_by(dict(scope, excluded_paths=["test/helpers"]))
+    assert not inputs.covered_by(dict(scope, excluded_paths=["bindings/grid_rbd/loader.py"]))
+    assert not inputs.covered_by({"included_paths": ["test/helper", "bindings/grid_rbd"]})
+
+
+def test_manual_or_resumed_merge_checks_only_unshadowed_shards(tmp_path):
+    nid = f"{_P}/test_cuda_polynomial_coupling.py::t"
+    old = _mk_shard("recycled", [nid], [nid.split("::")[0]], "same")
+    source = tmp_path / "old.json"
+    source.write_text(json.dumps({"shards": [old]}))
+    fresh = tmp_path / "other.json"
+    fresh.write_text(json.dumps({"shards": [{"name": "other"}]}))
+    assert rss._uncovered_carries(source, [fresh]) == ["recycled"]
+    fresh.write_text(json.dumps({"shards": [{"name": "recycled"}]}))
+    assert not rss._uncovered_carries(source, [fresh])
+
+
+def test_nested_pytest_and_harness_runner_are_owned():
+    child = f"{_P}/{FLAGSHIP}.py"
+    poison = rss._shard_fingerprint_paths({"test_smem_poison"})
+    kinematics = rss._shard_fingerprint_paths({"test_cuda_kinematics_thread_invariance"})
+    assert child in poison and child not in kinematics
+    for path in (f"{_P}/cuda_equivalence_runner.cu", f"{_P}/grid_runner_select.cuh"):
+        assert path in poison and path in kinematics
+
+
+def test_real_indirect_inputs_and_telemetry_are_narrow():
+    world = rss._shard_fingerprint_paths({"test_cuda_idsva_so_world_frame"})
+    centroidal = rss.wrapper_fingerprint_paths("test_centroidal_energy_frame")
+    unrelated = rss.wrapper_fingerprint_paths("test_tool")
+    assert f"{_P}/hessian_checks.py" in world
+    assert f"{_P}/cuda_harness.py" in centroidal
+    for helper in ("test/receipt_cache_counts.py", f"{_P}/command_cache.py"):
+        assert helper in centroidal and helper not in unrelated
