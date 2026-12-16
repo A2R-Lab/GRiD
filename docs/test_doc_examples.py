@@ -4,6 +4,8 @@ import csv
 import importlib.util
 import os
 import re
+import shutil
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -307,7 +309,49 @@ def test_jax_ik_example_uses_only_jax_and_grid_rbd():
     assert {"jax", "grid_rbd"} <= imported
     assert imported <= {"jax", "grid_rbd", "argparse", "sys", "pathlib", "__future__"}, imported
     page = (ROOT / "docs/source/user_guide/python/jax_ik_gradient_descent.rst").read_text()
-    assert "examples/python/ik_gradient_descent.py" in page
+    assert ':download:`ik_gradient_descent.py <../../../../examples/python/ik_gradient_descent.py>`' in page
+    assert 'grid_rbd.load_robot(grid_rbd.example_urdf("iiwa14"), backend="jax")' in page
+    assert "grid_assets" not in page
+
+
+def test_jax_ik_download_selects_the_model_before_registration(tmp_path, monkeypatch):
+    import grid_rbd
+
+    script = tmp_path / "ik_gradient_descent.py"
+    shutil.copyfile(ROOT / "examples/python" / script.name, script)
+    monkeypatch.chdir(tmp_path)
+    example = _load_script(script)
+    # JAX is optional on the CPU lane. Stop at the first GPU operation.
+    monkeypatch.setitem(sys.modules, "jax", SimpleNamespace(numpy=np))
+    monkeypatch.setitem(sys.modules, "jax.numpy", np)
+    calls = []
+
+    class StopAtRegistration(Exception):
+        pass
+
+    def capture(urdf, *, backend):
+        calls.append((Path(urdf).resolve(), backend))
+        raise StopAtRegistration
+
+    monkeypatch.setattr(grid_rbd, "load_robot", capture)
+    packaged = Path(grid_rbd.example_urdf("iiwa14")).resolve()
+    monkeypatch.setattr(sys, "argv", [script.name])
+    with pytest.raises(StopAtRegistration):
+        example.main()
+    assert calls == [(packaged, "jax")]
+
+    custom = tmp_path / "my arm.urdf"
+    shutil.copyfile(packaged, custom)
+    monkeypatch.delattr(grid_rbd, "example_urdf")  # Explicit paths bypass the packaged model.
+    monkeypatch.setattr(sys, "argv", [script.name, "--urdf", custom.name])
+    with pytest.raises(StopAtRegistration):
+        example.main()
+    assert calls[-1] == (custom, "jax")
+
+    monkeypatch.setattr(sys, "argv", [script.name, "--urdf", "missing.urdf"])
+    with pytest.raises(SystemExit, match="URDF not found: missing.urdf"):
+        example.main()
+    assert len(calls) == 2
 
 
 def test_reference_integrator_constant_acceleration():

@@ -11,7 +11,11 @@ optimiser library is involved.
 The targets are end-effector positions of known joint configurations, so each
 one is reachable and the final error is a direct measure of convergence.
 
-    .venv/bin/python examples/python/ik_gradient_descent.py [--steps 300] [--batch 8]
+    python ik_gradient_descent.py [--steps 300] [--batch 8]
+
+The default is the iiwa14 shipped in the wheel. Use --urdf to supply another
+fixed-base arm with the same seven-joint layout. The posture, step size and
+convergence check are tuned for the iiwa14.
 
 Needs ``pip install "grid-rbd[jax]"`` with a CUDA jax wheel, nvcc on PATH and
 a GPU. The first call compiles the iiwa14 kernels once (the build-time table
@@ -23,28 +27,33 @@ import argparse
 import sys
 from pathlib import Path
 
-_DEFAULT_URDF = Path(__file__).resolve().parents[2] / "grid_assets" / "robots" / "iiwa14.urdf"
-
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--urdf", default=str(_DEFAULT_URDF))
+    ap.add_argument("--urdf", type=Path, help="seven-joint arm URDF (default: packaged iiwa14)")
     ap.add_argument("--steps", type=int, default=300, help="gradient-descent iterations")
     ap.add_argument("--batch", type=int, default=8, help="targets solved in one call")
     ap.add_argument("--lr", type=float, default=1.5, help="step size")
     ap.add_argument("--tol", type=float, default=1e-3, help="pass threshold on the final error [m]")
     args = ap.parse_args()
-    urdf = Path(args.urdf).expanduser()
-    if not urdf.exists():
-        sys.exit(f"URDF not found: {urdf} (pass --urdf)")
+
+    import grid_rbd
+
+    if args.urdf is None:
+        urdf = Path(grid_rbd.example_urdf("iiwa14"))
+    else:
+        urdf = args.urdf.expanduser()
+        if not urdf.is_file():
+            sys.exit(f"URDF not found: {urdf}")
 
     import jax
     import jax.numpy as jnp
-    import grid_rbd
 
     robot = grid_rbd.load_robot(str(urdf), backend="jax")
     nq, B = robot.nq, args.batch
-    print(f"iiwa14 through grid_rbd.jax: nq={nq}, batch={B}, jax backend={jax.default_backend()}")
+    if nq != 7 or robot.nv != 7:
+        sys.exit("This example needs a fixed-base arm with seven scalar joints.")
+    print(f"{urdf.stem} through grid_rbd.jax: nq={nq}, batch={B}, jax backend={jax.default_backend()}")
 
     # Deterministic start configurations and targets. The targets are the
     # end-effector positions at q_goal, which sits within 0.5 rad of q0 per joint.
@@ -55,17 +64,19 @@ def main() -> int:
     item = jnp.arange(B, dtype=jnp.float32)[:, None]
     q0 = q_nom + 0.2 * jnp.sin(0.9 * joint + 0.3 * item)
     q_goal = q0 + 0.5 * jnp.sin(1.7 * joint + 0.8 * item + 1.0)
-    p_goal = robot.end_effector_pose(q_goal)[:, :3]        # [xyz, rpy] per EE; keep xyz
+    p_goal = robot.end_effector_pose(q_goal)[:, :3]
 
     def loss(q):
         p = robot.end_effector_pose(q)[:, :3]
-        return 0.5 * jnp.sum((p - p_goal) ** 2)             # sums over the batch; the gradient separates per item
+        return 0.5 * jnp.sum((p - p_goal) ** 2)
 
     grad = jax.grad(loss)
 
+    lr = args.lr
+
     @jax.jit
     def descend(q, steps):
-        return jax.lax.fori_loop(0, steps, lambda _, q: q - args.lr * grad(q), q)
+        return jax.lax.fori_loop(0, steps, lambda _, q: q - lr * grad(q), q)
 
     def position_error(q):
         return jnp.linalg.norm(robot.end_effector_pose(q)[:, :3] - p_goal, axis=1)
