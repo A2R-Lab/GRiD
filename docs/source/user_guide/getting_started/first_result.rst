@@ -4,7 +4,7 @@ First result
 Check the installation on CPU
 -----------------------------
 
-After :doc:`installation`, run this in Python from any directory. GRiD 0.7.6
+**Wheel-only · CPU.** After :doc:`installation`, run this in Python from any directory. GRiD 0.7.6
 ships two robots with the package. This checks the fixed-base go2 model
 without compiling CUDA or downloading files.
 
@@ -15,7 +15,7 @@ Expect ``12 12 52`` for the position width, velocity width and number of
 preview spheres. The supplied model has massless frames, so you may also see
 a warning. This preview checks geometry only.
 
-For the following dynamics checks, use an NVIDIA GPU with a compatible CUDA
+**Wheel-only · GPU.** For both dynamics checks, use an NVIDIA GPU with a compatible CUDA
 toolkit, ``nvcc`` on your path and a C++17 host compiler.
 
 A fixed-base arm

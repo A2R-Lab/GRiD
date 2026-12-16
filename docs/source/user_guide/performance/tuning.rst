@@ -34,7 +34,8 @@ take their defaults from it. Without a file for the robot and GPU, GRiD uses
 a conservative default that is correct and slower. A handle can also load a
 profile at run time with ``apply_profile_overlay``.
 
-To autotune a robot on a GPU and write the override:
+**Checkout-only · GPU.** Run from the repository root to autotune a robot
+and write the override.
 
 .. code-block:: shell
 

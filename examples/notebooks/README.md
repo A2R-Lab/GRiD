@@ -21,10 +21,15 @@ writing your own CUDA against the generated header.
 
 ## Setup
 
-The notebooks need a CUDA GPU and `nvcc` on `PATH`. They run against the
-released package and load the iiwa14 and go2 models shipped inside it
-(`grid_rbd.example_urdf`). Install editable from this repository only when you
-are developing GRiD:
+All notebooks need Jupyter, a CUDA GPU, `nvcc` on `PATH` and a host C++ compiler.
+
+* **01–07 · Wheel-only.** Download the notebook and use the packaged models
+  (`grid_rbd.example_urdf`). Notebooks 04 and 05 also need the framework builds below.
+* **08 · Checkout-only.** Open it inside the repository so it can find the
+  CUDA source, validation script and URDF. The script uses RBDReference as
+  a developer oracle.
+
+Install the package for the notebooks you choose:
 
 ```bash
 pip install grid-rbd                           # NumPy handle

@@ -382,11 +382,12 @@ Each backend needs its extra installed. With ``backends=["numpy"]`` and
 builder or a container build, can produce the library for the target
 architecture. The ``jax`` and ``torch`` backends need the device at warm time.
 
-From a script or a CI job, the call is safe to run every time:
+**Wheel-only · GPU.** With CUDA-enabled JAX installed, warm the bundled
+go2 from a script or CI job. The call is safe to repeat.
 
 .. code-block:: shell
 
-   .venv/bin/python -c "import grid_rbd; grid_rbd.precompile('go2', 'grid_assets/robots/go2.urdf', floating_base=True, backends=('numpy', 'jax'))"
+   python -c "import grid_rbd; grid_rbd.precompile('go2', grid_rbd.example_urdf('go2'), floating_base=True, backends=('numpy', 'jax'))"
 
 The first ``import jax`` or ``import torch`` and the first ``jax.jit`` trace in
 a process have their own one-time costs, which the cache does not remove.

@@ -354,9 +354,9 @@ Gen3 artifact registered as ``geometry/gen3`` in a private cache::
 
 Both modes apply the same joint configuration to the exported and source
 models, then compare sphere centres and clearance against the same obstacle.
-The placement comparison can also run during generation::
+Run the placement comparison on the downloaded URDF during generation::
 
-    grid-generate grid_assets/robots/gen3.urdf --algorithm-list end_effector_pose \
+    grid-generate gen3.urdf --algorithm-list end_effector_pose \
         --report-origins --warn-origin-rad 0.000005 -o /tmp/gen3.cuh
 
 The report lists each joint's translation and rotation differences relative to

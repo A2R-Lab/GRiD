@@ -59,7 +59,7 @@ the compiled library; only a direct CUDA caller packs it
 Packing inputs
 ~~~~~~~~~~~~~~
 
-The example below builds valid inputs for fixed-base iiwa14 (``nq = nv = 7``)
+**Checkout-only · CPU.** The example below builds valid inputs for fixed-base iiwa14 (``nq = nv = 7``)
 and floating-base Go2 (``nq = 19``, ``nv = 18``) in the standard convention.
 It sets an identity base quaternion. It is not general to spherical joints or
 to the MuJoCo convention, and the zero joint angles are not guaranteed to be

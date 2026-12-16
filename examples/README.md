@@ -9,14 +9,23 @@ presents: the Python package (`pip install grid-rbd`, then call the compiled
 kernels from NumPy, JAX or PyTorch) and the generated CUDA header (`grid.cuh`,
 included in your own kernels).
 
-| Directory | Use it to |
-|---|---|
-| [`preview_go2.py`](preview_go2.py) | inspect the packaged go2 geometry on CPU with no compiler |
-| [`first_result_iiwa14.py`](first_result_iiwa14.py), [`first_result_go2.py`](first_result_go2.py) | get a first number: forward dynamics on a model shipped in the wheel, fixed and floating base, in twenty lines |
-| [`notebooks/`](notebooks/) | learn the Python package in order. Start here. |
-| [`python/`](python/) | see one task per script: tools, runtime parameters, identification, named targets, CUDA graphs, inverse kinematics |
-| [`codegen/`](codegen/) | generate `grid.cuh` for your own CUDA project |
-| [`cuda/`](cuda/) | write a CUDA kernel against the generated header |
+**Wheel-only** means you can download the listed files and run them with
+the installed package from any directory. **Checkout-only** examples use
+other files in this repository. **GPU** examples need an NVIDIA GPU,
+`nvcc` and a host C++ compiler for the first build. A **developer oracle**
+is a separate reference calculation used to check results.
+
+| Example | Requirements | What to try |
+|---|---|---|
+| [`preview_go2.py`](preview_go2.py) | Wheel-only · CPU | Inspect the packaged go2 geometry without a compiler |
+| [`first_result_iiwa14.py`](first_result_iiwa14.py), [`first_result_go2.py`](first_result_go2.py) | Wheel-only · GPU | Check forward dynamics on a fixed or floating base |
+| [Notebooks 01–07](notebooks/) | Wheel-only · GPU · Jupyter | Learn the Python package in order |
+| [Python scripts](python/) | Wheel-only · GPU | Try one task at a time, including JAX inverse kinematics |
+| [Multi-target generation](codegen/generate_multi_target.py) | Wheel-only · CPU | Generate `grid.cuh` with a batch of position targets |
+| [CLI examples](codegen/) | Checkout-only · CPU | Generate headers with the repository's URDF paths |
+| [CUDA validation](cuda/) | Checkout-only · GPU · Developer oracle | Compare your own CUDA kernel with RBDReference |
+| [Notebook 08](notebooks/08_inline_cuda.ipynb) | Checkout-only · GPU · Jupyter · Developer oracle | Run the CUDA validation step by step |
+| [Fused control step](cuda/fused_control_step/) | Checkout-only · GPU | Compare fused and separate computations |
 
 ## `notebooks/`: the start-here track
 
@@ -43,9 +52,13 @@ its contact frames for notebook 06. See
 | [`performance_knobs.py`](python/performance_knobs.py) | capabilities, threads per block, pinned output buffers and a second context |
 | [`go2_self_clearance.py`](python/go2_self_clearance.py) and `.cu` | a native CUDA consumer built from Python; the files the go2 quickstart on the site downloads |
 
-Run any of them with no arguments. Each needs a CUDA GPU, `nvcc` on `PATH` and
-`grid-rbd` (with the `jax` or `torch` extra where the name says so). The
-agent-facing tour of the Python API is
+Run any script with no arguments. For `ik_gradient_descent.py`, install
+`grid-rbd[jax]` and a CUDA build of JAX. For `torch_cuda_graphs.py`, install
+`grid-rbd[torch]` and a CUDA build of PyTorch. Keep `go2_self_clearance.cu`
+beside `go2_self_clearance.py` for the GPU run. Its `--preview-only` mode
+runs on CPU with just the Python file.
+
+The agent-facing tour of the Python API is
 [`../docs/AGENT_INTEGRATION_GUIDE.md`](../docs/AGENT_INTEGRATION_GUIDE.md).
 
 ## `codegen/`: generate `grid.cuh`

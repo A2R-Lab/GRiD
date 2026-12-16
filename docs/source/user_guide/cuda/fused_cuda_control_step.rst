@@ -1,7 +1,7 @@
 Fuse dynamics into your own kernel
 ==================================
 
-This page builds a kernel that calls GRiD's inverse dynamics next to
+**Checkout-only · GPU.** This page builds a kernel that calls GRiD's inverse dynamics next to
 application code: a computed-torque control step over a batch of joint
 states, with no launch or host round trip between its stages. The same step
 is then computed through the generated host function, so that the two paths
