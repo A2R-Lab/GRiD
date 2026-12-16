@@ -15,12 +15,17 @@ def parse_slider(path, name, *, cardinal=False, constant=False, revolute=False):
     if constant and name != "slider_mimic_fixed_tool":
         raise ValueError("A constant follower needs the mimic fixture")
     source = robot_urdf(name).read_text()
-    if cardinal:
-        source = source.replace("0.6 0 0.8", "0 0 1")
-    if constant:
-        source = source.replace('mimic joint="slide"', 'mimic joint="tool"')
-    if revolute:
-        source = source.replace('type="prismatic"', 'type="revolute"')
+    joints = 2 if name == "slider_mimic_fixed_tool" else 1
+    for switch, enabled, pattern, replacement, expected in (
+        ("cardinal", cardinal, "0.6 0 0.8", "0 0 1", joints),
+        ("constant", constant, 'mimic joint="slide"', 'mimic joint="tool"', 1),
+        ("revolute", revolute, 'type="prismatic"', 'type="revolute"', joints),
+    ):
+        if enabled:
+            count = source.count(pattern)
+            if count != expected:
+                raise ValueError(f"{name}: {switch} expected {expected} matches, found {count}")
+            source = source.replace(pattern, replacement)
     path.write_text(source)
     robot = URDFParser().parse(str(path))
     # The robot's name still identifies the original asset. Keep the recipe

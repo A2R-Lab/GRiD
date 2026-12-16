@@ -226,3 +226,26 @@ def test_slider_record_binds_source_and_transformed_input(tmp_path, monkeypatch)
     # An old row with only the original asset must still miss.
     del record["slider_fixture"]
     assert hkr.replay_record(record, cache)[0] is False
+
+
+@pytest.mark.parametrize("switch,pattern", [
+    ("cardinal", "0.6 0 0.8"),
+    ("constant", 'mimic joint="slide"'),
+    ("revolute", 'type="prismatic"'),
+])
+def test_slider_rejects_missing_transformation(tmp_path, monkeypatch, switch, pattern):
+    from test.cuda_equivalents import slider_fixture
+
+    name = "slider_mimic_fixed_tool"
+    source = slider_fixture.robot_urdf(name).read_text()
+    assert pattern in source
+    changed = tmp_path / "changed.urdf"
+    # Preserve the XML semantics but break one match, including a partial
+    # transformation when the mimic fixture contains two identical patterns.
+    alternate = pattern.replace("=", " = ") if "=" in pattern else "0.60 0 0.8"
+    changed.write_text(source.replace(pattern, alternate, 1))
+    monkeypatch.setattr(slider_fixture, "robot_urdf", lambda _: changed)
+    output = tmp_path / "out.urdf"
+    with pytest.raises(ValueError, match=switch):
+        slider_fixture.parse_slider(output, name, **{switch: True})
+    assert not output.exists()
