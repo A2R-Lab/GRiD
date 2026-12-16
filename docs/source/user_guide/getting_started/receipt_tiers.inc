@@ -10,8 +10,8 @@
      - Waivers / retirement
    * - sm_120 (RTX 5090)
      - primary
-     - 0.7.6 (b51398c)
-     - 2026-12-12
+     - 0.7.6 (37290b6)
+     - 2026-12-16
      - none
    * - sm_87 (Jetson Orin)
      - minor
