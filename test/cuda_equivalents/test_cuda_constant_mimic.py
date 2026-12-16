@@ -5,11 +5,10 @@ import subprocess
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
-from URDFParser import URDFParser
-from grid_assets import robot_urdf
 from grid_codegen import GRiDCodeGenerator
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 from test.cuda_equivalents.executable_cache import cached_nvcc_executable
+from test.cuda_equivalents.slider_fixture import parse_slider
 from test.cuda_equivalents.thread_invariance import thread_sweep
 
 pytestmark = [pytest.mark.cuda_equivalence, pytest.mark.robot_smoke]
@@ -18,11 +17,8 @@ pytestmark = [pytest.mark.cuda_equivalence, pytest.mark.robot_smoke]
 @pytest.mark.parametrize('kind', ['prismatic', 'revolute'])
 @pytest.mark.parametrize('precision', ['float', pytest.param('double', marks=pytest.mark.fp64_alpha)])
 def test_constant_mimic_kinematics(tmp_path, kind, precision):
-    urdf = tmp_path / 'constant.urdf'
-    urdf.write_text(robot_urdf('slider_mimic_fixed_tool').read_text()
-                    .replace('type="prismatic"', f'type="{kind}"')
-                    .replace('mimic joint="slide"', 'mimic joint="tool"'))
-    robot = URDFParser().parse(str(urdf))
+    robot = parse_slider(tmp_path / "constant.urdf", "slider_mimic_fixed_tool",
+                         constant=True, revolute=kind == "revolute")
     gen = GRiDCodeGenerator(robot, False, False, 'grid')
     gen.gen_all_code(output_path=str(tmp_path / 'grid.cuh'),
                      algorithm_list=['end_effector_pose', 'end_effector_pose_gradient'],

@@ -14,6 +14,8 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -193,3 +195,34 @@ def test_collision_spec_record_replays(tmp_path):
     }
     ok, why = hkr.replay_record(record)
     assert ok is True, why
+
+
+def test_slider_record_binds_source_and_transformed_input(tmp_path, monkeypatch):
+    """Exercise the real recorder while stopping the CUDA case before compilation."""
+    from test.cuda_equivalents import conftest, test_cuda_constant_mimic as mimic
+
+    class HeaderReady(Exception):
+        pass
+
+    def stop_before_compile():
+        raise HeaderReady
+
+    rows = tmp_path / "headers.jsonl"
+    monkeypatch.setenv("GRID_HEADER_KEYS_OUT", str(rows))
+    monkeypatch.setattr(mimic, "_detect_cuda_arch", stop_before_compile)
+    with contextlib.contextmanager(conftest._record_header_content_keys.__wrapped__)():
+        with pytest.raises(HeaderReady):
+            mimic.test_constant_mimic_kinematics(tmp_path, "revolute", "float")
+    record = json.loads(rows.read_text())
+    fixture = record["slider_fixture"]
+    assert fixture["sha256"] == hashlib.sha256((tmp_path / "constant.urdf").read_bytes()).hexdigest()
+    assert fixture["sha256"] != record["urdf_sha256"]
+    cache = {}
+    assert hkr.replay_record(record, cache)[0] is True
+    for bad in (dict(fixture, constant=False), dict(fixture, sha256="0" * 64),
+                dict(fixture, unknown=True), {}, None):
+        assert hkr.replay_record(dict(record, slider_fixture=bad), cache)[0] is False
+    assert hkr.replay_record(dict(record, urdf_sha256="0" * 64), cache)[0] is False
+    # An old row with only the original asset must still miss.
+    del record["slider_fixture"]
+    assert hkr.replay_record(record, cache)[0] is False

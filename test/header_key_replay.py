@@ -130,8 +130,16 @@ def _direct_content(record: dict) -> tuple[str | None, str]:
         with open(os.devnull, "w") as devnull, \
                 contextlib.redirect_stdout(devnull), \
                 contextlib.redirect_stderr(devnull):
-            robot = URDFParser().parse(
-                str(urdf), floating_base=bool(record.get("floating")))
+            if "slider_fixture" in record:
+                from test.cuda_equivalents.slider_fixture import replay_slider
+                try:
+                    robot = replay_slider(record)
+                except Exception as exc:
+                    # Invalid evidence must not enter the generic fallback.
+                    return "__urdf_rotated__", f"cannot reconstruct slider fixture: {exc!r}"
+            else:
+                robot = URDFParser().parse(
+                    str(urdf), floating_base=bool(record.get("floating")))
             gen = GRiDCodeGenerator(
                 robot,
                 DEBUG_MODE=ctor.get("DEBUG_MODE", False),

@@ -46,9 +46,7 @@ def _record_header_content_keys():
     whose emitted bytes actually rotated (instead of staling the whole cuda
     domain on any codegen edit).
 
-    Two capture layers, both patched from HERE (deliberately not from
-    cuda_harness.py — that file is in every cuda shard's fingerprint, so an
-    edit there would itself stale the whole domain; this conftest is not):
+    Two capture layers, both patched here for the duration of the session:
       - GRiDCodeGenerator.gen_all_code — every DIRECT per-test codegen call
         (the ~26 non-flagship modules), with the bound call kwargs as the
         best-effort recipe evidence;
@@ -155,6 +153,8 @@ def _record_header_content_keys():
                   },
                   "env": _env_snapshot(),
                   "urdf_sha256": _urdf_sha(name),
+                  **({"slider_fixture": robot._slider_fixture}
+                     if hasattr(robot, "_slider_fixture") else {}),
                   "content_sha256": _hash(out_path)})
         except Exception:
             pass
