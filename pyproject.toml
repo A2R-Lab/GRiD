@@ -150,7 +150,7 @@ fingerprint_paths = [
     "test/cuda_equivalents", "test/python_wrappers", "test/conftest.py",
     "test/helpers.py", "test/test_model_descriptor.py", "test/test_manifold_conventions.py",
     "test/ee_constant_slot_warnings.py", "test/run_gpu_proof.sh", "test/run_split_suite.py",
-    "test/shard_inputs.py", "test/test_codegen_examples.py",
+    "test/shard_inputs.py",
     "test/compile_sched.py", "test/resource_admission.py", "test/resource_history.py", "test/prewarm_cuda_flagship.py",
     "test/codegen_neutrality.py", "test/header_key_replay.py",
     "test/receipt_integrity.py", "test/gpu-proof-tests.txt", "test/run_validation.py",

@@ -1,6 +1,6 @@
 """Referee for the examples: every file under examples/ is run by a named lane (CPU, no compiler).
 
-The inventory lives in test/python_wrappers/test_examples_gallery.py. This test
+The gallery owns its commands. This inventory owns every other lane. It
 fails when a file under examples/ has no entry, when an entry has no file, when
 the lane an entry names does not mention the file, when a notebook is missing
 from the notebook lane's required set, and when the receipt scope does not cover
@@ -33,7 +33,47 @@ def _load(path, name):
 
 
 GALLERY = _load("test/python_wrappers/test_examples_gallery.py", "examples_gallery")
-INVENTORY = GALLERY.INVENTORY
+# "lane" names a separate test, "notebook" uses the notebook lane,
+# "part" names the script that consumes a helper, and "text" is metadata.
+# Helpers belong to the consuming script. Other lanes run independently.
+OTHER_FILES = {
+    "examples/README.md": ("text", None),
+    "examples/preview_go2.py": ("lane", "docs/test_doc_examples.py"),
+    "examples/first_result_iiwa14.py": ("lane", "test/python_wrappers/test_first_result_examples.py"),
+    "examples/first_result_go2.py": ("lane", "test/python_wrappers/test_first_result_examples.py"),
+
+    "examples/python/mujoco_convention.py": ("lane", "test/python_wrappers/test_examples_gallery_new.py"),
+    "examples/python/joint_dynamics_and_armature.py": ("lane", "test/python_wrappers/test_examples_gallery_new.py"),
+    "examples/python/mimic_and_ball_joints.py": ("lane", "test/python_wrappers/test_examples_gallery_new.py"),
+    "examples/python/performance_knobs.py": ("lane", "test/python_wrappers/test_examples_gallery_new.py"),
+    "examples/python/go2_self_clearance.cu": ("part", "examples/python/go2_self_clearance.py"),
+
+    "examples/cuda/README.md": ("text", None),
+    "examples/cuda/wrapper_types.md": ("text", None),
+    "examples/cuda/.gitignore": ("text", None),
+    "examples/cuda/inverse_dynamics_kernel_example.cu": ("part", "examples/cuda/build_and_validate.sh"),
+    "examples/cuda/idsva_so_host_example.cu": ("part", "examples/cuda/build_and_validate.sh"),
+    "examples/cuda/validate.py": ("part", "examples/cuda/build_and_validate.sh"),
+    "examples/cuda/validate_so.py": ("part", "examples/cuda/build_and_validate.sh"),
+    "examples/cuda/fused_control_step/fused_control_step.cu":
+        ("part", "examples/cuda/fused_control_step/build_and_time.sh"),
+
+    "examples/codegen/README.md": ("lane", "test/test_codegen_examples.py"),
+    "examples/codegen/generate_multi_target.py": ("lane", "test/test_codegen_examples.py"),
+
+    "examples/notebooks/README.md": ("text", None),
+    "examples/notebooks/conftest.py": ("text", None),
+    "examples/notebooks/01_quickstart_iiwa14.ipynb": ("notebook", None),
+    "examples/notebooks/02_kinematics.ipynb": ("notebook", None),
+    "examples/notebooks/03_gradients_secondorder.ipynb": ("notebook", None),
+    "examples/notebooks/04_jax_backend.ipynb": ("notebook", None),
+    "examples/notebooks/05_autograd_torch.ipynb": ("notebook", None),
+    # Also run by test_examples_gallery_new.py, with the two negative controls of its closing check.
+    "examples/notebooks/06_floating_base_contacts.ipynb": ("notebook", None),
+    "examples/notebooks/07_plant_control.ipynb": ("notebook", None),
+    "examples/notebooks/08_inline_cuda.ipynb": ("notebook", None),
+}
+INVENTORY = {**OTHER_FILES, **{path: ("run", args) for path, args in GALLERY.COMMANDS.items()}}
 NOTEBOOK_LANE = _load("examples/notebooks/conftest.py", "examples_notebook_lane")
 
 
@@ -51,6 +91,7 @@ def _executed(path):
 def test_every_example_file_has_an_entry_and_every_entry_a_file():
     files = _files_under_examples()
     assert files, "git listed no file under examples/"
+    assert OTHER_FILES.keys().isdisjoint(GALLERY.COMMANDS)
     assert files - set(INVENTORY) == set(), "example files without an inventory entry"
     assert set(INVENTORY) - files == set(), "inventory entries without a file"
 
