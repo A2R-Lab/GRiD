@@ -1,0 +1,609 @@
+{
+ "note": "Pages of the published site that moved, merged, split or were dropped, and the pages created for them. docs/build_site.py writes a redirect at the old path for each entry of \"moves\", docs/check_site.py checks the entries against docs/site_inventory.json, and docs/MOVES_0_7_6.md is written from this file (python docs/build_site.py --write-ledger). Paths are Sphinx document names under docs/source. An entry with \"unpublished\": true is a path that was never on the published site and exists in this file only so that links written during the release still resolve. \"retired_anchors\" lists section ids that left a page which is still built (page, old id, new page#id); the assembler keeps each id on the page and docs/check_site.py checks it.",
+ "release": "0.7.6",
+ "created": [
+  {
+   "page": "user_guide/getting_started/first_result",
+   "note": "Holds the load_robot passage of fast_robot_setup. The rest of the page is written when the packaged iiwa14 and go2 models and their accessor land."
+  },
+  {
+   "page": "user_guide/getting_started/building_and_caching",
+   "note": "One description of building and caching, merged from fast_robot_setup and python_wrappers: the build calls, the cache layout, compiler include paths and wrapper reuse, garbage collection, build_plan, build times, large floating-base robots, warming the cache and GPU memory."
+  },
+  {
+   "page": "user_guide/python/robot_handle",
+   "note": "From python_wrappers: introduction, install, register-then-run, method surface, precision, dimensions, end-effector targets, grid_plant methods."
+  },
+  {
+   "page": "user_guide/python/differentiation",
+   "note": "From python_wrappers: the differentiable-method table and its rules, and \"Gradient semantics\"."
+  },
+  {
+   "page": "user_guide/python/jax_and_pytorch",
+   "note": "From python_wrappers: host round trips, the JAX FFI, the PyTorch backend, shared runtime lifetime."
+  },
+  {
+   "page": "user_guide/python/external_forces",
+   "note": "From python_wrappers: \"External forces (f_ext)\" and \"Contact frames and welded tools\"."
+  },
+  {
+   "page": "user_guide/python/runtime_model_parameters",
+   "note": "From python_wrappers: joint damping and friction, rotor armature, armature identification, runtime geometry limits."
+  },
+  {
+   "page": "user_guide/algorithms/dynamics",
+   "note": "The six core algorithm pages (inverse_dynamics, aba, crba, minv, idsva, fdsva_so), one after the other as subsections."
+  },
+  {
+   "page": "user_guide/performance/tuning",
+   "note": "From benchmarks: per-host autotuning, launch-config autotuning and re-baking."
+  }
+ ],
+ "moves": [
+  {
+   "old": "api_reference/workspace_composition",
+   "new": "user_guide/cuda/workspace_composition",
+   "kind": "moved",
+   "note": "To Header-only CUDA."
+  },
+  {
+   "old": "contribution_guidelines",
+   "new": "contributing/contribution_guidelines",
+   "kind": "moved",
+   "note": "To Contributing."
+  },
+  {
+   "old": "user_guide/concepts/algorithms/aba",
+   "new": "user_guide/algorithms/dynamics#dynamics-aba",
+   "kind": "merged",
+   "note": "Merged into the Dynamics page as a subsection.",
+   "anchors": {
+    "implementation": "user_guide/algorithms/dynamics#aba-implementation",
+    "in-grid": "user_guide/algorithms/dynamics#aba-in-grid",
+    "overview": "user_guide/algorithms/dynamics#aba-overview",
+    "see-also": "user_guide/algorithms/dynamics#aba-see-also",
+    "signature": "user_guide/algorithms/dynamics#aba-signature"
+   }
+  },
+  {
+   "old": "user_guide/concepts/algorithms/centroidal_and_bias",
+   "new": "user_guide/algorithms/centroidal_and_bias",
+   "kind": "moved",
+   "note": "To Algorithms.",
+   "anchors": {
+    "implementation": "user_guide/algorithms/centroidal_and_bias#notes",
+    "in-grid": "user_guide/algorithms/centroidal_and_bias#notes",
+    "see-also": "user_guide/algorithms/centroidal_and_bias#bias-terms-centroidal-quantities-and-energy"
+   }
+  },
+  {
+   "old": "user_guide/concepts/algorithms/crba",
+   "new": "user_guide/algorithms/dynamics#dynamics-crba",
+   "kind": "merged",
+   "note": "Merged into the Dynamics page as a subsection.",
+   "anchors": {
+    "implementation": "user_guide/algorithms/dynamics#crba-implementation",
+    "in-grid": "user_guide/algorithms/dynamics#crba-in-grid",
+    "overview": "user_guide/algorithms/dynamics#crba-overview",
+    "see-also": "user_guide/algorithms/dynamics#crba-see-also",
+    "signature": "user_guide/algorithms/dynamics#crba-signature"
+   }
+  },
+  {
+   "old": "user_guide/concepts/algorithms/fdsva_so",
+   "new": "user_guide/algorithms/dynamics#dynamics-fdsva-so",
+   "kind": "merged",
+   "note": "Merged into the Dynamics page as a subsection.",
+   "anchors": {
+    "example-usage": "user_guide/algorithms/dynamics#fdsva-so-example-usage",
+    "implementation": "user_guide/algorithms/dynamics#fdsva-so-implementation",
+    "overview": "user_guide/algorithms/dynamics#fdsva-so-overview",
+    "performance-characteristics": "user_guide/algorithms/dynamics#fdsva-so-performance-characteristics",
+    "see-also": "user_guide/algorithms/dynamics#fdsva-so-see-also",
+    "shared-memory-spill-ladder": "user_guide/algorithms/dynamics#fdsva-so-shared-memory-spill-ladder"
+   }
+  },
+  {
+   "old": "user_guide/concepts/algorithms/frame_jacobian",
+   "new": "user_guide/algorithms/frame_jacobian",
+   "kind": "moved",
+   "note": "To Algorithms.",
+   "anchors": {
+    "implementation": "user_guide/algorithms/frame_jacobian#generated-cuda",
+    "see-also": "user_guide/algorithms/frame_jacobian#frame-jacobian-general-frame-geometric-jacobian",
+    "validation-pinocchio-oracle": "user_guide/algorithms/frame_jacobian#derivatives"
+   }
+  },
+  {
+   "old": "user_guide/concepts/algorithms/idsva",
+   "new": "user_guide/algorithms/dynamics#dynamics-idsva",
+   "kind": "merged",
+   "note": "Merged into the Dynamics page as a subsection.",
+   "anchors": {
+    "dispatcher": "user_guide/algorithms/dynamics#idsva-dispatcher",
+    "example-usage": "user_guide/algorithms/dynamics#idsva-example-usage",
+    "implementation": "user_guide/algorithms/dynamics#idsva-implementation",
+    "overview": "user_guide/algorithms/dynamics#idsva-overview",
+    "performance-characteristics": "user_guide/algorithms/dynamics#idsva-performance-characteristics",
+    "see-also": "user_guide/algorithms/dynamics#idsva-see-also"
+   }
+  },
+  {
+   "old": "user_guide/concepts/algorithms/index",
+   "new": "user_guide/algorithms/index",
+   "kind": "moved",
+   "note": "To Algorithms."
+  },
+  {
+   "old": "user_guide/concepts/algorithms/integrators_and_plant",
+   "new": "user_guide/algorithms/integrators_and_plant",
+   "kind": "moved",
+   "note": "To Algorithms.",
+   "anchors": {
+    "implementation": "user_guide/algorithms/integrators_and_plant#what-the-step-computes",
+    "in-grid": "user_guide/algorithms/integrators_and_plant#what-the-step-computes",
+    "see-also": "user_guide/algorithms/integrators_and_plant#tracking-on-quaternion-models"
+   }
+  },
+  {
+   "old": "user_guide/concepts/algorithms/inverse_dynamics",
+   "new": "user_guide/algorithms/dynamics#dynamics-inverse-dynamics",
+   "kind": "merged",
+   "note": "Merged into the Dynamics page as a subsection.",
+   "anchors": {
+    "implementation": "user_guide/algorithms/dynamics#inverse-dynamics-implementation",
+    "in-grid": "user_guide/algorithms/dynamics#inverse-dynamics-in-grid",
+    "overview": "user_guide/algorithms/dynamics#inverse-dynamics-overview",
+    "see-also": "user_guide/algorithms/dynamics#inverse-dynamics-see-also",
+    "signature": "user_guide/algorithms/dynamics#inverse-dynamics-signature"
+   }
+  },
+  {
+   "old": "user_guide/concepts/algorithms/kinematics",
+   "new": "user_guide/algorithms/kinematics",
+   "kind": "moved",
+   "note": "To Algorithms.",
+   "anchors": {
+    "implementation": "user_guide/algorithms/kinematics#conventions-and-variants",
+    "in-grid": "user_guide/algorithms/kinematics#conventions-and-variants",
+    "see-also": "user_guide/algorithms/kinematics#kinematics-end-effector-pose-jacobian-hessian"
+   }
+  },
+  {
+   "old": "user_guide/concepts/algorithms/minv",
+   "new": "user_guide/algorithms/dynamics#dynamics-minv",
+   "kind": "merged",
+   "note": "Merged into the Dynamics page as a subsection.",
+   "anchors": {
+    "implementation": "user_guide/algorithms/dynamics#minv-implementation",
+    "in-grid": "user_guide/algorithms/dynamics#minv-in-grid",
+    "overview": "user_guide/algorithms/dynamics#minv-overview",
+    "see-also": "user_guide/algorithms/dynamics#minv-see-also",
+    "signature": "user_guide/algorithms/dynamics#minv-signature"
+   }
+  },
+  {
+   "old": "user_guide/concepts/closed_loops",
+   "new": "user_guide/algorithms/closed_loops",
+   "kind": "moved",
+   "note": "To Algorithms."
+  },
+  {
+   "old": "user_guide/concepts/codegen_architecture",
+   "new": "contributing/codegen_architecture",
+   "kind": "moved",
+   "note": "To Contributing."
+  },
+  {
+   "old": "user_guide/concepts/coordinate_conventions",
+   "new": "user_guide/python/coordinate_conventions",
+   "kind": "moved",
+   "note": "To Python guide as the Conventions page; it absorbed the dimensions table of python_wrappers, verified_inputs and the handle-facing part of input_output_abi. Its fitted-geometry section went to Collisions and its step-Hessian section to the integration conventions.",
+   "anchors": {
+    "coordinate-conventions-across-libraries": "user_guide/python/coordinate_conventions#conventions",
+    "inspecting-the-fitted-geometry": "user_guide/cuda/collisions#inspecting-the-fitted-geometry",
+    "the-floating-step-hessian": "api_reference/integration_conventions#the-floating-step-hessian"
+   }
+  },
+  {
+   "old": "user_guide/concepts/design_principles",
+   "new": "contributing/design_principles",
+   "kind": "moved",
+   "note": "To Contributing.",
+   "anchors": {
+    "adding-or-modifying-an-algorithm": "contributing/design_principles#validation",
+    "further-reading": "contributing/design_principles#diagnostic-tools",
+    "summary": "contributing/design_principles#audience-and-entry-points"
+   }
+  },
+  {
+   "old": "user_guide/concepts/index",
+   "new": "index#grid-documentation",
+   "kind": "dropped",
+   "note": "Retired; a toctree shell whose pages are listed in the documentation index.",
+   "anchors": {
+    "concepts": "index#grid-documentation"
+   }
+  },
+  {
+   "old": "user_guide/concepts/input_output_abi",
+   "new": "user_guide/cuda/input_output_abi",
+   "kind": "moved",
+   "note": "To Header-only CUDA, trimmed to the raw kernel buffer; the handle-facing rules are on Conventions.",
+   "anchors": {
+    "protection-by-surface": "user_guide/cuda/input_output_abi#stability"
+   }
+  },
+  {
+   "old": "user_guide/concepts/library_safe_initialization",
+   "new": "user_guide/cuda/library_safe_initialization",
+   "kind": "moved",
+   "note": "To Header-only CUDA."
+  },
+  {
+   "old": "user_guide/concepts/mjx_convention",
+   "new": "user_guide/python/mjx_convention",
+   "kind": "moved",
+   "note": "To Python guide, rewritten as the MuJoCo interfaces page; it now also holds the world-fixed load contract from migrating_to_0_7_6.",
+   "anchors": {
+    "convention-map-per-function": "user_guide/python/mjx_convention#transform-of-each-output",
+    "the-mujoco-mjx-output-convention": "user_guide/python/mjx_convention#mujoco-interfaces",
+    "the-two-raw-differences": "user_guide/python/mjx_convention#what-differs-under-the-mujoco-convention",
+    "three-ways-to-request-it": "user_guide/python/mjx_convention#requesting-the-convention",
+    "value-and-derivative-transforms": "user_guide/python/mjx_convention#transform-of-each-output"
+   }
+  },
+  {
+   "old": "user_guide/concepts/operand_validation",
+   "new": "api_reference/operand_validation",
+   "kind": "moved",
+   "note": "To Reference."
+  },
+  {
+   "old": "user_guide/concepts/parallelism_patterns",
+   "new": "contributing/parallelism_patterns",
+   "kind": "moved",
+   "note": "To Contributing."
+  },
+  {
+   "old": "user_guide/concepts/resource_tier_system",
+   "new": "user_guide/cuda/resource_tier_system",
+   "kind": "moved",
+   "note": "To Header-only CUDA.",
+   "anchors": {
+    "a-separate-lite-smem-target": "user_guide/cuda/resource_tier_system#design-rationale",
+    "audience-and-entry-points": "user_guide/cuda/resource_tier_system#design-rationale",
+    "definition": "user_guide/cuda/resource_tier_system#tiers",
+    "no-tier-knob-on-the-python-surface": "user_guide/cuda/resource_tier_system#design-rationale",
+    "one-body-per-algorithm": "user_guide/cuda/resource_tier_system#design-rationale",
+    "references": "user_guide/cuda/resource_tier_system#design-rationale",
+    "relation-to-block-size": "user_guide/cuda/resource_tier_system#design-rationale"
+   }
+  },
+  {
+   "old": "user_guide/concepts/runtime_contexts",
+   "new": "user_guide/python/runtime_contexts",
+   "kind": "moved",
+   "note": "To Python guide."
+  },
+  {
+   "old": "user_guide/getting_started/fast_robot_setup",
+   "new": "user_guide/getting_started/building_and_caching",
+   "kind": "split",
+   "note": "Build calls, cache, build times and warming to Building and caching; the load_robot passage to First result; the go2 self-clearance walkthrough to Collisions.",
+   "anchors": {
+    "cache-anatomy": "user_guide/getting_started/building_and_caching#cache-layout",
+    "fast-robot-setup": "user_guide/getting_started/building_and_caching#building-and-caching",
+    "from-a-bundled-robot-to-self-clearance": "user_guide/cuda/collisions#from-a-bundled-robot-to-self-clearance",
+    "go2-first-run": "user_guide/cuda/collisions#go2-first-run",
+    "the-three-line-path": "user_guide/getting_started/first_result#the-three-line-path"
+   }
+  },
+  {
+   "old": "user_guide/getting_started/library_overview",
+   "new": "index#library-overview",
+   "kind": "dropped",
+   "note": "Retired; one sentence for each of RBDReference, URDFParser, the generator and GLASS moved to the documentation index.",
+   "anchors": {
+    "contents": "index#library-overview",
+    "i-rbdreference": "index#library-overview",
+    "id1": "index#library-overview",
+    "id10": "index#library-overview",
+    "id2": "index#library-overview",
+    "id3": "index#library-overview",
+    "id4": "index#library-overview",
+    "id5": "index#library-overview",
+    "id6": "index#library-overview",
+    "id7": "index#library-overview",
+    "id8": "index#library-overview",
+    "id9": "index#library-overview",
+    "ii-urdfparser": "index#library-overview",
+    "iii-grid-s-code-generator-and-bindings": "index#library-overview",
+    "iv-glass": "index#library-overview",
+    "library-overview": "index#library-overview",
+    "v-validation-tooling": "index#library-overview"
+   }
+  },
+  {
+   "old": "user_guide/tutorials/adding_an_algorithm",
+   "new": "contributing/adding_an_algorithm",
+   "kind": "moved",
+   "note": "To Contributing.",
+   "anchors": {
+    "adding-a-new-algorithm": "contributing/adding_an_algorithm#adding-an-algorithm"
+   }
+  },
+  {
+   "old": "user_guide/tutorials/backend_coverage",
+   "new": "api_reference/cuda_support_status#python-backend-interfaces",
+   "kind": "merged",
+   "note": "Merged into the support matrix: the method-by-handle table is its section \"Methods by Python handle\", and the restrictions are in its joint-type table.",
+   "anchors": {
+    "id1": "api_reference/cuda_support_status#python-backend-interfaces",
+    "how-to-interpret-availability": "api_reference/cuda_support_status#how-to-interpret-availability",
+    "joint-and-interface-restrictions": "api_reference/cuda_support_status#joint-and-interface-restrictions"
+   }
+  },
+  {
+   "old": "user_guide/tutorials/benchmarks",
+   "new": "contributing/benchmarks",
+   "kind": "split",
+   "note": "Benchmark harness to Contributing; the three autotuning sections to Performance, \"Tuning for your GPU\".",
+   "anchors": {
+    "autotune-launch-config": "user_guide/performance/tuning#autotune-launch-config",
+    "autotune-launch-config-for-your-robot-gpu": "user_guide/performance/tuning#autotune-launch-config-for-your-robot-gpu",
+    "per-host-autotuning-recommended-for-production": "user_guide/performance/tuning#per-host-autotuning-recommended-for-production",
+    "re-baking-launch-configs-refresh-launch-configs-sh": "user_guide/performance/tuning#re-baking-launch-configs-refresh-launch-configs-sh",
+    "see-also": "contributing/benchmarks#benchmarks"
+   }
+  },
+  {
+   "old": "user_guide/tutorials/codegen",
+   "new": "user_guide/cuda/codegen",
+   "kind": "moved",
+   "note": "To Header-only CUDA."
+  },
+  {
+   "old": "user_guide/tutorials/collisions",
+   "new": "user_guide/cuda/collisions",
+   "kind": "moved",
+   "note": "To Header-only CUDA; gains the go2 self-clearance walkthrough from fast_robot_setup."
+  },
+  {
+   "old": "user_guide/tutorials/cuda_support_status",
+   "new": "api_reference/cuda_support_status",
+   "kind": "moved",
+   "note": "To Reference.",
+   "anchors": {
+    "algorithm-catalog": "api_reference/cuda_support_status#sources-of-the-algorithms",
+    "cuda-support-status": "api_reference/cuda_support_status#support-matrix",
+    "fixed-base-robots": "api_reference/cuda_support_status#shared-memory-fallbacks",
+    "floating-base-robots": "api_reference/cuda_support_status#shared-memory-fallbacks",
+    "known-caveats": "api_reference/cuda_support_status#known-limits"
+   }
+  },
+  {
+   "old": "user_guide/tutorials/cuda_validation",
+   "new": "contributing/cuda_validation",
+   "kind": "moved",
+   "note": "To Contributing.",
+   "anchors": {
+    "cuda-validation-and-performance-reporting": "contributing/cuda_validation#validation-and-receipts"
+   }
+  },
+  {
+   "old": "user_guide/tutorials/fused_cuda_control_step",
+   "new": "user_guide/cuda/fused_cuda_control_step",
+   "kind": "moved",
+   "note": "To Header-only CUDA."
+  },
+  {
+   "old": "user_guide/tutorials/index",
+   "new": "index#grid-documentation",
+   "kind": "dropped",
+   "note": "Retired; a toctree shell whose pages are listed in the documentation index.",
+   "anchors": {
+    "contributing-to-grid": "index#grid-documentation",
+    "tutorials": "index#grid-documentation",
+    "using-grid": "index#grid-documentation"
+   }
+  },
+  {
+   "old": "user_guide/tutorials/jax_ik_gradient_descent",
+   "new": "user_guide/python/jax_ik_gradient_descent",
+   "kind": "moved",
+   "note": "To Python guide."
+  },
+  {
+   "old": "user_guide/tutorials/python_algorithms",
+   "new": "api_reference/rbd",
+   "kind": "merged",
+   "note": "Merged into the RBDReference reference page.",
+   "anchors": {
+    "dependencies": "api_reference/rbd#rbdreference-dependencies"
+   }
+  },
+  {
+   "old": "user_guide/tutorials/python_wrappers",
+   "new": "user_guide/python/robot_handle",
+   "kind": "split",
+   "note": "Split by section into the robot handle, Differentiation, JAX and PyTorch, External forces, contacts, tools and Runtime model parameters; its build-cost and cache sections joined Building and caching.",
+   "anchors": {
+    "armature-identification": "user_guide/python/runtime_model_parameters#armature-identification",
+    "build-cost-on-large-floating-base-robots": "user_guide/getting_started/building_and_caching#build-cost-on-large-floating-base-robots",
+    "cache-layout": "user_guide/getting_started/building_and_caching#cache-layout",
+    "compile-on-first-use": "user_guide/getting_started/building_and_caching#compile-on-first-use",
+    "compiler-include-paths-and-wrapper-reuse": "user_guide/getting_started/building_and_caching#compiler-include-paths-and-wrapper-reuse",
+    "contact-frames-and-welded-tools": "user_guide/python/external_forces#contact-frames-and-welded-tools",
+    "dimensions-layouts-and-differentiability": "user_guide/python/coordinate_conventions#widths-and-layouts",
+    "external-forces-f-ext": "user_guide/python/external_forces#external-forces-f-ext",
+    "garbage-collection": "user_guide/getting_started/building_and_caching#garbage-collection",
+    "gradient-semantics": "user_guide/python/differentiation#gradient-semantics",
+    "host-round-trips-numpy-allocate-once-reuse": "user_guide/python/jax_and_pytorch#host-round-trips-numpy-allocate-once-reuse",
+    "install": "user_guide/getting_started/installation#install-from-pypi",
+    "jax-ffi-grid-rbd-jax": "user_guide/python/jax_and_pytorch#jax-ffi-grid-rbd-jax",
+    "jax-ffi-quickstart": "user_guide/python/jax_and_pytorch#jax-ffi-quickstart",
+    "python-wrappers-grid-rbd": "user_guide/python/robot_handle#the-robot-handle",
+    "pytorch-backend-backend-torch": "user_guide/python/jax_and_pytorch#pytorch-backend-backend-torch",
+    "rotor-armature": "user_guide/python/runtime_model_parameters#rotor-armature",
+    "runtime-geometry-limits": "user_guide/python/runtime_model_parameters#runtime-geometry-limits",
+    "see-also": "user_guide/python/robot_handle#the-robot-handle",
+    "shared-runtime-lifetime": "user_guide/python/jax_and_pytorch#shared-runtime-lifetime",
+    "wrapper-compiler-environment": "user_guide/getting_started/building_and_caching#wrapper-compiler-environment"
+   }
+  },
+  {
+   "old": "user_guide/tutorials/urdf_parser",
+   "new": "api_reference/urdf",
+   "kind": "merged",
+   "note": "Merged into the URDFParser reference page; the three sections keep their ids.",
+   "anchors": {
+    "inspecting-a-robot-model-with-urdfparser": "api_reference/urdf#urdfparser"
+   }
+  },
+  {
+   "old": "user_guide/tutorials/verified_inputs",
+   "new": "user_guide/python/coordinate_conventions",
+   "kind": "merged",
+   "note": "Merged into Conventions; the sections keep their ids.",
+   "anchors": {
+    "an-integrator-diagnostic": "user_guide/python/coordinate_conventions#an-integrator-diagnostic",
+    "constructing-a-regressor-parameter-vector": "user_guide/python/coordinate_conventions#constructing-a-regressor-parameter-vector",
+    "cpu-checked-input-examples": "user_guide/python/coordinate_conventions#cpu-checked-input-examples",
+    "fixed-and-floating-input-packing": "user_guide/python/coordinate_conventions#fixed-and-floating-input-packing"
+   }
+  },
+  {
+   "old": "api_reference/backend_coverage",
+   "new": "api_reference/cuda_support_status#python-backend-interfaces",
+   "kind": "merged",
+   "note": "Path used only while 0.7.6 was prepared (the published page was user_guide/tutorials/backend_coverage); it redirects because README files link to it. Merged into the support matrix: the method-by-handle table is its section \"Methods by Python handle\", and the restrictions are in its joint-type table.",
+   "anchors": {
+    "id1": "api_reference/cuda_support_status#python-backend-interfaces",
+    "how-to-interpret-availability": "api_reference/cuda_support_status#how-to-interpret-availability",
+    "joint-and-interface-restrictions": "api_reference/cuda_support_status#joint-and-interface-restrictions"
+   },
+   "unpublished": true
+  },
+  {
+   "old": "api_reference/python_algorithms",
+   "new": "api_reference/rbd",
+   "kind": "merged",
+   "note": "Path used only while 0.7.6 was prepared (the published page was user_guide/tutorials/python_algorithms); it redirects because README files link to it. Merged into the RBDReference reference page.",
+   "anchors": {
+    "dependencies": "api_reference/rbd#rbdreference-dependencies"
+   },
+   "unpublished": true
+  },
+  {
+   "old": "api_reference/urdf_parser",
+   "new": "api_reference/urdf",
+   "kind": "merged",
+   "note": "Path used only while 0.7.6 was prepared (the published page was user_guide/tutorials/urdf_parser); it redirects because README files link to it. Merged into the URDFParser reference page; the three sections keep their ids.",
+   "anchors": {
+    "inspecting-a-robot-model-with-urdfparser": "api_reference/urdf#urdfparser"
+   },
+   "unpublished": true
+  },
+  {
+   "old": "user_guide/python/verified_inputs",
+   "new": "user_guide/python/coordinate_conventions",
+   "kind": "merged",
+   "note": "Path used only while 0.7.6 was prepared (the published page was user_guide/tutorials/verified_inputs); it redirects because README files link to it. Merged into Conventions; the sections keep their ids.",
+   "anchors": {
+    "an-integrator-diagnostic": "user_guide/python/coordinate_conventions#an-integrator-diagnostic",
+    "constructing-a-regressor-parameter-vector": "user_guide/python/coordinate_conventions#constructing-a-regressor-parameter-vector",
+    "cpu-checked-input-examples": "user_guide/python/coordinate_conventions#cpu-checked-input-examples",
+    "fixed-and-floating-input-packing": "user_guide/python/coordinate_conventions#fixed-and-floating-input-packing"
+   },
+   "unpublished": true
+  }
+ ],
+ "retired_anchors": [
+  {
+   "page": "user_guide/getting_started/compatibility",
+   "anchor": "runtime-contexts",
+   "new": "user_guide/getting_started/compatibility#known-limitations"
+  },
+  {
+   "page": "user_guide/getting_started/compatibility",
+   "anchor": "captured-cuda-graphs-torch",
+   "new": "user_guide/getting_started/compatibility#known-limitations"
+  },
+  {
+   "page": "user_guide/getting_started/compatibility",
+   "anchor": "operands",
+   "new": "user_guide/getting_started/compatibility#known-limitations"
+  },
+  {
+   "page": "user_guide/getting_started/compatibility",
+   "anchor": "differentiation",
+   "new": "user_guide/getting_started/compatibility#known-limitations"
+  },
+  {
+   "page": "user_guide/getting_started/compatibility",
+   "anchor": "build-cost",
+   "new": "user_guide/getting_started/compatibility#known-limitations"
+  },
+  {
+   "page": "user_guide/getting_started/installation",
+   "anchor": "runtime-requirements",
+   "new": "user_guide/getting_started/installation#requirements"
+  },
+  {
+   "page": "user_guide/getting_started/installation",
+   "anchor": "header-only-use-cuda-power-users",
+   "new": "user_guide/getting_started/installation#header-only-use"
+  },
+  {
+   "page": "user_guide/getting_started/installation",
+   "anchor": "docker-image",
+   "new": "user_guide/getting_started/installation#containers"
+  },
+  {
+   "page": "user_guide/getting_started/installation",
+   "anchor": "conda-environment",
+   "new": "user_guide/getting_started/installation#conda-and-uv"
+  },
+  {
+   "page": "user_guide/getting_started/installation",
+   "anchor": "uv",
+   "new": "user_guide/getting_started/installation#conda-and-uv"
+  },
+  {
+   "page": "user_guide/getting_started/installation",
+   "anchor": "source-installation-development",
+   "new": "user_guide/getting_started/installation#source-install-for-contributors"
+  },
+  {
+   "page": "user_guide/getting_started/installation",
+   "anchor": "install-cuda-dependencies",
+   "new": "user_guide/getting_started/installation#requirements"
+  },
+  {
+   "page": "user_guide/getting_started/installation",
+   "anchor": "download-and-install-cuda",
+   "new": "user_guide/getting_started/installation#requirements"
+  },
+  {
+   "page": "user_guide/getting_started/installation",
+   "anchor": "add-the-following-to-bashrc",
+   "new": "user_guide/getting_started/installation#requirements"
+  },
+  {
+   "page": "user_guide/getting_started/installation",
+   "anchor": "release-check",
+   "new": "user_guide/getting_started/installation#source-install-for-contributors"
+  },
+  {
+   "page": "user_guide/getting_started/migrating_to_0_7_6",
+   "anchor": "world-fixed-loads",
+   "new": "user_guide/python/mjx_convention#world-fixed-loads"
+  },
+  {
+   "page": "user_guide/getting_started/migrating_to_0_7_6",
+   "anchor": "world-fixed-loads-on-the-three-handles",
+   "new": "user_guide/python/mjx_convention#what-takes-a-world-fixed-load"
+  }
+ ]
+}

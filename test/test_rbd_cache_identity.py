@@ -157,7 +157,7 @@ def test_emission_change_rebuilds(stubs, monkeypatch):
 
 IDENTITY_KNOBS = [
     ("nvcc", lambda mp: mp.setattr(_cache, "_nvcc_identity", lambda: "/other/nvcc:99.0")),
-    ("host_cxx", lambda mp: mp.setattr(_cache, "_host_cxx_tag", lambda: "/other/c++:1.0")),
+    ("host_cxx", lambda mp: mp.setattr(_cache, "_wrapper_host_tag", lambda: "/other/c++:1.0")),
     ("glass_content", lambda mp: mp.setattr(_cache, "_glass_content_hash", lambda: "dirty" * 8)),
     ("compile_py", lambda mp: mp.setattr(_cache, "_compile_source_hash", lambda: "edited")),
     ("wrapper_template", lambda mp: mp.setattr(_cache, "_wrapper_template_hash", lambda: "edited")),
@@ -176,7 +176,7 @@ IDENTITY_KNOBS = [
 
 @pytest.fixture(autouse=True)
 def _clean_generation_env(monkeypatch):
-    for k in (*_cache.GENERATION_ENV_KNOBS, _cache.CUDA_ARCHS_ENV, *_cache._IMPLICIT_INCLUDE_ENV, *_cache._NVCC_FLAG_ENV):
+    for k in ("NVCC_CCBIN", *_cache.GENERATION_ENV_KNOBS, _cache.CUDA_ARCHS_ENV, *_cache._IMPLICIT_INCLUDE_ENV, *_cache._NVCC_FLAG_ENV):
         monkeypatch.delenv(k, raising=False)
 
 
@@ -520,3 +520,132 @@ def test_warm_collision_registration_replays_named_pose_evidence(stubs, tmp_path
     changed_key, _, changed = grid_rbd.warm_robot("gen3", src, **kwargs)
     assert changed_key != key
     assert "calibration" not in changed["sphere_overlap"]["named_poses"]
+
+def test_host_compiler_name_tracks_path_and_in_place_replacement(stubs, tmp_path, monkeypatch):
+    before = os.environ["PATH"]
+    monkeypatch.setenv("NVCC_CCBIN", "chosen")
+    hosts = [tmp_path / name / "chosen" for name in ("a", "b")]
+    for compiler in hosts:
+        compiler.parent.mkdir()
+        compiler.write_text("#!/bin/sh\necho V1 # a\n")
+        compiler.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{hosts[0].parent}:{before}")
+    a = _warm(stubs)[0]
+    assert _warm(stubs)[0] == a and stubs.compile_calls == 1
+    monkeypatch.setenv("PATH", f"{hosts[1].parent}:{before}")
+    b = _warm(stubs)[0]
+    assert b != a and stubs.compile_calls == 2
+
+    ts = hosts[1].stat()
+    hosts[1].write_text("#!/bin/sh\necho V1 # b\n")
+    os.utime(hosts[1], ns=(ts.st_atime_ns, ts.st_mtime_ns))
+    assert _warm(stubs)[0] not in (a, b) and stubs.compile_calls == 3
+
+
+def test_nvcc_relative_host_directory_tracks_both_drivers(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NVCC_CCBIN", ".")
+    for name in ("gcc", "g++"):
+        driver = tmp_path / name
+        driver.write_text("#!/bin/sh\necho driver\n")
+        driver.chmod(0o755)
+    recorded = json.loads(_cache._wrapper_host_tag())
+    assert [r[0] for r in recorded] == [str(tmp_path / name) for name in ("gcc", "g++")]
+    (tmp_path / "g++").write_text("#!/bin/sh\necho linker\n")
+    assert json.loads(_cache._wrapper_host_tag())[1] != recorded[1]
+
+
+def test_forwarded_host_version_invalidates_warm_registration(stubs, tmp_path, monkeypatch):
+    driver = tmp_path / "compiler"
+    driver.write_text('#!/bin/sh\n[ "$1" = "--version" ] && echo "$BACKEND_VERSION"\n')
+    driver.chmod(0o755)
+    monkeypatch.setenv("NVCC_CCBIN", str(driver))
+    monkeypatch.setenv("BACKEND_VERSION", "first compiler")
+    first = _warm(stubs)[0]
+    assert _warm(stubs)[0] == first and stubs.compile_calls == 1
+    monkeypatch.setenv("BACKEND_VERSION", "second compiler")
+    second = _warm(stubs)[0]
+    assert second != first and stubs.compile_calls == 2
+    assert _warm(stubs)[0] == second and stubs.compile_calls == 2
+
+
+def test_unreported_host_version_bypasses_wrapper_reuse(stubs, tmp_path, monkeypatch):
+    driver = tmp_path / "compiler"
+    driver.write_text("#!/bin/sh\nexit 1\n")
+    driver.chmod(0o755)
+    monkeypatch.setenv("NVCC_CCBIN", str(driver))
+    _warm(stubs)
+    _warm(stubs)
+    assert stubs.compile_calls == 2
+    assert not any((stubs.cache_dir / "bykey").glob("*"))
+
+
+def test_convention_resolves_joint_dynamics_before_build_identity(stubs):
+    def key(convention, **options):
+        return grid_rbd.build_plan("probe", urdf_string=URDF, cache_dir=stubs.cache_dir,
+                                   cuda_arch=ARCH, output_convention=convention,
+                                   **options)["input_key"]
+
+    standard = key("pinocchio")
+    mujoco = key("mujoco")
+    assert standard != mujoco
+    for convention in ("pinocchio", "mujoco"):
+        assert key(convention, use_joint_dynamics=True) == mujoco
+        assert key(convention, use_joint_dynamics=False) == standard
+
+
+def test_cpp_standard_separates_identical_generated_sources(stubs, monkeypatch):
+    # A stage-1 miss alone is insufficient. The content store must not
+    # return an earlier binary when the generated sources did not change.
+    keys = []
+    for std in ("c++17", "c++20", "c++17"):
+        monkeypatch.setenv("GRID_RBD_CXX_STD", std)
+        keys.append(_warm(stubs)[0])
+        assert _warm(stubs, plan_only=True)["cached"]
+    assert keys[0] != keys[1]
+    assert keys[0] == keys[2]
+    assert (stubs.generate_calls, stubs.compile_calls) == (2, 2)
+
+
+@pytest.mark.parametrize("opts,message", [
+    ({"dtype": "float16"}, "dtype must be"),
+    ({"output_convention": "unknown"}, "output_convention must be"),
+    ({"floating_base": True, "output_convention": "mujoco", "enable_mujoco_kernels": False},
+     "enable_mujoco_kernels=False"),
+])
+def test_registration_and_planning_reject_the_same_invalid_build(stubs, opts, message):
+    for fn in (grid_rbd.register_robot, grid_rbd.build_plan, grid_rbd.warm_robot):
+        with pytest.raises(ValueError, match=message):
+            fn("probe", urdf_string=URDF, cache_dir=stubs.cache_dir, cuda_arch=ARCH, **opts)
+    assert (stubs.generate_calls, stubs.compile_calls) == (0, 0)
+
+
+def test_identical_sphere_headers_keep_source_identity_per_registration(stubs, tmp_path, monkeypatch):
+    import hashlib
+    from grid_rbd._compile import generate_sources
+    from test._sphere_cover_fixture import gen3_fixture
+
+    src = gen3_fixture(tmp_path / "gen3.urdf")
+    a = src.read_bytes()
+    versions = {"original": a, "annotated": a + b"\n<!-- same geometry -->\n"}
+    monkeypatch.setattr(grid_rbd, "generate_sources", generate_sources)
+    kwargs = dict(cuda_arch=ARCH, cache_dir=stubs.cache_dir,
+                  algorithm_list=["kinematics"], collision=True, collision_res=.15)
+
+    def identity(meta):
+        return meta["sphere_overlap"]["artifact_identity"]
+
+    keys, headers = set(), set()
+    for name in ("original", "annotated", "annotated", "original"):
+        src.write_bytes(versions[name])
+        key, so, meta = grid_rbd.warm_robot(name, src, **kwargs)
+        keys.add(key)
+        headers.add(identity(meta)["header_sha256"])
+        assert identity(meta)["urdf_sha256"] == hashlib.sha256(src.read_bytes()).hexdigest()
+    assert len(keys) == len(headers) == stubs.compile_calls == 1
+    for name, source in versions.items():
+        registered = _cache.manifest_lookup(stubs.cache_dir, name)
+        assert identity(registered)["urdf_sha256"] == hashlib.sha256(source).hexdigest()
+    # The original compile record remains the identity of the publishing source.
+    published = json.loads((so.parent / "meta.json").read_text())
+    assert identity(published)["urdf_sha256"] == hashlib.sha256(a).hexdigest()

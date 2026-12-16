@@ -20,6 +20,8 @@ A boolean compile-time flag `COMPUTE_X_KP1` requests the value too —
 when true the kernel also writes `d_x_kp1` (no extra RBD work, just an
 extra parallel loop using `s_qdd` and `s_q`/`s_qd`).
 """
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
+from grid_codegen.kernel_sigs import HostSpec, kernel_definition
 
 from ._integrator import _integrator_type_token, _max_stages_in_use
 from grid_codegen.helpers._code_generation_helpers import _gen_mjx_build_R_lines, gen_workspace_cast_expr, gen_workspace_repoint_line, wrap_host_single_call_timing
@@ -1325,15 +1327,8 @@ def gen_integrator_gradient_kernel(self, compute_x_kp1=False, single_call_timing
         "dt is the integration timestep",
         "num_timesteps is the length of the trajectory (or overloaded as test_iters for timing)",
     ]
-    sig_x_kp1 = "T *d_x_kp1, " if compute_x_kp1 else ""
-    # d_workspace holds the L2-pinned scratch the s_D_qdd_stage buffer spills to
-    # at LITE/MINIMAL (mirrors forward_dynamics_gradient_kernel's d_workspace).
-    func_def_start = ("void " + ("integrator_with_gradient" if compute_x_kp1 else "integrator_gradient") + "_kernel(T *d_dAB, " + sig_x_kp1 +
-                      "unsigned char *d_workspace, const T *d_q_qd_u, const int stride_q_qd_u, ")
-    func_def_end = "const robotModel<T> *d_robotModel, T *d_f_ext, const T gravity, const T dt, const int NUM_TIMESTEPS) {"
-    func_def = func_def_start + func_def_end
-    if single_call_timing:
-        func_def = func_def.replace("kernel(", "kernel_single_timing(")
+    key = "integrator_with_gradient" if compute_x_kp1 else "integrator_gradient"
+    func_def = kernel_definition(key, single_call_timing=single_call_timing)
     func_params.insert(1 if not compute_x_kp1 else 2,
                        "d_workspace is the L2-pinned global scratch for the spilled s_D_qdd_stage (LITE/MINIMAL tiers)")
     self.gen_add_func_doc("Computes the gradient of the integrator step per timestep" +
@@ -1511,14 +1506,7 @@ def gen_integrator_gradient_host(self, mode=0, compute_x_kp1=False):
                    "dt is the integration timestep",
                    "num_timesteps is the length of the trajectory (or overloaded as test_iters for timing)",
                    "streams are pointers to CUDA streams for async memory transfers (if needed)"]
-    func_def_start = "void " + base_name + "(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const T gravity, const T dt, const int num_timesteps,"
-    func_def_end = "                  const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    if single_call_timing:
-        func_def_start = func_def_start.replace("(", "_single_timing(", 1)
-        func_def_end = "              " + func_def_end
-    if compute_only:
-        func_def_start = func_def_start.replace("(", "_compute_only(", 1)
-        func_def_end = "             " + func_def_end.replace(", cudaStream_t *streams", "")
+    host = HostSpec(base_name, indent=18)
     self.gen_add_func_doc(
         "Run the integrator gradient (default Euler) per timestep" +
         (" and also write x_{k+1}" if compute_x_kp1 else ""),
@@ -1529,19 +1517,13 @@ def gen_integrator_gradient_host(self, mode=0, compute_x_kp1=False):
     # -> byte-identical pin codegen. Binding calls grid::integrator_gradient<T, IT,
     # KIND, /*MUJOCO_OUTPUT=*/true>.
     mjx_host = self.robot.floating_base
-    if mjx_host:
-        self.gen_add_code_line("template <typename T, IntegratorType IT = IntegratorType::EULER, gridDataKind KIND = GRID_DATA_ALL, bool MUJOCO_OUTPUT = false, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    else:
-        self.gen_add_code_line("template <typename T, IntegratorType IT = IntegratorType::EULER, gridDataKind KIND = GRID_DATA_ALL, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    self.gen_add_code_line("__host__")
-    self.gen_add_code_line(func_def_start)
-    self.gen_add_code_line(func_def_end, True)
-    self.gen_add_code_line("static_assert(KIND == GRID_DATA_ALL || KIND == GRID_DATA_DYNAMICS, \"" + base_name + " requires all-data or dynamics gridData\");")
+    gen_host_wrapper(self, host, single_call_timing, compute_only,
+        mujoco=mjx_host, compressed=False, extra_tparams='IntegratorType IT = IntegratorType::EULER, ')
     kernel_args_x_kp1 = "hd_data->d_x_kp1," if compute_x_kp1 else ""
     kernel_tmpl = ("<T, IT, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "<T, IT, RESOURCE_TIER>")
     func_call_start = (base_name + "_kernel" + kernel_tmpl + "<<<block_dimms,thread_dimms,INTEGRATOR_DU_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(" +
                        "hd_data->d_dAB," + kernel_args_x_kp1 + "hd_data->d_workspace,hd_data->d_q_qd_u,stride_q_qd_u,")
-    func_call_end = "d_robotModel,hd_data->d_f_ext,gravity,dt,num_timesteps);"
+    func_call_end = "d_robotModel,d_f_ext,gravity,dt,num_timesteps);"
     if single_call_timing:
         func_call_start = func_call_start.replace(base_name + "_kernel" + kernel_tmpl,
                                                   base_name + "_kernel_single_timing" + kernel_tmpl)
@@ -1636,6 +1618,7 @@ def gen_integrator_hessian_device_floating(self):
     # fdsva_so (D2qdd blocks in s_df2; first-order s_df_du=[fd_dq|fd_dqd], s_Minv,
     # s_qdd). Same composition + flags as the fixed-base path.
     self.gen_fdsva_so_device_function_call(
+        force_expr="d_f_ext",
         scratch_in_smem_expr="SCRATCH_IN_SMEM",
         fd_grad_use_spill_expr="FD_GRAD_USE_SPILL",
         contract_in_smem_expr="CONTRACT_IN_SMEM",
@@ -2159,6 +2142,7 @@ def _gen_integrator_hessian_spherical_body(self):
     # _plant_hessian_pool_size owns this floor for shared and spilled storage.
     add = self.gen_add_code_line
     self.gen_fdsva_so_device_function_call(
+        force_expr="d_f_ext",
         scratch_in_smem_expr='SCRATCH_IN_SMEM', fd_grad_use_spill_expr='FD_GRAD_USE_SPILL',
         contract_in_smem_expr='CONTRACT_IN_SMEM', d_workspace_pool_name='d_workspace',
         d_fd_grad_spill_name='d_fd_grad_spill', s_fdsva_temp_name='s_fdsva_temp')
@@ -2280,7 +2264,7 @@ def gen_integrator_hessian_device(self):
     # FIXED-BASE OMITS this param entirely -> byte-identical pin codegen.
     mjx_ws_param = ("T *d_mjx_ws, " if self.robot.floating_base else "")
     func_def_end = ("T *s_temp, T *d_workspace, T *d_fd_grad_spill, T *s_fdsva_temp, " + mjx_ws_param
-                    + "const robotModel<T> *d_robotModel, const T gravity, const T dt) {")
+                    + "const robotModel<T> *d_robotModel, T *d_f_ext, const T gravity, const T dt) {")
     func_def_middle, func_params = self.gen_insert_helpers_func_def_params(func_def_middle, func_params, -2)
     func_def = func_def_start + func_def_middle + func_def_end
     self.gen_add_func_doc("integrator hessian (plant_step_hessian s_d2AB surface): composes fdsva_so + dt-scaled assembly",
@@ -2314,6 +2298,7 @@ def gen_integrator_hessian_device(self):
         return
     # The four 2nd-order forward-dynamics blocks (fdsva_so output), each nv^3.
     self.gen_fdsva_so_device_function_call(
+        force_expr="d_f_ext",
         scratch_in_smem_expr="SCRATCH_IN_SMEM",
         fd_grad_use_spill_expr="FD_GRAD_USE_SPILL",
         contract_in_smem_expr="CONTRACT_IN_SMEM",

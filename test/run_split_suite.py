@@ -85,6 +85,7 @@ from __future__ import annotations
 import argparse
 import ast
 import glob
+from importlib.util import resolve_name
 import json
 import math
 import re
@@ -269,13 +270,20 @@ def collect_wrapper_node_ids(specs):
     return ids
 
 
+def plan_wrapper_scope(modules):
+    """Return modules with signed cases, in scheduling order, and their exact IDs."""
+    ids = collect_wrapper_node_ids(wrapper_specs(modules))
+    selected = {Path(node.split("::", 1)[0]).stem for node in ids}
+    return [mod for mod in modules if mod in selected], ids
+
+
 def plan_release_scope(budget_secs):
     """No compilation or recording: exact IDs from the driver's shard plan."""
-    wrappers = wrapper_specs(discover_modules())
-    wrapper_ids = collect_wrapper_node_ids(wrappers)
+    _, wrapper_ids = plan_wrapper_scope(discover_modules())
     cuda_shards, cuda_ids = build_cuda_shards(None, budget_secs)
     scheduled_cuda = [node for spec in cuda_shards for node in spec.targets]
-    if (not cuda_ids or len(cuda_ids) != len(set(cuda_ids)) or
+    if (any(not spec.targets for spec in cuda_shards) or not cuda_ids or
+            len(cuda_ids) != len(set(cuda_ids)) or
             len(scheduled_cuda) != len(set(scheduled_cuda)) or
             set(scheduled_cuda) != set(cuda_ids)):
         raise ValueError("CUDA partition is not an exact, unique collection")
@@ -618,12 +626,10 @@ def plan_refresh(old_receipt: dict, cuda_ids_now: list[str],
             stale.append(s)
             continue
         paths = (s.get("fingerprint") or {}).get("included_paths") or []
-        # 2026-09-09 fingerprint-schema upgrade: wrapper shards fingerprint the
-        # bindings SOURCE too (_BINDINGS_FP at shard construction — a bindings-
-        # only change must stale the tests that import it). A wrapper shard
-        # recorded under the old test-file-only paths is stale BY DEFINITION;
-        # one re-run installs the new paths, then digest comparison resumes.
-        if _is_wrapper(s) and "bindings/grid_rbd" not in paths:
+        # The tool verified the paths recorded in the OLD receipt. A wrapper
+        # must run once whenever its current inputs grow, even if the old
+        # digest still matches. A recorded superset is safe to carry.
+        if _is_wrapper(s) and not set(wrapper_fingerprint_paths(s["name"])).issubset(paths):
             stale.append(s)
             continue
         carried.append(s)
@@ -1159,7 +1165,34 @@ WRAPPER_HELPER_PATHS = {
     "test_base_force_contract": ["test/cuda_equivalents/free_body_contract.py",
                                  "test/cuda_equivalents/free_body_contract.urdf"],
     "test_release_numerics": ["tools/check_installed_numerics.py"],
-    "test_consumer_artifact": ["bindings/examples/consumer_artifact_migration.py"],
+    "test_consumer_artifact": ["test/python_wrappers/consumer_artifact_migration.py"],
+    "test_first_result_examples": ["examples/first_result_iiwa14.py", "examples/first_result_go2.py"],
+    "test_examples_gallery": [
+        "examples/cuda/build_and_validate.sh",
+        "examples/cuda/fused_control_step/build_and_time.sh",
+        "examples/cuda/fused_control_step/fused_control_step.cu",
+        "examples/cuda/idsva_so_host_example.cu",
+        "examples/cuda/inverse_dynamics_kernel_example.cu",
+        "examples/cuda/validate.py",
+        "examples/cuda/validate_so.py",
+        "examples/python/armature_identification.py",
+        "examples/python/go2_self_clearance.cu",
+        "examples/python/go2_self_clearance.py",
+        "examples/python/ik_gradient_descent.py",
+        "examples/python/named_ee_targets.py",
+        "examples/python/runtime_params.py",
+        "examples/python/system_identification.py",
+        "examples/python/tool_payload.py",
+        "examples/python/torch_cuda_graphs.py",
+    ],
+    "test_examples_gallery_new": [
+        "examples/notebooks/06_floating_base_contacts.ipynb",
+        "examples/notebooks/conftest.py",
+        "examples/python/joint_dynamics_and_armature.py",
+        "examples/python/mimic_and_ball_joints.py",
+        "examples/python/mujoco_convention.py",
+        "examples/python/performance_knobs.py",
+    ],
     "test_armature_identification": ["test/cuda_equivalents/cuda_armature_identification_runner.cu",
                                      "test/cuda_equivalents/command_cache.py",
                                      "test/cuda_equivalents/cuda_harness.py"],
@@ -1173,9 +1206,37 @@ WRAPPER_HELPER_PATHS = {
 }
 
 
+def _wrapper_local_imports(mod: str) -> list[str]:
+    """Direct test/tool imports. WRAPPER_HELPER_PATHS adds data and indirect inputs."""
+    source = WRAPPERS_DIR / f"{mod}.py"
+    if not source.is_file():
+        return []
+    modules = set()
+    for node in ast.walk(ast.parse(source.read_bytes(), filename=str(source))):
+        if isinstance(node, ast.Import):
+            modules.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = resolve_name("." * node.level + (node.module or ""), "test.python_wrappers")
+            modules.add(base)
+            modules.update(f"{base}.{alias.name}" for alias in node.names)
+    paths = []
+    for module in sorted(modules):
+        if module.split(".", 1)[0] in {"test", "tools", "bindings"}:
+            path = module.replace(".", "/") + ".py"
+            if (REPO_ROOT / path).is_file():
+                paths.append(path)
+    return paths
+
+
+def wrapper_helper_paths(mod: str) -> list[str]:
+    own = f"test/python_wrappers/{mod}.py"
+    paths = [*WRAPPER_HELPER_PATHS.get(mod, []), *_wrapper_local_imports(mod)]
+    return [path for path in dict.fromkeys(paths) if path != own]
+
+
 def wrapper_fingerprint_paths(mod: str) -> list[str]:
     return [f"test/python_wrappers/{mod}.py", "bindings/grid_rbd", "bindings/src",
-            "external/RBDReference", *WRAPPER_HELPER_PATHS.get(mod, [])]
+            "external/RBDReference", *wrapper_helper_paths(mod)]
 
 
 def _nvcc_version() -> str:
@@ -1195,7 +1256,7 @@ def module_fingerprint(mod: str) -> str:
     h = hashlib.sha256()
     h.update((WRAPPERS_DIR / f"{mod}.py").read_bytes())
     h.update((REPO_ROOT / "test" / "conftest.py").read_bytes())
-    for helper in WRAPPER_HELPER_PATHS.get(mod, []):
+    for helper in wrapper_helper_paths(mod):
         h.update((REPO_ROOT / helper).read_bytes())
     for e in WARM_MANIFEST.get(mod, []):
         try:
@@ -2539,10 +2600,21 @@ def _main(cleanup: ExitStack) -> int:
                   f"{receipt_row.label}; secondary, gpu-proof.json is not "
                   f"written; header keys in {receipt_row.header_keys}) ===")
 
+    unknown = [m for m in (args.modules or []) if not (WRAPPERS_DIR / f"{m}.py").exists()]
+    if unknown:
+        print(f"FATAL: unknown module(s): {unknown}", file=sys.stderr)
+        return 2
+
+    if refresh_resume_mods is not None:
+        modules = refresh_resume_mods
+    else:
+        modules = (args.modules or discover_modules()) if run_wrappers else []
+        if run_wrappers and args.receipts:
+            modules, _ = plan_wrapper_scope(modules)
+
     refresh_cuda_shards: list[ShardSpec] | None = None
     if args.refresh_from:
         if refresh_resume_mods is not None:
-            modules = refresh_resume_mods
             refresh_cuda_shards = load_partition(out_dir) or []
             print(f"=== refresh resume: {len(modules)} wrapper module(s) + "
                   f"{len(refresh_cuda_shards)} cuda shard(s) from the saved plan ===")
@@ -2551,7 +2623,7 @@ def _main(cleanup: ExitStack) -> int:
             old = json.loads(Path(args.refresh_from).read_text())
             stale_names, carried_names, modules, refresh_cuda_shards = \
                 plan_refresh(
-                    old, collect_cuda_node_ids(None), discover_modules(),
+                    old, collect_cuda_node_ids(None), modules,
                     load_durations(), args.shard_budget_mins * 60.0,
                     plan_carry(old, repo_root=str(REPO_ROOT)))
             print(f"=== refresh vs {args.refresh_from}: {len(stale_names)} "
@@ -2585,12 +2657,6 @@ def _main(cleanup: ExitStack) -> int:
             refresh_plan_path.write_text(json.dumps(
                 {"refresh_from": args.refresh_from, "wrapper_mods": modules,
                  "carried": carried_names, "stale": stale_names}, indent=1))
-    else:
-        modules = (args.modules or discover_modules()) if run_wrappers else []
-    unknown = [m for m in (args.modules or []) if not (WRAPPERS_DIR / f"{m}.py").exists()]
-    if unknown:
-        print(f"FATAL: unknown module(s): {unknown}", file=sys.stderr)
-        return 2
 
     fingerprints = {}
     skipped_unchanged: list[str] = []

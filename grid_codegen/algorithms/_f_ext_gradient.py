@@ -29,7 +29,10 @@ minv s_Minv). dJ^T/dq is the ANALYTIC closed form of the -J^T q-derivative
 col_{m,j}) via the Featherstone identity dX[m]/dq_m = -crm(S_m)X[m]); the q-dot
 block is identically zero (J^T is q-only) and is not stored.
 """
-from grid_codegen.helpers._code_generation_helpers import gen_launch_pair, gen_workspace_repoint_line, mangle_host_func_defs, wrap_host_single_call_timing
+from grid_codegen.helpers._call_arguments import call_arguments, ordered_arguments
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
+from grid_codegen.kernel_sigs import HostSpec, kernel_definition
+from grid_codegen.helpers._code_generation_helpers import gen_launch_pair, gen_workspace_repoint_line, wrap_host_single_call_timing
 
 
 def _f_ext_gradient_chain_jobs(self):
@@ -112,15 +115,9 @@ def gen_f_ext_gradient_inner_temp_mem_size(self):
 
 
 def gen_f_ext_gradient_inner_function_call(self, updated_var_names=None):
-    var_names = dict(
-        s_dtau_dfext_name="s_dtau_dfext",
-        s_q_name="s_q",
-        s_temp_name="s_temp",
-    )
-    if updated_var_names is not None:
-        for k, v in updated_var_names.items():
-            var_names[k] = v
-    code_start = "f_ext_gradient_jacobianT_inner<T>(" + var_names["s_dtau_dfext_name"] + ", " + var_names["s_q_name"] + ", "
+    var_names = call_arguments(
+        updated_var_names, "s_dtau_dfext", "s_q", "s_temp")
+    code_start = "f_ext_gradient_jacobianT_inner<T>(" + ordered_arguments(var_names, "s_dtau_dfext", "s_q") + ", "
     code_mid = self.gen_insert_helpers_function_call()
     code_end = var_names["s_temp_name"] + ");"
     self.gen_add_code_line(code_start + code_mid + code_end)
@@ -591,10 +588,7 @@ def gen_f_ext_gradient_dq_kernel(self, single_call_timing=False):
         "NUM_TIMESTEPS is the trajectory length (or timing reps)",
     ]
     # mimic-spill: d_workspace 2nd arg backs the spilled per-sub slab at rung 1 (mimic only).
-    func_def_start = ("void f_ext_gradient_dq_kernel(T *d_f_ext_gradient_dq, unsigned char *d_workspace, "
-                      "const T *d_q, const int stride_q, ")
-    func_def_end = "const robotModel<T> *d_robotModel, const int NUM_TIMESTEPS) {"
-    func_def = func_def_start + func_def_end
+    func_def = kernel_definition("f_ext_gradient_dq")
     if single_call_timing:
         func_def = func_def.replace("(", "_single_timing(")
     self.gen_add_func_doc("Compute -dJ^T/dq = d(inverse_dynamics_gradient)/dfext (section A.3, analytic, batched kernel)",
@@ -639,16 +633,10 @@ def gen_f_ext_gradient_dq_host(self, mode=0):
         "num_timesteps is the trajectory length (or timing reps)",
         "streams are CUDA streams for async transfers",
     ]
-    func_def_start = ("void f_ext_gradient_dq(gridData<T, KIND> *hd_data, "
-                      "const robotModel<T> *d_robotModel, const int num_timesteps,")
-    func_def_end = "                      const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec("f_ext_gradient_dq")
     self.gen_add_func_doc("Compute -dJ^T/dq = d(inverse_dynamics_gradient)/dfext (host wrapper, analytic)", [], func_params, None)
-    self.gen_add_code_line("template <typename T, bool USE_COMPRESSED_MEM = false, gridDataKind KIND = GRID_DATA_ALL, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    self.gen_add_code_line("__host__")
-    self.gen_add_code_line(func_def_start)
-    self.gen_add_code_line(func_def_end, True)
-    self.gen_add_code_line("static_assert(KIND == GRID_DATA_ALL || KIND == GRID_DATA_DYNAMICS, \"f_ext_gradient_dq requires all-data or dynamics gridData\");")
+    gen_host_wrapper(self, host, single_call_timing, compute_only,
+        mujoco=False)
     out_each = "NUM_VEL*6*NUM_BODIES*NUM_VEL"
     func_call_start = ("f_ext_gradient_dq_kernel<T, RESOURCE_TIER><<<block_dimms,thread_dimms,F_EXT_GRADIENT_DQ_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>("
                        "hd_data->d_f_ext_gradient_dq,hd_data->d_workspace,hd_data->d_q,stride_q,")
@@ -873,10 +861,7 @@ def gen_f_ext_gradient_kernel(self, single_call_timing=False):
     # g1/h2_plus-spill: the kernel takes d_workspace as its 3rd arg. A 3-rung surgical
     # ladder (full / s_dqdd-spill / +s_dtau+minv-F-spill) backs the L2-pinned spill;
     # non-spilling robots collapse to the full body (smem-arena-bytes unchanged).
-    func_def_start = ("void f_ext_gradient_kernel(T *d_dtau_dfext, T *d_dqdd_dfext, unsigned char *d_workspace, "
-                      "const T *d_q, const int stride_q, ")
-    func_def_end = "const robotModel<T> *d_robotModel, const int NUM_TIMESTEPS) {"
-    func_def = func_def_start + func_def_end
+    func_def = kernel_definition("f_ext_gradient")
     if single_call_timing:
         func_def = func_def.replace("(", "_single_timing(")
     self.gen_add_func_doc("Compute the f_ext gradient (batched kernel)",
@@ -900,16 +885,10 @@ def gen_f_ext_gradient_host(self, mode=0):
         "num_timesteps is the trajectory length (or timing reps)",
         "streams are CUDA streams for async transfers",
     ]
-    func_def_start = ("void f_ext_gradient(gridData<T, KIND> *hd_data, "
-                      "const robotModel<T> *d_robotModel, const int num_timesteps,")
-    func_def_end = "                      const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec("f_ext_gradient")
     self.gen_add_func_doc("Compute the f_ext gradient (host wrapper)", [], func_params, None)
-    self.gen_add_code_line("template <typename T, bool USE_COMPRESSED_MEM = false, gridDataKind KIND = GRID_DATA_ALL, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    self.gen_add_code_line("__host__")
-    self.gen_add_code_line(func_def_start)
-    self.gen_add_code_line(func_def_end, True)
-    self.gen_add_code_line("static_assert(KIND == GRID_DATA_ALL || KIND == GRID_DATA_DYNAMICS, \"f_ext_gradient requires all-data or dynamics gridData\");")
+    gen_host_wrapper(self, host, single_call_timing, compute_only,
+        mujoco=False)
     NB = self.robot.get_num_bodies()
     nv = self.robot.get_num_vel()
     out_each = "NUM_VEL*6*NUM_BODIES"

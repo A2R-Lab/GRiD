@@ -82,8 +82,11 @@ def test_closure_is_idempotent_and_order_independent():
 # `_finish` / `_device` joined 2026-10-09: a forward_dynamics_parameter_gradient
 # singleton called forward_dynamics_finish (emitted only by the forward_dynamics
 # block) and nvcc rejected the header — the `_inner`-only net did not see it.
-_DEF = re.compile(r"\b([a-z0-9_]+(?:_inner|_helpers|_finish|_device))\s*\([^;{}]*\)\s*\{", re.S)
-_CALL = re.compile(r"\b([a-z0-9_]+(?:_inner|_helpers|_finish|_device))\s*(?:<[^;{}]*?>)?\s*\(")
+# `_inner_vaf` joined 2026-12-06: an inverse_dynamics_regressor singleton called
+# inverse_dynamics_inner_vaf (emitted only by the inverse_dynamics block); the
+# name does not end in `_inner`, so the net did not see it.
+_DEF = re.compile(r"\b([a-z0-9_]+(?:_inner|_inner_vaf|_helpers|_finish|_device))\s*\([^;{}]*\)\s*\{", re.S)
+_CALL = re.compile(r"\b([a-z0-9_]+(?:_inner|_inner_vaf|_helpers|_finish|_device))\s*(?:<[^;{}]*?>)?\s*\(")
 
 
 _COMMENTS = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)

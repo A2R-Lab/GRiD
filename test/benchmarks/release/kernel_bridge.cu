@@ -322,25 +322,25 @@ void with_mem(KernelCtx &c, int op, T gravity, int n, dim3 thr) {
     const dim3 blocks((unsigned)n, 1, 1);
     switch (op) {
 #if GRID_HAS_INVERSE_DYNAMICS
-        case OP_ID: grid::inverse_dynamics<KB_ID_ARGS>(c.data, c.model, gravity, n, blocks, thr, c.streams); break;
+        case OP_ID: grid::inverse_dynamics<KB_ID_ARGS>(c.data, c.model, nullptr, gravity, n, blocks, thr, c.streams); break;
 #endif
 #if GRID_HAS_INVERSE_DYNAMICS_GRADIENT
-        case OP_ID_GRAD: grid::inverse_dynamics_gradient<KB_GRAD_ARGS>(c.data, c.model, gravity, n, blocks, thr, c.streams); break;
+        case OP_ID_GRAD: grid::inverse_dynamics_gradient<KB_GRAD_ARGS>(c.data, c.model, nullptr, gravity, n, blocks, thr, c.streams); break;
 #endif
 #if GRID_HAS_IDSVA_SO
-        case OP_IDSVA_SO: grid::idsva_so<KB_SO_ARGS>(c.data, c.model, gravity, n, blocks, thr, c.streams); break;
+        case OP_IDSVA_SO: grid::idsva_so<KB_SO_ARGS>(c.data, c.model, nullptr, gravity, n, blocks, thr, c.streams); break;
 #endif
 #if GRID_HAS_MINV
         case OP_MINV: grid::minv<KB_MINV_ARGS>(c.data, c.model, n, blocks, thr, c.streams); break;
 #endif
 #if GRID_HAS_FORWARD_DYNAMICS
-        case OP_FD: grid::forward_dynamics<KB_FD_ARGS>(c.data, c.model, gravity, n, blocks, thr, c.streams); break;
+        case OP_FD: grid::forward_dynamics<KB_FD_ARGS>(c.data, c.model, nullptr, gravity, n, blocks, thr, c.streams); break;
 #endif
 #if GRID_HAS_FORWARD_DYNAMICS_GRADIENT
-        case OP_FD_GRAD: grid::forward_dynamics_gradient<KB_FDG_ARGS>(c.data, c.model, gravity, n, blocks, thr, c.streams); break;
+        case OP_FD_GRAD: grid::forward_dynamics_gradient<KB_FDG_ARGS>(c.data, c.model, nullptr, gravity, n, blocks, thr, c.streams); break;
 #endif
 #if GRID_HAS_FDSVA_SO
-        case OP_FDSVA_SO: grid::fdsva_so<KB_FDSO_ARGS>(c.data, c.model, gravity, n, blocks, thr, c.streams); break;
+        case OP_FDSVA_SO: grid::fdsva_so<KB_FDSO_ARGS>(c.data, c.model, nullptr, gravity, n, blocks, thr, c.streams); break;
 #endif
 #if GRID_HAS_END_EFFECTOR_POSE && defined(GRID_RBD_EE_POSE_FN)
         case OP_EE_POSE: KB_EE_FN<KB_EE_ARGS>(c.data, c.model, n, blocks, thr, c.streams); break;
@@ -352,10 +352,10 @@ void with_mem(KernelCtx &c, int op, T gravity, int n, dim3 thr) {
         case OP_EE_HESS: KB_EEH_FN<KB_EEH_ARGS>(c.data, c.model, n, blocks, thr, c.streams); break;
 #endif
 #if GRID_HAS_CRBA
-        case OP_CRBA: grid::crba<KB_CRBA_ARGS>(c.data, c.model, gravity, n, blocks, thr, c.streams); break;
+        case OP_CRBA: grid::crba<KB_CRBA_ARGS>(c.data, c.model, n, blocks, thr, c.streams); break;
 #endif
 #if GRID_HAS_NONLINEAR_EFFECTS
-        case OP_NLE: grid::nonlinear_effects<T>(c.data, c.model, gravity, n, blocks, thr, c.streams); break;
+        case OP_NLE: grid::nonlinear_effects<T>(c.data, c.model, nullptr, gravity, n, blocks, thr, c.streams); break;
 #endif
 #if GRID_HAS_GENERALIZED_GRAVITY
         case OP_GRAVITY: grid::generalized_gravity<T>(c.data, c.model, gravity, n, blocks, thr, c.streams); break;
@@ -364,7 +364,7 @@ void with_mem(KernelCtx &c, int op, T gravity, int n, dim3 thr) {
         case OP_CCRBA: grid::ccrba<T>(c.data, c.model, n, blocks, clamp_threads(grid::ccrba_kernel<T>, thr), c.streams); break;
 #endif
 #if GRID_HAS_CORIOLIS_MATRIX
-        case OP_CORIOLIS: grid::coriolis_matrix<T>(c.data, c.model, gravity, n, blocks, thr, c.streams); break;
+        case OP_CORIOLIS: grid::coriolis_matrix<T>(c.data, c.model, n, blocks, thr, c.streams); break;
 #endif
         default: break;
     }
@@ -374,25 +374,25 @@ void compute_only(KernelCtx &c, int op, T gravity, int n, dim3 thr) {
     const dim3 blocks((unsigned)n, 1, 1);
     switch (op) {
 #if GRID_HAS_INVERSE_DYNAMICS
-        case OP_ID: grid::inverse_dynamics_compute_only<KB_ID_ARGS>(c.data, c.model, gravity, n, blocks, thr); break;
+        case OP_ID: grid::inverse_dynamics_compute_only<KB_ID_ARGS>(c.data, c.model, nullptr, gravity, n, blocks, thr); break;
 #endif
 #if GRID_HAS_INVERSE_DYNAMICS_GRADIENT
-        case OP_ID_GRAD: grid::inverse_dynamics_gradient_compute_only<KB_GRAD_ARGS>(c.data, c.model, gravity, n, blocks, thr); break;
+        case OP_ID_GRAD: grid::inverse_dynamics_gradient_compute_only<KB_GRAD_ARGS>(c.data, c.model, nullptr, gravity, n, blocks, thr); break;
 #endif
 #if GRID_HAS_IDSVA_SO
-        case OP_IDSVA_SO: grid::idsva_so_compute_only<KB_SO_ARGS>(c.data, c.model, gravity, n, blocks, thr); break;
+        case OP_IDSVA_SO: grid::idsva_so_compute_only<KB_SO_ARGS>(c.data, c.model, nullptr, gravity, n, blocks, thr); break;
 #endif
 #if GRID_HAS_MINV
         case OP_MINV: grid::minv_compute_only<KB_MINV_ARGS>(c.data, c.model, n, blocks, thr); break;
 #endif
 #if GRID_HAS_FORWARD_DYNAMICS
-        case OP_FD: grid::forward_dynamics_compute_only<KB_FD_ARGS>(c.data, c.model, gravity, n, blocks, thr); break;
+        case OP_FD: grid::forward_dynamics_compute_only<KB_FD_ARGS>(c.data, c.model, nullptr, gravity, n, blocks, thr); break;
 #endif
 #if GRID_HAS_FORWARD_DYNAMICS_GRADIENT
-        case OP_FD_GRAD: grid::forward_dynamics_gradient_compute_only<KB_FDG_ARGS>(c.data, c.model, gravity, n, blocks, thr); break;
+        case OP_FD_GRAD: grid::forward_dynamics_gradient_compute_only<KB_FDG_ARGS>(c.data, c.model, nullptr, gravity, n, blocks, thr); break;
 #endif
 #if GRID_HAS_FDSVA_SO
-        case OP_FDSVA_SO: grid::fdsva_so_compute_only<KB_FDSO_ARGS>(c.data, c.model, gravity, n, blocks, thr); break;
+        case OP_FDSVA_SO: grid::fdsva_so_compute_only<KB_FDSO_ARGS>(c.data, c.model, nullptr, gravity, n, blocks, thr); break;
 #endif
 #if GRID_HAS_END_EFFECTOR_POSE && defined(GRID_RBD_EE_POSE_FN)
         case OP_EE_POSE: KB_EE_FN_CO<KB_EE_ARGS>(c.data, c.model, n, blocks, thr); break;
@@ -404,10 +404,10 @@ void compute_only(KernelCtx &c, int op, T gravity, int n, dim3 thr) {
         case OP_EE_HESS: KB_EEH_FN_CO<KB_EEH_ARGS>(c.data, c.model, n, blocks, thr); break;
 #endif
 #if GRID_HAS_CRBA
-        case OP_CRBA: grid::crba_compute_only<KB_CRBA_ARGS>(c.data, c.model, gravity, n, blocks, thr); break;
+        case OP_CRBA: grid::crba_compute_only<KB_CRBA_ARGS>(c.data, c.model, n, blocks, thr); break;
 #endif
 #if GRID_HAS_NONLINEAR_EFFECTS
-        case OP_NLE: grid::nonlinear_effects_compute_only<T>(c.data, c.model, gravity, n, blocks, thr); break;
+        case OP_NLE: grid::nonlinear_effects_compute_only<T>(c.data, c.model, nullptr, gravity, n, blocks, thr); break;
 #endif
 #if GRID_HAS_GENERALIZED_GRAVITY
         case OP_GRAVITY: grid::generalized_gravity_compute_only<T>(c.data, c.model, gravity, n, blocks, thr); break;
@@ -416,7 +416,7 @@ void compute_only(KernelCtx &c, int op, T gravity, int n, dim3 thr) {
         case OP_CCRBA: grid::ccrba_compute_only<T>(c.data, c.model, n, blocks, clamp_threads(grid::ccrba_kernel<T>, thr)); break;
 #endif
 #if GRID_HAS_CORIOLIS_MATRIX
-        case OP_CORIOLIS: grid::coriolis_matrix_compute_only<T>(c.data, c.model, gravity, n, blocks, thr); break;
+        case OP_CORIOLIS: grid::coriolis_matrix_compute_only<T>(c.data, c.model, n, blocks, thr); break;
 #endif
         default: break;
     }
@@ -635,7 +635,7 @@ static int consumer_configure(GridConsumer &s) {
 #else
 #define CONSUMER_ID_ARGS T, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS>::TIER
 #endif
-        s.function=(const void*)static_cast<void(*)(T*,const T*,const int,const T*,T*,const grid::robotModel<T>*,const T,const int)>(&grid::inverse_dynamics_kernel<CONSUMER_ID_ARGS>);
+        s.function=(const void*)static_cast<void(*)(T*,const T*,const int,const T*,const grid::robotModel<T>*,T*,const T,const int)>(&grid::inverse_dynamics_kernel<CONSUMER_ID_ARGS>);
         s.shared=grid::INVERSE_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T>();
 #endif
     } else if(s.op==OP_EE_POSE) {
@@ -670,7 +670,7 @@ static int consumer_enqueue(GridConsumer &s, int batch) {
     T *out=const_cast<T*>(device_output(c,s.op)), *input=c.data->d_q_qd_u;
     T *qdd=c.data->d_qdd, *forces=c.data->d_f_ext;
     auto *model=c.model; T gravity=T(-9.81); int stride=3*grid::NUM_JOINTS;
-    void *id_args[]={&out,&input,&stride,&qdd,&forces,&model,&gravity,&batch};
+    void *id_args[]={&out,&input,&stride,&qdd,&model,&forces,&gravity,&batch};
     void *pose_args[]={&out,&input,&stride,&model,&batch};
     KB_CUDA(cudaLaunchKernel(s.function,dim3(batch,1,1),dim3(s.threads,1,1),
                              s.op==OP_ID?id_args:pose_args,s.shared,0));

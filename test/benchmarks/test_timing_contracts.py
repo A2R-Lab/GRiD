@@ -49,7 +49,7 @@ class TimingContracts(unittest.TestCase):
         # deterministic fake dynamics test loop/scan and output equivalence.
         for name, floating in [("jax_gpu_resident.py", False), ("jax_gpu_resident_go2.py", True)]:
             with self.subTest(example=name):
-                tree = ast.parse((ROOT / "bindings/examples" / name).read_text())
+                tree = ast.parse((ROOT / "test/benchmarks" / name).read_text())
                 funcs = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
                          and n.name in {"rollout_resident", "rollout_host_roundtrip"}]
                 self.assertEqual(len(funcs), 2)

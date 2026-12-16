@@ -326,6 +326,14 @@ def test_vjp_recipes_valid():
             assert "u" in v.residuals, f"{key}: u_via_minv without a saved u"
             assert "minv" in ABI_SPECS
         assert not (set(v.nondiff) & set(v.wrt)), f"{key}: nondiff ∩ wrt"
+        if v.qdd_via_mass:
+            assert "qdd" in v.residuals and "qdd" not in v.nondiff, f"{key}: qdd_via_mass without a saved qdd"
+        assert v.f_ext_via in (None, "output", "u"), f"{key}: unknown f_ext_via {v.f_ext_via!r}"
+        if v.f_ext_via:
+            assert "f_ext" not in v.nondiff, f"{key}: f_ext both differentiated and nondiff"
+            assert ABI_SPECS[key.removesuffix("_wrt_params")].f_ext_mode != "none", f"{key}: f_ext_via without f_ext"
+        if v.f_ext_via == "u":
+            assert v.u_via_minv or "u" in v.wrt, f"{key}: f_ext through u without a cotangent of u"
 
 
 # ── A1 surface-emitter field referees (2026-09-11) ──────────────────────────
@@ -354,6 +362,12 @@ _TORCH_BESPOKE = {
 _JAX_BESPOKE = {
     "idsva_so", "integrator", "integrator_gradient",
     "end_effector_pose_runtime", "end_effector_pose_gradient_runtime",
+}
+# The world-fixed MuJoCo wrench family has its own generated regions on both
+# surfaces (wrapper_body_gen.gen_world_wrench_jax_block / _torch_block).
+_WORLD_WRENCH_SURFACE = {
+    "xfrc_to_link_wrench", "integrator_world_wrench", "world_wrench_jacobian",
+    "world_wrench_gradient", "world_wrench_hessian",
 }
 
 
@@ -450,13 +464,13 @@ def test_substitution_partitions():
         "inverse_dynamics", "inverse_dynamics_gradient"}
     torch_fns = set(re.findall(r"torch::Tensor torch_([a-z0-9_]+)\(", _SRC))
     torch_fns -= {k for k in torch_fns if k.startswith("plant_")}
-    unaccounted = torch_fns - set(_TORCH_SUB) - _TORCH_BESPOKE
+    unaccounted = torch_fns - set(_TORCH_SUB) - _TORCH_BESPOKE - _WORLD_WRENCH_SURFACE
     assert not unaccounted, f"torch bodies neither specced nor bespoke: {unaccounted}"
     jax_fns = set(re.findall(r"grid_rbd_jax_([a-z0-9_]+)_impl\(", _SRC))
     # B2: `<key>_stamped` / `<key>_checked` shims are twins of a specced key.
     jax_fns = {re.sub(r"_(stamped|checked)$", "", f) for f in jax_fns
                if not f.startswith("plant_") and not f.endswith("_mujoco")}
-    unaccounted = jax_fns - set(_JAX_SUB) - _JAX_BESPOKE
+    unaccounted = jax_fns - set(_JAX_SUB) - _JAX_BESPOKE - _WORLD_WRENCH_SURFACE
     assert not unaccounted, f"jax handlers neither specced nor bespoke: {unaccounted}"
 
 

@@ -71,11 +71,11 @@ void run_one(const std::string &prefix,
     const int nv = grid::NUM_VEL;
 
     std::memcpy(hd_data->h_q_qd_u, original_q_qd_u, input_count * sizeof(T));
-    grid::integrator_gradient<T, IT>(hd_data, d_robotModel, gravity, dt, 1, block_dimms, thread_dimms, streams);
+    grid::integrator_gradient<T, IT>(hd_data, d_robotModel, nullptr, gravity, dt, 1, block_dimms, thread_dimms, streams);
     print_matrix_col_major(prefix + "_dAB", hd_data->h_dAB, 2 * nv, 3 * nv);
 
     std::memcpy(hd_data->h_q_qd_u, original_q_qd_u, input_count * sizeof(T));
-    grid::integrator_with_gradient<T, IT>(hd_data, d_robotModel, gravity, dt, 1, block_dimms, thread_dimms, streams);
+    grid::integrator_with_gradient<T, IT>(hd_data, d_robotModel, nullptr, gravity, dt, 1, block_dimms, thread_dimms, streams);
     print_vector(prefix + "_x_kp1_with_dAB", hd_data->h_x_kp1, x_kp1_count);
     print_matrix_col_major(prefix + "_dAB_with_x_kp1", hd_data->h_dAB, 2 * nv, 3 * nv);
 }

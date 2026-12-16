@@ -25,31 +25,12 @@ Emitter rules worth knowing:
 """
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
-from .abi_specs import ABI_SPECS, AbiSpec
+from .abi_specs import ABI_SPECS, AbiSpec, VJP_FORWARD_KEYS, VJP_GRAD_KEYS, surface_signature
 
-
-def _vjp_roles() -> tuple[frozenset[str], frozenset[str]]:
-    """W04-B B2 (K4): the ops whose native handlers get a model-version STAMP.
-    Forward-role = every op with a vjp row (the custom_vjp / autograd forward);
-    gradient-role = every op a vjp row's backward calls (grad_op, param_grad_op,
-    minv when u_via_minv). Derived from the one vjp table so a new differentiable
-    op picks up its stamps by construction."""
-    fwd = {k for k, s in ABI_SPECS.items() if s.vjp is not None}
-    grad: set[str] = set()
-    for k in fwd:
-        v = ABI_SPECS[k].vjp
-        grad.add(v.grad_op)
-        if v.param_grad_op:
-            grad.add(v.param_grad_op)
-        if v.u_via_minv:
-            grad.add("minv")
-    return frozenset(fwd), frozenset(grad)
-
-
-VJP_FORWARD_KEYS, VJP_GRAD_KEYS = _vjp_roles()
 
 # Increment-1 scope: the tight-style family (no sig-fork, no qdd fork, no
 # IT dispatch, no body_override).
@@ -172,10 +153,10 @@ _CEIL_DISPATCH_BLOCK = """\
         // differ (different register footprints) — correct, we want the one that runs.
 #if GRID_HAS_IDSVA_SO_WORLD_FRAME
         return GRID_KERNEL_CEIL(idsva_so_world_frame_kernel, GRID_ALGO_IDSVA_SO_WORLD_FRAME,
-                                void(*)(T*, unsigned char*, const T*, const int, RM, const T, const int));
+                                void(*)(T*, unsigned char*, const T*, const int, RM, T*, const T, const int));
 #elif GRID_HAS_IDSVA_SO_BODY_FRAME
         return GRID_KERNEL_CEIL(idsva_so_body_frame_kernel, GRID_ALGO_IDSVA_SO_BODY_FRAME,
-                                void(*)(T*, unsigned char*, const T*, const int, RM, const T, const int));
+                                void(*)(T*, unsigned char*, const T*, const int, RM, T*, const T, const int));
 #else
         return -1;
 #endif
@@ -325,13 +306,13 @@ def _paren(expr: str) -> str:
 def _clamp_target(key, ksym, targs):
     """Select overloaded kernels explicitly when taking their attribute address."""
     target = f"grid::{ksym}<{targs}>"
-    signatures = {
-        "inverse_dynamics": "T*, const T*, int, const T*, T*, const grid::robotModel<T>*, T, int",
-        "inverse_dynamics_gradient": "T*, unsigned char*, const T*, int, const T*, T*, const grid::robotModel<T>*, T, int",
-        "forward_dynamics_gradient": "T*, unsigned char*, const T*, int, T*, const grid::robotModel<T>*, T, int",
-    }
-    if key in signatures:
-        target = f"static_cast<void(*)({signatures[key]})>({target})"
+    # ID uses the supplied acceleration. FD gradients compute their own.
+    overload = {"inverse_dynamics": 0, "inverse_dynamics_gradient": 0,
+                "forward_dynamics_gradient": 1}
+    if key in overload:
+        from .kernel_sigs import SIGNATURES
+        pointer = SIGNATURES[key][overload[key]].pointer().replace("robotModel<T>", "grid::robotModel<T>")
+        target = f"static_cast<{pointer}>({target})"
     return target
 
 
@@ -340,7 +321,7 @@ def gen_body(spec: AbiSpec) -> str:
     gate = spec.gate_macro or ("GRID_HAS_" + spec.key.upper())
     launch = spec.launch_algo or ("GRID_ALGO_" + spec.key.upper())
     sym = spec.grid_symbol or ("grid::" + spec.key)
-    pnames = [n for n, _t in spec.inputs]
+    pnames = surface_signature(spec, "cabi")
     out_name = next(n for n in pnames if n.endswith("out") or n == "out")
     sig = ", ".join(f"{t} {n}" for (n, t) in spec.inputs)
     L = [f'extern "C" int grid_rbd_{stem}(long long ctx_id, {sig}) {{',
@@ -365,18 +346,24 @@ def gen_body(spec: AbiSpec) -> str:
         return _gen_expanded(spec, L)
     if spec.key in BODY_COMMENTS:
         L.append(BODY_COMMENTS[spec.key])
+    load = ""
+    if spec.f_ext_mode == "optional":
+        L.append("    T *force = f_ext ? g_data->d_f_ext : nullptr;")
+        L.append("    GridForceOutput restore(force, batch);")
+        L.extend(_stage_force(spec, "cabi"))
+        load = "force, "
     if spec.it_dispatch:
         # the gradient names only the single-stage cases on a model whose gradient
         # kernels support no multi-stage scheme (GRID_RBD_IT_DISPATCH_GRAD)
         macro = "GRID_RBD_IT_DISPATCH_GRAD" if spec.key == "integrator_gradient" else "GRID_RBD_IT_DISPATCH"
-        L.append(f"    {macro}(it, {IT_LAUNCHER[spec.key]}, batch, gravity, dt);")
+        L.append(f"    {macro}(it, {IT_LAUNCHER[spec.key]}, batch, force, gravity, dt);")
     else:
         grav = "gravity, " if spec.takes_gravity else ""
         trail = "".join(", " + a for a in spec.trailing_runtime_args)
         dims = f"grid_rbd_launch_threads_n<grid::{launch}>(g_ctx, batch)"
         if spec.clamp_kernel:
             dims = f"grid_clamp_threads_for({spec.clamp_kernel}, {dims})"
-        L.append(f"    {sym}<T>(g_data, g_robot, {grav}batch, "
+        L.append(f"    {sym}<T>(g_data, g_robot, {load}{grav}batch, "
                  f"dim3((unsigned)batch, 1, 1), {dims}, g_streams{trail});")
     if spec.pre_launch_check:
         L.append("    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }")
@@ -465,7 +452,7 @@ def _gen_expanded(spec: AbiSpec, L: list[str]) -> str:
     stem = spec.abi_stem or spec.key
     launch = spec.launch_algo or ("GRID_ALGO_" + spec.key.upper())
     sym = spec.grid_symbol or ("grid::" + spec.key)
-    pnames = [n for n, _t in spec.inputs]
+    pnames = surface_signature(spec, "cabi")
     out_name = next(n for n in pnames if n.endswith("out") or n == "out")
     tier = f"/*RESOURCE_TIER=*/grid::launch_cfg<grid::{launch}>::TIER"
 
@@ -481,18 +468,18 @@ def _gen_expanded(spec: AbiSpec, L: list[str]) -> str:
 
     grav = "gravity, " if spec.takes_gravity else ""
 
+    load = "f_ext ? g_data->d_f_ext : nullptr, " if spec.f_ext_mode == "optional" else ""
     def launch_lines(qdd_flag=None, indent="    "):
         out = ([f"#if defined({spec.sig_mjx_macro})",
                f"{indent}{sym}<T, {mid(qdd_flag)}, /*MUJOCO_OUTPUT=*/false, {tier}>(",
                "#else"] if spec.sig_mjx_macro else []) + [
                f"{indent}{sym}<T, {mid(qdd_flag)}, {tier}>(",
                ] + (["#endif"] if spec.sig_mjx_macro else []) + [
-               f"{indent}    g_data, g_robot, {grav}batch, dim3((unsigned)batch, 1, 1), "
+               f"{indent}    g_data, g_robot, {load}{grav}batch, dim3((unsigned)batch, 1, 1), "
                f"grid_rbd_launch_threads_n<grid::{launch}>(g_ctx, batch), g_streams);"]
         return out
 
-    if spec.f_ext_mode == "optional":
-        L.append("    if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;")
+    L.extend(_stage_force(spec, "cabi"))
     L.append("")
     L.append(SIG_COMMENT)
     if spec.key in PRE_LAUNCH_COMMENTS:
@@ -514,7 +501,7 @@ def _gen_expanded(spec: AbiSpec, L: list[str]) -> str:
         L.append("    cudaError_t e = cudaDeviceSynchronize();")
         L.append(NO_EXIT_COMMENT)
         L.append("    if (e == cudaSuccess) e = grid_consume_last_error();")
-        L.append("    reset_f_ext(g_ctx, f_ext, batch);")
+        L.extend(_reset_force(spec, "cabi"))
         L.append("    if (e != cudaSuccess) return 100 + (int)e;")
     else:
         L.append("    if (int rc = grid_rbd_sync_consume()) return rc;")
@@ -541,6 +528,524 @@ def gen_block() -> str:
     for key in GENERATED_KEYS:
         parts.append(_fenced(key, gen_body(ABI_SPECS[key])))
     parts.append(END)
+    return "\n".join(parts) + "\n"
+
+
+# ── world-fixed MuJoCo wrench bodies ─────────────────────────────────────────
+# The family's kernels are launched here directly: the C-ABI signature comes
+# from the spec row and the kernel pointer from kernel_sigs, so neither is
+# written by hand. Launch threads are untuned (GRID_ALGO_COUNT), clamped to the
+# kernel's compiled ceiling; the arena constant is the family's own.
+WW_BEGIN = ("// ── BEGIN GENERATED WORLD-WRENCH BODIES "
+            "(grid_codegen/wrapper_body_gen.py — do not hand-edit) ──")
+WW_END = "// ── END GENERATED WORLD-WRENCH BODIES ──"
+
+
+def _ww_kernel(key, targs="T"):
+    from .kernel_sigs import WORLD_WRENCH_SIGNATURES
+    pointer = WORLD_WRENCH_SIGNATURES[key][0].pointer().replace("robotModel<T>", "grid::robotModel<T>")
+    return f"static_cast<{pointer}>(&grid::{key}_kernel<{targs}>)"
+
+
+def _ww_head(spec: AbiSpec) -> list[str]:
+    sig = ", ".join(f"{t} {n}" for (n, t) in spec.inputs)
+    return [f'extern "C" int grid_rbd_{spec.abi_stem or spec.key}(long long ctx_id, {sig}) {{',
+            f"#{spec.gate_form} {spec.gate_macro}",
+            "    GRID_RBD_CTX_OR_RETURN(ctx_id);",
+            "    if (batch < 1) return 1;",
+            "    if (batch > kMaxBatch) return 2;"]
+
+
+def _ww_tail(spec: AbiSpec) -> list[str]:
+    names = [n for n, _ in spec.inputs]
+    return ["#else",
+            "    " + " ".join(f"(void){n};" for n in ["ctx_id"] + names),
+            f"    return 3;  // {spec.key} not built into this .so",
+            "#endif",
+            "}"]
+
+
+def gen_xfrc_to_link_wrench_body() -> str:
+    spec = ABI_SPECS["xfrc_to_link_wrench"]
+    L = _ww_head(spec) + [
+        "    if (!xfrc) return 4;",
+        "    pack_q_qd_u(g_ctx, q, /*qd=*/q, /*u=*/nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);",
+        "    const int stride_q = 3 * grid::NUM_JOINTS;",
+        "    if (cudaMemcpy(g_data->d_q_qd_u, g_data->h_q_qd_u, (size_t)batch * stride_q * sizeof(T),",
+        "                   cudaMemcpyHostToDevice) != cudaSuccess) return 5;",
+        "    // the world rows are staged into the force buffer and converted there, in place",
+        "    if (int rc = apply_f_ext(g_ctx, xfrc, batch)) return rc;",
+        f"    auto kernel = {_ww_kernel('xfrc_to_link_wrench')};",
+        "    const size_t smem = grid::XFRC_TO_LINK_WRENCH_DYNAMIC_SHARED_MEM_BYTES<T>();",
+        "    cudaError_t e = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);",
+        "    if (e == cudaSuccess) {",
+        "        kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem>>>(",
+        "            g_data->d_f_ext, g_data->d_q_qd_u, stride_q, g_robot, batch);",
+        "        e = cudaGetLastError();",
+        "    }",
+        "    if (e == cudaSuccess) e = cudaDeviceSynchronize();",
+        "    if (e == cudaSuccess) e = grid_consume_last_error();",
+        "    if (e == cudaSuccess) e = cudaMemcpy(out, g_data->d_f_ext, (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T),",
+        "                                         cudaMemcpyDeviceToHost);",
+        "    reset_f_ext(g_ctx, xfrc, batch);",
+        "    return e == cudaSuccess ? 0 : 100 + (int)e;",
+    ] + _ww_tail(spec)
+    return "\n".join(L) + "\n"
+
+
+def gen_integrator_world_wrench_body() -> str:
+    """Launches integrator_world_wrench_kernel the way the generated integrator
+    host launches integrator_kernel: same arena constant, tier, thread count and
+    workspace-clamped grid. The world rows live in a device buffer of their own
+    for the call; the force buffer is the per-stage link-frame scratch."""
+    spec = ABI_SPECS["integrator_world_wrench"]
+    tier = "grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR>::TIER"
+    L = [f"#{spec.gate_form} {spec.gate_macro}",
+         "template <grid::IntegratorType IT>",
+         "// One launcher for the three surfaces: the C-ABI body passes the default stream, the",
+         "// JAX handler and the torch op their own. *status carries the attribute call's result.",
+         "static void launch_integrator_world_wrench(GridCtx *ctx, cudaStream_t stream, int batch, const T *d_xfrc, T gravity, T dt, cudaError_t *status) {",
+         "    GRID_RBD_CTX_LOCALS(ctx);",
+         f"    auto kernel = {_ww_kernel('integrator_world_wrench', 'T, IT, ' + tier)};",
+         f"    const size_t smem = grid::INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T, {tier}>();",
+         "    *status = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);",
+         "    if (*status != cudaSuccess) return;",
+         "    kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_INTEGRATOR>(g_ctx, batch)), smem, stream>>>(",
+         "        g_data->d_x_kp1, g_data->d_workspace, g_data->d_q_qd_u, 3 * grid::NUM_JOINTS, g_robot,",
+         "        g_data->d_f_ext, d_xfrc, gravity, dt, batch);",
+         "}",
+         "#endif"]
+    L += _ww_head(spec) + [
+        "    if (!xfrc) return 4;",
+        "    if (it < 0 || it > 5) return 3;",
+        "    pack_q_qd_u(g_ctx, q, qd, u, batch, grid::NUM_JOINTS, grid::NUM_VEL);",
+        "    const size_t force_bytes = (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T);",
+        "    if (cudaMemcpy(g_data->d_q_qd_u, g_data->h_q_qd_u, (size_t)batch * 3 * grid::NUM_JOINTS * sizeof(T),",
+        "                   cudaMemcpyHostToDevice) != cudaSuccess) return 5;",
+        "    T *d_xfrc = nullptr;",
+        "    if (cudaMalloc(&d_xfrc, force_bytes) != cudaSuccess) return 6;",
+        "    // the force buffer is the per-stage link-frame scratch; leave it zero for later calls",
+        "    GridForceOutput restore(g_data->d_f_ext, batch);",
+        "    cudaError_t e = cudaMemcpy(d_xfrc, xfrc, force_bytes, cudaMemcpyHostToDevice);",
+        "    if (e == cudaSuccess) {",
+        "        cudaError_t attribute = cudaSuccess;",
+        "        GRID_RBD_IT_DISPATCH(it, launch_integrator_world_wrench, (cudaStream_t)0, batch, d_xfrc, gravity, dt, &attribute);",
+        "        e = attribute != cudaSuccess ? attribute : cudaGetLastError();",
+        "    }",
+        "    if (e == cudaSuccess) e = cudaDeviceSynchronize();",
+        "    if (e == cudaSuccess) e = grid_consume_last_error();",
+        "    if (e == cudaSuccess) e = cudaMemcpy(x_kp1_out, g_data->d_x_kp1,",
+        "                                         (size_t)batch * (grid::NUM_POS + grid::NUM_VEL) * sizeof(T), cudaMemcpyDeviceToHost);",
+        "    cudaFree(d_xfrc);",
+        "    return e == cudaSuccess ? 0 : 100 + (int)e;",
+    ] + _ww_tail(spec)
+    return "\n".join(L) + "\n"
+
+
+_WW_THREADS = "grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch))"
+
+
+def _gen_world_wrench_derivative_body(key: str, out_name: str, out_count: str) -> str:
+    """The world-form kernels share one launch shape: the world rows (when the
+    kernel reads them) ride the force buffer, the output is a device buffer of
+    the call, and a per-sample point table (when the row takes one, null for
+    the baked centres of mass) is a second device buffer of the call."""
+    spec = ABI_SPECS[key]
+    names = [n for n, _ in spec.inputs]
+    rows, point = "xfrc" in names, "point" in names
+    L = _ww_head(spec)
+    if rows:
+        L.append("    if (!xfrc) return 4;")
+    L += [
+        "    pack_q_qd_u(g_ctx, q, /*qd=*/q, /*u=*/nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);",
+        "    const int stride_q = 3 * grid::NUM_JOINTS;",
+        f"    const size_t out_bytes = (size_t)batch * {out_count} * sizeof(T);",
+        "    if (cudaMemcpy(g_data->d_q_qd_u, g_data->h_q_qd_u, (size_t)batch * stride_q * sizeof(T),",
+        "                   cudaMemcpyHostToDevice) != cudaSuccess) return 5;",
+        f"    T *{out_name} = nullptr;",
+        f"    if (cudaMalloc(&{out_name}, out_bytes) != cudaSuccess) return 6;",
+    ]
+    free = f"cudaFree({out_name});"
+    if point:
+        L += [
+            "    // a caller's application points, one table per sample; null keeps the baked ones",
+            "    T *d_point = nullptr;",
+            "    const size_t point_bytes = (size_t)batch * 3 * grid::NUM_BODIES * sizeof(T);",
+            f"    if (point && cudaMalloc(&d_point, point_bytes) != cudaSuccess) {{ {free} return 6; }}",
+        ]
+        free += " cudaFree(d_point);"
+    if rows:
+        L += ["    // the world rows ride the force buffer as a read-only input",
+              f"    if (int rc = apply_f_ext(g_ctx, xfrc, batch)) {{ {free} return rc; }}"]
+    L += [f"    auto kernel = {_ww_kernel(key)};",
+          f"    const size_t smem = grid::{key.upper()}_DYNAMIC_SHARED_MEM_BYTES<T>();",
+          "    cudaError_t e = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);"]
+    if point:
+        L.append("    if (e == cudaSuccess && point) e = cudaMemcpy(d_point, point, point_bytes, cudaMemcpyHostToDevice);")
+    args = [out_name, "g_data->d_q_qd_u", "stride_q"] + (["g_data->d_f_ext"] if rows else []) \
+        + (["d_point"] if point else []) + ["g_robot", "batch"]
+    L += ["    if (e == cudaSuccess) {",
+          f"        kernel<<<grid_rbd_grid_for(g_ctx, batch), {_WW_THREADS}, smem>>>(",
+          f"            {', '.join(args)});",
+          "        e = cudaGetLastError();",
+          "    }",
+          "    if (e == cudaSuccess) e = cudaDeviceSynchronize();",
+          "    if (e == cudaSuccess) e = grid_consume_last_error();",
+          f"    if (e == cudaSuccess) e = cudaMemcpy(out, {out_name}, out_bytes, cudaMemcpyDeviceToHost);"]
+    if rows:
+        L.append("    reset_f_ext(g_ctx, xfrc, batch);")
+    L += [f"    {free}",
+          "    return e == cudaSuccess ? 0 : 100 + (int)e;"] + _ww_tail(spec)
+    return "\n".join(L) + "\n"
+
+
+def gen_world_wrench_gradient_body() -> str:
+    return _gen_world_wrench_derivative_body("world_wrench_gradient", "d_C", "grid::NUM_VEL * grid::NUM_VEL")
+
+
+def gen_world_wrench_hessian_body() -> str:
+    return _gen_world_wrench_derivative_body("world_wrench_hessian", "d_H",
+                                             "grid::NUM_VEL * grid::NUM_VEL * grid::NUM_VEL")
+
+
+_NV2 = "grid::NUM_VEL * grid::NUM_VEL"
+_NV3 = "grid::NUM_VEL * grid::NUM_VEL * grid::NUM_VEL"
+_NVF = "grid::NUM_VEL * 6 * grid::NUM_BODIES"
+
+WW_BODIES = (("xfrc_to_link_wrench", gen_xfrc_to_link_wrench_body),
+             ("world_wrench_gradient", gen_world_wrench_gradient_body),
+             ("world_wrench_hessian", gen_world_wrench_hessian_body),
+             ("integrator_world_wrench", gen_integrator_world_wrench_body),
+             ("world_wrench_jacobian",
+              lambda: _gen_world_wrench_derivative_body("world_wrench_jacobian", "d_G", _NVF)),
+             ("world_wrench_gradient_point",
+              lambda: _gen_world_wrench_derivative_body("world_wrench_gradient_point", "d_C", _NV2)),
+             ("world_wrench_hessian_point",
+              lambda: _gen_world_wrench_derivative_body("world_wrench_hessian_point", "d_H", _NV3)))
+
+
+def gen_world_wrench_block() -> str:
+    parts = [WW_BEGIN,
+             "// Regenerate: .venv/bin/python -m grid_codegen.wrapper_body_gen",
+             "// Tables: grid_codegen/abi_specs.py (ABI_SPECS) and grid_codegen/kernel_sigs.py",
+             "// (WORLD_WRENCH_SIGNATURES).",
+             ""]
+    for key, gen in WW_BODIES:
+        parts.append(_fenced(key, gen()))
+    parts.append(WW_END)
+    return "\n".join(parts) + "\n"
+
+
+# ── world-wrench family on the JAX and torch surfaces ────────────────────────
+# Device-resident: the kernels read the framework's own device buffers (q at its
+# natural pitch, the world rows, an optional per-sample point table) and write
+# the framework's result buffer, on the framework's stream. Five operators:
+# the conversion, the integrator step with the load converted at every stage,
+# and the three world-form maps G, C and H. The last three launch the
+# point-capable kernels with a null table when the caller gives no point.
+WW_JAX_BEGIN = ("// ── BEGIN GENERATED WORLD-WRENCH JAX HANDLERS "
+                "(grid_codegen/wrapper_body_gen.py — do not hand-edit) ──")
+WW_JAX_END = "// ── END GENERATED WORLD-WRENCH JAX HANDLERS ──"
+WW_TORCH_BEGIN = ("// ── BEGIN GENERATED WORLD-WRENCH TORCH OPS "
+                  "(grid_codegen/wrapper_body_gen.py — do not hand-edit) ──")
+WW_TORCH_END = "// ── END GENERATED WORLD-WRENCH TORCH OPS ──"
+
+# surface operator -> (kernel key, reads the world rows, output count, gate macro)
+WW_SURFACE_MAPS = {
+    "world_wrench_jacobian": ("world_wrench_jacobian", False, "nv * 6 * nb", "GRID_HAS_WORLD_WRENCH_JACOBIAN"),
+    "world_wrench_gradient": ("world_wrench_gradient_point", True, "nv * nv", "GRID_HAS_WORLD_WRENCH_JACOBIAN"),
+    "world_wrench_hessian": ("world_wrench_hessian_point", True, "nv * nv * nv", "GRID_HAS_WORLD_WRENCH_JACOBIAN"),
+}
+_WW_SWITCH = ("EULER", "SEMI_IMPLICIT_EULER", "MIDPOINT", "RK4", "TRAPEZOIDAL", "CONSTANT_ACCELERATION")
+_BUF = "ffi::Buffer<GRID_FFI_T>"
+
+
+# B2 stamps of the world-form operators a backward pass launches. The force
+# ``tau_ext = G xfrc`` is an operator of its own: its forward is the Jacobian
+# (``stamped``) and its backward the gradient (``checked``). The link-load
+# cotangent of the dynamics launches the Jacobian and the conversion under the
+# stamp of the dynamics forward (``checked``). The multistage step is a forward.
+WW_STAMP_ROLES = {
+    "xfrc_to_link_wrench": ("checked",),
+    "world_wrench_jacobian": ("stamped", "checked"),
+    "world_wrench_gradient": ("checked",),
+    "integrator_world_wrench": ("stamped",),
+}
+
+
+def _ww_jax_head(name, buffers, out, attrs):
+    sig = ["    cudaStream_t stream"] + [f"    {_BUF} {b}" for b in buffers] \
+        + [f"    ffi::ResultBuffer<GRID_FFI_T> {out}"] + [f"    {t} {n}" for t, n in attrs] + ["    int64_t ctx_id"]
+    if name in WW_STAMP_ROLES:
+        # one body under the caller's admission, as for the generated role keys
+        sig = ["    GridCtx *ctx, cudaStream_t stream"] + sig[1:-1]
+        open_ = [f"static ffi::Error grid_rbd_jax_{name}_body(", ",\n".join(sig) + ")", "{",
+                 "    GRID_RBD_CTX_LOCALS(ctx);"]
+    else:
+        open_ = [f"static ffi::Error grid_rbd_jax_{name}_impl(", ",\n".join(sig) + ")", "{",
+                 "    GRID_RBD_CTX_OR_FFI(ctx_id);"]
+    return open_ + [
+            f'    GRID_RBD_FFI_VALIDATE_2D(q, "{name}: q", grid::NUM_JOINTS);',
+            "    int batch = (int)q.dimensions()[0];",
+            f'    if (batch < 1) return ffi::Error::InvalidArgument("{name}: batch must be >= 1");',
+            f'    if (batch > kMaxBatch) return ffi::Error::InvalidArgument("{name}: batch > max_batch");']
+
+
+def _ww_jax_bind(name, n_buffers, attrs, role=""):
+    tail = "".join(f'.Attr<{t}>("{n}")' for t, n in attrs)
+    suffix = "_" + role if role else ""
+    return (f"XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_{name}{suffix}, grid_rbd_jax_{name}{suffix}_impl, ffi::Ffi::Bind()\n"
+            "    GRID_RBD_JAX_CTX_ " + ("GRID_RBD_JAX_STAMP_ARG_ " if role == "checked" else "")
+            + "GRID_RBD_JAX_ARG_ " * n_buffers + "GRID_RBD_JAX_RET_"
+            + (" GRID_RBD_JAX_STAMP_RET_" if role == "stamped" else "") + "\n"
+            f'    {tail}.Attr<int64_t>("ctx_id"));')
+
+
+def _ww_jax_entries(name, buffers, out, attrs):
+    """The plain entry of a stamped operator and its ``_stamped`` / ``_checked``
+    twins, with their registrations: the stamp write or check sits in the same
+    admission scope as the launch."""
+    operands = [f"    {_BUF} {b}" for b in buffers]
+    result = [f"    ffi::ResultBuffer<GRID_FFI_T> {out}"]
+    tail = [f"    {t} {n}" for t, n in attrs] + ["    int64_t ctx_id"]
+    call = f"grid_rbd_jax_{name}_body(g_ctx, stream, {', '.join([*buffers, out, *(n for _, n in attrs)])})"
+    stamp_in, stamp_out = ["    ffi::Buffer<ffi::S32> stamp"], ["    ffi::ResultBuffer<ffi::S32> stamp"]
+    L = []
+    for role in ("", *WW_STAMP_ROLES[name]):
+        sig = ["    cudaStream_t stream"] + (stamp_in if role == "checked" else []) + operands + result \
+            + (stamp_out if role == "stamped" else []) + tail
+        if role == "stamped":
+            L.append("// B2 `_stamped` twin (a differentiable forward): value + int32 version stamp.")
+        elif role == "checked":
+            L.append("// B2 `_checked` twin (a backward): refuses a stale forward stamp.")
+        L += [f"static ffi::Error grid_rbd_jax_{name}{'_' + role if role else ''}_impl(", ",\n".join(sig) + ")", "{",
+              "    GRID_RBD_CTX_OR_FFI(ctx_id);"]
+        if role == "checked":
+            L.append("    GRID_RBD_FFI_STAMP_CHECK(stamp);")
+        if role == "stamped":
+            L += [f"    ffi::Error e = {call};",
+                  "    if (e.failure()) return e;",
+                  f'    if (grid_rbd_stamp_write(g_ctx, stream, stamp->typed_data()) != cudaSuccess) return ffi::Error::Internal("{name}: stamp launch failed");',
+                  "    return ffi::Error::Success();"]
+        else:
+            L.append(f"    return {call};")
+        L += ["}", _ww_jax_bind(name, len(buffers), attrs, role)]
+    return L
+
+
+def gen_ww_jax_conversion() -> str:
+    name = "xfrc_to_link_wrench"
+    L = ["#ifdef GRID_HAS_WORLD_WRENCH",
+         "// xfrc_to_link_wrench(q, xfrc) -> link-frame wrenches (B, 6*NUM_BODIES): the rows are copied",
+         "// into the result buffer and converted there, in place."]
+    L += _ww_jax_head(name, ["q", "xfrc"], "out", [])
+    L += [f'    GRID_RBD_FFI_VALIDATE_ROWS(xfrc, "{name}: xfrc", 6 * grid::NUM_BODIES, batch);',
+          f"    auto kernel = {_ww_kernel(name)};",
+          "    const size_t smem = grid::XFRC_TO_LINK_WRENCH_DYNAMIC_SHARED_MEM_BYTES<T>();",
+          "    if (cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem) != cudaSuccess)",
+          f'        return ffi::Error::Internal("{name}: could not set the shared memory size");',
+          "    cudaMemcpyAsync(out->typed_data(), xfrc.typed_data(), (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T),",
+          "                    cudaMemcpyDeviceToDevice, stream);",
+          f"    kernel<<<grid_rbd_grid_for(g_ctx, batch), {_WW_THREADS}, smem, stream>>>(",
+          "        out->typed_data(), q.typed_data(), grid::NUM_JOINTS, g_robot, batch);",
+          f'    GRID_RBD_FFI_CHECK_LAUNCH("{name}_kernel");',
+          "    return ffi::Error::Success();", "}",
+          *_ww_jax_entries(name, ["q", "xfrc"], "out", []),
+          "#endif  // GRID_HAS_WORLD_WRENCH"]
+    return "\n".join(L) + "\n"
+
+
+def gen_ww_jax_map(name: str) -> str:
+    kernel, rows, _count, gate = WW_SURFACE_MAPS[name]
+    buffers = ["q"] + (["xfrc"] if rows else []) + ["point"]
+    L = [f"#ifdef {gate}",
+         f"// {name}({', '.join(buffers)}; use_point) -> (B, {_count}). use_point = 0 ignores the point",
+         "// buffer and takes the baked centres of mass."]
+    L += _ww_jax_head(name, buffers, "out", [("int64_t", "use_point")])
+    if rows:
+        L.append(f'    GRID_RBD_FFI_VALIDATE_ROWS(xfrc, "{name}: xfrc", 6 * grid::NUM_BODIES, batch);')
+    args = ["out->typed_data()", "q.typed_data()", "grid::NUM_JOINTS"] + (["xfrc.typed_data()"] if rows else []) \
+        + ["use_point ? point.typed_data() : nullptr", "g_robot", "batch"]
+    L += [f'    GRID_RBD_FFI_VALIDATE_ROWS(point, "{name}: point", 3 * grid::NUM_BODIES, batch);',
+          f"    auto kernel = {_ww_kernel(kernel)};",
+          f"    const size_t smem = grid::{kernel.upper()}_DYNAMIC_SHARED_MEM_BYTES<T>();",
+          "    if (cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem) != cudaSuccess)",
+          f'        return ffi::Error::Internal("{name}: could not set the shared memory size");',
+          f"    kernel<<<grid_rbd_grid_for(g_ctx, batch), {_WW_THREADS}, smem, stream>>>(",
+          f"        {', '.join(args)});",
+          f'    GRID_RBD_FFI_CHECK_LAUNCH("{kernel}_kernel");',
+          "    return ffi::Error::Success();", "}",
+          *(_ww_jax_entries(name, buffers, "out", [("int64_t", "use_point")]) if name in WW_STAMP_ROLES
+            else [_ww_jax_bind(name, len(buffers), [("int64_t", "use_point")])]),
+          f"#endif  // {gate}"]
+    return "\n".join(L) + "\n"
+
+
+def _ww_step_switch(indent, bad):
+    L = [f"{indent}switch ((int)it) {{"]
+    for code, scheme in enumerate(_WW_SWITCH):
+        L.append(f"{indent}    case {code}: launch_integrator_world_wrench<grid::IntegratorType::{scheme}>("
+                 "g_ctx, stream, batch, d_xfrc, (T)gravity, (T)dt, &attribute); break;")
+    L += [f"{indent}    default: {bad}", f"{indent}}}"]
+    return L
+
+
+def gen_ww_jax_step() -> str:
+    name = "integrator_world_wrench"
+    L = ["#ifdef GRID_HAS_INTEGRATOR_WORLD_WRENCH",
+         "// integrator_world_wrench(q, qd, u, xfrc; dt, it, gravity) -> x_kp1 (B, NUM_POS + NUM_VEL), the world",
+         "// rows converted at every stage. The context's force buffer is the per-stage link-frame scratch."]
+    L += _ww_jax_head(name, ["q", "qd", "u", "xfrc"], "x_kp1_out", [("T", "dt"), ("int64_t", "it"), ("T", "gravity")])
+    L += [f'    GRID_RBD_FFI_VALIDATE_ROWS(xfrc, "{name}: xfrc", 6 * grid::NUM_BODIES, batch);',
+          "    { ffi::Error _pe = grid_rbd_jax_pack_qqdu(g_ctx, stream, batch, grid::NUM_JOINTS, q, qd, u); if (_pe.failure()) return _pe; }",
+          "    const T *d_xfrc = xfrc.typed_data();",
+          "    cudaError_t attribute = cudaSuccess;"]
+    L += _ww_step_switch("    ", f'return ffi::Error::InvalidArgument("{name}: bad it code");')
+    L += [f'    if (attribute != cudaSuccess) return ffi::Error::Internal("{name}: could not set the shared memory size");',
+          f'    GRID_RBD_FFI_CHECK_LAUNCH("{name}_kernel");',
+          "    cudaMemcpyAsync(x_kp1_out->typed_data(), g_data->d_x_kp1,",
+          "                    (size_t)batch * (grid::NUM_POS + grid::NUM_VEL) * sizeof(T), cudaMemcpyDeviceToDevice, stream);",
+          "    // leave the force buffer zero for later calls",
+          "    cudaMemsetAsync(g_data->d_f_ext, 0, (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T), stream);",
+          "    return ffi::Error::Success();", "}",
+          *_ww_jax_entries(name, ["q", "qd", "u", "xfrc"], "x_kp1_out", [("T", "dt"), ("int64_t", "it"), ("T", "gravity")]),
+          "#endif  // GRID_HAS_INTEGRATOR_WORLD_WRENCH"]
+    return "\n".join(L) + "\n"
+
+
+def gen_world_wrench_jax_block() -> str:
+    parts = [WW_JAX_BEGIN,
+             "// Regenerate: .venv/bin/python -m grid_codegen.wrapper_body_gen",
+             ""]
+    parts.append(_fenced("xfrc_to_link_wrench", gen_ww_jax_conversion(), "jax"))
+    for name in WW_SURFACE_MAPS:
+        parts.append(_fenced(name, gen_ww_jax_map(name), "jax"))
+    parts.append(_fenced("integrator_world_wrench", gen_ww_jax_step(), "jax"))
+    parts.append(WW_JAX_END)
+    return "\n".join(parts) + "\n"
+
+
+def _ww_torch_rows(name, tensor, width):
+    return [f'    grid_torch_check({tensor}, "{name}: {tensor}", {width});',
+            f'    grid_torch_check_rows({tensor}, batch, "{tensor}");']
+
+
+def _ww_torch_attribute(name):
+    return ["    cudaError_t attribute = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);",
+            f'    TORCH_CHECK(attribute == cudaSuccess, "{name}: could not set the shared memory size: ", cudaGetErrorName(attribute));']
+
+
+def _ww_torch_stamps(name, *, schema=False):
+    """The optional stamp arguments of a world-form torch op, after ``ctx_id``."""
+    names = {"stamped": "stamp_out", "checked": "stamp_expect"}
+    return "".join(", " + _torch_parameter(names[role], schema=schema) for role in WW_STAMP_ROLES.get(name, ()))
+
+
+def _ww_torch_stream(name):
+    L = ["    cudaStream_t stream = at::cuda::getCurrentCUDAStream();"]
+    if "checked" in WW_STAMP_ROLES.get(name, ()):
+        L.append("    grid_torch_stamp_check(g_ctx, stream, stamp_expect);")
+    return L
+
+
+def _ww_torch_return(name):
+    L = []
+    if "stamped" in WW_STAMP_ROLES.get(name, ()):
+        L.append("    grid_torch_stamp_write(g_ctx, stream, stamp_out);")
+    return L + ["    return out;", "}"]
+
+
+def gen_ww_torch_conversion() -> str:
+    name = "xfrc_to_link_wrench"
+    L = ["#ifdef GRID_HAS_WORLD_WRENCH",
+         f"static torch::Tensor torch_{name}(torch::Tensor q, torch::Tensor xfrc, int64_t ctx_id{_ww_torch_stamps(name)}) {{",
+         "    GRID_RBD_CTX_OR_THROW(ctx_id);",
+         "    const int nj = grid::NUM_JOINTS, nb = grid::NUM_BODIES;",
+         f'    grid_torch_check(q, "{name}: q", nj);',
+         "    int batch = grid_torch_batch(q);"]
+    L += _ww_torch_rows(name, "xfrc", "6 * nb")
+    L += [*_ww_torch_stream(name),
+          "    auto out = grid_torch_empty(batch, 6 * nb, q);",
+          f"    auto kernel = {_ww_kernel(name)};",
+          "    const size_t smem = grid::XFRC_TO_LINK_WRENCH_DYNAMIC_SHARED_MEM_BYTES<T>();"]
+    L += _ww_torch_attribute(name)
+    L += ["    cudaMemcpyAsync(out.data_ptr<T>(), xfrc.data_ptr<T>(), (size_t)batch * 6 * nb * sizeof(T), cudaMemcpyDeviceToDevice, stream);",
+          f"    kernel<<<grid_rbd_grid_for(g_ctx, batch), {_WW_THREADS}, smem, stream>>>(",
+          "        out.data_ptr<T>(), q.data_ptr<T>(), nj, g_robot, batch);",
+          f'    grid_torch_check_launch("{name}_kernel");',
+          *_ww_torch_return(name),
+          "#endif  // GRID_HAS_WORLD_WRENCH"]
+    return "\n".join(L) + "\n"
+
+
+def gen_ww_torch_map(name: str) -> str:
+    kernel, rows, count, gate = WW_SURFACE_MAPS[name]
+    args = "torch::Tensor q, " + ("torch::Tensor xfrc, " if rows else "") \
+        + "c10::optional<torch::Tensor> point, int64_t ctx_id" + _ww_torch_stamps(name)
+    L = [f"#ifdef {gate}",
+         f"static torch::Tensor torch_{name}({args}) {{",
+         "    GRID_RBD_CTX_OR_THROW(ctx_id);",
+         "    const int nj = grid::NUM_JOINTS, nv = grid::NUM_VEL, nb = grid::NUM_BODIES;",
+         f'    grid_torch_check(q, "{name}: q", nj);',
+         "    int batch = grid_torch_batch(q);"]
+    if rows:
+        L += _ww_torch_rows(name, "xfrc", "6 * nb")
+    L += ["    const T *d_point = nullptr;",
+          "    if (point.has_value()) {",
+          f'        grid_torch_check(*point, "{name}: point", 3 * nb);',
+          '        grid_torch_check_rows(*point, batch, "point");',
+          "        d_point = point->data_ptr<T>();",
+          "    }",
+          *_ww_torch_stream(name),
+          f"    auto out = grid_torch_empty(batch, {count}, q);",
+          f"    auto kernel = {_ww_kernel(kernel)};",
+          f"    const size_t smem = grid::{kernel.upper()}_DYNAMIC_SHARED_MEM_BYTES<T>();"]
+    L += _ww_torch_attribute(name)
+    launch = ["out.data_ptr<T>()", "q.data_ptr<T>()", "nj"] + (["xfrc.data_ptr<T>()"] if rows else []) \
+        + ["d_point", "g_robot", "batch"]
+    L += [f"    kernel<<<grid_rbd_grid_for(g_ctx, batch), {_WW_THREADS}, smem, stream>>>(",
+          f"        {', '.join(launch)});",
+          f'    grid_torch_check_launch("{kernel}_kernel");',
+          *_ww_torch_return(name),
+          f"#endif  // {gate}"]
+    return "\n".join(L) + "\n"
+
+
+def gen_ww_torch_step() -> str:
+    name = "integrator_world_wrench"
+    L = ["#ifdef GRID_HAS_INTEGRATOR_WORLD_WRENCH",
+         f"static torch::Tensor torch_{name}(torch::Tensor q, torch::Tensor qd, torch::Tensor u, torch::Tensor xfrc,",
+         "                                             double dt, int64_t it, double gravity, int64_t ctx_id) {",
+         "    GRID_RBD_CTX_OR_THROW(ctx_id);",
+         "    const int nj = grid::NUM_JOINTS, nv = grid::NUM_VEL, nb = grid::NUM_BODIES;",
+         f'    grid_torch_check(q, "{name}: q", nj); grid_torch_check(qd, "{name}: qd", nv); grid_torch_check(u, "{name}: u", nv);',
+         "    int batch = grid_torch_batch(q);"]
+    L += _ww_torch_rows(name, "xfrc", "6 * nb")
+    L += ["    cudaStream_t stream = at::cuda::getCurrentCUDAStream();",
+          "    grid_torch_pack(g_ctx, stream, batch, nj, nv, &q, &qd, &u);",
+          "    auto out = grid_torch_empty(batch, grid::NUM_POS + grid::NUM_VEL, q);",
+          "    const T *d_xfrc = xfrc.data_ptr<T>();",
+          "    cudaError_t attribute = cudaSuccess;"]
+    L += _ww_step_switch("    ", f'TORCH_CHECK(false, "{name}: bad integrator-type code");')
+    L += [f'    TORCH_CHECK(attribute == cudaSuccess, "{name}: could not set the shared memory size: ", cudaGetErrorName(attribute));',
+          f'    grid_torch_check_launch("{name}_kernel");',
+          "    cudaMemcpyAsync(out.data_ptr<T>(), g_data->d_x_kp1, (size_t)batch * (grid::NUM_POS + grid::NUM_VEL) * sizeof(T), cudaMemcpyDeviceToDevice, stream);",
+          "    // leave the force buffer zero for later calls",
+          "    cudaMemsetAsync(g_data->d_f_ext, 0, (size_t)batch * 6 * nb * sizeof(T), stream);",
+          "    return out;", "}",
+          "#endif  // GRID_HAS_INTEGRATOR_WORLD_WRENCH"]
+    return "\n".join(L) + "\n"
+
+
+def gen_world_wrench_torch_block() -> str:
+    parts = [WW_TORCH_BEGIN,
+             "// Regenerate: .venv/bin/python -m grid_codegen.wrapper_body_gen",
+             ""]
+    parts.append(_fenced("xfrc_to_link_wrench", gen_ww_torch_conversion(), "torch"))
+    for name in WW_SURFACE_MAPS:
+        parts.append(_fenced(name, gen_ww_torch_map(name), "torch"))
+    parts.append(_fenced("integrator_world_wrench", gen_ww_torch_step(), "torch"))
+    parts.append(WW_TORCH_END)
     return "\n".join(parts) + "\n"
 
 
@@ -591,7 +1096,7 @@ def gen_mjx_body(spec: AbiSpec) -> str:
     gate = spec.gate_macro or ("GRID_HAS_" + spec.key.upper())
     launch = spec.launch_algo or ("GRID_ALGO_" + spec.key.upper())
     sym = spec.grid_symbol or ("grid::" + spec.key)
-    pnames = [n for n, _t in spec.inputs]
+    pnames = surface_signature(spec, "cabi")
     out_name = next(n for n in pnames if n.endswith("out") or n == "out")
     sig = ", ".join(f"{t} {n}" for (n, t) in spec.inputs)
     inner = spec.key in MJX_INNER_GATE
@@ -623,8 +1128,7 @@ def gen_mjx_body(spec: AbiSpec) -> str:
     L.append(_PACK[spec.pack_mode])
     if spec.key in XTOOL_STAGING:
         L.append(XTOOL_BLOCK)
-    if spec.f_ext_mode == "optional":
-        L.append("    if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;")
+    L.extend(_stage_force(spec, "cabi"))
     if spec.mjx_requires_qdd:
         L.append(_MJX_QDD_COPY)
     if _mirror_swap(spec):
@@ -636,23 +1140,26 @@ def gen_mjx_body(spec: AbiSpec) -> str:
         # Every MuJoCo-convention integration path (values and gradients) is
         # single-stage: Euler / semi-implicit Euler only (2026-09-26 contract; the
         # generated mjx kernels static_assert the multi-stage schemes out).
-        L.append(f"    GRID_RBD_IT_DISPATCH_SS(it, {IT_LAUNCHER[spec.key]}_mujoco, batch, gravity, dt);   // MuJoCo: Euler / SI only")
+        L.append("    T *force = f_ext ? g_data->d_f_ext : nullptr;")
+        L.append("    GridForceOutput restore(force, batch);")
+        L.append(f"    GRID_RBD_IT_DISPATCH_SS(it, {IT_LAUNCHER[spec.key]}_mujoco, batch, force, gravity, dt);   // MuJoCo: Euler / SI only")
     else:
         grav = "gravity, " if spec.takes_gravity else ""
         trail = "".join(", " + a for a in spec.trailing_runtime_args)
         tier = ("" if spec.mjx_omits_tier
                 else f", /*RESOURCE_TIER=*/grid::launch_cfg<grid::{launch}>::TIER")
+        load = "f_ext ? g_data->d_f_ext : nullptr, " if spec.f_ext_mode == "optional" else ""
         L.append(f"    {sym}<T, {_mjx_mid(spec)}, /*MUJOCO_OUTPUT=*/true{tier}>(")
-        L.append(f"        g_data, g_robot, {grav}batch, dim3((unsigned)batch, 1, 1), "
+        L.append(f"        g_data, g_robot, {load}{grav}batch, dim3((unsigned)batch, 1, 1), "
                  f"grid_rbd_launch_threads_n<grid::{launch}>(g_ctx, batch), g_streams{trail});")
     if spec.pre_launch_check or spec.mjx_post_launch_check:
         L.append(_POST_LAUNCH)
 
-    if spec.f_ext_mode == "optional":
+    if spec.f_ext_mode == "optional" and not spec.it_dispatch:
         L.append("    cudaError_t e = cudaDeviceSynchronize();")
         L.append(NO_EXIT_COMMENT)
         L.append("    if (e == cudaSuccess) e = grid_consume_last_error();")
-        L.append("    reset_f_ext(g_ctx, f_ext, batch);")
+        L.extend(_reset_force(spec, "cabi"))
         L.append("    if (e != cudaSuccess) return 100 + (int)e;")
     else:
         L.append("    if (int rc = grid_rbd_sync_consume()) return rc;")
@@ -806,19 +1313,8 @@ def emit_torch_body(key: str) -> str:
     spec = ABI_SPECS[key]
     tensors = list(torch_tensor_args(spec))
     templated = spec.has_mjx_twin
-    args = [f"torch::Tensor {n}" for n in tensors]
-    args += [f"int64_t {n}" for n in ("target_jid", "reference_frame")
-             if n in spec.trailing_runtime_args]
-    if spec.takes_gravity:
-        args.append("double gravity")
-    if spec.f_ext_mode == "optional":
-        args.append("c10::optional<torch::Tensor> f_ext")
-    args.append("int64_t ctx_id")  # W04-B B1: the context id (after it: only the B2 stamp)
+    args = [_torch_parameter(name, schema=False) for name in surface_signature(spec, "torch")]
     role = ("fwd" if key in VJP_FORWARD_KEYS else "grad" if key in VJP_GRAD_KEYS else None)
-    if role == "fwd":
-        args.append("c10::optional<torch::Tensor> stamp_out")       # B2 (K4): version stamp OUT
-    elif role == "grad":
-        args.append("c10::optional<torch::Tensor> stamp_expect")    # B2 (K4): version stamp CHECK
     prefix = ("template <bool MUJOCO>\n" if templated else "") + \
         f"static torch::Tensor torch_{key}("
     if any(a.startswith("c10::optional") for a in args):
@@ -853,8 +1349,7 @@ def emit_torch_body(key: str) -> str:
     if key in TORCH_PRE_PACK_COMMENTS:
         L.append("    " + TORCH_PRE_PACK_COMMENTS[key])
     L.append(f"    grid_torch_pack(g_ctx, stream, batch, nj, nv, {', '.join(pack)});")
-    if spec.f_ext_mode == "optional":
-        L.append("    grid_torch_f_ext_apply(g_ctx, stream, batch, f_ext);")
+    L.extend(_stage_force(spec, "torch"))
     if key in TORCH_PRE_ALLOC_COMMENTS:
         L.append("    " + TORCH_PRE_ALLOC_COMMENTS[key])
     if spec.hoist_out_size:
@@ -875,8 +1370,7 @@ def emit_torch_body(key: str) -> str:
     else:
         L.append(f"    cudaMemcpyAsync(out.data_ptr<T>(), {out_arg}, "
                  f"{batch_sz} * {copy_size} * sizeof(T), cudaMemcpyDeviceToDevice, stream);")
-    if spec.f_ext_mode == "optional":
-        L.append("    grid_torch_f_ext_reset(g_ctx, stream, batch, f_ext);")
+    L.extend(_reset_force(spec, "torch"))
     if role == "fwd":
         L.append("    grid_torch_stamp_write(g_ctx, stream, stamp_out);")
     L += ["    return out;", "}"]
@@ -901,6 +1395,36 @@ def gen_torch_bodies_block() -> str:
     return "\n".join(parts) + "\n"
 
 
+def _stage_force(spec, surface):
+    """Use each ABI's existing transfer semantics: host copy, optional tensor, or FFI buffer."""
+    if surface == "jax":
+        if "f_ext" not in jax_buffer_inputs_for(spec):
+            return []
+        # The state batch sizes the copy. A broadcast must already have been materialized.
+        return [
+            f'    GRID_RBD_FFI_VALIDATE_2D(f_ext, "{spec.key}: f_ext", 6 * grid::NUM_BODIES);',
+            f'    if ((int)f_ext.dimensions()[0] != batch) return ffi::Error::InvalidArgument("{spec.key}: f_ext batch must equal the q batch");',
+            "    cudaMemcpyAsync(g_data->d_f_ext, f_ext.typed_data(), "
+            "(size_t)batch * 6 * grid::NUM_BODIES * sizeof(T), cudaMemcpyDeviceToDevice, stream);",
+        ]
+    if spec.f_ext_mode != "optional":
+        return []
+    line = {"cabi": "if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;",
+            "torch": "T *force_ptr = grid_torch_force_ptr(batch, f_ext);"}[surface]
+    return ["    " + line]
+
+
+def _reset_force(spec, surface):
+    if surface == "jax":
+        if "f_ext" not in jax_buffer_inputs_for(spec):
+            return []
+        return ["    cudaMemsetAsync(g_data->d_f_ext, 0, "
+                "(size_t)batch * 6 * grid::NUM_BODIES * sizeof(T), stream);"]
+    if spec.f_ext_mode == "optional" and surface == "cabi":
+        return ["    reset_f_ext(g_ctx, f_ext, batch);"]
+    return []
+
+
 def emit_jax_handler(key: str) -> str:
     spec = ABI_SPECS[key]
     bufs = list(jax_buffer_inputs_for(spec))
@@ -908,12 +1432,10 @@ def emit_jax_handler(key: str) -> str:
     staged_qdd = "QDD" in kargs_tokens
     packed = [b for b in bufs if b != "f_ext" and not (b == "qdd" and staged_qdd)]
     templated = spec.has_mjx_twin
-    sig = ["    cudaStream_t stream"]
-    sig += [f"    ffi::Buffer<GRID_FFI_T> {b}" for b in bufs]
-    sig.append("    ffi::ResultBuffer<GRID_FFI_T> out")
-    sig += [f"    int64_t {a}" for a in spec.trailing_runtime_args]
-    if spec.takes_gravity:
-        sig.append("    T gravity")
+    signature = surface_signature(spec, "jax")
+    types = {"stream": "cudaStream_t", "out": "ffi::ResultBuffer<GRID_FFI_T>", "gravity": "T"}
+    types.update((b, "ffi::Buffer<GRID_FFI_T>") for b in bufs)
+    sig = [f"    {types.get(name, 'int64_t')} {name}" for name in signature[:-1]]
     role = ("fwd" if key in VJP_FORWARD_KEYS else "grad" if key in VJP_GRAD_KEYS else None)
     _alloc, copy_size, size_dims = _surface_size(spec)
     dims = [("grid::NUM_JOINTS", "nj")] + [
@@ -959,16 +1481,7 @@ def emit_jax_handler(key: str) -> str:
     if staged_qdd:
         L.append("    cudaMemcpy2DAsync(g_data->d_qdd, q_bytes, qdd.typed_data(), "
                  "v_bytes, v_bytes, batch, cudaMemcpyDeviceToDevice, stream);")
-    if "f_ext" in bufs:
-        # Native buffer contract (audit W03, 2026-09-19): the copy below is sized by
-        # the STATE batch, so the force operand must physically be (batch, 6*NB) —
-        # a broadcast-shaped (1, 6*NB) buffer would be read 6*NB*(batch-1) elements
-        # past its end. The Python surface materializes broadcasts; this is the
-        # boundary check for traced programs and direct handler use.
-        L.append(f'    GRID_RBD_FFI_VALIDATE_2D(f_ext, "{key}: f_ext", 6 * grid::NUM_BODIES);')
-        L.append(f'    if ((int)f_ext.dimensions()[0] != batch) return ffi::Error::InvalidArgument("{key}: f_ext batch must equal the q batch");')
-        L.append("    cudaMemcpyAsync(g_data->d_f_ext, f_ext.typed_data(), "
-                 "(size_t)batch * 6 * grid::NUM_BODIES * sizeof(T), cudaMemcpyDeviceToDevice, stream);")
+    L.extend(_stage_force(spec, "jax"))
     L.append("    constexpr int stride = 3 * grid::NUM_JOINTS;")
     algo = spec.launch_algo or ("GRID_ALGO_" + key.upper())
     ksym = kernel_symbol_for(spec)
@@ -992,13 +1505,11 @@ def emit_jax_handler(key: str) -> str:
     else:
         L.append(f"    cudaMemcpyAsync(out->typed_data(), {out_arg}, "
                  f"batch * {copy_size} * sizeof(T), cudaMemcpyDeviceToDevice, stream);")
-    if "f_ext" in bufs:
-        L.append("    cudaMemsetAsync(g_data->d_f_ext, 0, "
-                 "(size_t)batch * 6 * grid::NUM_BODIES * sizeof(T), stream);")
+    L.extend(_reset_force(spec, "jax"))
     L.append("    return ffi::Error::Success();")
     L.append("}")
     if role is not None:
-        names = bufs + ["out"] + list(spec.trailing_runtime_args) + (["gravity"] if spec.takes_gravity else [])
+        names = signature[1:-1]
         tmpl = "template <bool MUJOCO>\n" if templated else ""
         call = f"grid_rbd_jax_{key}_body{'<MUJOCO>' if templated else ''}(g_ctx, stream, {', '.join(names)})"
         plain = sig + ["    int64_t ctx_id"]
@@ -1035,17 +1546,23 @@ def emit_jax_handler(key: str) -> str:
 
 
 def _jax_bind(name: str, impl: str, spec: AbiSpec, stamp: str | None = None) -> str:
+    signature = surface_signature(spec, "jax")
+    out_index = signature.index("out")
+    buffers, attributes = signature[1:out_index], signature[out_index + 1:-1]
     if spec.trailing_runtime_args or stamp is not None:
         # raw registration: int64 attrs / the B2 stamp slot have no BIND_* macro shape
         args = "".join("        .Arg<ffi::Buffer<GRID_FFI_T>>()\n"
-                       for _ in jax_buffer_inputs_for(spec))
+                       for _ in buffers)
         if stamp == "arg":
             args = "        .Arg<ffi::Buffer<ffi::S32>>()\n" + args
-        attrs = "".join(f'        .Attr<int64_t>("{a}")\n' for a in spec.trailing_runtime_args)
-        if spec.takes_dt_it:
-            attrs = '        .Attr<T>("dt").Attr<int64_t>("it")\n' + attrs
-        if spec.takes_gravity:
-            attrs += '        .Attr<T>("gravity")\n'
+        attr_lines = []
+        for attr in attributes:
+            if attr == "dt":  # The dt and it attributes share one emitted line.
+                attr_lines.append('        .Attr<T>("dt").Attr<int64_t>("it")\n')
+            elif attr != "it":
+                ctype = "T" if attr == "gravity" else "int64_t"
+                attr_lines.append(f'        .Attr<{ctype}>("{attr}")\n')
+        attrs = "".join(attr_lines)
         return ("XLA_FFI_DEFINE_HANDLER_SYMBOL(\n"
                 f"    {name},\n"
                 f"    {impl},\n"
@@ -1057,9 +1574,9 @@ def _jax_bind(name: str, impl: str, spec: AbiSpec, stamp: str | None = None) -> 
                 + attrs
                 + '        .Attr<int64_t>("ctx_id")\n'
                 ");")
-    macro = (f"GRID_RBD_JAX_BIND_{len(jax_buffer_inputs_for(spec))}IN"
-             + ("_DT_IT" if spec.takes_dt_it else "")
-             + ("_GRAV" if spec.takes_gravity else ""))
+    macro = (f"GRID_RBD_JAX_BIND_{len(buffers)}IN"
+             + ("_DT_IT" if "dt" in attributes else "")
+             + ("_GRAV" if "gravity" in attributes else ""))
     return f"{macro}({name}, {impl});"
 
 
@@ -1152,10 +1669,21 @@ _TORCH_TABLE_HEADER = """\
 // -> #ifdef / defined().
 """
 
-_TORCH_SCALAR_FMT = {"gravity": "float gravity", "dt": "float dt", "it": "int it",
-                     "target_jid": "int target_jid",
-                     "reference_frame": "int reference_frame",
-                     "offset": "Tensor offset"}
+def _torch_parameter(name, *, schema):
+    types = {
+        "gravity": ("double", "float"), "dt": ("double", "float"),
+        "mu": ("double", "float"),
+        "it": ("int64_t", "int"), "target_jid": ("int64_t", "int"),
+        "reference_frame": ("int64_t", "int"), "ctx_id": ("int64_t", "int"),
+    }
+    if name in ("qdd_opt", "f_ext", "stamp_out", "stamp_expect"):
+        public_name = "qdd" if name == "qdd_opt" else name
+        if schema:
+            return f"Tensor? {public_name}=None"
+        return f"c10::optional<torch::Tensor> {public_name}"
+    native_type, schema_type = types.get(name, ("torch::Tensor", "Tensor"))
+    default = "=0" if schema and name == "ctx_id" else ""
+    return f"{schema_type if schema else native_type} {name}{default}"
 
 
 def _torch_table_gate(key: str, spec: AbiSpec) -> str:
@@ -1172,28 +1700,7 @@ def _torch_schema(spec: AbiSpec) -> str:
     flag-fork qdd_opt), then dt/it if takes_dt_it, then gravity, then the
     non-scalar trailing args, then `Tensor? qdd=None` (flag_fork) and
     `Tensor? f_ext=None` (optional f_ext)."""
-    names = [n for n, _t in spec.inputs]
-    bi = names.index("batch")
-    tensors = [n for n in names[:bi - 1]
-               if not (spec.qdd_route == "flag_fork" and n == "qdd_opt")]
-    post = [n for n in names[bi + 1:] if n not in ("gravity", "f_ext", "dt", "it")]
-    args = [f"Tensor {n}" for n in tensors]
-    if spec.takes_dt_it:
-        args += ["float dt", "int it"]
-    if spec.takes_gravity:
-        args.append("float gravity")
-    args += [_TORCH_SCALAR_FMT[n] for n in post]
-    if spec.qdd_route == "flag_fork":
-        args.append("Tensor? qdd=None")
-    if spec.f_ext_mode == "optional":
-        args.append("Tensor? f_ext=None")
-    args.append("int ctx_id=0")
-    # B2 (K4): the vjp-role ops take an optional int32 stamp (write / check).
-    key = next(k for k, s in ABI_SPECS.items() if s is spec)
-    if key in VJP_FORWARD_KEYS:
-        args.append("Tensor? stamp_out=None")
-    elif key in VJP_GRAD_KEYS:
-        args.append("Tensor? stamp_expect=None")
+    args = [_torch_parameter(name, schema=True) for name in surface_signature(spec, "torch")]
     return '"(' + ", ".join(args) + ') -> Tensor"'
 
 
@@ -1206,8 +1713,8 @@ def _torch_table_row(key: str) -> str:
     if spec.plant_returns:
         name = key.removeprefix("plant_")
         macro = "GRID_TORCH_ROW_" + name.upper()
-        tensors = [n for n, t in spec.inputs if t == "const T*"]
-        schema = '"(' + ", ".join(f"Tensor {n}" for n in tensors) + ', int ctx_id=0) -> Tensor[]"'
+        args = [_torch_parameter(n, schema=True) for n in surface_signature(spec, "torch")]
+        schema = '"(' + ", ".join(args) + ') -> Tensor[]"'
         if spec.gate_macro is None:
             return f"#define {macro}(X) X({name}, {schema})  // always emitted\n"
         return (f"#ifdef {spec.gate_macro}\n"
@@ -1238,8 +1745,18 @@ def _torch_table_name(key: str) -> str:
 _TORCH_STRAGGLERS: dict[str, list[tuple[str, str, str | None]]] = {
     "regressors": [('"forward_dynamics_armature_gradient(Tensor q, Tensor qd, Tensor u, float gravity, Tensor? f_ext=None, int ctx_id=0) -> Tensor"',
                     "torch_forward_dynamics_armature_gradient", "GRID_HAS_FORWARD_DYNAMICS_ARMATURE_GRADIENT"),
-                   ('"forward_dynamics_parameter_gradient(Tensor q, Tensor qd, Tensor u, float gravity, int ctx_id=0, Tensor? stamp_expect=None) -> Tensor"',
+                   ('"forward_dynamics_parameter_gradient(Tensor q, Tensor qd, Tensor u, float gravity, Tensor? f_ext=None, int ctx_id=0, Tensor? stamp_expect=None) -> Tensor"',
                     "torch_forward_dynamics_parameter_gradient", "GRID_HAS_FORWARD_DYNAMICS_PARAMETER_GRADIENT")],
+    "dyn_values": [('"xfrc_to_link_wrench(Tensor q, Tensor xfrc, int ctx_id=0, Tensor? stamp_expect=None) -> Tensor"',
+                    "torch_xfrc_to_link_wrench", "defined(GRID_HAS_WORLD_WRENCH)")],
+    "dyn_gradients": [('"world_wrench_jacobian(Tensor q, Tensor? point=None, int ctx_id=0, Tensor? stamp_out=None, Tensor? stamp_expect=None) -> Tensor"',
+                       "torch_world_wrench_jacobian", "defined(GRID_HAS_WORLD_WRENCH_JACOBIAN)"),
+                      ('"world_wrench_gradient(Tensor q, Tensor xfrc, Tensor? point=None, int ctx_id=0, Tensor? stamp_expect=None) -> Tensor"',
+                       "torch_world_wrench_gradient", "defined(GRID_HAS_WORLD_WRENCH_JACOBIAN)"),
+                      ('"world_wrench_hessian(Tensor q, Tensor xfrc, Tensor? point=None, int ctx_id=0) -> Tensor"',
+                       "torch_world_wrench_hessian", "defined(GRID_HAS_WORLD_WRENCH_JACOBIAN)")],
+    "integrator": [('"integrator_world_wrench(Tensor q, Tensor qd, Tensor u, Tensor xfrc, float dt, int it, float gravity, int ctx_id=0) -> Tensor"',
+                    "torch_integrator_world_wrench", "defined(GRID_HAS_INTEGRATOR_WORLD_WRENCH)")],
     "plant_costs": [('"quadratic_input_cost(Tensor u, Tensor u_des, Tensor R, int ctx_id=0) -> Tensor[]"', "torch_quadratic_input_cost", None),
                     ('"joint_position_barrier(Tensor var, Tensor lower, Tensor upper, float mu, int ctx_id=0) -> Tensor[]"', "torch_joint_position_barrier", None),
                     ('"joint_velocity_barrier(Tensor var, Tensor lower, Tensor upper, float mu, int ctx_id=0) -> Tensor[]"', "torch_joint_velocity_barrier", None),
@@ -1421,7 +1938,54 @@ REGIONS = (
     (TORCH_BODIES_BEGIN, TORCH_BODIES_END, gen_torch_bodies_block),
     (JAX_HANDLERS_BEGIN, JAX_HANDLERS_END, gen_jax_handlers_block),
     (FAMILY_BEGIN, FAMILY_END, gen_family_attr_block),
+    (WW_BEGIN, WW_END, gen_world_wrench_block),
+    (WW_JAX_BEGIN, WW_JAX_END, gen_world_wrench_jax_block),
+    (WW_TORCH_BEGIN, WW_TORCH_END, gen_world_wrench_torch_block),
 )
+
+
+def render_specialized_signatures(text):
+    """Emit the public signatures of operators with dedicated native bodies.
+
+    The template owns comments, line wrapping and implementation. The ABI table
+    owns each argument's type and position, including the position of a stamp.
+    """
+    torch_keys = ("inverse_dynamics", "inverse_dynamics_gradient", "idsva_so",
+                  "integrator", "integrator_gradient")
+    jax_keys = ("idsva_so", "integrator", "integrator_stamped",
+                "integrator_gradient", "integrator_gradient_checked")
+    signatures = {}
+    for key in torch_keys:
+        names = surface_signature(ABI_SPECS[key], "torch")
+        signatures["torch_" + key] = [_torch_parameter(n, schema=False) for n in names]
+    for handler in jax_keys:
+        key = handler.removesuffix("_checked").removesuffix("_stamped")
+        spec = ABI_SPECS[key]
+        names = list(surface_signature(spec, "jax"))
+        output = {"integrator": "x_kp1_out", "integrator_gradient": "dAB_out"}.get(key, "out")
+        types = {"stream": "cudaStream_t", "gravity": "T", "dt": "T",
+                 "it": "int64_t", "ctx_id": "int64_t", output: "ffi::ResultBuffer<GRID_FFI_T>"}
+        names[names.index("out")] = output
+        if handler.endswith("_stamped"):
+            names.insert(names.index(output) + 1, "stamp")
+            types["stamp"] = "ffi::ResultBuffer<ffi::S32>"
+        elif handler.endswith("_checked"):
+            names.insert(1, "stamp")
+            types["stamp"] = "ffi::Buffer<ffi::S32>"
+        signatures["grid_rbd_jax_" + handler + "_impl"] = [
+            f"{types.get(n, 'ffi::Buffer<GRID_FFI_T>')} {n}" for n in names]
+
+    for symbol, declarations in signatures.items():
+        pattern = rf"(static (?:torch::Tensor|ffi::Error) {symbol}\()([^()]*)(\)\s*\{{)"
+        def replace(match):
+            spaces = [re.match(r"\s*", part)[0] for part in match[2].split(",")]
+            args = ",".join((spaces[i] if i < len(spaces) else " ") + decl
+                            for i, decl in enumerate(declarations))
+            return match[1] + args + match[3]
+        text, count = re.subn(pattern, replace, text)
+        if count != 1:
+            raise ValueError(f"expected one definition of {symbol}, found {count}")
+    return text
 
 
 def main() -> int:
@@ -1437,6 +2001,7 @@ def main() -> int:
         head, rest = new.split(begin, 1)
         _old, tail = rest.split(end, 1)
         new = head + gen().rstrip("\n") + tail
+    new = render_specialized_signatures(new)
     if check:
         if new != src:
             print("GENERATED BLOCK DRIFT: rerun python -m grid_codegen.wrapper_body_gen",

@@ -114,6 +114,19 @@ template<class T> __device__ inline void block_jacobians(
     if(b.kind==model::coordinate_kind::euclidean) { J1[0]=T(-1); J2[0]=T(1); return; }
     nonlinear_block_jacobians(b,from,to,J1,J2);
 }
+// Supply one chart block to the plant tracking cost. Only derivatives need J_to.
+template<bool DERIVATIVE, class T>
+__device__ inline bool tracking_block(int k, const T *from, const T *to,
+        int &qs, int &vs, int &npos, int &n, T *e, T *J_to) {
+    model::coordinate_block_record b{};
+    if (!model::coordinate_block(k,b)) return false;
+    qs=b.q_start; vs=b.v_start; npos=b.nq; n=b.nv;
+    block_difference(b,from,to,e);
+    if constexpr (DERIVATIVE) {
+        T J_from[36]; block_jacobians(b,from,to,J_from,J_to);
+    }
+    return true;
+}
 } // namespace configuration_detail
 // Capacity is the number of T elements in EACH disjoint output, not bytes.
 // False leaves both outputs untouched. Inputs may coincide; valid unit quaternions required.

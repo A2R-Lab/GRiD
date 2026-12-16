@@ -9,14 +9,14 @@ from pathlib import Path
 from grid_codegen.abi_specs import ABI_SPECS
 
 _REPO = Path(__file__).resolve().parents[1]
-_PAGE = _REPO / "docs/source/user_guide/concepts/operand_validation.rst"
+_PAGE = _REPO / "docs/source/api_reference/operand_validation.rst"
 
 # operand name -> class (mirrors the table on the concepts page)
 OPERAND_CLASSES = {
     "q": "configuration", "qd": "configuration", "qdd": "configuration",
     "qdd_opt": "configuration", "u": "configuration", "var": "configuration",
     "lower": "configuration", "upper": "configuration", "u_des": "configuration",
-    "f_ext": "force",
+    "f_ext": "force", "xfrc": "force", "point": "force",
     "x": "state", "x_des": "state",
     "p_des": "plant operand", "W": "plant operand", "Q": "plant operand",
     "R": "plant operand", "h_des": "plant operand",

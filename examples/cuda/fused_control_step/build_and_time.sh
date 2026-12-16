@@ -3,7 +3,7 @@
 # the fused and layered paths agree, and time both.
 #
 #   bash examples/cuda/fused_control_step/build_and_time.sh [--batch N] [--repeats R]
-#        [--threads T] [--json PATH] [--header PATH]
+#        [--threads T] [--json PATH] [--header PATH] [--correctness-only]
 #
 # --json PATH writes {"example": "fused_control_step", "batch": N, "fused_us": x,
 # "layered_us": y, "repeats": R, "arch": "sm_xx"}; the timings are medians of
@@ -21,9 +21,10 @@ PY="${PYTHON:-.venv/bin/python}"
 NVCC="${NVCC:-$(command -v nvcc || echo /usr/local/cuda/bin/nvcc)}"
 EX_DIR="examples/cuda/fused_control_step"
 
-BATCH=256; REPEATS=200; THREADS=128; JSON=""; HEADER=""
+BATCH=256; REPEATS=200; THREADS=128; JSON=""; HEADER=""; MODE=()
 while [ $# -gt 0 ]; do
     case "$1" in
+        --correctness-only) MODE=(--correctness-only); shift ;;
         --batch)   BATCH="$2";   shift 2 ;;
         --repeats) REPEATS="$2"; shift 2 ;;
         --threads) THREADS="$2"; shift 2 ;;
@@ -48,17 +49,18 @@ arch_digits() {
 }
 ARCH="sm_$(arch_digits)"
 
-if [ -z "$HEADER" ]; then
-    HEADER="$EX_DIR/grid.cuh"
-    echo ">> [1/3] generating $HEADER (inverse_dynamics only)"
-    "$PY" examples/cuda/gen_iiwa14_header.py --output "$HEADER" >/dev/null
-else
-    echo ">> [1/3] using header $HEADER"
-fi
-
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 BIN="$TMP/fused_control_step"
+
+if [ -z "$HEADER" ]; then
+    if [ -e "$EX_DIR/grid.cuh" ]; then echo "remove the stale $EX_DIR/grid.cuh and run again" >&2; exit 2; fi
+    HEADER="$TMP/grid.cuh"
+    echo ">> [1/3] generating $HEADER (inverse_dynamics only)"
+    "$PY" -m grid_codegen.cli grid_assets/robots/iiwa14.urdf --algorithm-list inverse_dynamics -o "$HEADER" >/dev/null
+else
+    echo ">> [1/3] using header $HEADER"
+fi
 
 # The nvcc flags GRiD compiles generated headers with (the Python wrapper and
 # the tests use the same list). Print them with: python -m grid_codegen.nvcc_flags
@@ -70,4 +72,4 @@ echo ">> [2/3] compiling with nvcc ($ARCH ${GRID_NVCC_FLAGS[*]})"
 echo ">> [3/3] running: batch=$BATCH repeats=$REPEATS threads=$THREADS"
 ARGS=(--batch "$BATCH" --repeats "$REPEATS" --threads "$THREADS" --arch "$ARCH")
 [ -n "$JSON" ] && ARGS+=(--json "$JSON")
-"$BIN" "${ARGS[@]}"
+"$BIN" "${ARGS[@]}" "${MODE[@]}"

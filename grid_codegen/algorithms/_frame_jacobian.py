@@ -23,11 +23,12 @@ This is a direct CUDA transcription of the RBDReference numpy oracle
 float64 rounding. Correctness-first (single-block, serial inner assembly); the
 per-column independence is left for a future perf pass.
 """
+from grid_codegen.kernel_sigs import HostSpec, kernel_definition
 
 import numpy as np
 
-from grid_codegen.helpers._code_generation_helpers import gen_launch_pair, gen_emit_host_result_transfer, gen_workspace_repoint_line, host_mode_flags, mangle_host_func_defs, wrap_host_single_call_timing
-from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper_head
+from grid_codegen.helpers._code_generation_helpers import gen_launch_pair, gen_emit_host_result_transfer, gen_workspace_repoint_line, host_mode_flags, wrap_host_single_call_timing
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
 from grid_codegen.helpers._code_generation_helpers import host_q_compressed_input_transfer_lines
 
 
@@ -373,10 +374,7 @@ def gen_frame_jacobian_kernel(self, single_call_timing=False):
                    "reference_frame is 0=LOCAL, 1=WORLD, 2=LOCAL_WORLD_ALIGNED (runtime)",
                    "d_robotModel is the pointer to the initialized model specific helpers on the GPU (XImats, topology_helpers, etc.)",
                    "num_timesteps is the length of the trajectory points we need to compute over (or overloaded as test_iters for timing)"]
-    func_def_start = ("void frame_jacobian_kernel(T *d_frame_jacobian, const T *d_q, const int stride_q, "
-                      "const int target_jid, const int reference_frame, ")
-    func_def_end = "const robotModel<T> *d_robotModel, const int NUM_TIMESTEPS) {"
-    func_def = func_def_start + func_def_end
+    func_def = kernel_definition("frame_jacobian")
     if single_call_timing:
         func_def = func_def.replace("(", "_single_timing(")
     self.gen_add_func_doc("Compute a general-frame geometric Jacobian", [], func_params, None)
@@ -444,20 +442,13 @@ def gen_frame_jacobian_host(self, mode=0):
     # per arg (a binding may request the default target but an explicit frame).
     frame_args = (", int target_jid = " + str(default_tjid) +
                   ", int reference_frame = " + str(_REF_LWA))
-    func_def_start = "void frame_jacobian(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const int num_timesteps,"
-    func_def_end = "                            const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams" + frame_args + ") {"
-    if single_call_timing:
-        func_def_start = func_def_start.replace("(", "_single_timing(")
-        func_def_end = "              " + func_def_end
-    if compute_only:
-        func_def_end = "                            const dim3 block_dimms, const dim3 thread_dimms" + frame_args + ") {"
-        func_def_start = func_def_start.replace("(", "_compute_only(")
-        func_def_end = "             " + func_def_end
+    host = HostSpec("frame_jacobian", indent=28, trailing=frame_args)
     self.gen_add_func_doc("Compute a general-frame geometric Jacobian", [], func_params, None)
     # MUJOCO_OUTPUT (floating only) host flag, LAST: forwarded to the kernel launch
     # (naming the tier positionally to reach the trailing flag). Default false ->
     # byte-identical pin codegen.
-    mjx_host = gen_host_wrapper_head(self, "frame_jacobian", func_def_start, func_def_end, kind_rule="kinematics")
+    mjx_host = gen_host_wrapper(self, host, single_call_timing, compute_only,
+        kind_rule='kinematics')
     self.gen_add_code_line("if (target_jid < 0) { target_jid = " + str(default_tjid) + "; }       // -1 => leaf-EE default (frame still honored)")
     self.gen_add_code_line("if (reference_frame < 0) { reference_frame = " + str(_REF_LWA) + "; }  // -1 => LOCAL_WORLD_ALIGNED default")
     fj_kernel_tmpl = "frame_jacobian_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "frame_jacobian_kernel<T, RESOURCE_TIER>"
@@ -738,10 +729,7 @@ def gen_frame_jacobian_dot_kernel(self, single_call_timing=False):
                    "reference_frame is 0=LOCAL, 1=WORLD, 2=LOCAL_WORLD_ALIGNED (runtime)",
                    "d_robotModel is the pointer to the initialized model specific helpers on the GPU (XImats, topology_helpers, etc.)",
                    "num_timesteps is the length of the trajectory points we need to compute over (or overloaded as test_iters for timing)"]
-    func_def_start = ("void frame_jacobian_dot_kernel(T *d_frame_jacobian_dot, const T *d_q_qd, const int stride_q_qd, "
-                      "const int target_jid, const int reference_frame, ")
-    func_def_end = "const robotModel<T> *d_robotModel, const int NUM_TIMESTEPS) {"
-    func_def = func_def_start + func_def_end
+    func_def = kernel_definition("frame_jacobian_dot")
     if single_call_timing:
         func_def = func_def.replace("(", "_single_timing(")
     self.gen_add_func_doc("Compute the time derivative of a general-frame geometric Jacobian", [], func_params, None)
@@ -810,20 +798,13 @@ def gen_frame_jacobian_dot_host(self, mode=0):
     # per arg (a binding may request the default target but an explicit frame).
     frame_args = (", int target_jid = " + str(default_tjid) +
                   ", int reference_frame = " + str(_REF_LWA))
-    func_def_start = "void frame_jacobian_dot(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const int num_timesteps,"
-    func_def_end = "                            const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams" + frame_args + ") {"
-    if single_call_timing:
-        func_def_start = func_def_start.replace("(", "_single_timing(")
-        func_def_end = "              " + func_def_end
-    if compute_only:
-        func_def_end = "                            const dim3 block_dimms, const dim3 thread_dimms" + frame_args + ") {"
-        func_def_start = func_def_start.replace("(", "_compute_only(")
-        func_def_end = "             " + func_def_end
+    host = HostSpec("frame_jacobian_dot", indent=28, trailing=frame_args)
     self.gen_add_func_doc("Compute the time derivative of a general-frame geometric Jacobian", [], func_params, None)
     # MUJOCO_OUTPUT (floating only) host flag, LAST: forwarded to the kernel launch
     # (naming the tier positionally to reach the trailing flag). Default false ->
     # byte-identical pin codegen.
-    mjx_host = gen_host_wrapper_head(self, "frame_jacobian_dot", func_def_start, func_def_end, kind_rule="kinematics")
+    mjx_host = gen_host_wrapper(self, host, single_call_timing, compute_only,
+        kind_rule='kinematics')
     self.gen_add_code_line("if (target_jid < 0) { target_jid = " + str(default_tjid) + "; }       // -1 => leaf-EE default (frame still honored)")
     self.gen_add_code_line("if (reference_frame < 0) { reference_frame = " + str(_REF_LWA) + "; }  // -1 => LOCAL_WORLD_ALIGNED default")
     # Jdot needs qd; always source from the full q|qd|u buffer (stride 3*NUM_JOINTS),
@@ -959,8 +940,7 @@ def _gen_frame_kin_kernel(self, name, single_call_timing, with_qdd, out_count=6,
                    "reference_frame is 0=LOCAL, 1=WORLD, 2=LOCAL_WORLD_ALIGNED (runtime)",
                    "d_robotModel is the pointer to the initialized model specific helpers on the GPU (XImats, topology_helpers, etc.)",
                    "num_timesteps is the length of the trajectory points we need to compute over (or overloaded as test_iters for timing)"]
-    func_def = ("void " + name + "_kernel(T *d_" + name + ", const T *d_q_qd, const int stride_q_qd, "
-                "const int target_jid, const int reference_frame, const robotModel<T> *d_robotModel, const int NUM_TIMESTEPS) {")
+    func_def = kernel_definition(name)
     if single_call_timing:
         func_def = func_def.replace("(", "_single_timing(")
     self.gen_add_func_doc("Batched " + name.replace("_", " "), [], func_params, None)
@@ -1023,17 +1003,10 @@ def _gen_frame_kin_host(self, name, mode, bytes_macro, out_expr="6*"):
                    "target_jid is the joint id of the requested frame (default leaf-EE)",
                    "reference_frame is 0=LOCAL, 1=WORLD, 2=LOCAL_WORLD_ALIGNED (default LWA)"]
     frame_args = (", int target_jid = " + str(default_tjid) + ", int reference_frame = " + str(_REF_LWA))
-    func_def_start = "void " + name + "(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const int num_timesteps,"
-    func_def_end = "                            const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams" + frame_args + ") {"
-    if single_call_timing:
-        func_def_start = func_def_start.replace("(", "_single_timing(")
-        func_def_end = "              " + func_def_end
-    if compute_only:
-        func_def_end = "                            const dim3 block_dimms, const dim3 thread_dimms" + frame_args + ") {"
-        func_def_start = func_def_start.replace("(", "_compute_only(")
-        func_def_end = "             " + func_def_end
+    host = HostSpec(name, indent=28, trailing=frame_args)
     self.gen_add_func_doc("Batched " + name.replace("_", " "), [], func_params, None)
-    mjx_host = gen_host_wrapper_head(self, name, func_def_start, func_def_end, kind_rule="kinematics")
+    mjx_host = gen_host_wrapper(self, host, single_call_timing, compute_only,
+        kind_rule='kinematics')
     self.gen_add_code_line("if (target_jid < 0) { target_jid = " + str(default_tjid) + "; }       // -1 => leaf-EE default (frame still honored)")
     self.gen_add_code_line("if (reference_frame < 0) { reference_frame = " + str(_REF_LWA) + "; }  // -1 => LOCAL_WORLD_ALIGNED default")
     tmpl = name + "_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else name + "_kernel<T, RESOURCE_TIER>"
@@ -1533,9 +1506,7 @@ def gen_osc_inertia_kernel(self, single_call_timing=False):
                    "stride_q is the stride between each q",
                    "d_robotModel is the pointer to the initialized model specific helpers on the GPU (XImats, topology_helpers, etc.)",
                    "num_timesteps is the length of the trajectory points we need to compute over (or overloaded as test_iters for timing)"]
-    func_def_start = "void osc_inertia_kernel(T *d_osc_inertia, unsigned char *d_workspace, const T *d_q, const int stride_q, "
-    func_def_end = "const robotModel<T> *d_robotModel, const int NUM_TIMESTEPS) {"
-    func_def = func_def_start + func_def_end
+    func_def = kernel_definition("osc_inertia")
     if single_call_timing:
         func_def = func_def.replace("(", "_single_timing(")
     self.gen_add_func_doc("Compute the operational-space (task) inertia", [], func_params, None)
@@ -1588,15 +1559,14 @@ def gen_osc_inertia_host(self, mode=0):
                    "d_robotModel is the pointer to the initialized model specific helpers on the GPU (XImats, topology_helpers, etc.)",
                    "num_timesteps is the length of the trajectory points we need to compute over (or overloaded as test_iters for timing)",
                    "streams are pointers to CUDA streams for async memory transfers (if needed)"]
-    func_def_start = "void osc_inertia(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const int num_timesteps,"
-    func_def_end = "                            const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec("osc_inertia", indent=28)
     self.gen_add_func_doc("Compute the operational-space (task) inertia", [], func_params, None)
     # MUJOCO_OUTPUT (floating only) host flag, LAST: forwarded to the kernel launch
     # (naming the tier positionally to reach the trailing flag). osc_inertia is
     # frame-INVARIANT (no output epilogue) but the kernel still input-converts the
     # quaternion under the flag. Default false -> byte-identical pin codegen.
-    mjx_host = gen_host_wrapper_head(self, "osc_inertia", func_def_start, func_def_end, kind_rule="kinematics")
+    mjx_host = gen_host_wrapper(self, host, single_call_timing, compute_only,
+        kind_rule='kinematics')
     osc_kernel_tmpl = "osc_inertia_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "osc_inertia_kernel<T, RESOURCE_TIER>"
     func_call_start = (osc_kernel_tmpl + "<<<block_dimms,thread_dimms,OSC_INERTIA_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>"
                        "(hd_data->d_osc_inertia,hd_data->d_workspace,hd_data->d_q,stride_q,")

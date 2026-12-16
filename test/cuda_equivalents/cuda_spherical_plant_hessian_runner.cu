@@ -29,7 +29,7 @@ int main(int argc,char**argv) {
         std::fill(out.begin(),out.end(),T(123+repeat));
         CK(cudaMemcpy(output,out.data(),out.size()*sizeof(T),cudaMemcpyHostToDevice));
         CK(cudaMemset(workspace,0xff,grid_plant::PLANT_HESSIAN_WORKSPACE_BYTES_PER_TIMESTEP<T>()));
-        grid_plant::plant_step_hessian_kernel<T,IT,TIER><<<1,threads,sh>>>(output+1,workspace,input,input+NX,NX,N,model,T(-9.81),T(.02),1);
+        grid_plant::plant_step_hessian_kernel<T,IT,TIER><<<1,threads,sh>>>(output+1,workspace,input,input+NX,NX,N,model,nullptr,T(-9.81),T(.02),1);
         CK(cudaGetLastError()); CK(cudaDeviceSynchronize());
         CK(cudaMemcpy(out.data(),output,out.size()*sizeof(T),cudaMemcpyDeviceToHost));
         if(out.front()!=T(123+repeat)||out.back()!=T(123+repeat)) return 4;

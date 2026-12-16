@@ -7,7 +7,8 @@ generated region covers the 30 spec-backed value/gradient/SO methods, their
 mjx twins, and the twins' has_* accessors (61 methods + 29 accessors). The
 hand-written remainder of _core.cpp: metadata/overlay surface, plant family
 (helper-folded), tool_fext, the check_*/f_ext_ptr helpers, load_so, pybind
-defs (slice 3).
+defs for the remaining metadata/plant/overlay methods. Registered algorithm
+arguments, pointer aliases, symbol loads and member types are table-driven.
 
 Regenerate:  .venv/bin/python -m grid_codegen.core_body_gen
 Check drift: .venv/bin/python -m grid_codegen.core_body_gen --check
@@ -22,10 +23,11 @@ outputs are likewise nq-wide; matrix/Jacobian outputs are tangent-space
 """
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
-from .abi_specs import ABI_SPECS
+from .abi_specs import ABI_SPECS, surface_signature
 
 CORE_PATH = Path(__file__).resolve().parents[1] / "bindings" / "src" / "_core.cpp"
 
@@ -103,23 +105,21 @@ def _cxx_str(text: str, indent: str) -> str:
 
 def _signature_and_call(spec, mjx: bool):
     """Derive (pybind params, prelude lines, C-ABI call args) from spec.inputs."""
-    params, prelude, call = [], [], []
-    has_qd = any(n == "qd" for n, _ in spec.inputs)
-    so_sized = spec.py_out_dims and "second_order_tensor_size" in spec.py_out_dims
+    params, prelude, call = {}, [], []
     name = spec.key + ("_mujoco" if mjx else "")
     for n, _t in spec.inputs:
         if n in ("q", "qd", "u"):
-            params.append(f"arr_t {n}")
+            params[n] = f"arr_t {n}"
             call.append(f"{n}.data()")
             if n == "u":
                 prelude.append('check_array_2d(u, batch, num_vel_, "u");')
         elif n in ("qdd_opt", "qdd"):  # nullable C-ABI qdd -> py::object surface
             if mjx and spec.mjx_requires_qdd:
-                params.append("arr_t qdd")
+                params["qdd"] = "arr_t qdd"
                 prelude.append('check_array_2d(qdd, batch, num_vel_, "qdd");')
                 call.append("qdd.data()")
             else:
-                params.append("py::object qdd_opt")
+                params[n] = "py::object qdd_opt"
                 prelude += [
                     "const CT* qdd_ptr = nullptr;",
                     "if (!qdd_opt.is_none()) {",
@@ -134,29 +134,28 @@ def _signature_and_call(spec, mjx: bool):
         elif n == "batch":
             call.append("batch")
         elif n == "gravity":
-            if so_sized:
-                params.append("int second_order_tensor_size")
-                so_sized = False  # emit once, right before gravity (hand order)
-            params.append("CT gravity")
+            params["second_order_tensor_size"] = "int second_order_tensor_size"
+            params[n] = "CT gravity"
             call.append("gravity")
         elif n == "dt":
-            params.append("CT dt, int it")
-            call.append("gravity, dt, it")  # dt row always follows gravity in the C ABI
+            params[n] = "CT dt"
+            call.append(n)
         elif n == "it":
-            continue  # folded into the dt entry above
+            params[n] = "int it"
+            call.append(n)
         elif n == "f_ext":
-            params.append("py::object f_ext_opt")
+            params[n] = "py::object f_ext_opt"
             prelude += ["arr_t fe_hold;",
                         "const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);"]
             call.append("fe_ptr")
         elif n == "target_jid":
-            params.append("int target_jid")
+            params[n] = "int target_jid"
             call.append("target_jid")
         elif n == "reference_frame":
-            params.append("int reference_frame")
+            params[n] = "int reference_frame"
             call.append("reference_frame")
         elif n == "offset":
-            params.append("arr_t offset")
+            params[n] = "arr_t offset"
             prelude += [
                 "const CT* off_ptr = nullptr;",
                 "if (offset.size() == 16) off_ptr = offset.data();",
@@ -164,25 +163,18 @@ def _signature_and_call(spec, mjx: bool):
             ]
             call.append("off_ptr")
         elif n == "use_warp":
-            params.append("bool use_warp")
+            params[n] = "bool use_warp"
             call.append("use_warp ? 1 : 0")
         else:
             raise ValueError(f"{spec.key}: unhandled C-ABI input {n!r}")
-    # dt/gravity ordering: the C ABI is (..., gravity, dt, it) but the pybind
-    # signature exposes (..., dt, it, gravity) — the joint call entry above
-    # already covers the C order; drop the separate gravity call entry and move
-    # the gravity PARAM after dt/it.
-    if any(c == "gravity, dt, it" for c in call):
-        call = [c for c in call if c != "gravity"]
-        params.remove("CT gravity")
-        params.insert(params.index("CT dt, int it") + 1, "CT gravity")
     if spec.py_out_param:
         # allocate-once host round trip (2026-10-01): trailing optional caller-owned out
         # 1 dim: grid_py_out(out, batch, n); 2 dims: the (batch, rows, cols) overload,
         # whose caller-owned form is still the flat (batch, rows*cols) raw buffer.
         assert spec.py_out_dims and len(spec.py_out_dims) in (1, 2), spec.key
-        params.append("py::object out_opt")
-    return params, prelude, call
+        params["out_opt"] = "py::object out_opt"
+    order = surface_signature(spec, "pybind", mujoco=mjx)
+    return [params[n] for n in order], prelude, call
 
 
 def gen_method(spec, mjx: bool) -> str:
@@ -194,7 +186,9 @@ def gen_method(spec, mjx: bool) -> str:
     dims = ", ".join(spec.py_out_dims)
     L = []
     sig = ", ".join(params)
-    L.append(f"    // {name}({', '.join(p.split()[-1].rstrip(',') for p in params)}) -> (batch, {dims})")
+    # Historical integrator comments label the dt/it pair by its selector.
+    comment_args = [p.split()[-1] for p in params if p != "CT dt"]
+    L.append(f"    // {name}({', '.join(comment_args)}) -> (batch, {dims})")
     L.append(f"    py::array_t<CT> {name}({sig})")
     L.append("    {")
     if mjx or key == "forward_dynamics_armature_gradient":
@@ -275,6 +269,97 @@ def gen_region() -> str:
     return "\n".join(L)
 
 
+# Preserve the existing C++ line wrapping around the generated pybind arguments.
+# Missing or duplicate registrations are errors, even when no text matched.
+_ARG_EXPR = r'py::arg\("[^"]+"\)(?: = (?:py::none\(\)|py::array_t<float>\(\)|[-.\w]+))?'
+_REGISTER = re.compile(
+    r'(?P<head>\.def\("(?P<name>\w+)", &R::(?P=name),)'
+    rf'(?P<args>\s*{_ARG_EXPR}(?:,\s*{_ARG_EXPR})*)\)'
+)
+_PY_DEFAULTS = {
+    "qdd_opt": "py::none()", "gravity": "-9.81", "out_opt": "py::none()",
+    "f_ext": "py::none()", "it": "0", "use_warp": "false",
+    "target_jid": "-1", "reference_frame": "-1", "offset": "py::array_t<float>()",
+}
+
+
+# Each public function-pointer alias is named for one existing ABI. Operators
+# with the same ordered native parameter types can load through the same alias.
+_NATIVE_ALIASES = {
+    "fn_dyn_t": "inverse_dynamics", "fn_dyn_no_fext_t": "inverse_dynamics_regressor",
+    "fn_q_out_grav_t": "generalized_gravity", "fn_q_qd_out_grav_t": "energy",
+    "fn_loaded_bias_t": "nonlinear_effects",
+    "fn_integrator_t": "integrator", "fn_q_out_t": "minv", "fn_q_qd_out_t": "ccrba",
+    "fn_fk_batched_t": "fk_batched", "fn_frame_jac_t": "frame_jacobian",
+    "fn_frame_jac_dot_t": "frame_jacobian_dot", "fn_frame_acc_t": "frame_acceleration",
+    "fn_ee_runtime_t": "end_effector_pose_runtime",
+}
+
+
+def _native_types(spec):
+    types = dict(spec.inputs)
+    return ("long long", *(types[n].replace("T", "CT") for n in surface_signature(spec, "cabi")))
+
+
+def render_native_registrations(text):
+    aliases = {_native_types(ABI_SPECS[key]): alias for alias, key in _NATIVE_ALIASES.items()}
+    if len(aliases) != len(_NATIVE_ALIASES):
+        raise ValueError("ambiguous native function-pointer alias")
+    def rewrite(pattern, replacement):
+        nonlocal text
+        text, count = re.subn(pattern, replacement, text)
+        if count != 1:
+            raise ValueError(f"expected one native declaration matching {pattern}, found {count}")
+    for types, alias in aliases.items():
+        def pointer(match):
+            spacing = [re.match(r"\s*", part)[0] for part in match[2].split(",")]
+            return match[1] + ",".join((spacing[i] if i < len(spacing) else " ") + item
+                                        for i, item in enumerate(types)) + ");"
+        rewrite(rf"(using {alias}\s*= int \(\*\)\()([^;]+)\);", pointer)
+    for key in generated_keys():
+        spec = ABI_SPECS[key]
+        alias = aliases[_native_types(spec)]
+        for suffix in (("", "_mujoco") if spec.has_mjx_twin else ("",)):
+            member = FN_MEMBER[key] + ("mujoco_" if suffix else "")
+            symbol = "grid_rbd_" + (spec.abi_stem or key) + suffix
+            lookup = "opt_sym" if suffix or key == "forward_dynamics_armature_gradient" else "require_sym"
+            rewrite(rf'(\b{member}\s*=\s*reinterpret_cast<)\w+(>\s*\()\w+\("\w+"\)\)',
+                    rf'\g<1>{alias}\g<2>{lookup}("{symbol}"))')
+            rewrite(rf'\bfn_\w+_t(\s+{member}\s*= nullptr;)', rf'{alias}\g<1>')
+    return text
+
+
+def render_registration_args(text):
+    expected = {k for k in generated_keys()}
+    expected.update(k + "_mujoco" for k in generated_keys() if ABI_SPECS[k].has_mjx_twin)
+    seen = set()
+
+    def render(match):
+        name = match["name"]
+        if name not in expected:
+            return match[0]
+        if name in seen:
+            raise ValueError(f"duplicate pybind registration: {name}")
+        seen.add(name)
+        key = name.removesuffix("_mujoco")
+        args = surface_signature(ABI_SPECS[key], "pybind", mujoco=(key != name))
+        spacing = re.findall(r'(\s*)py::arg', match["args"])
+        result = []
+        for i, arg in enumerate(args):
+            public = {"qdd_opt": "qdd", "out_opt": "out"}.get(arg, arg)
+            default = _PY_DEFAULTS.get(arg)
+            if arg == "qdd" and key in ("idsva_so", "inverse_dynamics_regressor"):
+                default = "py::none()"
+            result.append((spacing[i] if i < len(spacing) else " ") + f'py::arg("{public}")'
+                          + (f" = {default}" if default else ""))
+        return match["head"] + ",".join(result) + ")"
+
+    result = _REGISTER.sub(render, text)
+    if expected != seen:
+        raise ValueError(f"missing pybind registrations: {sorted(expected - seen)}")
+    return result
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     text = CORE_PATH.read_text()
@@ -286,6 +371,7 @@ def main(argv=None):
     start = text.index(BEGIN)
     end = text.index(END) + len(END)
     new = text[:start] + gen_region() + text[end:]
+    new = render_native_registrations(render_registration_args(new))
     if "--check" in argv:
         if new != text:
             print("core_body_gen --check: DRIFT — regenerate with "

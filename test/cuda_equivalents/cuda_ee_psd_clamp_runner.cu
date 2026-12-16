@@ -22,7 +22,7 @@ using T = double;
 constexpr int NQ  = grid::NUM_POS;
 constexpr int NV  = grid::NUM_VEL;
 constexpr int NEE = grid::NUM_EES;
-constexpr int NX  = NQ + NV;
+constexpr int NX  = 2 * NV;
 static_assert(NQ == NV, "runner assumes fixed-base (NUM_POS == NUM_VEL)");
 
 #define CK(x) do{ cudaError_t e=(x); if(e){ printf("CUDA ERR %s @ %d: %s\n",#x,__LINE__,cudaGetErrorString(e)); return 2; } }while(0)

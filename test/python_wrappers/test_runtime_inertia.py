@@ -194,7 +194,7 @@ def test_baked_params_reproduce_baked_result(iiwa_rt, iiwa_samples):
     grid = iiwa_rt.inverse_dynamics(iiwa_samples["q"], iiwa_samples["qd"])
     for i, (q, qd) in enumerate(zip(iiwa_samples["q"], iiwa_samples["qd"])):
         c_ref, *_ = oracle.inverse_dynamics(q.astype(np.float64), qd.astype(np.float64),
-                                            GRAVITY=-9.81)
+                                            gravity=-9.81)
         assert _max_rel_err(grid[i], c_ref) < 5e-3
 
 
@@ -213,7 +213,7 @@ def test_mutated_table_matches_oracle_fp32(iiwa_rt, iiwa_samples):
     grid_M = iiwa_rt.crba(q)
     for i, (qi, qdi) in enumerate(zip(q, qd)):
         c_ref, *_ = oracle.inverse_dynamics(qi.astype(np.float64),
-                                            qdi.astype(np.float64), GRAVITY=-9.81)
+                                            qdi.astype(np.float64), gravity=-9.81)
         M_ref = oracle.crba(qi.astype(np.float64))
         assert _max_rel_err(grid_c[i], c_ref) < 5e-3, f"RNEA mismatch sample {i}"
         assert _max_rel_err(grid_M[i], M_ref) < 5e-3, f"CRBA mismatch sample {i}"
@@ -265,7 +265,7 @@ def test_mutated_table_matches_oracle_fp64(iiwa_rt_f64):
     grid_M = iiwa_rt_f64.crba(q)
     assert grid_c.dtype == np.float64
     for i, (qi, qdi) in enumerate(zip(q, qd)):
-        c_ref, *_ = oracle.inverse_dynamics(qi, qdi, GRAVITY=-9.81)
+        c_ref, *_ = oracle.inverse_dynamics(qi, qdi, gravity=-9.81)
         M_ref = oracle.crba(qi)
         assert _max_rel_err(grid_c[i], c_ref) < 1e-7, f"fp64 RNEA mismatch sample {i}"
         assert _max_rel_err(grid_M[i], M_ref) < 1e-7, f"fp64 CRBA mismatch sample {i}"

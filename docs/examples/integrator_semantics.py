@@ -11,7 +11,7 @@ class ConstantAcceleration:
     def integrate(self, q, dq):
         return q + dq
 
-    def forward_dynamics(self, q, qd, u, f_ext=None):
+    def forward_dynamics(self, q, qd, u, *, gravity=-9.81, f_ext=None):
         return np.ones_like(qd)
 
 

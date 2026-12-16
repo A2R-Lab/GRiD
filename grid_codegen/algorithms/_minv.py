@@ -1,5 +1,7 @@
-from grid_codegen.helpers._code_generation_helpers import gen_emit_host_result_transfer, gen_workspace_repoint_line, host_mode_flags, host_std_func_params, mangle_host_func_defs, wrap_host_single_call_timing
-from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper_head
+from grid_codegen.helpers._call_arguments import call_arguments, ordered_arguments
+from grid_codegen.kernel_sigs import HostSpec, kernel_definition
+from grid_codegen.helpers._code_generation_helpers import gen_emit_host_result_transfer, gen_workspace_repoint_line, host_mode_flags, host_std_func_params, wrap_host_single_call_timing
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
 from grid_codegen.helpers._code_generation_helpers import host_q_compressed_input_transfer_lines
 
 
@@ -24,7 +26,17 @@ def gen_minv_inner_no_F_size(self):
     NJ = self.robot.get_num_joints()
     max_bfs_width = self.robot.get_max_bfs_width()
     d_inv_count = NJ + 36 if self.robot.floating_base else n
-    return 36*n + 6*n + d_inv_count + 36*2*max_bfs_width
+    size = 36*n + 6*n + d_inv_count + 36*2*max_bfs_width
+    if self.robot_has_mimic_joints() or self.robot.robot_has_spherical():
+        # These robots take Minv = inv(CRBA(q)): minv_inner hands this region to
+        # crba_inner as its scratch and places s_F directly after it, so the region
+        # must hold crba_inner's own size, which counts BODIES. Sized per coordinate
+        # alone, a fixed base with several followers per coordinate (one coordinate,
+        # four bodies: 115 here, 144 written) let crba_inner write through s_F and
+        # past the arena of minv, forward_dynamics and aba. Unchanged wherever the
+        # per-coordinate size already covers it.
+        size = max(size, self.gen_crba_inner_temp_mem_size())
+    return size
 
 def gen_minv_inner_temp_mem_size(self):
     """Legacy: full inner-temp size = F-region + everything else. Callers
@@ -39,23 +51,16 @@ def _minv_armature_term_cpp(self, dof):
 
 def gen_minv_inner_function_call(self, updated_var_names = None,
                                         f_in_smem_expr = "true"):
-    var_names = dict( \
-        s_Minv_name = "s_Minv", \
-        s_q_name = "s_q", \
-        s_temp_name = "s_temp", \
-        d_workspace_name = "nullptr", \
-    )
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
+    var_names = call_arguments(
+        updated_var_names, "s_Minv", "s_q", "s_temp", d_workspace="nullptr")
     # Inner-controlled placement (design rollout): minv_inner is keyed on
     # bool F_IN_SMEM and decides at the top of the fn whether the 6*NV*NV F-region
     # lives in s_temp (smem) or d_workspace (L2-pinned global). The caller just
     # passes both arenas + the placement; sizes come from
     # MINV_INNER_{SMEM,WORKSPACE}_BYTES<T, F_IN_SMEM>().
-    minv_code_start = "minv_inner<T, " + f_in_smem_expr + ">(" + var_names["s_Minv_name"] + ", " + var_names["s_q_name"] + ", "
+    minv_code_start = "minv_inner<T, " + f_in_smem_expr + ">(" + ordered_arguments(var_names, "s_Minv", "s_q") + ", "
     _minv_rt = (", " + var_names.get("d_robotModel_name", "d_robotModel")) if getattr(self, "runtime_armature", False) else ""
-    minv_code_end = var_names["s_temp_name"] + ", " + var_names["d_workspace_name"] + _minv_rt + ");"
+    minv_code_end = ordered_arguments(var_names, "s_temp", "d_workspace") + _minv_rt + ");"
     minv_code_middle = self.gen_insert_helpers_function_call()
     minv_code = minv_code_start + minv_code_middle + minv_code_end
     self.gen_add_code_line(minv_code)
@@ -87,14 +92,14 @@ def _gen_minv_inner_via_crba(self, n, label):
     self.gen_add_code_line("// " + label + " Minv = inv(CRBA(q))")
     # M lives in s_F[0..NV*NV); the rest of s_F (6*NV*NV total) is invert scratch.
     # crba_inner's scratch band reuses s_temp (the no_F region, >= 36*NB) which is
-    # otherwise unused on this path. crba is config-only: s_qd + gravity unused.
+    # otherwise unused on this path. CRBA depends only on configuration.
     self.gen_add_code_line("T *s_M_reduced = &s_F[0];")
     self.gen_add_code_line("T *s_invert_temp = &s_F[" + str(n*n) + "];")
     helpers = self.gen_insert_helpers_function_call()  # "s_XImats, s_topology_helpers, "
-    # Signature: crba_inner(s_M, s_q, s_qd, [s_XImats, s_topology_helpers], s_temp, d_workspace, gravity)
+    # Signature: crba_inner(s_M, s_q, [s_XImats, s_topology_helpers], s_temp, d_workspace)
     self.gen_add_code_line(
-        "crba_inner<T, true>(s_M_reduced, s_q, s_q, " + helpers
-        + "s_temp, nullptr, static_cast<T>(0)" + (", d_robotModel" if getattr(self, "runtime_armature", False) else "") + ");")
+        "crba_inner<T, true>(s_M_reduced, s_q, " + helpers
+        + "s_temp, nullptr" + (", d_robotModel" if getattr(self, "runtime_armature", False) else "") + ");")
     self.gen_add_sync()
     # Invert the reduced NV x NV mass matrix into s_Minv (dense, block-cooperative).
     self.gen_add_code_line("invert_matrix(" + str(n) + ", s_M_reduced, s_Minv, s_invert_temp);")
@@ -120,14 +125,14 @@ def gen_minv_inner(self):
         self.gen_add_code_line("// (no default arg here; the definition below carries TEMP_IN_SMEM = true)")
         self.gen_add_code_line("template <typename T, bool TEMP_IN_SMEM>")
         self.gen_add_code_line("__device__")
-        self.gen_add_code_line("void crba_inner(T *s_M, const T *s_q, const T *s_qd, T *s_XImats, int *s_topology_helpers, T *s_temp, T *d_workspace, const T gravity);")
+        self.gen_add_code_line("void crba_inner(T *s_M, const T *s_q, T *s_XImats, int *s_topology_helpers, T *s_temp, T *d_workspace);")
     # construct the boilerplate and function definition
     no_F_size = self.gen_minv_inner_no_F_size()
     F_size = self.gen_minv_inner_F_size()
     func_params = ["s_Minv is a pointer to memory for the final result", \
                    "s_q is the vector of joint positions", \
-                   "s_temp is the (shared) scratch; size MINV_INNER_SMEM_BYTES<T, F_IN_SMEM>() (= " + str(no_F_size) + " always, plus the " + str(F_size) + "-float F-region when F_IN_SMEM)", \
-                   "d_workspace is the global scratch; size MINV_INNER_WORKSPACE_BYTES<T, F_IN_SMEM>() (= " + str(F_size) + " when !F_IN_SMEM, else 0). Pass nullptr when F_IN_SMEM"]
+                   "s_temp is the (shared) scratch; size MINV_INNER_SMEM_BYTES<T, F_IN_SMEM>() (= " + str(no_F_size + F_size) + " elements of T when F_IN_SMEM, else " + str(no_F_size) + ")", \
+                   "d_workspace is the global scratch; size MINV_INNER_WORKSPACE_BYTES<T, F_IN_SMEM>() (= " + str(F_size) + " elements of T when !F_IN_SMEM, else 0). Pass nullptr when F_IN_SMEM"]
     func_notes = ["CALLER CONTRACT (direct *_inner callers): s_XImats must ALREADY be populated for the current s_q (READ-only here) via load_update_XImats_helpers(...) + __syncthreads(), and s_temp MUST be MINV_INNER_SMEM_BYTES<T, F_IN_SMEM>() bytes -- at F_IN_SMEM=true the 6*NV*NV F-band lives in the TAIL of s_temp (d_workspace=0/nullptr does NOT mean the band is free). Under-populating XImats or under-sizing s_temp reads never-written shared -> NaN (race-clean, DoF-specific since the band scales as 6*NV*NV). Prefer minv_device, which handles both.", \
                   "Outputs a SYMMETRIC_UPPER triangular matrix for Minv", \
                   "Inner-controlled placement: F_IN_SMEM selects where the 6*NV*NV F-region lives.", \
@@ -775,7 +780,7 @@ def gen_minv_kernel(self, single_call_timing = False):
                    "d_q is the vector of joint positions", \
                    "d_robotModel is the pointer to the initialized model specific helpers on the GPU (XImats, topology_helpers, etc.)",
                    "num_timesteps is the length of the trajectory points we need to compute over (or overloaded as test_iters for timing)"]
-    func_def = "void minv_kernel(T *d_Minv, unsigned char *d_workspace, const T *d_q, const int stride_q, const robotModel<T> *d_robotModel, const int NUM_TIMESTEPS){"
+    func_def = kernel_definition("minv")
     func_notes = ["Outputs a SYMMETRIC_UPPER triangular matrix for Minv"]
     if single_call_timing:
         func_def = func_def.replace("kernel(", "kernel_single_timing(")
@@ -802,15 +807,13 @@ def gen_minv_host(self, mode = 0):
     # define function def and params
     func_params = host_std_func_params(with_gravity=False)
     func_notes = []
-    func_def_start = "void minv(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const int num_timesteps,"
-    func_def_end =   "                 const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec("minv", indent=17)
     # then generate the code
     self.gen_add_func_doc("Compute the inverse of the mass matrix",func_notes,func_params,None)
     # MUJOCO_OUTPUT (floating only) host flag, LAST: forwarded to the kernel launch
     # (naming the tier positionally to reach the trailing flag). Default false ->
     # byte-identical pin codegen.
-    mjx_host = gen_host_wrapper_head(self, "minv", func_def_start, func_def_end, kind_rule="dynamics")
+    mjx_host = gen_host_wrapper(self, host, single_call_timing, compute_only)
     minv_kernel_tmpl = "minv_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "minv_kernel<T, RESOURCE_TIER>"
     func_call_start = minv_kernel_tmpl + "<<<block_dimms,thread_dimms,MINV_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_Minv,hd_data->d_workspace,hd_data->d_q,stride_q,"
     func_call_end = "d_robotModel,num_timesteps);"

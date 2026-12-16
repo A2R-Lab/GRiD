@@ -372,6 +372,113 @@ def test_jax_vjp_rejects_a_mutated_model_and_a_jitted_grad_follows_it(iiwa):
         iiwa.set_inertia_params(base)
 
 
+# ─── the cotangents added in 0.7.6 check the stamp too ──────────────────────
+#
+# The acceleration cotangent of inverse dynamics (the mass matrix), the
+# cotangent of a link-frame load (the world-form kernels) and the backward of a
+# world-fixed load (its configuration derivative) launch kernels the earlier
+# backward passes did not. Each differentiates here in that input alone, so no
+# other checked kernel runs, and must refuse a model edited after the forward.
+
+ALGOS_COTANGENTS = ALGOS_B2 + ["crba", "inverse_dynamics_gradient", "integrator", "integrator_gradient"]
+_STALE = "model mutated between forward and backward"
+_DT = 0.01
+
+
+@pytest.fixture(scope="module")
+def iiwa_cotangents():
+    h = register_subset("ctx_pytest_iiwa14_cotangents", "iiwa14.urdf", floating=False, algos=ALGOS_COTANGENTS,
+                        runtime_inertia=True)
+    yield h
+    h.close()
+
+
+def _cotangent_cases(view, array):
+    """name -> (function of one differentiated input, that input)."""
+    rng = np.random.default_rng(5)
+    nb = int(view.num_bodies)
+    q, qd, u = (array(x) for x in _state(view))
+    qdd = array(0.3 * rng.standard_normal(qd.shape).astype(np.float32))
+    load = array(0.3 * rng.standard_normal((q.shape[0], 6 * nb)).astype(np.float32))
+    params = array(np.zeros((q.shape[0], 10 * nb), np.float32))   # the value is not read
+    return {
+        "inverse_dynamics_qdd": (lambda a: view.inverse_dynamics(q, qd, a), qdd),
+        "inverse_dynamics_link_load": (lambda a: view.inverse_dynamics(q, qd, qdd, f_ext=a), load),
+        "inverse_dynamics_wrt_params_link_load": (
+            lambda a: view.inverse_dynamics_wrt_params(q, qd, params, f_ext=a), load),
+        "forward_dynamics_link_load": (lambda a: view.forward_dynamics(q, qd, u, f_ext=a), load),
+        "integrator_link_load": (lambda a: view.integrator(q, qd, u, _DT, f_ext=a), load),
+        "inverse_dynamics_world_load": (lambda a: view.mujoco.inverse_dynamics(q, qd, qdd, f_ext=a), load),
+        "forward_dynamics_world_load": (lambda a: view.mujoco.forward_dynamics(q, qd, u, f_ext=a), load),
+        "euler_step_world_load": (lambda a: view.mujoco.integrator(q, qd, u, _DT, f_ext=a), load),
+        "rk4_step_world_load": (
+            lambda a: view.mujoco.integrator(q, qd, u, _DT, integrator_type="rk4", f_ext=a), load),
+        "rk4_step_u_under_world_load": (
+            lambda a: view.mujoco.integrator(q, qd, a, _DT, integrator_type="rk4", f_ext=load), u),
+    }
+
+
+_COTANGENT_CASES = (
+    "inverse_dynamics_qdd",
+    "inverse_dynamics_link_load",
+    "inverse_dynamics_wrt_params_link_load",
+    "forward_dynamics_link_load",
+    "integrator_link_load",
+    "inverse_dynamics_world_load",
+    "forward_dynamics_world_load",
+    "euler_step_world_load",
+    "rk4_step_world_load",
+    "rk4_step_u_under_world_load",
+)
+
+
+@pytest.mark.parametrize("case", _COTANGENT_CASES)
+def test_torch_new_cotangents_reject_a_mutated_model(iiwa_cotangents, case):
+    torch = pytest.importorskip("torch")
+    import grid_rbd.torch as gt
+    h = iiwa_cotangents
+    tv = gt.TorchRobotHandle(h, _cache_key(h), h._so_path)
+    cases = _cotangent_cases(tv, lambda x: torch.as_tensor(x, device="cuda"))
+    assert set(cases) == set(_COTANGENT_CASES)
+    fn, value = cases[case]
+    base = np.asarray(h.inertia_params, dtype=np.float32)
+    leaf = value.clone().requires_grad_(True)
+    out = fn(leaf)                                         # forward at the baked model
+    h.set_inertia_params(_scaled_inertia(h, 1.5))          # edit, then backward
+    try:
+        with pytest.raises(RuntimeError, match=_STALE):
+            out.sum().backward()
+        assert leaf.grad is None
+        fn(leaf).sum().backward()                          # a fresh forward differentiates the new model
+        assert torch.isfinite(leaf.grad).all() and leaf.grad.abs().sum() > 0
+    finally:
+        h.set_inertia_params(base)
+
+
+@pytest.mark.parametrize("case", _COTANGENT_CASES)
+def test_jax_new_cotangents_reject_a_mutated_model(iiwa_cotangents, case):
+    jax = pytest.importorskip("jax")
+    import jax.numpy as jnp, grid_rbd.jax as gj
+    h = iiwa_cotangents
+    jv = gj.JaxRobotHandle(h, _cache_key(h), h._so_path)
+    fn, value = _cotangent_cases(jv, jnp.asarray)[case]
+    base = np.asarray(h.inertia_params, dtype=np.float32)
+    y, pullback = jax.vjp(fn, value)                       # forward at the baked model
+    jax.block_until_ready(y)
+    compiled = jax.jit(pullback)                           # the backward alone, the forward stamp a constant
+    h.set_inertia_params(_scaled_inertia(h, 1.5))
+    try:
+        with pytest.raises(Exception, match=_STALE):
+            jax.block_until_ready(pullback(jnp.ones_like(y)))
+        with pytest.raises(Exception, match=_STALE):       # the check is not optimized away under jit
+            jax.block_until_ready(compiled(jnp.ones_like(y)))
+        g = jax.grad(lambda a: fn(a).sum())(value)         # a fresh forward differentiates the new model
+        g = np.asarray(jax.block_until_ready(g))
+        assert np.isfinite(g).all() and np.abs(g).sum() > 0
+    finally:
+        h.set_inertia_params(base)
+
+
 _RACE_CHILD = r'''
 import sys, time, threading
 import numpy as np, grid_rbd

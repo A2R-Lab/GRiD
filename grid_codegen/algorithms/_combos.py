@@ -14,7 +14,7 @@ def gen_combination_functions(self, algorithms, fixed_target_name = ""):
         self.gen_add_func_doc(description, [], [], None)
         self.gen_add_code_line("template <typename T, gridDataKind KIND = GRID_DATA_ALL>")
         self.gen_add_code_line("__host__")
-        self.gen_add_code_line("void " + name + "(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const T gravity, const int num_timesteps,", False)
+        self.gen_add_code_line("void " + name + "(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, T *d_f_ext, const T gravity, const int num_timesteps,", False)
         self.gen_add_code_line("                   const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {", True)
         self.gen_add_code_line("static_assert(KIND == GRID_DATA_ALL || KIND == GRID_DATA_DYNAMICS, \"" + name + " requires all-data or dynamics gridData\");")
         self.gen_add_code_lines(calls)
@@ -30,13 +30,13 @@ def gen_combination_functions(self, algorithms, fixed_target_name = ""):
         self.gen_add_code_lines(calls)
         self.gen_add_end_function()
 
-    id_call = "inverse_dynamics<T,false,false,KIND>(hd_data,d_robotModel,gravity,num_timesteps,block_dimms,thread_dimms,streams);"
+    id_call = "inverse_dynamics<T,false,false,KIND>(hd_data,d_robotModel,d_f_ext,gravity,num_timesteps,block_dimms,thread_dimms,streams);"
     minv_call = "minv<T,false,KIND>(hd_data,d_robotModel,num_timesteps,block_dimms,thread_dimms,streams);"
-    fd_call = "forward_dynamics<T,KIND>(hd_data,d_robotModel,gravity,num_timesteps,block_dimms,thread_dimms,streams);"
-    inverse_dynamics_gradient_call = "inverse_dynamics_gradient<T,false,false,KIND>(hd_data,d_robotModel,gravity,num_timesteps,block_dimms,thread_dimms,streams);"
-    forward_dynamics_gradient_call = "forward_dynamics_gradient<T,false,KIND>(hd_data,d_robotModel,gravity,num_timesteps,block_dimms,thread_dimms,streams);"
-    aba_call = "aba<T,KIND>(hd_data,d_robotModel,gravity,num_timesteps,block_dimms,thread_dimms,streams);"
-    crba_call = "crba<T,false,KIND>(hd_data,d_robotModel,gravity,num_timesteps,block_dimms,thread_dimms,streams);"
+    fd_call = "forward_dynamics<T,KIND>(hd_data,d_robotModel,d_f_ext,gravity,num_timesteps,block_dimms,thread_dimms,streams);"
+    inverse_dynamics_gradient_call = "inverse_dynamics_gradient<T,false,false,KIND>(hd_data,d_robotModel,d_f_ext,gravity,num_timesteps,block_dimms,thread_dimms,streams);"
+    forward_dynamics_gradient_call = "forward_dynamics_gradient<T,false,KIND>(hd_data,d_robotModel,d_f_ext,gravity,num_timesteps,block_dimms,thread_dimms,streams);"
+    aba_call = "aba<T,KIND>(hd_data,d_robotModel,d_f_ext,gravity,num_timesteps,block_dimms,thread_dimms,streams);"
+    crba_call = "crba<T,false,KIND>(hd_data,d_robotModel,num_timesteps,block_dimms,thread_dimms,streams);"
 
     if has_all(("inverse_dynamics", "minv", "forward_dynamics")):
         core_calls = [id_call, minv_call, fd_call]

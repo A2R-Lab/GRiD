@@ -1,4 +1,6 @@
-from grid_codegen.helpers._code_generation_helpers import gen_emit_host_result_transfer, _gen_mjx_build_R_lines, gen_workspace_cast_expr, gen_workspace_repoint_line, host_mode_flags, host_std_func_params, mangle_host_func_defs, wrap_host_single_call_timing
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
+from grid_codegen.kernel_sigs import HostSpec, kernel_definition
+from grid_codegen.helpers._code_generation_helpers import gen_emit_host_result_transfer, _gen_mjx_build_R_lines, gen_workspace_cast_expr, gen_workspace_repoint_line, host_mode_flags, host_std_func_params, wrap_host_single_call_timing
 
 
 def gen_forward_dynamics_gradient_inner_temp_mem_size(self, use_qdd_Minv_input = False):
@@ -325,9 +327,9 @@ def gen_forward_dynamics_gradient_device(self, use_qdd_Minv_input = False):
     else:
         func_params.append("s_u is the vector of input torques")
     func_params += [
-        "s_vaf is the id intermediate band (caller places); size 18*NUM_JOINTS = " + str(18*n),
+        "s_vaf is the id intermediate band (caller places); " + self.gen_vaf_band_doc(n, "NUM_VEL"),
         "s_dc_du is the inverse_dynamics_gradient output band (caller places); size 2*NUM_VEL*NUM_VEL = " + str(2*n*n),
-        "s_qdd is the joint-accel scratch (caller places); size NUM_JOINTS = " + str(n),
+        "s_qdd is the joint-accel scratch (caller places); size NUM_VEL = " + str(n),
         "s_Minv is the mass-matrix scratch (caller places); size NUM_VEL*NUM_VEL = " + str(n*n),
         "s_temp is the shared scratch pool (used when SCRATCH_IN_SMEM)",
         "d_workspace is the global scratch pool (used when !SCRATCH_IN_SMEM)",
@@ -421,7 +423,7 @@ def _emit_forward_dynamics_gradient_kernel_body_for_flags(self, nq, nv, use_sele
     # s_vaf is body-indexed (NB bodies, stride 6). For a MIMIC robot (fixed base)
     # NB > nv, so size 18*NB to keep the ID inner's writes from overflowing into
     # s_qdd/s_Minv. Non-mimic keeps 18*nv (byte-identical; floating nv > NB).
-    _vaf_cnt = 18 * (self.robot.get_num_joints() if self.robot_has_mimic_joints() else nv)
+    _vaf_cnt = self.gen_vaf_band_size(nv)
     # OUTPUT-spill rung (use_output_spill): the s_dc_du (2*nv*nv id-gradient band) and
     # s_Minv (nv*nv mass matrix) write-once OUTPUT buffers are dropped from the smem
     # arena and repointed to the L2-pinned SO band (crba/fdsva_so style), shrinking the
@@ -542,18 +544,13 @@ def gen_forward_dynamics_gradient_kernel(self, use_qdd_Minv_input = False, singl
                    "gravity is the gravity constant", \
                    "num_timesteps is the length of the trajectory points we need to compute over (or overloaded as test_iters for timing)"]
     func_notes = []
-    func_def_start = "void forward_dynamics_gradient_kernel(T *d_df_du, unsigned char *d_workspace, const T *d_q_qd, const int stride_q_qd, "
-    func_def_end = "T *d_f_ext, const robotModel<T> *d_robotModel, const T gravity, const int NUM_TIMESTEPS) {"
     if use_qdd_Minv_input:
-        func_def_start += "const T *d_qdd, "
         func_params.insert(-2,"d_qdd is the vector of joint accelerations")
-        func_def_start += "const T *d_Minv, "
         func_params.insert(-2,"d_Minv is the mass matrix")
     else:
-        func_def_start = func_def_start.replace("_q_qd","_q_qd_u")
         func_params[1] = "d_q_dq is the vector of joint positions, velocities, and input torques"
         func_params[2] = "stride_q_qd_u is the stide between each q, qd, u"
-    func_def = func_def_start + func_def_end
+    func_def = kernel_definition("forward_dynamics_gradient", overload=0 if use_qdd_Minv_input else 1)
     if single_call_timing:
         func_def = func_def.replace("kernel(", "kernel_single_timing(")
     self.gen_add_func_doc("Computes the gradient of forward dynamics",func_notes,func_params,None)
@@ -582,9 +579,7 @@ def gen_forward_dynamics_gradient_host(self, mode = 0):
     # define function def and params
     func_params = host_std_func_params()
     func_notes = []
-    func_def_start = "void forward_dynamics_gradient(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const T gravity, const int num_timesteps,"
-    func_def_end =   "                      const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec("forward_dynamics_gradient")
     # then generate the code
     self.gen_add_func_doc("Compute the RNEA (Recursive Newton-Euler Algorithm)",\
                           func_notes,func_params,None)
@@ -595,21 +590,15 @@ def gen_forward_dynamics_gradient_host(self, mode = 0):
     # internally from u).
     mjx_host = (self.robot.floating_base
                 and not (self.robot_has_mimic_joints() or self.robot.robot_has_skew_axis()))
-    if mjx_host:
-        self.gen_add_code_line("template <typename T, bool USE_QDD_MINV_FLAG = false, gridDataKind KIND = GRID_DATA_ALL, bool MUJOCO_OUTPUT = false, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    else:
-        self.gen_add_code_line("template <typename T, bool USE_QDD_MINV_FLAG = false, gridDataKind KIND = GRID_DATA_ALL, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    self.gen_add_code_line("__host__")
-    self.gen_add_code_line(func_def_start)
-    self.gen_add_code_line(func_def_end, True)
-    self.gen_add_code_line("static_assert(KIND == GRID_DATA_ALL || KIND == GRID_DATA_DYNAMICS, \"forward_dynamics_gradient requires all-data or dynamics gridData\");")
+    gen_host_wrapper(self, host, single_call_timing, compute_only,
+        mujoco=mjx_host, compressed=False, extra_tparams='bool USE_QDD_MINV_FLAG = false, ')
     # the u-input launch is the mjx-capable overload: name the tier positionally
     # to reach the trailing MUJOCO_OUTPUT flag.
     u_kernel_tmpl = "forward_dynamics_gradient_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "forward_dynamics_gradient_kernel<T, RESOURCE_TIER>"
     func_call_start = u_kernel_tmpl + "<<<block_dimms,thread_dimms,FORWARD_DYNAMICS_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_df_du,hd_data->d_workspace,hd_data->d_q_qd_u,stride_q_qd,"
     # the qdd-Minv launch keeps the legacy non-mjx template (never mjx) but is tiered.
     func_call_qdd_start = "forward_dynamics_gradient_kernel<T, RESOURCE_TIER><<<block_dimms,thread_dimms,FORWARD_DYNAMICS_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_df_du,hd_data->d_workspace,hd_data->d_q_qd_u,stride_q_qd,"
-    func_call_end = "hd_data->d_f_ext,d_robotModel,gravity,num_timesteps);"
+    func_call_end = "d_robotModel,d_f_ext,gravity,num_timesteps);"
     if single_call_timing:
         func_call_start = func_call_start.replace("forward_dynamics_gradient_kernel<","forward_dynamics_gradient_kernel_single_timing<")
         func_call_qdd_start = func_call_qdd_start.replace("forward_dynamics_gradient_kernel<","forward_dynamics_gradient_kernel_single_timing<")

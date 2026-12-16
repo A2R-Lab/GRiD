@@ -56,7 +56,7 @@ __global__ void composed(T *out, unsigned char *workspace, const T *z,
     for(int i=tid;i<NX;i+=nt) a.s_x[i]=x[i];
     for(int i=tid;i<N;i+=nt) a.s_u[i]=u[i];
     __syncthreads();
-    a.template evaluate<IT>(model,T(-9.81),T(.01));
+    a.template evaluate<IT>(model,nullptr,T(-9.81),T(.01));
     __syncthreads();
     for(int i=tid;i<NH;i+=nt) out[b*(NH+NJ+NX)+i]=a.s_d2AB[i];
     for(int i=tid;i<grid::DYNAMICS_XI_T_COUNT;i+=nt) if(vx[i]!=13+i) atomicAdd(bad,1);
@@ -74,7 +74,7 @@ __global__ void composed(T *out, unsigned char *workspace, const T *z,
     __syncthreads();
     grid_plant::plant_step_gradient<T,IT>(g.s_dAB,g.s_x,g.s_u,g.s_df_du,g.s_dc_du,g.s_vaf,g.s_Minv,g.s_qdd,
         g.s_q_orig,g.s_qd_orig,g.s_stage_grad_qdd,g.s_D_qdd_stage,g.s_dInt_q_6x6,g.s_dInt_v_6x6,
-        g.s_XImats,g.s_topology_helpers,g.s_temp,nullptr,nullptr,model,T(-9.81),T(.01));
+        g.s_XImats,g.s_topology_helpers,g.s_temp,nullptr,nullptr,model,nullptr,T(-9.81),T(.01));
     __syncthreads();
     for(int i=tid;i<NJ;i+=nt) out[b*(NH+NJ+NX)+NH+i]=g.s_dAB[i];
     for(int i=tid;i<64;i+=nt) if(raw[i]!=0x5a) atomicAdd(bad,1);
@@ -154,7 +154,7 @@ template<L layout> int run(const char *input,const char *output,int threads) {
         // The stock small-robot kernel is launch-bounded (acrobot: 64).
         // The composed caller still executes every requested size, including 256.
         const int stock_threads=threads<grid::MAX_PERF_LEVEL_THREADS?threads:grid::MAX_PERF_LEVEL_THREADS;
-        grid_plant::plant_step_hessian_kernel<T,IT><<<B,stock_threads,stock_sh>>>(stock,stockws,stockx,stocku,NX,N,model,T(-9.81),T(.01),B);
+        grid_plant::plant_step_hessian_kernel<T,IT><<<B,stock_threads,stock_sh>>>(stock,stockws,stockx,stocku,NX,N,model,nullptr,T(-9.81),T(.01),B);
         CK(cudaGetLastError());CK(cudaDeviceSynchronize());
         std::vector<T> original(B*NH);CK(cudaMemcpy(original.data(),stock,original.size()*sizeof(T),cudaMemcpyDeviceToHost));
         size_t different=0,rejected=0;double max_difference=0;

@@ -70,7 +70,7 @@ void run_value_only(const std::string &prefix,
     const int input_count = 3 * grid::NUM_POS;  // gridData canonical [q|qd@nq|u@2nq] (nq-wide slots)
     const int x_kp1_count = grid::NUM_POS + grid::NUM_VEL;
     std::memcpy(hd_data->h_q_qd_u, original_q_qd_u, input_count * sizeof(T));
-    grid::integrator<T, IT>(hd_data, d_robotModel, gravity, dt, 1, block_dimms, thread_dimms, streams);
+    grid::integrator<T, IT>(hd_data, d_robotModel, hd_data->d_f_ext, gravity, dt, 1, block_dimms, thread_dimms, streams);
     print_vector(prefix + "_x_kp1", hd_data->h_x_kp1, x_kp1_count);
 }
 
@@ -89,7 +89,7 @@ void run_one(const std::string &prefix,
     const int nv = grid::NUM_VEL;
     // value-only (always)
     std::memcpy(hd_data->h_q_qd_u, original_q_qd_u, input_count * sizeof(T));
-    grid::integrator<T, IT>(hd_data, d_robotModel, gravity, dt, 1, block_dimms, thread_dimms, streams);
+    grid::integrator<T, IT>(hd_data, d_robotModel, hd_data->d_f_ext, gravity, dt, 1, block_dimms, thread_dimms, streams);
     print_vector(prefix + "_x_kp1", hd_data->h_x_kp1, x_kp1_count);
 
     // gradient + both-at-once. The gradient kernels are emitted whenever
@@ -102,10 +102,10 @@ void run_one(const std::string &prefix,
     // the SE(3) dIntegrate chain-rule wiring), so no per-IT guard is needed.
 #if GRID_HAS_INTEGRATOR_GRADIENT
     (void) nv;
-    grid::integrator_gradient<T, IT>(hd_data, d_robotModel, gravity, dt, 1, block_dimms, thread_dimms, streams);
+    grid::integrator_gradient<T, IT>(hd_data, d_robotModel, hd_data->d_f_ext, gravity, dt, 1, block_dimms, thread_dimms, streams);
     print_matrix_col_major(prefix + "_dAB", hd_data->h_dAB, 2 * nv, 3 * nv);
 
-    grid::integrator_with_gradient<T, IT>(hd_data, d_robotModel, gravity, dt, 1, block_dimms, thread_dimms, streams);
+    grid::integrator_with_gradient<T, IT>(hd_data, d_robotModel, hd_data->d_f_ext, gravity, dt, 1, block_dimms, thread_dimms, streams);
     print_vector(prefix + "_x_kp1_with_dAB", hd_data->h_x_kp1, x_kp1_count);
     print_matrix_col_major(prefix + "_dAB_with_x_kp1", hd_data->h_dAB, 2 * nv, 3 * nv);
 #else

@@ -46,7 +46,7 @@ def test_adjacent_transform_scratch(tmp_path,name,floating,scalar):
     gradient=np.concatenate([j.ravel(order='F') for j in ref.end_effector_pose_gradient(q64)])
     expected=np.r_[gradient,np.asarray(ref.end_effector_pose_hessian_analytic(q64)).ravel(),gradient,
         ref.frame_jacobian(q64,robot.get_joint_by_id(target).get_name()).ravel(order='F'),
-        ref.potential_energy_regressor(q64,GRAVITY=float(dtype(-9.81))).ravel()]
+        ref.potential_energy_regressor(q64,gravity=float(dtype(-9.81))).ravel()]
     expected=np.tile(expected,16//np.dtype(dtype).itemsize)
     sanitizer=shutil.which('compute-sanitizer')
     assert sanitizer,'CUDA acceptance requires compute-sanitizer on the capable box'

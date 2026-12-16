@@ -37,7 +37,7 @@ __global__ void probe(T *out, const T *q, const grid::robotModel<T> *model) {
     else:
         kernel = ''
         launch = ('grid_plant::plant_step_gradient_kernel<T,grid::IntegratorType::EULER>'
-                  '<<<1,threads,bytes>>>(out+1,q,NV ? q+2*NV : nullptr,2*NV,NV,model,T(-9.81),T(.01),1);')
+                  '<<<1,threads,bytes>>>(out+1,q,NV ? q+2*NV : nullptr,2*NV,NV,model,nullptr,T(-9.81),T(.01),1);')
         resource = 'grid_plant::PLANT_STEP_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>()'
         attribute = 'grid_plant::plant_step_gradient_kernel<T,grid::IntegratorType::EULER>'
         # The generated zero-DoF plant kernel has a 32-thread launch bound.

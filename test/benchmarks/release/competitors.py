@@ -89,6 +89,19 @@ def rpy_rate_map_inverse(R):
 FAMILY = {"nonlinear_effects": "inverse_dynamics", "generalized_gravity": "inverse_dynamics"}
 
 
+def _dense_inertia_reader(mujoco, model, data):
+    """Resolve the mj_fullM calling convention once, outside the measured loop."""
+    scratch = np.empty((model.nv, model.nv))
+    mujoco.mj_forward(model, data)
+    try:
+        mujoco.mj_fullM(model, data, scratch)
+    except TypeError:
+        # Older bindings require the legacy sparse buffer as the last argument.
+        mujoco.mj_fullM(model, scratch, data.qM)
+        return lambda d, dst: mujoco.mj_fullM(model, dst, d.qM)
+    return lambda d, dst: mujoco.mj_fullM(model, d, dst)
+
+
 class SimulatorAdapter:
     def __init__(self, backend, operation, fixture, directory):
         import mujoco
@@ -197,6 +210,8 @@ class SimulatorAdapter:
         op = self.op
         if self.backend == "mujoco_cpu":
             datas = [mujoco.MjData(self.m) for _ in range(batch)]
+            if op in {"crba", "minv"}:
+                full_mass = _dense_inertia_reader(mujoco, self.m, mujoco.MjData(self.m))
             jacp, jacr = np.empty((3, self.m.nv)), np.empty((3, self.m.nv))
             def call():
                 values = []
@@ -207,14 +222,13 @@ class SimulatorAdapter:
                         mujoco.mj_inverse(self.m, d)
                         out = d.qfrc_inverse
                     elif op == "crba":
-                        # MuJoCo >= 3.3: mj_crb fills the CSR M; mj_makeM builds the
-                        # legacy sparse qM that mj_fullM expands (mj_forward does both).
                         mujoco.mj_kinematics(self.m, d)
                         mujoco.mj_comPos(self.m, d)
                         mujoco.mj_crb(self.m, d)
-                        mujoco.mj_makeM(self.m, d)
+                        if hasattr(mujoco, "mj_makeM"):
+                            mujoco.mj_makeM(self.m, d)
                         dense = np.empty((self.m.nv, self.m.nv))
-                        mujoco.mj_fullM(self.m, dense, d.qM)
+                        full_mass(d, dense)
                         out = dense
                     elif op == "forward_dynamics":
                         d.qfrc_applied[:] = host[2][i]
@@ -223,7 +237,7 @@ class SimulatorAdapter:
                     elif op == "minv":
                         mujoco.mj_forward(self.m, d)
                         dense = np.empty((self.m.nv, self.m.nv))
-                        mujoco.mj_fullM(self.m, dense, d.qM)
+                        full_mass(d, dense)
                         out = np.linalg.inv(dense)
                     elif op == "end_effector_pose":
                         mujoco.mj_kinematics(self.m, d)

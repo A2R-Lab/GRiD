@@ -6,53 +6,42 @@ Platforms and toolchain
 
 .. include:: receipt_tiers.inc
 
-The inventory distinguishes historical evidence from release freshness.
-Primary evidence is required for every release, minor-tier evidence for X.Y.0,
-and major-tier evidence for X.0.0. A provisional contributor receipt does not
-add a supported platform. A version-specific secondary waiver is shown in the
-inventory; primary evidence cannot be waived.
+The primary architecture is tested for every release, a minor-tier
+architecture for each X.Y.0 and a major-tier architecture for each X.0.0. A
+provisional contributor receipt does not add a supported platform.
+``docs/RELEASING.md`` holds the policy.
 
-* There is one artifact per GPU architecture unless ``GRID_RBD_CUDA_ARCHS`` names
-  several and the build is a fat binary. A robot ``.so`` is otherwise compiled for
-  the ``sm_XX`` of the GPU that registers it (or ``cuda_arch=``); loading it on a
-  different architecture is refused at context creation with a clear error.
-  The model, the API and the generated code carry over between machines; the
-  binary does not.
-* The primary receipt ran on |primary-gpu| with driver |primary-driver|.
-  The hardware inventory above identifies the version tested on each architecture.
-  The Xavier ran the header-only example and has no full receipt.
-* The host compiler standard is C++17 for the code generator, benchmarks and a
-  numpy-only build. With the ``[torch]`` extra the wrapper reads the standard
-  that torch's ATen header guard demands and compiles with it. The torch we run
-  (2.12.0, cu128) compiles with C++17. A torch that demands C++20 needs an nvcc
-  and host compiler accepting C++20; that path ran under the Orin receipt below
-  (torch 2.14.0+cu130).
-  ``GRID_RBD_CXX_STD`` forces the standard.
-* The ``[jax]`` / ``[torch]`` extras pin the CPU packages; install the CUDA
-  wheel yourself. We run ``jax[cuda12]`` (``jax-cuda12-plugin`` 0.10.0) and a
-  cu128 torch wheel; ``jax[cuda13]`` and other torch wheels are outside the x86-64 receipt. A
-  CPU-only jax is refused at handle construction with that hint. See
-  :doc:`installation` for the PyPI install and its extras.
+* A robot library is compiled for the ``sm_XX`` of the GPU that registers it,
+  or for ``cuda_arch=``. Loading it on another architecture is refused at
+  context creation with an error. ``GRID_RBD_CUDA_ARCHS`` names several
+  architectures for one fat binary. The model, the interfaces and the
+  generated code carry over between machines; the binary does not.
+* The host compiler standard is C++17 for the generator, the benchmarks and a
+  numpy-only build. With the ``[torch]`` extra the standard is the one torch's
+  ATen headers demand. The torch we run (2.12.0, cu128) compiles with C++17.
+  The C++20 path ran under the Orin receipt (torch 2.14.0+cu130).
+  ``GRID_RBD_CXX_STD`` forces the standard (:doc:`installation`).
+* The ``[jax]`` and ``[torch]`` extras do not install a CUDA build of the
+  framework; install that wheel yourself. A CPU-only jax is refused at handle
+  construction with that hint.
 
 What we ran
 -----------
 
-The primary receipt records |primary-tests| passing tests across |primary-shards|
-fresh shards at commit |primary-sha| on |primary-date|.
-The :doc:`release measurements <../../release_measurements>` page identifies
-the separate source revision and hardware used for benchmarking. The Jetson AGX
-Orin recorded the secondary receipt ``receipts/gpu-proof-sm87.json`` at the
-0.7.0 commit, which ``make verify-all`` checks against its own expected-skips
-baseline. Everything validated ran in
-fp32, the default compute precision; the fp64 tier (``dtype="float64"``) is
-an alpha feature outside the receipt.
+The primary receipt records |primary-tests| passing tests across
+|primary-shards| fresh shards at commit |primary-sha| on |primary-date|, on
+|primary-gpu| with driver |primary-driver|. Everything validated ran in fp32,
+the default precision. The fp64 tier (``dtype="float64"``) is an alpha feature
+outside the receipt. The :doc:`release measurements
+<../../release_measurements>` page identifies the separate source revision and
+hardware used for benchmarking.
 
-The Orin receipt remains tied to the 0.7.0
-source and does not attest anything added since, including armature, the planar
-base and the single-precision changes of 0.7.2. No new Orin qualification is
-claimed. Strict verification of a historical receipt against changed inputs
-may fail; preserve that evidence and verify it at its recorded source revision,
-rather than weakening policy or relabeling it as current.
+The Jetson AGX Orin receipt is tied to the 0.7.0 source. It does not attest
+anything added since, including armature, the planar base and the
+single-precision changes of 0.7.2. It documents the architecture and does not
+gate CI. The Xavier ran the header-only example and has no receipt: JetPack 5
+ships CUDA 11.4 and Python 3.8, below the floors of the generator and the
+bindings.
 
 .. list-table::
    :header-rows: 1
@@ -107,127 +96,106 @@ rather than weakening policy or relabeling it as current.
        bindings and the test suite do not install on this Python
      - 2026-10-16
 
-The toolkit and the framework wheels are separate things. ``nvcc`` 13.2
-compiles the generated kernels and the per-robot ``.so``. The torch wheel
-carries its own CUDA 12.8 runtime libraries for torch's kernels, and the
-``jax-cuda12-plugin`` carries CUDA 12 runtime libraries for XLA; neither uses
+``nvcc`` compiles the generated kernels and the per-robot library. The torch
+wheel and the jax plugin carry their own CUDA runtime libraries and do not use
 ``nvcc``. The driver has to satisfy every runtime in the process, and
-615.71.09 does. On x86-64, a ``jax[cuda13]`` plugin, a torch wheel other
-than cu128, a CUDA 12 toolkit and CPython 3.10, 3.11 or 3.13 on a GPU are
-untested; the CI wheel builds for CPython 3.10, 3.11 and 3.13 and the CPU test
-lane on 3.10 and 3.13 run on CPU only. The Orin receipt is the one run of
-``jax-cuda13-plugin`` and a cu130 torch wheel, on aarch64. The Orin row is a
-secondary receipt, recorded through the per-architecture table in
-``test/gpu-proof-receipts.yaml`` and verified by ``make verify-all``; it
-documents the architecture and does not gate CI. The Xavier stays header-only
-because JetPack 5 ships CUDA 11.4 and Python 3.8, below the floors of the
-generator and the bindings.
+|primary-driver| does.
 
-Runtime contexts
-----------------
+Untested on x86-64: a ``jax[cuda13]`` plugin, a torch wheel other than cu128,
+a CUDA 12 toolkit, and CPython 3.10, 3.11 or 3.13 on a GPU. The CI wheel builds
+for those three Python versions and the CPU test lane on 3.10 and 3.13 run on
+CPU only. The Orin receipt is the one run of ``jax-cuda13-plugin`` and a cu130
+torch wheel, on aarch64.
 
-Every native call resolves a runtime context by id; ``handle.context()``
-opens an isolated one (own arena, tables, streams, launch overrides) and a
-handle is the one owner of its context. Runtime-parameter mutations give the
-context a new ``model_version``, and torch/JAX backwards refuse a forward that
-ran under a different version. Concurrent asynchronous calls on one context
-share its scratch buffers, so each context carries one ordered pipeline; use a
-context per pipeline, as execution is not fully asynchronous. Ownership,
-``workspace_slots``, versioning and the synchronisation points are specified in
-:doc:`../concepts/runtime_contexts`.
+Known limitations
+-----------------
 
-Captured CUDA graphs (torch)
-----------------------------
+.. list-table::
+   :header-rows: 1
+   :widths: 18 60 22
 
-* ``handle.capture(...)`` replays only on its context at the captured model
-  epoch: a replay after a mutation is refused (recapture) and a replay after the
-  context was closed is refused (never a launch into freed memory). Replays of
-  one graph are serialized; ``static_out`` is overwritten by the next replay.
-* Capturing a backward is unsupported. Do not mix graph replay and concurrent
-  eager calls on the same context.
-
-Operands
---------
-
-One rule set per operand class is enforced natively on all three surfaces
-(``1 <= B <= max_batch``, exact last dim, every operand carrying the leading
-batch). Configuration inputs have width ``nq``; velocities, accelerations and
-generalized forces have width ``nv``, and floating and spherical quaternions
-make these widths different. What each surface coerces, refuses or elides is
-specified in :doc:`../concepts/operand_validation`; layouts are in
-:doc:`../concepts/input_output_abi`.
+   * - Area
+     - Limit
+     - Specified in
+   * - Runtime contexts
+     - Concurrent asynchronous calls on one context share its scratch
+       buffers, so each context carries one ordered pipeline. Use one context
+       per pipeline. Execution is not fully asynchronous. A torch or JAX
+       backward refuses a forward that ran under a different
+       ``model_version``.
+     - :doc:`../python/runtime_contexts`
+   * - Captured CUDA graphs (torch)
+     - A graph from ``handle.capture(...)`` replays only on its context at
+       the captured model epoch. A replay after a model mutation or after
+       the context was closed is refused. Replays of one graph are
+       serialized and ``static_out`` is overwritten by the next replay.
+       Capturing a backward is unsupported. Do not mix graph replay and
+       concurrent eager calls on one context.
+     - :doc:`../python/runtime_contexts`
+   * - Operands
+     - ``1 <= B <= max_batch``, an exact last dimension, and every operand
+       with the leading batch, enforced natively on the three handles.
+       Configurations have width ``nq``; velocities, accelerations and
+       generalized forces have width ``nv``.
+     - :doc:`../../api_reference/operand_validation`,
+       :doc:`../python/coordinate_conventions`
+   * - Differentiation
+     - First-order autograd (torch ``backward``, ``jax.grad`` and ``vjp``)
+       runs the analytic gradient kernels. Higher-order differentiation
+       through them is not provided; second-order tensors are values
+       (``idsva_so``, ``fdsva_so``). ``*_wrt_params`` is the local
+       sensitivity of the compiled model to its inertial parameters and does
+       not install a new model.
+     - :doc:`../python/differentiation`,
+       :ref:`python-backend-interfaces`
+   * - Build cost
+     - A humanoid build with every algorithm is expensive. Use
+       ``algorithm_list=`` and ``enable_mujoco_kernels=False`` when compile
+       time or memory matters.
+     - :ref:`Build times <robot-build-costs>`
+   * - Runtime geometry
+     - Runtime transform updates reach the dynamics, not the baked
+       kinematics.
+     - :doc:`../python/runtime_model_parameters`
 
 Native interface stability
 --------------------------
 
-* Public generated surfaces are the ones documented on the API reference
-  pages and the CUDA tutorials: the kernel and ``*_device`` entry points named
-  in :doc:`../tutorials/cuda_support_status`, the ``grid::model`` metadata and
-  transform helpers of :doc:`../../api_reference/model_coordinates`, the
-  configuration primitives of :doc:`../../api_reference/integration_conventions`
-  and the ``grid_plant`` workspace views of
-  :doc:`../../api_reference/workspace_composition`. Neither an underscore nor
-  an ``inline`` spelling decides this: a generated function absent from those
-  pages is an implementation detail that a later release may rename or
-  remove. (``init_gridData_checked`` gained an optional trailing allocator-pool
-  argument; the pool-less allocator spellings remain.)
-* Release policy during 0.x: any release may change a documented public
-  contract, and a release that does so says so in the changelog with the
-  migration step, as :doc:`migrating_to_0_7` does for this one. Correctness
-  fixes name the affected operations, the numerical change and any rebuild
-  they require. The version number records what shipped; it does not promise
-  which kind of change a release may carry, a deprecation period, a support
-  window or a response time. What is promised is that a public contract never
-  changes silently.
-* Source compatibility, descriptor schema compatibility, compiled-artifact
-  reuse and tested numerical support are separate promises. A call that still
-  compiles does not imply that an old prepared artifact loads: artifact reuse
-  is decided by the content, toolchain and descriptor checks described on the
+* The public generated interfaces are those documented on the reference pages
+  and the CUDA pages: the kernel and ``*_device`` entry points named in
+  :doc:`../../api_reference/cuda_support_status`, the ``grid::model`` metadata
+  and transform helpers of :doc:`../../api_reference/model_coordinates`, the
+  configuration primitives of
+  :doc:`../../api_reference/integration_conventions` and the ``grid_plant``
+  workspace views of :doc:`../cuda/workspace_composition`. A generated
+  function absent from those pages is an implementation detail that a later
+  release may rename or remove, whatever its spelling.
+* During 0.x any release may change a documented public contract. A release
+  that does so says so in the changelog with the migration step, as
+  :doc:`migrating_to_0_7_6` does. Correctness fixes name the affected
+  operations, the numerical change and any rebuild they require. No
+  deprecation period, support window or response time is promised. A public
+  contract never changes silently.
+* Source compatibility, descriptor schema compatibility, reuse of compiled
+  artifacts and tested numerical support are separate promises. A call that
+  still compiles does not imply that an old prepared artifact loads: reuse is
+  decided by the content, toolchain and descriptor checks described on the
   model-coordinates page, and a schema change requires one rebuild.
-* The per-robot wrapper ``.so``'s ``extern "C" grid_rbd_*`` symbols are
-  private to the package: they are consumed only by the pybind core of the
-  same content-keyed build and gained a leading ``ctx_id`` in 0.5.0, the first
-  packaged release. Do not link against them directly.
+* The ``extern "C" grid_rbd_*`` symbols of the per-robot library are private
+  to the package. Do not link against them.
 * The two joint-transform helpers in ``grid::model`` are CUDA device
-  functions; host code reads the same placements through the constexpr
+  functions. Host code reads the same placements through the constexpr
   ``joint`` and ``frame`` record accessors.
-
-Differentiation
----------------
-
-* First-order autograd (torch ``backward``, ``jax.grad``/``vjp``) runs the
-  analytic gradient kernels; higher-order differentiation through those
-  kernels is not provided. ``*_wrt_params`` is the local sensitivity of the
-  compiled model to its inertial parameters (a parameters argument does not
-  install a new runtime model).
-* Second-order tensors are values (``idsva_so`` / ``fdsva_so``), not
-  autograd-composable operators. Per-method and per-joint-type restrictions
-  are collected on :doc:`../tutorials/backend_coverage`.
-
-Build cost
-----------
-
-* A full-feature humanoid build is expensive (see the cold/warm table on the
-  fast-robot-setup page); subset builds (``algorithm_list=``,
-  ``enable_mujoco_kernels=False``) are the practical path when compile time or
-  memory matters. Generated-source portability is not binary portability.
 
 Sanitizer diagnostics with JAX
 ------------------------------
 
-* Running a process that initializes the JAX CUDA backend under NVIDIA Compute
-  Sanitizer reports one CUDA API warning during JAX's device-allocator query
-  (``cuDeviceGetAttribute``: fabric handle support requires IMEX channels) and,
-  for a standalone JAX reduction, a selective device-code recompilation notice.
-  Both come from JAX 0.11 and the CUDA 13 toolchain and reproduce in a process
-  that imports no GRiD; the numerical results are correct and the NumPy and
-  PyTorch surfaces pass the same sanitizer with zero errors. The first is the
-  driver's own behaviour: ``cuDeviceGetAttribute`` reports fabric-handle
-  support on a machine that has no IMEX channel node (the driver creates one
-  only with ``NVreg_CreateImexChannel0``), so XLA's allocator probe takes the
-  fabric path and the API call it makes is refused; the allocator then falls
-  back and runs correctly. Nothing in GRiD selects a handle type. We record this as
-  an accepted limitation of the combined sanitizer invocation rather than a
-  defect of the wrapper: the sanitizer exit code of a JAX-initialized process is
-  nonzero, and the release checks state it so instead of suppressing the
-  warning.
+A process that initializes the JAX CUDA backend under NVIDIA Compute Sanitizer
+reports one CUDA API warning during JAX's device-allocator query
+(``cuDeviceGetAttribute``: fabric handle support requires IMEX channels) and,
+for a standalone JAX reduction, a selective device-code recompilation notice.
+Both come from JAX 0.11 with the CUDA 13 toolchain and reproduce in a process
+that imports no GRiD. The numerical results are correct, and the NumPy and
+PyTorch handles pass the same sanitizer with zero errors. The sanitizer exit
+code of a JAX-initialized process is therefore nonzero; we record this as an
+accepted limitation.

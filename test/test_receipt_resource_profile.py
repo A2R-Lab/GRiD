@@ -447,6 +447,7 @@ def test_adaptive_alone_runs_several_shards(monkeypatch):
 
 def test_adaptive_launcher_environment_and_option_scope():
     from test import run_validation as launcher
+    assert launcher.validation_env() == launcher.validation_env('adaptive')
     env = launcher.validation_env('adaptive', memory_cap=50.0, memory_reserve=8.0, pressure_wait=10)
     assert env['GRID_SPLIT_RESOURCE_PROFILE'] == 'adaptive'
     assert 'GRID_SPLIT_COMPILE_JOBS' not in env and 'GRID_RBD_BUILD_JOBS' not in env

@@ -2,7 +2,7 @@
 
 Four suites in subdirectories, plus a root full of CPU-only gates and the
 receipt machinery. Commands and the receipt policy are in
-`docs/source/user_guide/tutorials/cuda_validation.rst`; the launcher is
+`docs/source/contributing/cuda_validation.rst`; the launcher is
 `test/run_validation.py` (`--help`). [`TESTING_STRATEGY.md`](TESTING_STRATEGY.md)
 explains how the equivalence tests are built and why; read it before adding a
 kernel or a test.

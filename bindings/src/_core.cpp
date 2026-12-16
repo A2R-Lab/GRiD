@@ -122,14 +122,15 @@ struct CAbi {
     using fn_dyn_no_fext_t = int (*)(long long, const CT*, const CT*, const CT*,
                                       CT*, int, CT);
     using fn_fk_batched_t   = int (*)(long long, const CT*, CT*, int, int);
+    using fn_loaded_bias_t = int (*)(long long, const CT*, const CT*, CT*, int, CT, const CT*);
     using fn_integrator_t   = int (*)(long long, const CT*, const CT*, const CT*,
-                                      CT*, int, CT, CT, int);
+                                      CT*, int, const CT*, CT, CT, int);
     using fn_plant_cost_t   = int (*)(long long, const CT*, const CT*, const CT*,
                                       CT*, CT*, CT*, int);
     using fn_plant_barrier_t = int (*)(long long, const CT*, const CT*, const CT*, float,
                                        CT*, CT*, CT*, int);
     using fn_plant_step_t   = int (*)(long long, const CT*, const CT*, CT*,
-                                      int, CT, CT, int);
+                                      int, const CT*, CT, CT, int);
     using fn_plant_mom_t    = int (*)(long long, const CT*, const CT*, const CT*, const CT*,
                                       CT*, CT*, CT*, int);
     using fn_q_out_t        = int (*)(long long, const CT*, CT*, int);
@@ -140,6 +141,7 @@ struct CAbi {
     using fn_ee_runtime_t   = int (*)(long long, const CT*, CT*, int, int, const CT*);
     using fn_tool_fext_t    = int (*)(long long, const CT*, const CT*, int, const CT*, CT*, int);  // grid_rbd_tool_fext
     using fn_contact_fext_t = int (*)(long long, const CT*, const CT*, CT*, int);                   // grid_rbd_contact_fext
+    using fn_wrench_point_t = int (*)(long long, const CT*, const CT*, const CT*, CT*, int);        // grid_rbd_world_wrench_{gradient,hessian}_point
     using fn_q_qd_out_grav_t = int (*)(long long, const CT*, const CT*, CT*, int, CT);
     using fn_q_out_grav_t   = int (*)(long long, const CT*, CT*, int, CT);
     using fn_set_params_t   = int (*)(long long, const CT*);   // set_{inertia,transform,joint_dynamics}_params
@@ -179,6 +181,7 @@ class RunnerT {
     using fn_dyn_t = typename CAbi<CT>::fn_dyn_t;
     using fn_dyn_no_fext_t = typename CAbi<CT>::fn_dyn_no_fext_t;
     using fn_fk_batched_t = typename CAbi<CT>::fn_fk_batched_t;
+    using fn_loaded_bias_t = typename CAbi<CT>::fn_loaded_bias_t;
     using fn_integrator_t = typename CAbi<CT>::fn_integrator_t;
     using fn_plant_cost_t = typename CAbi<CT>::fn_plant_cost_t;
     using fn_plant_barrier_t = typename CAbi<CT>::fn_plant_barrier_t;
@@ -192,6 +195,7 @@ class RunnerT {
     using fn_ee_runtime_t = typename CAbi<CT>::fn_ee_runtime_t;
     using fn_tool_fext_t = typename CAbi<CT>::fn_tool_fext_t;
     using fn_contact_fext_t = typename CAbi<CT>::fn_contact_fext_t;
+    using fn_wrench_point_t = typename CAbi<CT>::fn_wrench_point_t;
     using fn_q_qd_out_grav_t = typename CAbi<CT>::fn_q_qd_out_grav_t;
     using fn_q_out_grav_t = typename CAbi<CT>::fn_q_out_grav_t;
     using fn_set_params_t = typename CAbi<CT>::fn_set_params_t;
@@ -262,12 +266,12 @@ public:
         auto armature_count = reinterpret_cast<fn_int_v_t>(opt_sym("grid_rbd_num_armature_params"));
         num_armature_params_ = armature_count ? armature_count() : 0;
         fn_aba_              = reinterpret_cast<fn_dyn_t>  (require_sym("grid_rbd_aba"));
-        fn_crba_             = reinterpret_cast<fn_q_out_grav_t>(require_sym("grid_rbd_crba"));
-        fn_crba_mujoco_      = reinterpret_cast<fn_q_out_grav_t>(opt_sym("grid_rbd_crba_mujoco"));  // floating only
+        fn_crba_             = reinterpret_cast<fn_q_out_t>(require_sym("grid_rbd_crba"));
+        fn_crba_mujoco_      = reinterpret_cast<fn_q_out_t>(opt_sym("grid_rbd_crba_mujoco"));  // floating only
         // floating-base mjx value kernels (optional; present only on a floating .so)
         fn_fd_mujoco_        = reinterpret_cast<fn_dyn_t>(opt_sym("grid_rbd_forward_dynamics_mujoco"));
         fn_aba_mujoco_       = reinterpret_cast<fn_dyn_t>(opt_sym("grid_rbd_aba_mujoco"));
-        fn_coriolis_matrix_mujoco_ = reinterpret_cast<fn_q_qd_out_grav_t>(opt_sym("grid_rbd_coriolis_matrix_mujoco"));
+        fn_coriolis_matrix_mujoco_ = reinterpret_cast<fn_q_qd_out_t>(opt_sym("grid_rbd_coriolis_matrix_mujoco"));
         fn_frame_jacobian_mujoco_  = reinterpret_cast<fn_frame_jac_t>(opt_sym("grid_rbd_frame_jacobian_mujoco"));
         fn_frame_jacobian_dot_mujoco_ = reinterpret_cast<fn_frame_jac_dot_t>(opt_sym("grid_rbd_frame_jacobian_dot_mujoco"));
         fn_frame_velocity_mujoco_     = reinterpret_cast<fn_frame_jac_dot_t>(opt_sym("grid_rbd_frame_velocity_mujoco"));
@@ -280,7 +284,7 @@ public:
         fn_com_mujoco_       = reinterpret_cast<fn_q_out_t>(opt_sym("grid_rbd_com_mujoco"));
         fn_ccrba_mujoco_     = reinterpret_cast<fn_q_qd_out_t>(opt_sym("grid_rbd_ccrba_mujoco"));
         fn_energy_mujoco_    = reinterpret_cast<fn_q_qd_out_grav_t>(opt_sym("grid_rbd_energy_mujoco"));
-        fn_kinetic_energy_regressor_mujoco_   = reinterpret_cast<fn_q_qd_out_grav_t>(opt_sym("grid_rbd_kinetic_energy_regressor_mujoco"));
+        fn_kinetic_energy_regressor_mujoco_   = reinterpret_cast<fn_q_qd_out_t>(opt_sym("grid_rbd_kinetic_energy_regressor_mujoco"));
         fn_potential_energy_regressor_mujoco_ = reinterpret_cast<fn_q_out_grav_t>(opt_sym("grid_rbd_potential_energy_regressor_mujoco"));
         fn_ee_pose_          = reinterpret_cast<fn_q_out_t>  (require_sym("grid_rbd_end_effector_pose"));
         fn_ee_pose_grad_     = reinterpret_cast<fn_q_out_t>  (require_sym("grid_rbd_end_effector_pose_gradient"));
@@ -294,12 +298,12 @@ public:
         // Phase-C extension: hessian + SO. Required for v0.1+ .so files.
         fn_ee_pose_hessian_  = reinterpret_cast<fn_q_out_t>  (require_sym("grid_rbd_end_effector_pose_hessian"));
         fn_ee_pose_hessian_mujoco_ = reinterpret_cast<fn_q_out_t>(opt_sym("grid_rbd_end_effector_pose_hessian_mujoco"));  // floating only
-        fn_idsva_so_         = reinterpret_cast<fn_dyn_no_fext_t>(require_sym("grid_rbd_idsva_so"));
-        fn_idsva_so_mujoco_  = reinterpret_cast<fn_dyn_no_fext_t>(opt_sym("grid_rbd_idsva_so_mujoco"));  // floating only
+        fn_idsva_so_         = reinterpret_cast<fn_dyn_t>(require_sym("grid_rbd_idsva_so"));
+        fn_idsva_so_mujoco_  = reinterpret_cast<fn_dyn_t>(opt_sym("grid_rbd_idsva_so_mujoco"));  // floating only
         fn_id_regressor_        = reinterpret_cast<fn_dyn_no_fext_t>(require_sym("grid_rbd_inverse_dynamics_regressor"));
         fn_id_regressor_mujoco_ = reinterpret_cast<fn_dyn_no_fext_t>(opt_sym("grid_rbd_inverse_dynamics_regressor_mujoco"));  // floating only
-        fn_fdsva_so_         = reinterpret_cast<fn_dyn_no_fext_t>  (require_sym("grid_rbd_fdsva_so"));
-        fn_fdsva_so_mujoco_  = reinterpret_cast<fn_dyn_no_fext_t>  (opt_sym("grid_rbd_fdsva_so_mujoco"));  // floating only
+        fn_fdsva_so_         = reinterpret_cast<fn_dyn_t>  (require_sym("grid_rbd_fdsva_so"));
+        fn_fdsva_so_mujoco_  = reinterpret_cast<fn_dyn_t>  (opt_sym("grid_rbd_fdsva_so_mujoco"));  // floating only
         // page-locked host buffers (2026-10-01; optional: an older .so lacks them)
         fn_pinned_alloc_ = reinterpret_cast<fn_pinned_alloc_t>(opt_sym("grid_rbd_pinned_alloc"));
         fn_pinned_free_  = reinterpret_cast<fn_pinned_free_t>(opt_sym("grid_rbd_pinned_free"));
@@ -344,8 +348,8 @@ public:
         fn_energy_             = reinterpret_cast<fn_q_qd_out_grav_t>(require_sym("grid_rbd_energy"));
         fn_generalized_gravity_ = reinterpret_cast<fn_q_out_grav_t>(require_sym("grid_rbd_generalized_gravity"));
         fn_generalized_gravity_mujoco_ = reinterpret_cast<fn_q_out_grav_t>(opt_sym("grid_rbd_generalized_gravity_mujoco"));  // floating only
-        fn_nonlinear_effects_  = reinterpret_cast<fn_q_qd_out_grav_t>(require_sym("grid_rbd_nonlinear_effects"));
-        fn_nonlinear_effects_mujoco_ = reinterpret_cast<fn_q_qd_out_grav_t>(opt_sym("grid_rbd_nonlinear_effects_mujoco"));  // floating only
+        fn_nonlinear_effects_  = reinterpret_cast<fn_loaded_bias_t>(require_sym("grid_rbd_nonlinear_effects"));
+        fn_nonlinear_effects_mujoco_ = reinterpret_cast<fn_loaded_bias_t>(opt_sym("grid_rbd_nonlinear_effects_mujoco"));  // floating only
         fn_frame_jacobian_     = reinterpret_cast<fn_frame_jac_t>(require_sym("grid_rbd_frame_jacobian"));
         fn_frame_jacobian_dot_ = reinterpret_cast<fn_frame_jac_dot_t>(require_sym("grid_rbd_frame_jacobian_dot"));
         fn_frame_velocity_     = reinterpret_cast<fn_frame_jac_dot_t>(require_sym("grid_rbd_frame_velocity"));
@@ -360,6 +364,13 @@ public:
         fn_tool_fext_            = reinterpret_cast<fn_tool_fext_t>(opt_sym("grid_rbd_tool_fext"));  // enable_tool only
         fn_contact_fext_         = reinterpret_cast<fn_contact_fext_t>(opt_sym("grid_rbd_contact_fext"));           // contact_frames only
         fn_num_contact_frames_   = reinterpret_cast<fn_int_v_t>(opt_sym("grid_rbd_num_contact_frames"));
+        fn_xfrc_to_link_wrench_  = reinterpret_cast<fn_contact_fext_t>(opt_sym("grid_rbd_xfrc_to_link_wrench"));  // world-wrench family
+        fn_integrator_world_wrench_ = reinterpret_cast<fn_integrator_t>(opt_sym("grid_rbd_integrator_world_wrench"));
+        fn_world_wrench_gradient_ = reinterpret_cast<fn_contact_fext_t>(opt_sym("grid_rbd_world_wrench_gradient"));
+        fn_world_wrench_hessian_ = reinterpret_cast<fn_contact_fext_t>(opt_sym("grid_rbd_world_wrench_hessian"));
+        fn_world_wrench_jacobian_ = reinterpret_cast<fn_contact_fext_t>(opt_sym("grid_rbd_world_wrench_jacobian"));
+        fn_world_wrench_gradient_point_ = reinterpret_cast<fn_wrench_point_t>(opt_sym("grid_rbd_world_wrench_gradient_point"));
+        fn_world_wrench_hessian_point_ = reinterpret_cast<fn_wrench_point_t>(opt_sym("grid_rbd_world_wrench_hessian_point"));
         if (fn_num_contact_frames_) num_contact_frames_ = fn_num_contact_frames_();
 
         // PS5 value ops.
@@ -367,8 +378,8 @@ public:
         // are always emitted with the "all" profile (mimic-safe). dccrba /
         // cmm_time_variation are skipped for mimic robots (the per-body Jacobian
         // fold isn't mimic-reduced), so their C-ABI symbol returns rc=3 there.
-        fn_coriolis_matrix_    = reinterpret_cast<fn_q_qd_out_grav_t>(require_sym("grid_rbd_coriolis_matrix"));
-        fn_kinetic_energy_regressor_   = reinterpret_cast<fn_q_qd_out_grav_t>(require_sym("grid_rbd_kinetic_energy_regressor"));
+        fn_coriolis_matrix_    = reinterpret_cast<fn_q_qd_out_t>(require_sym("grid_rbd_coriolis_matrix"));
+        fn_kinetic_energy_regressor_   = reinterpret_cast<fn_q_qd_out_t>(require_sym("grid_rbd_kinetic_energy_regressor"));
         fn_potential_energy_regressor_ = reinterpret_cast<fn_q_out_grav_t>(require_sym("grid_rbd_potential_energy_regressor"));
         fn_dccrba_             = reinterpret_cast<fn_q_out_t>(require_sym("grid_rbd_dccrba"));
         fn_dccrba_mujoco_      = reinterpret_cast<fn_q_out_t>(opt_sym("grid_rbd_dccrba_mujoco"));  // floating only
@@ -429,7 +440,10 @@ public:
     static std::mutex& owners_mutex() { static std::mutex m; return m; }
     struct RuntimeOwner {
         int count = 0;
-        py::object pool;  // shared allocator keepalive; released AFTER native close
+        // Own one Python reference until the last Runner closes. A framework can
+        // retain a Runner through interpreter shutdown. In that case the static
+        // map must not decref its pool after CPython has finalized.
+        PyObject *pool = nullptr;
     };
     static std::unordered_map<std::string, RuntimeOwner>& owners() {
         static std::unordered_map<std::string, RuntimeOwner> m; return m;
@@ -451,7 +465,7 @@ public:
             auto it = owners().find(so_key_);
             if (it != owners().end() && --(it->second.count) <= 0) {
                 last = true;
-                pool_raw = it->second.pool.release().ptr();
+                pool_raw = it->second.pool;
                 owners().erase(it);
             }
         }
@@ -578,7 +592,7 @@ public:
         // A live cudaMalloc arena cannot be migrated implicitly: it may contain
         // parameter updates / attached tools belonging to another backend.
         if (rc != 0) return false;
-        owner.pool = std::move(pool);
+        owner.pool = pool.release().ptr();
         return true;
     }
     void close_arena() {
@@ -691,12 +705,12 @@ public:
     // (c, qdd) are NUM_VEL wide; matrix/Jacobian outputs are tangent-space
     // (nv-sized). The NUM_JOINTS-pitched padding is internal to the .so.
 
-    // crba(q, gravity) -> (batch, num_vel_, num_vel_)
-    py::array_t<CT> crba(arr_t q, CT gravity)
+    // crba(q) -> (batch, num_vel_, num_vel_)
+    py::array_t<CT> crba(arr_t q)
     {
         int batch = check_q(q, "crba");
         py::array_t<CT> out({batch, num_vel_, num_vel_});
-        int rc = fn_crba_(ctx_id_, q.data(), out.mutable_data(), batch, gravity);
+        int rc = fn_crba_(ctx_id_, q.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "crba",
             "crba not built into this robot .so — add 'crba' to algorithm_list "
             "in register_robot() and rebuild"));
@@ -704,15 +718,15 @@ public:
     }
 
     bool has_crba_mujoco() const { return fn_crba_mujoco_ != nullptr; }
-    // crba_mujoco(q, gravity) -> (batch, num_vel_, num_vel_)
-    py::array_t<CT> crba_mujoco(arr_t q, CT gravity)
+    // crba_mujoco(q) -> (batch, num_vel_, num_vel_)
+    py::array_t<CT> crba_mujoco(arr_t q)
     {
         if (!fn_crba_mujoco_) throw std::runtime_error(
             "crba_mujoco unavailable: this .so has no mjx CRBA kernel (only "
             "floating-base robots export grid_rbd_crba_mujoco)");
         int batch = check_q(q, "crba_mujoco");
         py::array_t<CT> out({batch, num_vel_, num_vel_});
-        int rc = fn_crba_mujoco_(ctx_id_, q.data(), out.mutable_data(), batch, gravity);
+        int rc = fn_crba_mujoco_(ctx_id_, q.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "crba_mujoco",
             nullptr));
         return out;
@@ -758,13 +772,15 @@ public:
         return out;
     }
 
-    // integrator(q, qd, u, it, gravity) -> (batch, num_joints_ + num_vel_)
-    py::array_t<CT> integrator(arr_t q, arr_t qd, arr_t u, CT dt, int it, CT gravity)
+    // integrator(q, qd, u, it, gravity, f_ext_opt) -> (batch, num_joints_ + num_vel_)
+    py::array_t<CT> integrator(arr_t q, arr_t qd, arr_t u, CT dt, int it, CT gravity, py::object f_ext_opt)
     {
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         check_array_2d(u, batch, num_vel_, "u");
+        arr_t fe_hold;
+        const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out({batch, num_joints_ + num_vel_});
-        int rc = fn_integrator_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, dt, it);
+        int rc = fn_integrator_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, fe_ptr, gravity, dt, it);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "integrator",
             "integrator not built into this robot .so — add 'integrator' to "
             "algorithm_list in register_robot() and rebuild"));
@@ -772,15 +788,17 @@ public:
     }
 
     bool has_integrator_mujoco() const { return fn_integrator_mujoco_ != nullptr; }
-    // integrator_mujoco(q, qd, u, it, gravity) -> (batch, num_joints_ + num_vel_)
-    py::array_t<CT> integrator_mujoco(arr_t q, arr_t qd, arr_t u, CT dt, int it, CT gravity)
+    // integrator_mujoco(q, qd, u, it, gravity, f_ext_opt) -> (batch, num_joints_ + num_vel_)
+    py::array_t<CT> integrator_mujoco(arr_t q, arr_t qd, arr_t u, CT dt, int it, CT gravity, py::object f_ext_opt)
     {
         if (!fn_integrator_mujoco_) throw std::runtime_error(
             "integrator_mujoco unavailable: floating-base .so only");
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         check_array_2d(u, batch, num_vel_, "u");
+        arr_t fe_hold;
+        const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out({batch, num_joints_ + num_vel_});
-        int rc = fn_integrator_mujoco_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, dt, it);
+        int rc = fn_integrator_mujoco_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, fe_ptr, gravity, dt, it);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "integrator_mujoco",
             "integrator_mujoco: unsupported integrator_type for this build"));
         return out;
@@ -969,8 +987,8 @@ public:
         return out;
     }
 
-    // idsva_so(q, qd, qdd_opt, second_order_tensor_size, gravity, out_opt) -> (batch, second_order_tensor_size)
-    py::array_t<CT> idsva_so(arr_t q, arr_t qd, py::object qdd_opt, int second_order_tensor_size, CT gravity, py::object out_opt)
+    // idsva_so(q, qd, qdd_opt, second_order_tensor_size, gravity, f_ext_opt, out_opt) -> (batch, second_order_tensor_size)
+    py::array_t<CT> idsva_so(arr_t q, arr_t qd, py::object qdd_opt, int second_order_tensor_size, CT gravity, py::object f_ext_opt, py::object out_opt)
     {
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         const CT* qdd_ptr = nullptr;
@@ -979,8 +997,10 @@ public:
             check_array_2d(qdd, batch, num_vel_, "qdd");
             qdd_ptr = qdd.data();
         }
+        arr_t fe_hold;
+        const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out = grid_py_out<CT>(out_opt, batch, second_order_tensor_size, "idsva_so");
-        int rc = fn_idsva_so_(ctx_id_, q.data(), qd.data(), qdd_ptr, out.mutable_data(), batch, gravity);
+        int rc = fn_idsva_so_(ctx_id_, q.data(), qd.data(), qdd_ptr, out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "idsva_so",
             "idsva_so not built into this robot .so — add 'idsva_so_body_frame' "
             "to algorithm_list in register_robot() and rebuild"));
@@ -988,8 +1008,8 @@ public:
     }
 
     bool has_idsva_so_mujoco() const { return fn_idsva_so_mujoco_ != nullptr; }
-    // idsva_so_mujoco(q, qd, qdd_opt, second_order_tensor_size, gravity, out_opt) -> (batch, second_order_tensor_size)
-    py::array_t<CT> idsva_so_mujoco(arr_t q, arr_t qd, py::object qdd_opt, int second_order_tensor_size, CT gravity, py::object out_opt)
+    // idsva_so_mujoco(q, qd, qdd_opt, second_order_tensor_size, gravity, f_ext_opt, out_opt) -> (batch, second_order_tensor_size)
+    py::array_t<CT> idsva_so_mujoco(arr_t q, arr_t qd, py::object qdd_opt, int second_order_tensor_size, CT gravity, py::object f_ext_opt, py::object out_opt)
     {
         if (!fn_idsva_so_mujoco_) throw std::runtime_error(
             "idsva_so_mujoco unavailable: floating-base .so only");
@@ -1000,20 +1020,24 @@ public:
             check_array_2d(qdd, batch, num_vel_, "qdd");
             qdd_ptr = qdd.data();
         }
+        arr_t fe_hold;
+        const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out = grid_py_out<CT>(out_opt, batch, second_order_tensor_size, "idsva_so_mujoco");
-        int rc = fn_idsva_so_mujoco_(ctx_id_, q.data(), qd.data(), qdd_ptr, out.mutable_data(), batch, gravity);
+        int rc = fn_idsva_so_mujoco_(ctx_id_, q.data(), qd.data(), qdd_ptr, out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "idsva_so_mujoco",
             nullptr));
         return out;
     }
 
-    // fdsva_so(q, qd, u, second_order_tensor_size, gravity, out_opt) -> (batch, second_order_tensor_size)
-    py::array_t<CT> fdsva_so(arr_t q, arr_t qd, arr_t u, int second_order_tensor_size, CT gravity, py::object out_opt)
+    // fdsva_so(q, qd, u, second_order_tensor_size, gravity, f_ext_opt, out_opt) -> (batch, second_order_tensor_size)
+    py::array_t<CT> fdsva_so(arr_t q, arr_t qd, arr_t u, int second_order_tensor_size, CT gravity, py::object f_ext_opt, py::object out_opt)
     {
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         check_array_2d(u, batch, num_vel_, "u");
+        arr_t fe_hold;
+        const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out = grid_py_out<CT>(out_opt, batch, second_order_tensor_size, "fdsva_so");
-        int rc = fn_fdsva_so_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity);
+        int rc = fn_fdsva_so_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "fdsva_so",
             "fdsva_so not built into this robot .so — add 'fdsva_so' to "
             "algorithm_list in register_robot() and rebuild"));
@@ -1021,15 +1045,17 @@ public:
     }
 
     bool has_fdsva_so_mujoco() const { return fn_fdsva_so_mujoco_ != nullptr; }
-    // fdsva_so_mujoco(q, qd, u, second_order_tensor_size, gravity, out_opt) -> (batch, second_order_tensor_size)
-    py::array_t<CT> fdsva_so_mujoco(arr_t q, arr_t qd, arr_t u, int second_order_tensor_size, CT gravity, py::object out_opt)
+    // fdsva_so_mujoco(q, qd, u, second_order_tensor_size, gravity, f_ext_opt, out_opt) -> (batch, second_order_tensor_size)
+    py::array_t<CT> fdsva_so_mujoco(arr_t q, arr_t qd, arr_t u, int second_order_tensor_size, CT gravity, py::object f_ext_opt, py::object out_opt)
     {
         if (!fn_fdsva_so_mujoco_) throw std::runtime_error(
             "fdsva_so_mujoco unavailable: floating-base .so only");
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         check_array_2d(u, batch, num_vel_, "u");
+        arr_t fe_hold;
+        const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out = grid_py_out<CT>(out_opt, batch, second_order_tensor_size, "fdsva_so_mujoco");
-        int rc = fn_fdsva_so_mujoco_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity);
+        int rc = fn_fdsva_so_mujoco_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "fdsva_so_mujoco",
             nullptr));
         return out;
@@ -1074,13 +1100,15 @@ public:
         return out;
     }
 
-    // integrator_gradient(q, qd, u, it, gravity) -> (batch, 2 * num_vel_ * 3 * num_vel_)
-    py::array_t<CT> integrator_gradient(arr_t q, arr_t qd, arr_t u, CT dt, int it, CT gravity)
+    // integrator_gradient(q, qd, u, it, gravity, f_ext_opt) -> (batch, 2 * num_vel_ * 3 * num_vel_)
+    py::array_t<CT> integrator_gradient(arr_t q, arr_t qd, arr_t u, CT dt, int it, CT gravity, py::object f_ext_opt)
     {
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         check_array_2d(u, batch, num_vel_, "u");
+        arr_t fe_hold;
+        const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out({batch, 2 * num_vel_ * 3 * num_vel_});
-        int rc = fn_integrator_grad_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, dt, it);
+        int rc = fn_integrator_grad_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, fe_ptr, gravity, dt, it);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "integrator_gradient",
             "integrator_gradient not built into this robot .so — add "
             "'integrator_gradient' to algorithm_list in register_robot() and "
@@ -1089,41 +1117,43 @@ public:
     }
 
     bool has_integrator_gradient_mujoco() const { return fn_integrator_grad_mujoco_ != nullptr; }
-    // integrator_gradient_mujoco(q, qd, u, it, gravity) -> (batch, 2 * num_vel_ * 3 * num_vel_)
-    py::array_t<CT> integrator_gradient_mujoco(arr_t q, arr_t qd, arr_t u, CT dt, int it, CT gravity)
+    // integrator_gradient_mujoco(q, qd, u, it, gravity, f_ext_opt) -> (batch, 2 * num_vel_ * 3 * num_vel_)
+    py::array_t<CT> integrator_gradient_mujoco(arr_t q, arr_t qd, arr_t u, CT dt, int it, CT gravity, py::object f_ext_opt)
     {
         if (!fn_integrator_grad_mujoco_) throw std::runtime_error(
             "integrator_gradient_mujoco unavailable: floating-base .so only");
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         check_array_2d(u, batch, num_vel_, "u");
+        arr_t fe_hold;
+        const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out({batch, 2 * num_vel_ * 3 * num_vel_});
-        int rc = fn_integrator_grad_mujoco_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, dt, it);
+        int rc = fn_integrator_grad_mujoco_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, fe_ptr, gravity, dt, it);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "integrator_gradient_mujoco",
             "integrator_gradient_mujoco: only EULER/SI-EULER supported"));
         return out;
     }
 
-    // kinetic_energy_regressor(q, qd, gravity) -> (batch, 10 * num_bodies_)
-    py::array_t<CT> kinetic_energy_regressor(arr_t q, arr_t qd, CT gravity)
+    // kinetic_energy_regressor(q, qd) -> (batch, 10 * num_bodies_)
+    py::array_t<CT> kinetic_energy_regressor(arr_t q, arr_t qd)
     {
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         py::array_t<CT> out({batch, 10 * num_bodies_});
-        int rc = fn_kinetic_energy_regressor_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, gravity);
+        int rc = fn_kinetic_energy_regressor_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "kinetic_energy_regressor",
             nullptr));
         return out;
     }
 
     bool has_kinetic_energy_regressor_mujoco() const { return fn_kinetic_energy_regressor_mujoco_ != nullptr; }
-    // kinetic_energy_regressor_mujoco(q, qd, gravity) -> (batch, 10 * num_bodies_)
-    py::array_t<CT> kinetic_energy_regressor_mujoco(arr_t q, arr_t qd, CT gravity)
+    // kinetic_energy_regressor_mujoco(q, qd) -> (batch, 10 * num_bodies_)
+    py::array_t<CT> kinetic_energy_regressor_mujoco(arr_t q, arr_t qd)
     {
         if (!fn_kinetic_energy_regressor_mujoco_) throw std::runtime_error(
             "kinetic_energy_regressor_mujoco unavailable: floating-base .so "
             "only (re-register with force_rebuild=True)");
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         py::array_t<CT> out({batch, 10 * num_bodies_});
-        int rc = fn_kinetic_energy_regressor_mujoco_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, gravity);
+        int rc = fn_kinetic_energy_regressor_mujoco_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "kinetic_energy_regressor_mujoco",
             nullptr));
         return out;
@@ -1516,51 +1546,55 @@ public:
         return out;
     }
 
-    // nonlinear_effects(q, qd, gravity) -> (batch, num_vel_)
-    py::array_t<CT> nonlinear_effects(arr_t q, arr_t qd, CT gravity)
+    // nonlinear_effects(q, qd, gravity, f_ext_opt) -> (batch, num_vel_)
+    py::array_t<CT> nonlinear_effects(arr_t q, arr_t qd, CT gravity, py::object f_ext_opt)
     {
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
+        arr_t fe_hold;
+        const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out({batch, num_vel_});
-        int rc = fn_nonlinear_effects_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, gravity);
+        int rc = fn_nonlinear_effects_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "nonlinear_effects",
             nullptr));
         return out;
     }
 
     bool has_nonlinear_effects_mujoco() const { return fn_nonlinear_effects_mujoco_ != nullptr; }
-    // nonlinear_effects_mujoco(q, qd, gravity) -> (batch, num_vel_)
-    py::array_t<CT> nonlinear_effects_mujoco(arr_t q, arr_t qd, CT gravity)
+    // nonlinear_effects_mujoco(q, qd, gravity, f_ext_opt) -> (batch, num_vel_)
+    py::array_t<CT> nonlinear_effects_mujoco(arr_t q, arr_t qd, CT gravity, py::object f_ext_opt)
     {
         if (!fn_nonlinear_effects_mujoco_) throw std::runtime_error(
             "nonlinear_effects_mujoco unavailable: floating-base .so only");
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
+        arr_t fe_hold;
+        const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out({batch, num_vel_});
-        int rc = fn_nonlinear_effects_mujoco_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, gravity);
+        int rc = fn_nonlinear_effects_mujoco_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "nonlinear_effects_mujoco",
             nullptr));
         return out;
     }
 
-    // coriolis_matrix(q, qd, gravity) -> (batch, num_vel_ * num_vel_)
-    py::array_t<CT> coriolis_matrix(arr_t q, arr_t qd, CT gravity)
+    // coriolis_matrix(q, qd) -> (batch, num_vel_ * num_vel_)
+    py::array_t<CT> coriolis_matrix(arr_t q, arr_t qd)
     {
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         py::array_t<CT> out({batch, num_vel_ * num_vel_});
-        int rc = fn_coriolis_matrix_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, gravity);
+        int rc = fn_coriolis_matrix_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "coriolis_matrix",
             nullptr));
         return out;
     }
 
     bool has_coriolis_matrix_mujoco() const { return fn_coriolis_matrix_mujoco_ != nullptr; }
-    // coriolis_matrix_mujoco(q, qd, gravity) -> (batch, num_vel_ * num_vel_)
-    py::array_t<CT> coriolis_matrix_mujoco(arr_t q, arr_t qd, CT gravity)
+    // coriolis_matrix_mujoco(q, qd) -> (batch, num_vel_ * num_vel_)
+    py::array_t<CT> coriolis_matrix_mujoco(arr_t q, arr_t qd)
     {
         if (!fn_coriolis_matrix_mujoco_) throw std::runtime_error(
             "coriolis_matrix_mujoco unavailable: floating-base .so only");
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         py::array_t<CT> out({batch, num_vel_ * num_vel_});
-        int rc = fn_coriolis_matrix_mujoco_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, gravity);
+        int rc = fn_coriolis_matrix_mujoco_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "coriolis_matrix_mujoco",
             nullptr));
         return out;
@@ -1852,7 +1886,7 @@ public:
     // trailing...). `rc3_msg`, when non-null, maps rc==3 to a clear
     // integrator-support error (the mjx twins only implement EULER/SI-EULER).
     py::array_t<CT> plant_step_call(fn_plant_step_t fn, const char* name,
-                                    arr_t x, arr_t u, CT dt, int it, CT gravity,
+                                    arr_t x, arr_t u, CT dt, int it, CT gravity, py::object f_ext_opt,
                                     std::vector<py::ssize_t> trailing,
                                     const char* rc3_msg = nullptr)
     {
@@ -1862,7 +1896,9 @@ public:
         check_array_2d(u, batch, num_vel_, "u");
         trailing.insert(trailing.begin(), batch);
         py::array_t<CT> out(trailing);
-        int rc = fn(ctx_id_, x.data(), u.data(), out.mutable_data(), batch, gravity, dt, it);
+        arr_t fe_hold;
+        const CT* force = f_ext_ptr(f_ext_opt, fe_hold, batch);
+        int rc = fn(ctx_id_, x.data(), u.data(), out.mutable_data(), batch, force, gravity, dt, it);
         if (rc == 3 && rc3_msg)
             throw std::runtime_error(std::string(name) + ": " + rc3_msg);
         if (rc != 0) throw std::runtime_error(rc_message(rc, name, nullptr));
@@ -1872,17 +1908,17 @@ public:
     py::array_t<CT> plant_step(
         arr_t x,
         arr_t u,
-        CT dt, int it, CT gravity)
+        CT dt, int it, CT gravity, py::object f_ext_opt)
     {
-        return plant_step_call(fn_plant_step_, "plant_step", x, u, dt, it, gravity,
+        return plant_step_call(fn_plant_step_, "plant_step", x, u, dt, it, gravity, f_ext_opt,
                                {num_joints_ + num_vel_});
     }
 
     // MuJoCo-convention plant_step -> (batch, NX). Floating-base only; EULER/SI-EULER.
     bool has_plant_step_mujoco() const { return fn_plant_step_mujoco_ != nullptr; }
-    py::array_t<CT> plant_step_mujoco(arr_t x, arr_t u, CT dt, int it, CT gravity)
+    py::array_t<CT> plant_step_mujoco(arr_t x, arr_t u, CT dt, int it, CT gravity, py::object f_ext_opt)
     {
-        return plant_step_call(fn_plant_step_mujoco_, "plant_step_mujoco", x, u, dt, it, gravity,
+        return plant_step_call(fn_plant_step_mujoco_, "plant_step_mujoco", x, u, dt, it, gravity, f_ext_opt,
                                {num_joints_ + num_vel_}, "only EULER/SI-EULER supported");
     }
 
@@ -1894,7 +1930,7 @@ public:
                      arr_t q, arr_t p_des, arr_t W)
     {
         require_plant((void*)fn, name);
-        int nx = num_joints_ + num_vel_;
+        int nx = 2 * num_vel_;
         int batch = check_q(q, name);
         check_array_2d(p_des, batch, 3, "p_des");
         check_array_2d(W, batch, 3, "W");
@@ -1975,17 +2011,17 @@ public:
     py::array_t<CT> plant_step_gradient(
         arr_t x,
         arr_t u,
-        CT dt, int it, CT gravity)
+        CT dt, int it, CT gravity, py::object f_ext_opt)
     {
-        return plant_step_call(fn_plant_step_grad_, "plant_step_gradient", x, u, dt, it, gravity,
+        return plant_step_call(fn_plant_step_grad_, "plant_step_gradient", x, u, dt, it, gravity, f_ext_opt,
                                {2 * num_vel_, 3 * num_vel_});
     }
 
     // MuJoCo-convention plant_step_gradient -> (batch, 2*NV, 3*NV). Floating; EULER/SI.
     bool has_plant_step_gradient_mujoco() const { return fn_plant_step_grad_mujoco_ != nullptr; }
-    py::array_t<CT> plant_step_gradient_mujoco(arr_t x, arr_t u, CT dt, int it, CT gravity)
+    py::array_t<CT> plant_step_gradient_mujoco(arr_t x, arr_t u, CT dt, int it, CT gravity, py::object f_ext_opt)
     {
-        return plant_step_call(fn_plant_step_grad_mujoco_, "plant_step_gradient_mujoco", x, u, dt, it, gravity,
+        return plant_step_call(fn_plant_step_grad_mujoco_, "plant_step_gradient_mujoco", x, u, dt, it, gravity, f_ext_opt,
                                {2 * num_vel_, 3 * num_vel_}, "only EULER/SI-EULER supported");
     }
 
@@ -1996,17 +2032,17 @@ public:
     py::array_t<CT> plant_step_hessian(
         arr_t x,
         arr_t u,
-        CT dt, int it, CT gravity)
+        CT dt, int it, CT gravity, py::object f_ext_opt)
     {
-        return plant_step_call(fn_plant_step_hess_, "plant_step_hessian", x, u, dt, it, gravity,
+        return plant_step_call(fn_plant_step_hess_, "plant_step_hessian", x, u, dt, it, gravity, f_ext_opt,
                                {2 * num_vel_, 3 * num_vel_ * 3 * num_vel_});
     }
 
     // MuJoCo-convention plant_step_hessian -> (batch, 2*NV, 3*NV*3*NV). Floating; EULER/SI.
     bool has_plant_step_hessian_mujoco() const { return fn_plant_step_hess_mujoco_ != nullptr; }
-    py::array_t<CT> plant_step_hessian_mujoco(arr_t x, arr_t u, CT dt, int it, CT gravity)
+    py::array_t<CT> plant_step_hessian_mujoco(arr_t x, arr_t u, CT dt, int it, CT gravity, py::object f_ext_opt)
     {
-        return plant_step_call(fn_plant_step_hess_mujoco_, "plant_step_hessian_mujoco", x, u, dt, it, gravity,
+        return plant_step_call(fn_plant_step_hess_mujoco_, "plant_step_hessian_mujoco", x, u, dt, it, gravity, f_ext_opt,
                                {2 * num_vel_, 3 * num_vel_ * 3 * num_vel_}, "only EULER/SI-EULER supported");
     }
 
@@ -2114,6 +2150,134 @@ public:
 
 
 
+
+    // xfrc_to_link_wrench(q, xfrc) -> (batch, 6*NUM_BODIES) link-frame [angular; linear]
+    // wrenches at the link origins from MuJoCo xfrc_applied rows (world-aligned
+    // [force; torque] at each body centre of mass), converted on the GPU at q.
+    bool has_xfrc_to_link_wrench() const { return fn_xfrc_to_link_wrench_ != nullptr; }
+    py::array_t<CT> xfrc_to_link_wrench(arr_t q, arr_t xfrc)
+    {
+        if (!fn_xfrc_to_link_wrench_) throw std::runtime_error(
+            "xfrc_to_link_wrench is not in this robot .so; rebuild it with register_robot(..., force_rebuild=True)");
+        int batch = check_q(q, "xfrc_to_link_wrench");
+        check_array_2d(xfrc, batch, 6 * num_bodies_, "xfrc");
+        py::array_t<CT> out({batch, 6 * num_bodies_});
+        int rc = fn_xfrc_to_link_wrench_(ctx_id_, q.data(), xfrc.data(), out.mutable_data(), batch);
+        if (rc != 0) throw std::runtime_error(rc_message(rc, "xfrc_to_link_wrench",
+            "xfrc_to_link_wrench not built into this robot .so — add 'inverse_dynamics' to algorithm_list in register_robot() and rebuild"));
+        return out;
+    }
+
+    // world_wrench_gradient(q, xfrc) -> (batch, num_vel_ * num_vel_): C = d tau_ext / dq of the
+    // generalized force of world-fixed xfrc rows, column-major NUM_VEL x NUM_VEL per item.
+    bool has_world_wrench_gradient() const { return fn_world_wrench_gradient_ != nullptr; }
+    py::array_t<CT> world_wrench_gradient(arr_t q, arr_t xfrc)
+    {
+        if (!fn_world_wrench_gradient_) throw std::runtime_error(
+            "world_wrench_gradient is not in this robot .so; rebuild it with register_robot(..., force_rebuild=True)");
+        int batch = check_q(q, "world_wrench_gradient");
+        check_array_2d(xfrc, batch, 6 * num_bodies_, "xfrc");
+        py::array_t<CT> out({batch, num_vel_ * num_vel_});
+        int rc = fn_world_wrench_gradient_(ctx_id_, q.data(), xfrc.data(), out.mutable_data(), batch);
+        if (rc != 0) throw std::runtime_error(rc_message(rc, "world_wrench_gradient",
+            "world_wrench_gradient not built into this robot .so — add 'inverse_dynamics' to algorithm_list in register_robot() and rebuild"));
+        return out;
+    }
+
+    // world_wrench_hessian(q, xfrc) -> (batch, num_vel_^3): H = d2 tau_ext / dq2 of the generalized
+    // force of world-fixed xfrc rows; entry [k + NV*(m + NV*l)] is d/dq_l (d tau_ext[k] / dq_m).
+    bool has_world_wrench_hessian() const { return fn_world_wrench_hessian_ != nullptr; }
+    py::array_t<CT> world_wrench_hessian(arr_t q, arr_t xfrc)
+    {
+        if (!fn_world_wrench_hessian_) throw std::runtime_error(
+            "world_wrench_hessian is not in this robot .so; rebuild it with register_robot(..., force_rebuild=True)");
+        int batch = check_q(q, "world_wrench_hessian");
+        check_array_2d(xfrc, batch, 6 * num_bodies_, "xfrc");
+        py::array_t<CT> out({batch, num_vel_ * num_vel_ * num_vel_});
+        int rc = fn_world_wrench_hessian_(ctx_id_, q.data(), xfrc.data(), out.mutable_data(), batch);
+        if (rc != 0) throw std::runtime_error(rc_message(rc, "world_wrench_hessian",
+            "world_wrench_hessian not built into this robot .so — add 'inverse_dynamics' to algorithm_list in register_robot() and rebuild"));
+        return out;
+    }
+
+    // The three world-form maps with a runtime point of application. `point` is None (the
+    // baked centres of mass) or (batch, 3*NUM_BODIES): one link-frame point per body and sample.
+    const CT *point_data(const py::object &point, int batch, py::array_t<CT> &keep) const
+    {
+        if (point.is_none()) return nullptr;
+        keep = py::array_t<CT>::ensure(point);
+        if (!keep) throw std::invalid_argument("point must be an array of the robot .so dtype");
+        check_array_2d(keep, batch, 3 * num_bodies_, "point");
+        if (!(keep.flags() & py::array::c_style)) throw std::invalid_argument("point must be C-contiguous");
+        return keep.data();
+    }
+
+    // world_wrench_jacobian(q, point) -> (batch, num_vel_ * 6 * num_bodies_): G = d tau_ext / d xfrc,
+    // column-major NUM_VEL x 6*NUM_BODIES per item.
+    bool has_world_wrench_jacobian() const { return fn_world_wrench_jacobian_ != nullptr; }
+    py::array_t<CT> world_wrench_jacobian(arr_t q, py::object point)
+    {
+        if (!fn_world_wrench_jacobian_) throw std::runtime_error(
+            "world_wrench_jacobian is not in this robot .so; rebuild it with register_robot(..., force_rebuild=True)");
+        int batch = check_q(q, "world_wrench_jacobian");
+        py::array_t<CT> keep;
+        const CT *pt = point_data(point, batch, keep);
+        py::array_t<CT> out({batch, num_vel_ * 6 * num_bodies_});
+        int rc = fn_world_wrench_jacobian_(ctx_id_, q.data(), pt, out.mutable_data(), batch);
+        if (rc != 0) throw std::runtime_error(rc_message(rc, "world_wrench_jacobian",
+            "world_wrench_jacobian not built into this robot .so — add 'inverse_dynamics' to algorithm_list in register_robot() and rebuild"));
+        return out;
+    }
+
+    py::array_t<CT> world_wrench_point_call(fn_wrench_point_t fn, const char *name, int width,
+                                            arr_t q, arr_t xfrc, py::object point)
+    {
+        if (!fn) throw std::runtime_error(std::string(name)
+            + " is not in this robot .so; rebuild it with register_robot(..., force_rebuild=True)");
+        int batch = check_q(q, name);
+        check_array_2d(xfrc, batch, 6 * num_bodies_, "xfrc");
+        py::array_t<CT> keep;
+        const CT *pt = point_data(point, batch, keep);
+        py::array_t<CT> out({batch, width});
+        int rc = fn(ctx_id_, q.data(), xfrc.data(), pt, out.mutable_data(), batch);
+        const std::string hint = std::string(name)
+            + " not built into this robot .so — add 'inverse_dynamics' to algorithm_list in register_robot() and rebuild";
+        if (rc != 0) throw std::runtime_error(rc_message(rc, name, hint.c_str()));
+        return out;
+    }
+    // world_wrench_gradient_point(q, xfrc, point) / world_wrench_hessian_point(q, xfrc, point):
+    // C and H as above, the rows acting at `point`.
+    py::array_t<CT> world_wrench_gradient_point(arr_t q, arr_t xfrc, py::object point)
+    {
+        return world_wrench_point_call(fn_world_wrench_gradient_point_, "world_wrench_gradient_point",
+                                       num_vel_ * num_vel_, q, xfrc, point);
+    }
+
+    py::array_t<CT> world_wrench_hessian_point(arr_t q, arr_t xfrc, py::object point)
+    {
+        return world_wrench_point_call(fn_world_wrench_hessian_point_, "world_wrench_hessian_point",
+                                       num_vel_ * num_vel_ * num_vel_, q, xfrc, point);
+    }
+
+    // integrator_world_wrench(q, qd, u, dt, it, gravity, xfrc) -> (batch, num_joints_ + num_vel_):
+    // one step under MuJoCo xfrc_applied rows held fixed in the world; the kernel
+    // converts them to link wrenches at every stage configuration.
+    bool has_integrator_world_wrench() const { return fn_integrator_world_wrench_ != nullptr; }
+    py::array_t<CT> integrator_world_wrench(arr_t q, arr_t qd, arr_t u, CT dt, int it, CT gravity, arr_t xfrc)
+    {
+        if (!fn_integrator_world_wrench_) throw std::runtime_error(
+            "integrator_world_wrench is not in this robot .so; rebuild it with register_robot(..., force_rebuild=True)");
+        int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
+        check_array_2d(u, batch, num_vel_, "u");
+        check_array_2d(xfrc, batch, 6 * num_bodies_, "xfrc");
+        py::array_t<CT> out({batch, num_joints_ + num_vel_});
+        int rc = fn_integrator_world_wrench_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch,
+                                             xfrc.data(), gravity, dt, it);
+        if (rc != 0) throw std::runtime_error(rc_message(rc, "integrator_world_wrench",
+            "integrator_world_wrench not built into this robot .so — add 'integrator' and "
+            "'inverse_dynamics' to algorithm_list in register_robot() and rebuild"));
+        return out;
+    }
 
     // tool_fext(q, wrench, jid, rc) -> (batch, 6*NUM_BODIES) joint-local f_ext from a
     // world-aligned tool-tip wrench at runtime (body jid, offset rc). Feed to
@@ -2406,12 +2570,12 @@ private:
     fn_dyn_t    fn_fd_             = nullptr;
     fn_dyn_t    fn_fd_armature_    = nullptr;
     fn_dyn_t    fn_aba_            = nullptr;
-    fn_q_out_grav_t  fn_crba_           = nullptr;
-    fn_q_out_grav_t  fn_crba_mujoco_    = nullptr;  // floating-base mjx CRBA (optional)
+    fn_q_out_t  fn_crba_           = nullptr;
+    fn_q_out_t  fn_crba_mujoco_    = nullptr;  // floating-base mjx CRBA (optional)
     // floating-base mjx value kernels (optional symbols; nullptr on fixed base)
     fn_dyn_t    fn_fd_mujoco_      = nullptr;
     fn_dyn_t    fn_aba_mujoco_     = nullptr;
-    fn_q_qd_out_grav_t fn_coriolis_matrix_mujoco_ = nullptr;
+    fn_q_qd_out_t fn_coriolis_matrix_mujoco_ = nullptr;
     fn_frame_jac_t     fn_frame_jacobian_mujoco_  = nullptr;
     fn_frame_jac_dot_t fn_frame_jacobian_dot_mujoco_ = nullptr;
     fn_frame_jac_dot_t fn_frame_velocity_mujoco_     = nullptr;
@@ -2423,7 +2587,7 @@ private:
     fn_q_out_t         fn_com_mujoco_             = nullptr;
     fn_q_qd_out_t      fn_ccrba_mujoco_           = nullptr;
     fn_q_qd_out_grav_t fn_energy_mujoco_          = nullptr;
-    fn_q_qd_out_grav_t fn_kinetic_energy_regressor_mujoco_   = nullptr;
+    fn_q_qd_out_t fn_kinetic_energy_regressor_mujoco_   = nullptr;
     fn_q_out_grav_t    fn_potential_energy_regressor_mujoco_ = nullptr;
     fn_q_out_t    fn_ee_pose_        = nullptr;
     fn_q_out_t    fn_ee_pose_grad_   = nullptr;
@@ -2436,18 +2600,18 @@ private:
     fn_q_out_t    fn_ee_pose_hessian_ = nullptr;
     fn_q_out_t    fn_ee_pose_hessian_mujoco_ = nullptr;  // floating-base mjx EE-pose hessian (optional)
     fn_fk_batched_t fn_fk_batched_ = nullptr;
-    fn_dyn_no_fext_t fn_idsva_so_ = nullptr;
+    fn_dyn_t fn_idsva_so_ = nullptr;
     using fn_pinned_alloc_t = void* (*)(size_t);
     using fn_pinned_free_t  = void (*)(void*);
     using fn_is_pinned_t    = int (*)(const void*);
     fn_pinned_alloc_t fn_pinned_alloc_ = nullptr;
     fn_pinned_free_t  fn_pinned_free_  = nullptr;
     fn_is_pinned_t    fn_is_pinned_    = nullptr;
-    fn_dyn_no_fext_t fn_idsva_so_mujoco_ = nullptr;  // floating mjx (optional)
+    fn_dyn_t fn_idsva_so_mujoco_ = nullptr;  // floating mjx (optional)
     fn_dyn_no_fext_t fn_id_regressor_ = nullptr;         // (q, qd, qdd) -> Y (optional)
     fn_dyn_no_fext_t fn_id_regressor_mujoco_ = nullptr;  // floating mjx (optional)
-    fn_dyn_no_fext_t   fn_fdsva_so_ = nullptr;
-    fn_dyn_no_fext_t   fn_fdsva_so_mujoco_ = nullptr;  // floating mjx (optional)
+    fn_dyn_t   fn_fdsva_so_ = nullptr;
+    fn_dyn_t   fn_fdsva_so_mujoco_ = nullptr;  // floating mjx (optional)
     fn_integrator_t fn_integrator_      = nullptr;
     fn_integrator_t fn_integrator_mujoco_ = nullptr;  // floating-base mjx integrator (optional)
     fn_integrator_t fn_integrator_grad_ = nullptr;
@@ -2477,8 +2641,8 @@ private:
     fn_q_qd_out_grav_t fn_energy_              = nullptr;
     fn_q_out_grav_t    fn_generalized_gravity_ = nullptr;
     fn_q_out_grav_t    fn_generalized_gravity_mujoco_ = nullptr;  // floating mjx (optional)
-    fn_q_qd_out_grav_t fn_nonlinear_effects_   = nullptr;
-    fn_q_qd_out_grav_t fn_nonlinear_effects_mujoco_ = nullptr;  // floating mjx (optional)
+    fn_loaded_bias_t fn_nonlinear_effects_   = nullptr;
+    fn_loaded_bias_t fn_nonlinear_effects_mujoco_ = nullptr;  // floating mjx (optional)
     fn_frame_jac_t     fn_frame_jacobian_      = nullptr;
     fn_frame_jac_dot_t fn_frame_jacobian_dot_  = nullptr;
     fn_frame_jac_dot_t fn_frame_velocity_      = nullptr;
@@ -2490,13 +2654,20 @@ private:
     fn_ee_runtime_t    fn_ee_pose_grad_runtime_ = nullptr;
     fn_tool_fext_t     fn_tool_fext_            = nullptr;
     fn_contact_fext_t  fn_contact_fext_         = nullptr;
+    fn_contact_fext_t  fn_xfrc_to_link_wrench_  = nullptr;  // (ctx, q, xfrc, out, batch)
+    fn_integrator_t    fn_integrator_world_wrench_ = nullptr;  // (ctx, q, qd, u, out, batch, xfrc, gravity, dt, it)
+    fn_contact_fext_t  fn_world_wrench_gradient_ = nullptr;  // (ctx, q, xfrc, out, batch)
+    fn_contact_fext_t  fn_world_wrench_hessian_ = nullptr;   // (ctx, q, xfrc, out, batch)
+    fn_contact_fext_t  fn_world_wrench_jacobian_ = nullptr;  // (ctx, q, point-or-null, out, batch)
+    fn_wrench_point_t  fn_world_wrench_gradient_point_ = nullptr;  // (ctx, q, xfrc, point-or-null, out, batch)
+    fn_wrench_point_t  fn_world_wrench_hessian_point_ = nullptr;
     fn_int_v_t         fn_num_contact_frames_   = nullptr;
     int                num_contact_frames_      = 0;
     fn_ee_runtime_t    fn_ee_pose_runtime_mujoco_      = nullptr;  // floating mjx (optional)
     fn_ee_runtime_t    fn_ee_pose_grad_runtime_mujoco_ = nullptr;  // floating mjx (optional)
     // PS5 value ops (optional symbols)
-    fn_q_qd_out_grav_t fn_coriolis_matrix_            = nullptr;
-    fn_q_qd_out_grav_t fn_kinetic_energy_regressor_   = nullptr;
+    fn_q_qd_out_t fn_coriolis_matrix_            = nullptr;
+    fn_q_qd_out_t fn_kinetic_energy_regressor_   = nullptr;
     fn_q_out_grav_t    fn_potential_energy_regressor_ = nullptr;
     fn_q_out_t         fn_dccrba_                      = nullptr;
     fn_q_out_t         fn_dccrba_mujoco_               = nullptr;  // floating mjx (optional)
@@ -2602,44 +2773,44 @@ static void register_runner(py::module_& m, const char* cls_name) {
         .def("inverse_dynamics", &R::inverse_dynamics,
              py::arg("q"), py::arg("qd"),
              py::arg("qdd") = py::none(),
-             py::arg("gravity") = -9.81f,
+             py::arg("gravity") = -9.81,
              py::arg("f_ext") = py::none())
         .def_property_readonly("has_inverse_dynamics_mujoco", &R::has_inverse_dynamics_mujoco,
             "True if this .so exports the native MuJoCo-convention ID kernel "
             "(floating-base robots only).")
         .def("inverse_dynamics_mujoco", &R::inverse_dynamics_mujoco,
              py::arg("q"), py::arg("qd"), py::arg("qdd"),
-             py::arg("gravity") = -9.81f,
+             py::arg("gravity") = -9.81,
              py::arg("f_ext") = py::none())
         .def("minv", &R::minv,
              py::arg("q"))
         .def("forward_dynamics", &R::forward_dynamics,
              py::arg("q"), py::arg("qd"), py::arg("u"),
-             py::arg("gravity") = -9.81f,
+             py::arg("gravity") = -9.81,
              py::arg("f_ext") = py::none())
         .def("aba", &R::aba,
              py::arg("q"), py::arg("qd"), py::arg("u"),
-             py::arg("gravity") = -9.81f,
+             py::arg("gravity") = -9.81,
              py::arg("f_ext") = py::none())
         .def("crba", &R::crba,
-             py::arg("q"), py::arg("gravity") = -9.81f)
+             py::arg("q"))
         .def_property_readonly("has_crba_mujoco", &R::has_crba_mujoco,
             "True if this .so exports the native MuJoCo-convention CRBA kernel "
             "(floating-base robots only).")
         .def("crba_mujoco", &R::crba_mujoco,
-             py::arg("q"), py::arg("gravity") = -9.81f)
+             py::arg("q"))
         // mjx value kernels (floating base only)
         .def_property_readonly("has_forward_dynamics_mujoco", &R::has_forward_dynamics_mujoco)
         .def("forward_dynamics_mujoco", &R::forward_dynamics_mujoco,
              py::arg("q"), py::arg("qd"), py::arg("u"),
-             py::arg("gravity") = -9.81f, py::arg("f_ext") = py::none())
+             py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def_property_readonly("has_aba_mujoco", &R::has_aba_mujoco)
         .def("aba_mujoco", &R::aba_mujoco,
              py::arg("q"), py::arg("qd"), py::arg("u"),
-             py::arg("gravity") = -9.81f, py::arg("f_ext") = py::none())
+             py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def_property_readonly("has_coriolis_matrix_mujoco", &R::has_coriolis_matrix_mujoco)
         .def("coriolis_matrix_mujoco", &R::coriolis_matrix_mujoco,
-             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81f)
+             py::arg("q"), py::arg("qd"))
         .def_property_readonly("has_frame_jacobian_mujoco", &R::has_frame_jacobian_mujoco)
         .def("frame_jacobian_mujoco", &R::frame_jacobian_mujoco,
              py::arg("q"), py::arg("target_jid") = -1, py::arg("reference_frame") = -1)
@@ -2672,13 +2843,13 @@ static void register_runner(py::module_& m, const char* cls_name) {
         .def("ccrba_mujoco", &R::ccrba_mujoco, py::arg("q"), py::arg("qd"))
         .def_property_readonly("has_energy_mujoco", &R::has_energy_mujoco)
         .def("energy_mujoco", &R::energy_mujoco,
-             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81f)
+             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81)
         .def_property_readonly("has_kinetic_energy_regressor_mujoco", &R::has_kinetic_energy_regressor_mujoco)
         .def("kinetic_energy_regressor_mujoco", &R::kinetic_energy_regressor_mujoco,
-             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81f)
+             py::arg("q"), py::arg("qd"))
         .def_property_readonly("has_potential_energy_regressor_mujoco", &R::has_potential_energy_regressor_mujoco)
         .def("potential_energy_regressor_mujoco", &R::potential_energy_regressor_mujoco,
-             py::arg("q"), py::arg("gravity") = -9.81f)
+             py::arg("q"), py::arg("gravity") = -9.81)
         .def_property_readonly("has_end_effector_pose_mujoco", &R::has_end_effector_pose_mujoco)
         .def("end_effector_pose_mujoco", &R::end_effector_pose_mujoco, py::arg("q"))
         .def_property_readonly("has_end_effector_pose_gradient_mujoco", &R::has_end_effector_pose_gradient_mujoco)
@@ -2693,23 +2864,23 @@ static void register_runner(py::module_& m, const char* cls_name) {
              py::arg("q"))
         .def("inverse_dynamics_gradient", &R::inverse_dynamics_gradient,
              py::arg("q"), py::arg("qd"), py::arg("qdd") = py::none(),
-             py::arg("gravity") = -9.81f,
+             py::arg("gravity") = -9.81,
              py::arg("f_ext") = py::none(),
              py::arg("out") = py::none())
         .def_property_readonly("has_inverse_dynamics_gradient_mujoco", &R::has_inverse_dynamics_gradient_mujoco)
         .def("inverse_dynamics_gradient_mujoco", &R::inverse_dynamics_gradient_mujoco,
              py::arg("q"), py::arg("qd"), py::arg("qdd"),
-             py::arg("gravity") = -9.81f, py::arg("f_ext") = py::none(),
+             py::arg("gravity") = -9.81, py::arg("f_ext") = py::none(),
              py::arg("out") = py::none())
         .def("forward_dynamics_gradient", &R::forward_dynamics_gradient,
              py::arg("q"), py::arg("qd"), py::arg("u"),
-             py::arg("gravity") = -9.81f,
+             py::arg("gravity") = -9.81,
              py::arg("f_ext") = py::none(),
              py::arg("out") = py::none())
         .def_property_readonly("has_forward_dynamics_gradient_mujoco", &R::has_forward_dynamics_gradient_mujoco)
         .def("forward_dynamics_gradient_mujoco", &R::forward_dynamics_gradient_mujoco,
              py::arg("q"), py::arg("qd"), py::arg("u"),
-             py::arg("gravity") = -9.81f, py::arg("f_ext") = py::none(),
+             py::arg("gravity") = -9.81, py::arg("f_ext") = py::none(),
              py::arg("out") = py::none())
         .def("end_effector_pose_hessian", &R::end_effector_pose_hessian,
              py::arg("q"))
@@ -2718,49 +2889,53 @@ static void register_runner(py::module_& m, const char* cls_name) {
         .def("idsva_so", &R::idsva_so,
              py::arg("q"), py::arg("qd"), py::arg("qdd") = py::none(),
              py::arg("second_order_tensor_size"),
-             py::arg("gravity") = -9.81f,
+             py::arg("gravity") = -9.81,
+             py::arg("f_ext") = py::none(),
              py::arg("out") = py::none())
         .def_property_readonly("has_idsva_so_mujoco", &R::has_idsva_so_mujoco)
         .def("idsva_so_mujoco", &R::idsva_so_mujoco,
              py::arg("q"), py::arg("qd"), py::arg("qdd") = py::none(),
              py::arg("second_order_tensor_size"),
-             py::arg("gravity") = -9.81f,
+             py::arg("gravity") = -9.81,
+             py::arg("f_ext") = py::none(),
              py::arg("out") = py::none())
         .def("inverse_dynamics_regressor", &R::inverse_dynamics_regressor,
              py::arg("q"), py::arg("qd"), py::arg("qdd") = py::none(),
-             py::arg("gravity") = -9.81f)
+             py::arg("gravity") = -9.81)
         .def("forward_dynamics_armature_gradient", &R::forward_dynamics_armature_gradient,
              py::arg("q"), py::arg("qd"), py::arg("u"),
-             py::arg("gravity") = -9.81f, py::arg("f_ext") = py::none())
+             py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def_property_readonly("has_inverse_dynamics_regressor_mujoco", &R::has_inverse_dynamics_regressor_mujoco)
         .def("inverse_dynamics_regressor_mujoco", &R::inverse_dynamics_regressor_mujoco,
              py::arg("q"), py::arg("qd"), py::arg("qdd") = py::none(),
-             py::arg("gravity") = -9.81f)
+             py::arg("gravity") = -9.81)
         .def("fdsva_so", &R::fdsva_so,
              py::arg("q"), py::arg("qd"), py::arg("u"),
              py::arg("second_order_tensor_size"),
-             py::arg("gravity") = -9.81f,
+             py::arg("gravity") = -9.81,
+             py::arg("f_ext") = py::none(),
              py::arg("out") = py::none())
         .def_property_readonly("has_fdsva_so_mujoco", &R::has_fdsva_so_mujoco)
         .def("fdsva_so_mujoco", &R::fdsva_so_mujoco,
              py::arg("q"), py::arg("qd"), py::arg("u"),
              py::arg("second_order_tensor_size"),
-             py::arg("gravity") = -9.81f,
+             py::arg("gravity") = -9.81,
+             py::arg("f_ext") = py::none(),
              py::arg("out") = py::none())
         .def("integrator", &R::integrator,
              py::arg("q"), py::arg("qd"), py::arg("u"),
-             py::arg("dt"), py::arg("it") = 0, py::arg("gravity") = -9.81f)
+             py::arg("dt"), py::arg("it") = 0, py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def_property_readonly("has_integrator_mujoco", &R::has_integrator_mujoco)
         .def("integrator_mujoco", &R::integrator_mujoco,
              py::arg("q"), py::arg("qd"), py::arg("u"),
-             py::arg("dt"), py::arg("it") = 0, py::arg("gravity") = -9.81f)
+             py::arg("dt"), py::arg("it") = 0, py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def("integrator_gradient", &R::integrator_gradient,
              py::arg("q"), py::arg("qd"), py::arg("u"),
-             py::arg("dt"), py::arg("it") = 0, py::arg("gravity") = -9.81f)
+             py::arg("dt"), py::arg("it") = 0, py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def_property_readonly("has_integrator_gradient_mujoco", &R::has_integrator_gradient_mujoco)
         .def("integrator_gradient_mujoco", &R::integrator_gradient_mujoco,
              py::arg("q"), py::arg("qd"), py::arg("u"),
-             py::arg("dt"), py::arg("it") = 0, py::arg("gravity") = -9.81f)
+             py::arg("dt"), py::arg("it") = 0, py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         // ─── grid_plant surface (G1) ──────────────────────────────────────
         .def("quadratic_state_cost", &R::quadratic_state_cost,
              py::arg("x"), py::arg("x_des"), py::arg("Q"))
@@ -2777,25 +2952,25 @@ static void register_runner(py::module_& m, const char* cls_name) {
              py::arg("var"), py::arg("lower"), py::arg("upper"), py::arg("mu"))
         .def("plant_step", &R::plant_step,
              py::arg("x"), py::arg("u"), py::arg("dt"),
-             py::arg("it") = 0, py::arg("gravity") = -9.81f)
+             py::arg("it") = 0, py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def_property_readonly("has_plant_step_mujoco", &R::has_plant_step_mujoco)
         .def("plant_step_mujoco", &R::plant_step_mujoco,
              py::arg("x"), py::arg("u"), py::arg("dt"),
-             py::arg("it") = 0, py::arg("gravity") = -9.81f)
+             py::arg("it") = 0, py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def("plant_step_gradient", &R::plant_step_gradient,
              py::arg("x"), py::arg("u"), py::arg("dt"),
-             py::arg("it") = 0, py::arg("gravity") = -9.81f)
+             py::arg("it") = 0, py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def_property_readonly("has_plant_step_gradient_mujoco", &R::has_plant_step_gradient_mujoco)
         .def("plant_step_gradient_mujoco", &R::plant_step_gradient_mujoco,
              py::arg("x"), py::arg("u"), py::arg("dt"),
-             py::arg("it") = 0, py::arg("gravity") = -9.81f)
+             py::arg("it") = 0, py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def("plant_step_hessian", &R::plant_step_hessian,
              py::arg("x"), py::arg("u"), py::arg("dt"),
-             py::arg("it") = 0, py::arg("gravity") = -9.81f)
+             py::arg("it") = 0, py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def_property_readonly("has_plant_step_hessian_mujoco", &R::has_plant_step_hessian_mujoco)
         .def("plant_step_hessian_mujoco", &R::plant_step_hessian_mujoco,
              py::arg("x"), py::arg("u"), py::arg("dt"),
-             py::arg("it") = 0, py::arg("gravity") = -9.81f)
+             py::arg("it") = 0, py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def("ee_pos_cost", &R::ee_pos_cost,
              py::arg("q"), py::arg("p_des"), py::arg("W"))
         .def("com_cost", &R::com_cost,
@@ -2815,17 +2990,17 @@ static void register_runner(py::module_& m, const char* cls_name) {
         .def("com", &R::com, py::arg("q"))
         .def("ccrba", &R::ccrba, py::arg("q"), py::arg("qd"))
         .def("energy", &R::energy,
-             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81f)
+             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81)
         .def("generalized_gravity", &R::generalized_gravity,
-             py::arg("q"), py::arg("gravity") = -9.81f)
+             py::arg("q"), py::arg("gravity") = -9.81)
         .def_property_readonly("has_generalized_gravity_mujoco", &R::has_generalized_gravity_mujoco)
         .def("generalized_gravity_mujoco", &R::generalized_gravity_mujoco,
-             py::arg("q"), py::arg("gravity") = -9.81f)
+             py::arg("q"), py::arg("gravity") = -9.81)
         .def("nonlinear_effects", &R::nonlinear_effects,
-             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81f)
+             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def_property_readonly("has_nonlinear_effects_mujoco", &R::has_nonlinear_effects_mujoco)
         .def("nonlinear_effects_mujoco", &R::nonlinear_effects_mujoco,
-             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81f)
+             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81, py::arg("f_ext") = py::none())
         .def("frame_jacobian", &R::frame_jacobian,
              py::arg("q"), py::arg("target_jid") = -1, py::arg("reference_frame") = -1)
         .def("frame_jacobian_dot", &R::frame_jacobian_dot,
@@ -2850,6 +3025,26 @@ static void register_runner(py::module_& m, const char* cls_name) {
         .def("end_effector_pose_gradient_runtime", &R::end_effector_pose_gradient_runtime,
              py::arg("q"), py::arg("target_jid") = -1,
              py::arg("offset") = py::array_t<float>())
+        .def_property_readonly("has_xfrc_to_link_wrench", &R::has_xfrc_to_link_wrench)
+        .def("xfrc_to_link_wrench", &R::xfrc_to_link_wrench,
+             py::arg("q"), py::arg("xfrc"))
+        .def_property_readonly("has_world_wrench_gradient", &R::has_world_wrench_gradient)
+        .def("world_wrench_gradient", &R::world_wrench_gradient,
+             py::arg("q"), py::arg("xfrc"))
+        .def_property_readonly("has_world_wrench_hessian", &R::has_world_wrench_hessian)
+        .def("world_wrench_hessian", &R::world_wrench_hessian,
+             py::arg("q"), py::arg("xfrc"))
+        .def_property_readonly("has_world_wrench_jacobian", &R::has_world_wrench_jacobian)
+        .def("world_wrench_jacobian", &R::world_wrench_jacobian,
+             py::arg("q"), py::arg("point") = py::none())
+        .def("world_wrench_gradient_point", &R::world_wrench_gradient_point,
+             py::arg("q"), py::arg("xfrc"), py::arg("point") = py::none())
+        .def("world_wrench_hessian_point", &R::world_wrench_hessian_point,
+             py::arg("q"), py::arg("xfrc"), py::arg("point") = py::none())
+        .def_property_readonly("has_integrator_world_wrench", &R::has_integrator_world_wrench)
+        .def("integrator_world_wrench", &R::integrator_world_wrench,
+             py::arg("q"), py::arg("qd"), py::arg("u"), py::arg("dt"), py::arg("it"),
+             py::arg("gravity"), py::arg("xfrc"))
         .def_property_readonly("has_tool_fext", &R::has_tool_fext)
         .def("tool_fext", &R::tool_fext,
              py::arg("q"), py::arg("wrench"), py::arg("jid"), py::arg("rc"))
@@ -2866,11 +3061,11 @@ static void register_runner(py::module_& m, const char* cls_name) {
              py::arg("q"), py::arg("target_jid") = -1,
              py::arg("offset") = py::array_t<float>())
         .def("coriolis_matrix", &R::coriolis_matrix,
-             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81f)
+             py::arg("q"), py::arg("qd"))
         .def("kinetic_energy_regressor", &R::kinetic_energy_regressor,
-             py::arg("q"), py::arg("qd"), py::arg("gravity") = -9.81f)
+             py::arg("q"), py::arg("qd"))
         .def("potential_energy_regressor", &R::potential_energy_regressor,
-             py::arg("q"), py::arg("gravity") = -9.81f)
+             py::arg("q"), py::arg("gravity") = -9.81)
         .def("dccrba", &R::dccrba, py::arg("q"))
         .def_property_readonly("has_dccrba_mujoco", &R::has_dccrba_mujoco)
         .def("dccrba_mujoco", &R::dccrba_mujoco, py::arg("q"))

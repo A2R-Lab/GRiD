@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-spec = importlib.util.spec_from_file_location("armature_example", Path(__file__).resolve().parents[1]/"examples/armature_identification.py")
+spec = importlib.util.spec_from_file_location("armature_example", Path(__file__).resolve().parents[1]/"examples/python/armature_identification.py")
 example = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(example)
 

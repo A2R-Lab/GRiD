@@ -1,7 +1,9 @@
+from grid_codegen.helpers._call_arguments import call_arguments, ordered_arguments
+from grid_codegen.kernel_sigs import HostSpec, kernel_definition
 import numpy as np
 
-from grid_codegen.helpers._code_generation_helpers import gen_launch_pair, gen_emit_host_result_transfer, gen_workspace_repoint_line, host_mode_flags, host_q_qd_input_transfer_lines, host_std_func_params, mangle_host_func_defs, wrap_host_single_call_timing
-from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper_head
+from grid_codegen.helpers._code_generation_helpers import gen_launch_pair, gen_emit_host_result_transfer, gen_workspace_repoint_line, host_mode_flags, host_q_qd_input_transfer_lines, host_std_func_params, wrap_host_single_call_timing
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
 
 # CRBA has a 3-rung ladder: full | s_M->d_workspace (surgical OUTPUT_SPILL of the
 # nv*nv mass matrix, the dominant write-once buffer, read only by the optional mjx
@@ -46,8 +48,8 @@ def _crba_inner_func_def_end(self):
     """The inner's trailing parameters; under runtime_armature a defaulted
     ``d_robotModel`` is appended so the diagonal epilogue can read the table."""
     if getattr(self, "runtime_armature", False):
-        return "T *s_temp, T *d_workspace, const T gravity, const robotModel<T> *d_robotModel = nullptr) {"
-    return "T *s_temp, T *d_workspace, const T gravity) {"
+        return "T *s_temp, T *d_workspace, const robotModel<T> *d_robotModel = nullptr) {"
+    return "T *s_temp, T *d_workspace) {"
 
 
 def _gen_crba_armature_epilogue(self):
@@ -69,22 +71,13 @@ def _gen_crba_armature_epilogue(self):
 
 def gen_crba_inner_function_call(self, updated_var_names = None,
                                  temp_in_smem_expr = "true"):
-    var_names = dict( \
-        s_M_name = "s_M", \
-        s_q_name = "s_q", \
-        s_qd_name = "s_qd", \
-        s_temp_name = "s_temp", \
-        d_workspace_name = "nullptr", \
-        gravity_name = "gravity"
-    )
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
-    crba_code_start = "crba_inner<T, " + temp_in_smem_expr + ">(" + var_names["s_M_name"] + ", " +  var_names["s_q_name"] + ", " + var_names["s_qd_name"] + ", "
+    var_names = call_arguments(
+        updated_var_names, "s_M", "s_q", "s_temp", d_workspace="nullptr")
+    crba_code_start = "crba_inner<T, " + temp_in_smem_expr + ">(" + ordered_arguments(var_names, "s_M", "s_q") + ", "
     # runtime_armature: forward d_robotModel (trailing defaulted param) so the
     # epilogue can add diag(a); omitted when off.
     _crba_rt = (", " + var_names.get("d_robotModel_name", "d_robotModel")) if getattr(self, "runtime_armature", False) else ""
-    crba_code_end = var_names["s_temp_name"] + ", " + var_names["d_workspace_name"] + ", " + var_names["gravity_name"] + _crba_rt + ");"
+    crba_code_end = ordered_arguments(var_names, "s_temp", "d_workspace") + _crba_rt + ");"
     crba_code_middle = self.gen_insert_helpers_function_call()
     crba_code = crba_code_start + crba_code_middle + crba_code_end
     self.gen_add_code_line(crba_code)
@@ -225,19 +218,6 @@ def _gen_crba_inner_spherical_fixed(self, NB, n_bfs_levels):
     nv = self.robot.get_num_vel()
     ImatOffset = 36 * NB  # Imats start here in s_XImats
 
-    # Per-joint motion-subspace columns, each a flat 6-vector. get_S_by_id is a
-    # 6 x ncols numpy matrix (spherical -> 3 angular-identity cols; cardinal -> 1
-    # signed-unit col); a 1-DoF joint may come back 1-D (shape (6,)).
-    def _S_cols(jid):
-        S = np.asarray(self.robot.get_S_by_id(jid), dtype=np.float64)
-        if S.ndim == 1:
-            S = S.reshape(6, 1)
-        ncols = S.shape[1]
-        return [[float(S[r, c]) for r in range(6)] for c in range(ncols)]
-
-    def _Scol_cpp(col):
-        return "{" + ", ".join("static_cast<T>(" + repr(v) + ")" for v in col) + "}"
-
     # IC band lives in s_temp[0, 36*NB) — same as the cardinal `alpha` buffer.
     self.gen_add_code_line("// === Tier-C spherical CRBA (serial generalized-block fold) ===")
     self.gen_add_code_line("// Clear reduced mass matrix M (NV x NV)")
@@ -268,12 +248,43 @@ def _gen_crba_inner_spherical_fixed(self, NB, n_bfs_levels):
             self.gen_add_code_line(f"grid_linalg_gemm<T,6,6,6,false,true>(&s_XImats[{36*jid}], &alpha[{36*jid}], &s_temp[{36*NB}], static_cast<T>(1), static_cast<T>(0));")
             self.gen_add_code_line(f"grid_linalg_gemm<T,6,6,6>(&s_temp[{36*NB}], &s_XImats[{36*jid}], &alpha[{36*parent_ind}], static_cast<T>(1), static_cast<T>(1));")
 
-    # Phase 2 — S projection, serial per body. fh / fh2 hold up to 3 columns.
+    _gen_crba_spherical_phase2(self, NB)
+
+
+def _gen_crba_spherical_phase2(self, NB):
+    """Tier-C generalized-block S projection shared by both bases.
+
+    Assumes `alpha` points at the composite inertias IC[jid] (column-major 6x6
+    per body) and s_M (NV x NV column-major) is zero. Every joint contributes
+    its motion-subspace columns from the parser (ball joint: three
+    angular-identity columns; cardinal joint: one signed unit column; free-flyer
+    root: the six columns that map the public [linear; angular] velocity slots
+    onto the internal [angular; linear] rows), so the root block, the
+    root<->joint coupling and the joint blocks come out of one fold in the
+    public velocity order. Serial per body (correctness-first)."""
+    nv = self.robot.get_num_vel()
+
+    # Per-joint motion-subspace columns, each a flat 6-vector. get_S_by_id is a
+    # 6 x ncols numpy matrix (spherical -> 3 angular-identity cols; cardinal -> 1
+    # signed-unit col; free-flyer -> 6); a 1-DoF joint may come back 1-D (shape (6,)).
+    def _S_cols(jid):
+        S = np.asarray(self.robot.get_S_by_id(jid), dtype=np.float64)
+        if S.ndim == 1:
+            S = S.reshape(6, 1)
+        ncols = S.shape[1]
+        return [[float(S[r, c]) for r in range(6)] for c in range(ncols)]
+
+    def _Scol_cpp(col):
+        return "{" + ", ".join("static_cast<T>(" + repr(v) + ")" for v in col) + "}"
+
+    # Phase 2 — S projection, serial per body. fh / fh2 hold up to 3 columns
+    # (6 when a free-flyer root is present).
+    max_cols = max(len(_S_cols(j)) for j in range(NB))
     self.gen_add_code_line("//")
     self.gen_add_code_line("// Calculation of M (Tier-C generalized-block S^T (IC chain) S)")
     self.gen_add_code_line("//")
     self.gen_add_serial_ops()
-    self.gen_add_code_line("T s_fh[18]; T s_fh2[18];   // up to 6x3 per joint")
+    self.gen_add_code_line("T s_fh[" + str(6 * max_cols) + "]; T s_fh2[" + str(6 * max_cols) + "];   // up to 6x" + str(max_cols) + " per joint")
     for ind in range(NB):
         vi = self.robot.get_joint_index_v(ind)
         if not isinstance(vi, (list, tuple)):
@@ -337,15 +348,13 @@ def gen_crba_inner(self):
 
     #construct the boilerplate and function definition
     func_params = [ "s_q is the vector of joint positions", \
-                    "s_qd is the vector of joint velocities", \
                     "s_M is a pointer to the matrix of inertia" \
                     "s_XI is the pointer to the transformation and inertia matricies ", \
-                    "s_temp is the (shared) scratch; size CRBA_INNER_SMEM_BYTES<T, TEMP_IN_SMEM>() (the 140*NJ band when TEMP_IN_SMEM, else 0)", \
-                    "d_workspace is the global scratch; size CRBA_INNER_WORKSPACE_BYTES<T, TEMP_IN_SMEM>() (the band when !TEMP_IN_SMEM, else 0). Pass nullptr when TEMP_IN_SMEM", \
-                    "gravity is the gravity constant"]
+                    "s_temp is the (shared) scratch; size CRBA_INNER_SMEM_BYTES<T, TEMP_IN_SMEM>() (= " + str(self.gen_crba_inner_temp_mem_size()) + " elements of T when TEMP_IN_SMEM, else 0)", \
+                    "d_workspace is the global scratch; size CRBA_INNER_WORKSPACE_BYTES<T, TEMP_IN_SMEM>() (the band when !TEMP_IN_SMEM, else 0). Pass nullptr when TEMP_IN_SMEM"]
     func_notes = ["Inner-controlled placement: TEMP_IN_SMEM selects where the scratch band lives (s_temp vs d_workspace). Decided at the top; caller sizes both arenas from CRBA_INNER_*_BYTES."]
     func_def_start = "void crba_inner("
-    func_def_middle = "T *s_M, const T *s_q, const T *s_qd, "
+    func_def_middle = "T *s_M, const T *s_q, "
     func_def_end = _crba_inner_func_def_end(self)
 
     func_def_middle, func_params = self.gen_insert_helpers_func_def_params(func_def_middle, func_params, -2)
@@ -537,16 +546,14 @@ def gen_crba_inner_floating(self):
     alphaOffset = 36 * NJ
 
     func_params = [ "s_q is the vector of joint positions", \
-                    "s_qd is the vector of joint velocities", \
                     "s_M is a pointer to the matrix of inertia", \
                     "s_XI is the pointer to the transformation and inertia matricies", \
-                    "s_temp is the (shared) scratch; size CRBA_INNER_SMEM_BYTES<T, TEMP_IN_SMEM>() (the band when TEMP_IN_SMEM, else 0)", \
-                    "d_workspace is the global scratch; size CRBA_INNER_WORKSPACE_BYTES<T, TEMP_IN_SMEM>() (the band when !TEMP_IN_SMEM, else 0). Pass nullptr when TEMP_IN_SMEM", \
-                    "gravity is the gravity constant"]
+                    "s_temp is the (shared) scratch; size CRBA_INNER_SMEM_BYTES<T, TEMP_IN_SMEM>() (= " + str(self.gen_crba_inner_temp_mem_size()) + " elements of T when TEMP_IN_SMEM, else 0)", \
+                    "d_workspace is the global scratch; size CRBA_INNER_WORKSPACE_BYTES<T, TEMP_IN_SMEM>() (the band when !TEMP_IN_SMEM, else 0). Pass nullptr when TEMP_IN_SMEM"]
     func_notes = ["Floating-base CRBA keeps composite inertias in body order and writes a public-order NUM_VEL x NUM_VEL mass matrix.",
                   "Inner-controlled placement: TEMP_IN_SMEM selects where the scratch band lives (s_temp vs d_workspace). Decided at the top; caller sizes both arenas from CRBA_INNER_*_BYTES."]
     func_def_start = "void crba_inner("
-    func_def_middle = "T *s_M, const T *s_q, const T *s_qd, "
+    func_def_middle = "T *s_M, const T *s_q, "
     func_def_end = _crba_inner_func_def_end(self)
     func_def_middle, func_params = self.gen_insert_helpers_func_def_params(func_def_middle, func_params, -2)
     func_def = func_def_start + func_def_middle + func_def_end
@@ -687,6 +694,18 @@ def gen_crba_inner_floating(self):
     # root<->joint cross block. The IC band above is already correct.
     if self.robot_has_mimic_joints():
         _gen_crba_mimic_floating_phase2(self, NJ)
+        _gen_crba_armature_epilogue(self)
+        self.gen_add_end_function()
+        return
+
+    # Phase 2 (spherical) — a ball joint owns three velocity slots and the joints
+    # after it are shifted off jid+5, so the per-jid scalar walk below does not
+    # apply. Use the generalized-block fold of the fixed-base spherical inner;
+    # the free-flyer root enters it as one more multi-column joint. The IC band
+    # and the cleared M above are exactly its preconditions.
+    if self.robot.robot_has_spherical():
+        self.gen_add_code_line("T *alpha = &s_temp[" + str(ICOffset) + "];   // [0, 36*NJ) composite inertia IC")
+        _gen_crba_spherical_phase2(self, NJ)
         _gen_crba_armature_epilogue(self)
         self.gen_add_end_function()
         return
@@ -868,13 +887,11 @@ def gen_crba_device(self):
     # construct the boilerplate and function definition
     func_params = ["s_M is a pointer to the matrix of inertia", \
                    "s_q is the vector of joint positions", \
-                   "s_qd is the vector of joint velocities", \
-                   "d_robotModel is the pointer to the initialized model specific helpers on the GPU (XImats, topology_helpers, etc.)", \
-                   "gravity is the gravity constant"]
+                   "d_robotModel is the pointer to the initialized model specific helpers on the GPU (XImats, topology_helpers, etc.)"]
     func_notes = []
     func_def_start = "void crba_device("
-    func_def_middle = "T *s_M, const T *s_q, const T *s_qd,"
-    func_def_end = "const robotModel<T> *d_robotModel, const T gravity) {"
+    func_def_middle = "T *s_M, const T *s_q,"
+    func_def_end = "const robotModel<T> *d_robotModel) {"
 
     func_def = func_def_start + func_def_middle + func_def_end
 
@@ -904,7 +921,7 @@ def _emit_crba_kernel_body_for_flags(self, nq, nv, input_count, use_workspace_te
     else:
         extra_t_buffers = [("s_q_qd", input_count)]
     self.gen_XImats_helpers_temp_shared_memory_code(shared_mem_size, extra_t_buffers = extra_t_buffers)
-    self.gen_add_code_line("T *s_q = s_q_qd; T *s_qd = &s_q_qd[" + str(nq) + "];")
+    self.gen_add_code_line("T *s_q = s_q_qd;")
     if not m_in_smem:
         self.gen_add_code_line("T *s_M;  // repointed to the L2-pinned SO band (output spill) per timing branch")
     if not single_call_timing:
@@ -987,12 +1004,10 @@ def gen_crba_kernel(self, single_call_timing = False):
                     "d_q_qd is the vector of joint positions and velocities", \
                     "stride_q_qd is the stride between each q, qd", \
                     "d_robotModel is the pointer to the initialized model specific helpers on the GPU (XImats, topology_helpers, etc.)", \
-                    "gravity is the gravity constant", \
+
                     "num_timesteps is the length of the trajectory points we need to compute over (or overloaded as test_iters for timing)"]
     func_notes = []
-    func_def_start = "void crba_kernel(T *d_M, unsigned char *d_workspace, const T *d_q_qd, const int stride_q_qd, "
-    func_def_end = "const robotModel<T> *d_robotModel, const T gravity, const int NUM_TIMESTEPS) {"
-    func_def = func_def_start + func_def_end
+    func_def = kernel_definition("crba")
     if single_call_timing:
         func_def = func_def.replace("kernel(", "kernel_single_timing(")
 
@@ -1024,19 +1039,17 @@ def gen_crba_host(self, mode = 0):
     # define function def and params
     func_params = host_std_func_params()
     func_notes = []
-    func_def_start = "void crba(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const T gravity, const int num_timesteps,"
-    func_def_end =   "                      const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec("crba")
     # then generate the code
     self.gen_add_func_doc("Compute the CRBA (Composite Rigid Body Algorithm)",\
                           func_notes,func_params,None)
     # MUJOCO_OUTPUT (floating only) host flag, LAST: forwarded to the kernel launch
     # (naming the tier positionally to reach the trailing flag). Default false ->
     # byte-identical pin codegen.
-    mjx_host = gen_host_wrapper_head(self, "crba", func_def_start, func_def_end, kind_rule="dynamics")
+    mjx_host = gen_host_wrapper(self, host, single_call_timing, compute_only)
     crba_kernel_tmpl = "crba_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "crba_kernel<T, RESOURCE_TIER>"
     func_call_start = crba_kernel_tmpl + "<<<block_dimms,thread_dimms,CRBA_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_M,hd_data->d_workspace,hd_data->d_q_qd,stride_q_qd,"
-    func_call_end = "d_robotModel,gravity,num_timesteps);"
+    func_call_end = "d_robotModel,num_timesteps);"
     if single_call_timing:
         func_call_start = func_call_start.replace("crba_kernel<","crba_kernel_single_timing<")
     if not compute_only:

@@ -20,7 +20,7 @@
 //
 // Emitted blocks (D1c: the grid_plant CoM / momentum costs):
 //   com_cost_value  1 x 1
-//   com_cost_grad   1 x NX                      [J_com^T W r ; 0]   (NX = NQ+NV)
+//   com_cost_grad   1 x NX                      [J_com^T W r ; 0]   (NX = 2*NV)
 //   com_cost_hess   NX x NX                     J_com^T W J_com (q-block only)
 //   mom_cost_value  1 x 1
 //   mom_cost_grad   1 x NM                      J^T W r (NM = 2*NV)
@@ -66,7 +66,7 @@ void print_vector(const std::string &name, const T *data, int count) {
 
 constexpr int NQ = grid::NUM_POS;
 constexpr int NV = grid::NUM_VEL;
-constexpr int NX = NQ + NV;
+constexpr int NX = 2 * NV;
 constexpr int NM = 2 * NV;
 static_assert(NM <= NX, "shared output buffers must fit both cost layouts");
 
@@ -99,7 +99,7 @@ __global__ void centroidal_kernel(const T *g_q, const T *g_qd,
 
     grid::generalized_gravity_device<T>(s_grav, s_q, s_qd, d_robotModel, gravity);
     __syncthreads();
-    grid::nonlinear_effects_device<T>(s_nle, s_q, s_qd, d_robotModel, gravity);
+    grid::nonlinear_effects_device<T>(s_nle, s_q, s_qd, d_robotModel, nullptr, gravity);
     __syncthreads();
     grid::com_device<T>(s_com, s_q, d_robotModel);
     __syncthreads();

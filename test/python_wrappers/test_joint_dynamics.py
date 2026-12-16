@@ -134,10 +134,10 @@ def test_damping_friction_value_path(robot):
     aba_g = h_on.aba(q, qd, u)
     for i, (qi, qdi, ui) in enumerate(zip(q, qd, u)):
         qi, qdi, ui = qi.astype(np.float64), qdi.astype(np.float64), ui.astype(np.float64)
-        c_ref, *_ = ref.inverse_dynamics(qi, qdi, GRAVITY=-9.81)
+        c_ref, *_ = ref.inverse_dynamics(qi, qdi, gravity=-9.81)
         assert _max(id_g[i], c_ref) < tol, f"id[{i}]: {_max(id_g[i], c_ref):.2e}"
         assert _max(fd_g[i], ref.forward_dynamics(qi, qdi, ui)) < tol
-        assert _max(aba_g[i], ref.aba(qi, qdi, ui, GRAVITY=-9.81)) < tol
+        assert _max(aba_g[i], ref.aba(qi, qdi, ui, gravity=-9.81)) < tol
 
 
 def test_damping_gradient_path(robot):
@@ -152,7 +152,7 @@ def test_damping_gradient_path(robot):
     fdg = h_on.forward_dynamics_gradient(q, qd, u)        # (B, NV, 2*NV) = [qdd_dq|qdd_dqd]
     for i, (qi, qdi, ui) in enumerate(zip(q, qd, u)):
         qi, qdi, ui = qi.astype(np.float64), qdi.astype(np.float64), ui.astype(np.float64)
-        idg_ref = np.asarray(ref.inverse_dynamics_gradient(qi, qdi, ui, GRAVITY=-9.81))  # (NV, 2*NV)
+        idg_ref = np.asarray(ref.inverse_dynamics_gradient(qi, qdi, ui, gravity=-9.81))  # (NV, 2*NV)
         assert _max(idg[i], idg_ref) < tol, f"id_grad[{i}]: {_max(idg[i], idg_ref):.2e}"
         qdd_dq_ref, qdd_dqd_ref = ref.forward_dynamics_gradient(qi, qdi, ui)
         fdg_ref = np.concatenate([qdd_dq_ref, qdd_dqd_ref], axis=-1)
@@ -202,9 +202,9 @@ def test_default_off_matches_bare_oracle_and_differs_from_on(robot):
     idg_off = h_off.inverse_dynamics_gradient(q, qd, u)
     for i, (qi, qdi, ui) in enumerate(zip(q, qd, u)):
         qi, qdi, ui = qi.astype(np.float64), qdi.astype(np.float64), ui.astype(np.float64)
-        c_ref, *_ = ref_bare.inverse_dynamics(qi, qdi, GRAVITY=-9.81)
+        c_ref, *_ = ref_bare.inverse_dynamics(qi, qdi, gravity=-9.81)
         assert _max(id_off[i], c_ref) < tol
-        idg_ref = np.asarray(ref_bare.inverse_dynamics_gradient(qi, qdi, ui, GRAVITY=-9.81))
+        idg_ref = np.asarray(ref_bare.inverse_dynamics_gradient(qi, qdi, ui, gravity=-9.81))
         assert _max(idg_off[i], idg_ref) < tol
     # on vs off must differ (damping present in value + gradient)
     assert _max(h_on.inverse_dynamics(q, qd), id_off) > 1e-2
@@ -236,15 +236,15 @@ def test_rbdreference_oracle_dqd_block_matches_fd(urdf, model):
         # bias velocity sign strongly away from 0 (|qd| >= 0.5) so friction is smooth.
         qd = np.sign(rng.standard_normal(nv)) * (0.5 + np.abs(rng.standard_normal(nv)))
     qdd = rng.standard_normal(nv)
-    grad = np.asarray(ref.inverse_dynamics_gradient(q, qd, qdd, GRAVITY=-9.81))
+    grad = np.asarray(ref.inverse_dynamics_gradient(q, qd, qdd, gravity=-9.81))
     dqd_analytic = grad[:, nv:]   # dc_dqd half of the hstacked [dc_dq | dc_dqd]
     h = 1e-6
     dqd_fd = np.zeros((nv, nv))
     for k in range(nv):
         qd_p = qd.copy(); qd_p[k] += h
         qd_m = qd.copy(); qd_m[k] -= h
-        c_p, *_ = ref.inverse_dynamics(q, qd_p, qdd, GRAVITY=-9.81)
-        c_m, *_ = ref.inverse_dynamics(q, qd_m, qdd, GRAVITY=-9.81)
+        c_p, *_ = ref.inverse_dynamics(q, qd_p, qdd, gravity=-9.81)
+        c_m, *_ = ref.inverse_dynamics(q, qd_m, qdd, gravity=-9.81)
         dqd_fd[:, k] = (np.asarray(c_p) - np.asarray(c_m)) / (2 * h)
     err = float(np.max(np.abs(dqd_analytic - dqd_fd)))
     assert err < 1e-4, f"dc_dqd analytic vs FD mismatch: {err:.2e}"

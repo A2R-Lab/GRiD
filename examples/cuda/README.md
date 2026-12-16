@@ -5,7 +5,7 @@ high-level `grid_rbd` Python wrapper hides that CUDA; this directory shows how t
 call it yourself, which is what you do when you fuse GRiD dynamics into your own
 MPC/RL/controls kernel.
 
-The notebook [`../notebooks/07_inline_cuda.ipynb`](../notebooks/07_inline_cuda.ipynb)
+The notebook [`../notebooks/08_inline_cuda.ipynb`](../notebooks/08_inline_cuda.ipynb)
 is the tutorial version of this directory: it generates `grid.cuh`, writes a
 small kernel, compiles it with `nvcc` inline, and validates vs `RBDReference`,
 all in one *Run All*. This directory is the fuller, scripted walkthrough.
@@ -22,7 +22,6 @@ runs on an RTX 5090 (`sm_120`) and is numerically validated against the
 | `inverse_dynamics_kernel_example.cu` | the flagship: three hand-written kernels (`_device`, `_inner`, batched) |
 | `idsva_so_host_example.cu` | a heavy second-order kernel (`idsva_so`) via the host function (`grid::idsva_so<T, ...>`) |
 | `fused_control_step/` | the deep tutorial: a computed-torque control step fused into one kernel around `grid::inverse_dynamics_device`, checked and timed against the host-function path (`build_and_time.sh`) |
-| `gen_iiwa14_header.py` | the one-line codegen invocation, wrapped in a CLI |
 | `validate.py` / `validate_so.py` | diff the examples' output against the `RBDReference` oracle |
 | `build_and_validate.sh` | generate, compile, run and validate both examples, end to end |
 | `wrapper_types.md` | the `_inner`, `_device`, `_kernel`, host function and batch surface tour |
@@ -39,20 +38,15 @@ the oracle (`worst rel_err ≈ 2.7e-07` on this box, float32, tol 1e-4).
 
 ## Step by step
 
-### 0. Generate the header for your robot (one line of Python)
+### 0. Generate the header for your robot (one command)
 
-```python
-from URDFParser import URDFParser
-from grid_codegen import GRiDCodeGenerator
-
-robot = URDFParser().parse("grid_assets/robots/iiwa14.urdf", floating_base=False)  # or your own URDF
-GRiDCodeGenerator(robot, FILE_NAMESPACE="grid").gen_all_code(
-    algorithm_list=["inverse_dynamics"], output_path="grid.cuh")
+```bash
+grid-generate grid_assets/robots/iiwa14.urdf --algorithm-list inverse_dynamics -o grid.cuh   # or your own URDF
 ```
 
-`algorithm_list` restricts codegen to the kernels you need (smaller header,
-faster `nvcc`). `gen_iiwa14_header.py` is exactly this, behind a `--output` flag.
-Run it from the repo root (the editable install provides the imports).
+`--algorithm-list` restricts codegen to the kernels you need (smaller header,
+faster `nvcc`). `build_and_validate.sh` runs this command. More commands are in
+[`../codegen/README.md`](../codegen/README.md).
 
 ### 1. Include it
 
@@ -223,7 +217,7 @@ release measurements page, not to this README.
 
 ## Adapting to another robot / algorithm
 
-1. Change the URDF in `gen_iiwa14_header.py` (and `floating_base=True` for a
+1. Change the URDF in the `grid-generate` command (and add `-f` for a
    floating base; then `q` is length `NUM_JOINTS` while `qd`/`qdd`/torques are
    length `NUM_VEL`, and you load via the floating helpers; see
    `test/cuda_equivalents/cuda_equivalence_runner.cu` for the floating pattern).

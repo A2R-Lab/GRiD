@@ -141,7 +141,7 @@ def test_integrator_backward_and_torque_cotangent(composed, backend, mjx):
     if mjx and h.floating_base and any(getattr(j, "is_mimic", False)
                                       for j in ref.robot.get_joints_ordered_by_id()):
         # This existing support boundary is not broadened by the merge.
-        with pytest.raises(ValueError, match="mjx kernel twins"):
+        with pytest.raises(ValueError, match="MuJoCo kernel twins"):
             grid_rbd.get_robot(h.name, backend=backend, output_convention="mujoco")
         return
     qr, vr, ur = [x[0].astype(float) for x in (q, v, u)]

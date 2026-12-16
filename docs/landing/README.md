@@ -6,8 +6,8 @@ Building the website does not trigger GPU runs or collect benchmark data.
 ## Build and review locally
 
 The build recipe is kept in one place — the *Documentation* section of
-`docs/source/contribution_guidelines.rst` (rendered at
-`/GRiD/docs/contribution_guidelines.html`). It is exactly what the GitHub Pages
+`docs/source/contributing/contribution_guidelines.rst` (rendered at
+`/GRiD/docs/contributing/contribution_guidelines.html`). It is exactly what the GitHub Pages
 workflow (`.github/workflows/gh-pages.yml`) runs, from the repository root; a
 developer install already has the docs dependencies (`docs/requirements.txt`):
 
@@ -49,6 +49,17 @@ peers or packaging, and deploys only on pushes to `main`. Old HTML URLs redirect
 to the corresponding `/docs/` page, preserving query strings and fragments.
 Explicit aliases cover the old user-guide landing page and renamed/retired pages;
 anchors on retired pages may no longer have a matching section.
+A page that leaves `docs/source` gets an entry in `docs/site_moves.json`: the assembler
+writes a redirect at its old path under the legacy root and under `/docs/`, and sends each old
+section anchor to the page that holds the section now. A section id that leaves a page which is
+still built goes in the `retired_anchors` list of the same file, as an entry with the fields `page`
+(the page that had the id), `anchor` (the old id) and `new` (the `page#id` that holds the section
+now, or `#id` when it is on the same page). The assembler keeps the old id on the built page: in
+front of the section that replaced it, or, when the section went to another page, at the top of the
+page with a script that forwards the fragment and keeps the query string.
+`docs/check_site.py` follows every path and
+anchor recorded in `docs/site_inventory.json` to an existing section, and `docs/MOVES_0_7_6.md`
+is the ledger written from the same file (`python docs/build_site.py --write-ledger`).
 
 Styling follows GLASS / GATO / Nerfies under CC BY-SA 4.0, with attribution in the
 footer. Fonts use local system stacks so the cover needs no third-party assets.

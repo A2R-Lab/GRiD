@@ -169,3 +169,30 @@ def test_contact_fext_floating_dynamics_only_subset_matches_host_map(go2_subset_
     contact_bodies = sorted({int(fr["jid"]) for fr in frames})
     nz = [b for b in range(NB) if np.max(np.abs(fext[6 * b:6 * b + 6])) > 1e-6]
     assert nz == contact_bodies, f"f_ext nonzero on {nz}, expected {contact_bodies}"
+
+
+def test_four_foot_loads_through_both_dynamics_kernels_on_the_subset_build(go2_subset_contact):
+    """All four feet loaded at once, fed to inverse and to forward dynamics of a build
+    that has no kinematics algorithm (the case the retired multi_contact_fext example ran
+    without checking): forward dynamics under the load returns the acceleration that
+    inverse dynamics under the same load was asked for, and the load matters."""
+    h = go2_subset_contact
+    rng = np.random.default_rng(20261209)
+    batch = 4
+    q = np.zeros((batch, h.nq), dtype=np.float32)
+    quat = rng.standard_normal((batch, 4))
+    q[:, 3:7] = quat / np.linalg.norm(quat, axis=1, keepdims=True)
+    q[:, 7:] = rng.uniform(-0.3, 0.3, size=(batch, h.nq - 7))
+    qd, qdd = rng.uniform(-0.5, 0.5, size=(2, batch, h.nv)).astype(np.float32)
+    f_c = np.zeros((batch, 6 * len(_GO2_FEET)), dtype=np.float32)
+    for foot in range(len(_GO2_FEET)):
+        f_c[:, 6 * foot + 3:6 * foot + 6] = [3.0 * foot, -2.0, 40.0]     # world-aligned force per foot
+    f_ext = h.contact_fext(q, f_c)
+
+    tau_free = h.inverse_dynamics(q, qd, qdd)
+    tau = h.inverse_dynamics(q, qd, qdd, f_ext=f_ext)
+    assert np.max(np.abs(tau - tau_free)) > 1.0
+    np.testing.assert_allclose(h.forward_dynamics(q, qd, tau, f_ext=f_ext), qdd, atol=2e-3)
+    # The same torque without the load does not give that acceleration.
+    assert np.max(np.abs(h.forward_dynamics(q, qd, tau) - qdd)) > 1.0
+

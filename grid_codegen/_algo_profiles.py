@@ -162,6 +162,12 @@ def normalize_codegen_algorithms(gen, codegen_profile = "all", algorithm_list = 
     # emitted an nvcc-rejected header (multi-TU family split, 2026-10-09).
     if "forward_dynamics_parameter_gradient" in algorithms:
         algorithms.update({"inverse_dynamics", "minv", "forward_dynamics", "inverse_dynamics_regressor"})
+    # The regressor walk starts from the RNEA forward sweep (inverse_dynamics_inner_vaf,
+    # emitted only by the inverse_dynamics block): a bare
+    # algorithm_list=["inverse_dynamics_regressor"] emitted a header that called an
+    # undefined device function (2026-12-06; the "regressor" profile lists both).
+    if "inverse_dynamics_regressor" in algorithms:
+        algorithms.add("inverse_dynamics")
     if "forward_dynamics_armature_gradient" in algorithms:
         algorithms.update({"inverse_dynamics", "minv", "forward_dynamics"})
     if "inverse_dynamics_gradient" in algorithms:

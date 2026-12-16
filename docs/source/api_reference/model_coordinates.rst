@@ -1,10 +1,10 @@
 Model coordinates and named frames
 ==================================
 
-A model descriptor records the coordinates and frames used by a generated
-model. Applications can use it to interpret states and attach tools without
-parsing generated functions or keeping a second joint table. It does not
-define actuation, select a solver, or certify every operation for every model.
+A model descriptor records the coordinates and frames of a generated model.
+Use it to interpret states and attach tools without parsing generated
+functions or keeping a second joint table. It does not define actuation,
+select a solver or certify every operation for every model.
 
 Inspecting a model
 ------------------
@@ -16,35 +16,45 @@ Inspecting a model
    model = describe_model("robot.urdf", floating_base=True)
    print(model["nq"], model["nv"], model["descriptor_id"])
 
-This call uses the installed parser but needs neither a GPU nor a compiler.
-Unknown options and schema versions are errors. Schema 1 uses quaternion
-coordinates. The raw generator's legacy Euler-coordinate path is unchanged
-but does not emit schema-1 metadata.
+The call needs neither a GPU nor a compiler. Unknown options and schema
+versions are errors. Schema 1 uses quaternion coordinates; the raw
+generator's Euler-coordinate path does not emit schema-1 metadata.
 
-The generated header exposes the same data through ``grid::model``. Library
-generation saves ``model_descriptor.json`` beside that header. A Python
-handle's ``model_descriptor`` property returns an independent copy of its
-baked description. This is always GRiD-native metadata, including when the
-handle's output adapter is set to MuJoCo conventions.
+.. list-table:: Where the descriptor is available
+   :header-rows: 1
+   :widths: 36 64
+
+   * - Place
+     - Form
+   * - ``describe_model(...)``
+     - a dictionary
+   * - generated header
+     - ``grid::model``
+   * - library generation
+     - ``model_descriptor.json`` beside the header
+   * - Python handle
+     - ``model_descriptor``, an independent copy. It is always in GRiD's
+       native convention, including when the handle's output convention is
+       MuJoCo.
 
 Coordinate ownership
 --------------------
 
-``nq`` counts configuration entries, ``nv`` counts velocity/tangent entries,
-``nj`` counts effective joints, and ``nb`` counts effective bodies. The root
-reference has body ID -1 and is excluded from ``nb``. Effective joint and
-body IDs follow the parsed tree, not XML tag order. Fixed joints are merged;
-planar and non-root floating joints may become scalar joints. The descriptor
-reports those effective joints rather than inventing a native representation.
+``nq`` counts configuration entries, ``nv`` velocity (tangent) entries,
+``nj`` effective joints and ``nb`` effective bodies. The root reference has
+body ID -1 and is not counted in ``nb``. Effective joint and body IDs follow
+the parsed tree, not XML tag order. Fixed joints are merged, and planar and
+non-root floating joints may become scalar joints; the descriptor reports
+the effective joints.
 
-Each joint records its parent and child body. Use those mappings rather than
-coordinate offsets to index bodies. A floating base is an effective body.
-A decomposition body remains a body even when it has no mass.
+Each joint records its parent and child body. Index bodies through those
+mappings, not through coordinate offsets. A floating base is an effective
+body. A decomposition body is a body even when it has no mass.
 
-Independent joints own disjoint ``q_start`` and ``v_start`` blocks. Their
-``local_nq`` and ``local_nv`` widths partition the input vectors exactly.
-``configuration_layout`` is a derived view of these blocks, sorted by q start.
-The historical Python ``num_joints`` property means nq; ``joint_names`` is
+Independent joints own disjoint ``q_start`` and ``v_start`` blocks, and
+their ``local_nq`` and ``local_nv`` widths partition the input vectors
+exactly. ``configuration_layout`` is a view of these blocks sorted by q
+start. The Python property ``num_joints`` equals ``nq``. ``joint_names`` is
 indexed by effective joint ID, not by q or v slot.
 
 .. list-table:: Local parameterizations
@@ -69,23 +79,22 @@ indexed by effective joint ID, not by q or v slot.
      - [x,y,z,qx,qy,qz,qw]
      - Local [vx,vy,vz,wx,wy,wz]
 
-Internal spatial vectors often use angular-before-linear ordering. They are
-not the public floating velocity vector. Quaternion velocity is a tangent
-vector, not four quaternion rates. Invalid quaternions are not normalized
-by metadata inspection.
+Internal spatial vectors often place angular before linear components. They
+are not the public floating velocity vector. A quaternion velocity is a
+tangent vector, not four quaternion rates. Metadata inspection does not
+normalize an invalid quaternion.
 
-Mimic joints retain their bodies but own no configuration block: both starts
-are null. Their flattened relation is
-``theta = multiplier * q[leader.q_start] + offset``. The local velocity is
-``multiplier * v[leader.v_start]``. A null leader denotes a constant joint:
-its multiplier is zero, and it reads no input slot. Local widths describe
-the joint motion, not additional independent coordinates. No multi-DoF mimic
-semantics are introduced by the descriptor.
+A mimic joint keeps its body and owns no configuration block: both starts
+are null. Its relation is ``theta = multiplier * q[leader.q_start] +
+offset``, and its local velocity is ``multiplier * v[leader.v_start]``. A
+null leader denotes a constant joint, with multiplier zero and no input
+slot. Local widths describe the joint motion, not additional independent
+coordinates.
 
-Limits remain attached to each effective joint. Null means no finite bound,
-not zero; continuous joints have no position interval. No quaternion box or
-sampling policy is fabricated. Ownership and effort bounds do not define a
-control dimension, transmission or underactuation policy.
+Limits are attached to each effective joint. Null means no finite bound,
+not zero. A continuous joint has no position interval, and no box is
+invented for a quaternion. Ownership and effort bounds do not define a
+control dimension, a transmission or an underactuation policy.
 
 Transforms and frames
 ---------------------
@@ -194,9 +203,8 @@ its generated-header representation, and the header/binary hashes without
 reading the original source or invoking a compiler. These are consistency
 checks, not authentication against an attacker replacing all files and hashes.
 
-Consumer artifact schema 2 requires this association. Rebuild older prepared
-artifacts once; do not copy a new descriptor onto an old binary. Production
-consumer pins are not changed by this migration mechanism.
+Consumer artifact schema 2 requires this association. Rebuild an older
+prepared artifact; do not copy a new descriptor onto an old binary.
 
 Support boundary
 ----------------

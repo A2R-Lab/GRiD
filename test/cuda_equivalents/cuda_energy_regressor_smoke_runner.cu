@@ -81,7 +81,7 @@ int run(const int _req_threads) {
     for (int i = 0; i < grid::NUM_VEL; ++i) hd_data->h_q_qd[grid::NUM_JOINTS + i] = hd_data->h_q_qd_u[grid::NUM_POS + i];
 
     grid::kinetic_energy_regressor<T>(
-        hd_data, d_robot_model, gravity, 1, block_dimms, thread_dimms, streams
+        hd_data, d_robot_model, 1, block_dimms, thread_dimms, streams
     );
     gpuErrchk(cudaPeekAtLastError());
     grid::potential_energy_regressor<T>(

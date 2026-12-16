@@ -201,7 +201,7 @@ def test_cuda_fd_parameter_gradient_matches_reference(robot_id, base_mode, tmp_p
 
         # numpy reference: dqdd/dpi = -Minv . Y(q,qd,FD(q,qd,u))
         G_ref = np.asarray(
-            reference.forward_dynamics_parameter_gradient(q, qd, u, GRAVITY=-9.81), dtype=np.float64
+            reference.forward_dynamics_parameter_gradient(q, qd, u, gravity=-9.81), dtype=np.float64
         )
         assert G_cuda.shape == G_ref.shape, (
             f"{robot_id}: CUDA dqdd/dpi shape {G_cuda.shape} != ref {G_ref.shape}"

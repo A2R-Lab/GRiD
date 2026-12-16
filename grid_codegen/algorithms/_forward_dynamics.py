@@ -1,5 +1,8 @@
+from grid_codegen.helpers._call_arguments import call_arguments, ordered_arguments
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
+from grid_codegen.kernel_sigs import HostSpec, kernel_definition
 
-from grid_codegen.helpers._code_generation_helpers import gen_emit_host_result_transfer, gen_workspace_repoint_line, host_mode_flags, host_std_func_params, mangle_host_func_defs, wrap_host_single_call_timing
+from grid_codegen.helpers._code_generation_helpers import gen_emit_host_result_transfer, gen_workspace_repoint_line, host_mode_flags, host_std_func_params, wrap_host_single_call_timing
 
 
 def gen_forward_dynamics_inner_temp_mem_size(self, minv_f_in_smem = True):
@@ -23,17 +26,9 @@ def gen_forward_dynamics_inner_temp_mem_size(self, minv_f_in_smem = True):
         return n*n + max(minv_footprint, id_band)
 
 def gen_forward_dynamics_finish_function_call(self, updated_var_names = None):
-    var_names = dict( \
-        s_qdd_name = "s_qdd", \
-        s_u_name = "s_u", \
-        s_c_name = "s_c", \
-        s_Minv_name = "s_Minv"
-    )
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
-    code = "forward_dynamics_finish<T>(" + var_names["s_qdd_name"] + ", " + var_names["s_u_name"] + ", " + \
-                                           var_names["s_c_name"] + ", " + var_names["s_Minv_name"] + ");"
+    var_names = call_arguments(
+        updated_var_names, "s_qdd", "s_u", "s_c", "s_Minv")
+    code = "forward_dynamics_finish<T>(" + ordered_arguments(var_names, "s_qdd", "s_u", "s_c", "s_Minv") + ");"
     self.gen_add_code_line(code)
 
 def gen_forward_dynamics_finish(self):
@@ -60,20 +55,9 @@ def gen_forward_dynamics_finish(self):
 
 def gen_forward_dynamics_inner_function_call(self, updated_var_names = None,
                                              minv_f_in_smem_expr = "true"):
-    var_names = dict( \
-        s_q_name = "s_q", \
-        s_qd_name = "s_qd", \
-        s_qdd_name = "s_qdd", \
-        s_u_name = "s_u", \
-        s_temp_name = "s_temp", \
-        d_workspace_name = "nullptr", \
-        d_f_ext_name = "d_f_ext", \
-        gravity_name = "gravity", \
-        d_robotModel_name = "d_robotModel"
-    )
-    if updated_var_names is not None:
-        for key,value in updated_var_names.items():
-            var_names[key] = value
+    var_names = call_arguments(
+        updated_var_names, "s_q", "s_qd", "s_qdd", "s_u", "s_temp", "d_f_ext", "gravity", "d_robotModel",
+        d_workspace="nullptr")
     # Inner-controlled placement: forward_dynamics_inner is keyed on bool
     # MINV_F_IN_SMEM and slices the internal Minv F-region from s_temp (smem) or
     # d_workspace (global) itself. The caller passes both arenas + the placement;
@@ -84,9 +68,8 @@ def gen_forward_dynamics_inner_function_call(self, updated_var_names = None,
     # inner / fdsva_so kernels) already has d_robotModel in scope. Off-build relies
     # on the trailing default, keeping the emitted CUDA byte-identical.
     _fd_rt_jd = (", " + var_names["d_robotModel_name"]) if self._emits_model_ptr() else ""
-    fd_code_start = "forward_dynamics_inner<T, " + minv_f_in_smem_expr + ">(" + var_names["s_qdd_name"] + ", " + var_names["s_q_name"] + ", " + \
-                                                   var_names["s_qd_name"] + ", " + var_names["s_u_name"] + ", "
-    fd_code_end = var_names["s_temp_name"] + ", " + var_names["d_workspace_name"] + ", " + var_names["d_f_ext_name"] + ", " + var_names["gravity_name"] + _fd_rt_jd + ");"
+    fd_code_start = "forward_dynamics_inner<T, " + minv_f_in_smem_expr + ">(" + ordered_arguments(var_names, "s_qdd", "s_q", "s_qd", "s_u") + ", "
+    fd_code_end = ordered_arguments(var_names, "s_temp", "d_workspace", "d_f_ext", "gravity") + _fd_rt_jd + ");"
     fd_code_middle = self.gen_insert_helpers_function_call()
     fd_code = fd_code_start + fd_code_middle + fd_code_end
     self.gen_add_code_line(fd_code)
@@ -99,8 +82,8 @@ def gen_forward_dynamics_inner(self):
                    "s_q is the vector of joint positions", \
                    "s_qd is the vector of joint velocities", \
                    "s_u is the vector of joint input torques", \
-                   "s_temp is the (shared) scratch; size FD_INNER_SMEM_BYTES<T, MINV_F_IN_SMEM>()", \
-                   "d_workspace is the global scratch; size FD_INNER_WORKSPACE_BYTES<T, MINV_F_IN_SMEM>() (= 6*NV*NV when !MINV_F_IN_SMEM, else 0). Pass nullptr when MINV_F_IN_SMEM", \
+                   "s_temp is the (shared) scratch; size FD_INNER_SMEM_BYTES<T, MINV_F_IN_SMEM>() (= " + str(self.gen_forward_dynamics_inner_temp_mem_size(minv_f_in_smem=True)) + " elements of T when MINV_F_IN_SMEM, else " + str(self.gen_forward_dynamics_inner_temp_mem_size(minv_f_in_smem=False)) + ")", \
+                   "d_workspace is the global scratch; size FD_INNER_WORKSPACE_BYTES<T, MINV_F_IN_SMEM>() (= " + str(6*n*n) + " elements of T when !MINV_F_IN_SMEM, else 0). Pass nullptr when MINV_F_IN_SMEM", \
                    "d_f_ext is the (optional) GLOBAL external forces, body-major 6*NUM_BODIES local-frame, or nullptr", \
                    "gravity is the gravity constant"]
     func_def_start = "void forward_dynamics_inner(T *s_qdd, const T *s_q, const T *s_qd, const T *s_u, "
@@ -277,10 +260,8 @@ def gen_forward_dynamics_kernel(self, single_call_timing = False):
                    "d_f_ext is the (optional) GLOBAL external forces, body-major 6*NUM_BODIES local-frame, or nullptr", \
                    "gravity is the gravity constant", \
                    "num_timesteps is the length of the trajectory points we need to compute over (or overloaded as test_iters for timing)"]
-    func_def_start = "void forward_dynamics_kernel(T *d_qdd, unsigned char *d_workspace, const T *d_q_qd_u, const int stride_q_qd_u, "
-    func_def_end = "T *d_f_ext, const robotModel<T> *d_robotModel, const T gravity, const int NUM_TIMESTEPS) {"
     func_notes = []
-    func_def = func_def_start + func_def_end
+    func_def = kernel_definition("forward_dynamics")
     if single_call_timing:
         func_def = func_def.replace("kernel(", "kernel_single_timing(")
     self.gen_add_func_doc("Computes forward dynamics",func_notes,func_params,None)
@@ -307,9 +288,7 @@ def gen_forward_dynamics_host(self, mode = 0):
     # define function def and params
     func_params = host_std_func_params()
     func_notes = []
-    func_def_start = "void forward_dynamics(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, const T gravity, const int num_timesteps,"
-    func_def_end =   "                      const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec("forward_dynamics")
     # then generate the code
     self.gen_add_func_doc("Compute the RNEA (Recursive Newton-Euler Algorithm)",\
                           func_notes,func_params,None)
@@ -317,17 +296,11 @@ def gen_forward_dynamics_host(self, mode = 0):
     # (naming the tier positionally to reach the trailing flag). Default false ->
     # byte-identical pin codegen.
     mjx_host = self.robot.floating_base
-    if mjx_host:
-        self.gen_add_code_line("template <typename T, gridDataKind KIND = GRID_DATA_ALL, bool MUJOCO_OUTPUT = false, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    else:
-        self.gen_add_code_line("template <typename T, gridDataKind KIND = GRID_DATA_ALL, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>")
-    self.gen_add_code_line("__host__")
-    self.gen_add_code_line(func_def_start)
-    self.gen_add_code_line(func_def_end, True)
-    self.gen_add_code_line("static_assert(KIND == GRID_DATA_ALL || KIND == GRID_DATA_DYNAMICS, \"forward_dynamics requires all-data or dynamics gridData\");")
+    gen_host_wrapper(self, host, single_call_timing, compute_only,
+        mujoco=mjx_host, compressed=False)
     fd_kernel_tmpl = "forward_dynamics_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "forward_dynamics_kernel<T, RESOURCE_TIER>"
     func_call_start = fd_kernel_tmpl + "<<<block_dimms,thread_dimms,FORWARD_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_qdd,hd_data->d_workspace,hd_data->d_q_qd_u,stride_q_qd_u,"
-    func_call_end = "hd_data->d_f_ext,d_robotModel,gravity,num_timesteps);"
+    func_call_end = "d_robotModel,d_f_ext,gravity,num_timesteps);"
     if single_call_timing:
         func_call_start = func_call_start.replace("forward_dynamics_kernel<","forward_dynamics_kernel_single_timing<")
     self.gen_add_code_line("int stride_q_qd_u = 3*NUM_JOINTS;")

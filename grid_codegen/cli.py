@@ -17,17 +17,7 @@ np.set_printoptions(precision=4, suppress=True, linewidth=100)
 # ---------------------------------------------------------------------------
 
 def printUsage(NO_ARG_OPTION=False):
-    print("Usage is: script.py PATH_TO_URDF (-t FIXED_TARGET_NAMES) (-n FILE_NAMESPACE_NAME) (-d) (-f) (-p) (-c) (--collision-res RES) (--collision-native) (--algorithm-list LIST) (--no-mujoco-kernels) (-o OUTPUT)")
-    print("                    where -d indicates full debug mode")
-    print("                    where -f indicates floating base")
-    print("                    where -p adds a planar base (planar_base_joint, coordinates px py theta; not with -f)")
-    print("                    where -c spherizes collision geometry and emits grid_collision (config_free)")
-    print("                    where --collision-res sets the sphere spacing (comma-separated for a broad->fine cascade)")
-    print("                    where --collision-native uses the URDF's native collision primitives (implies -c)")
-    print("                    where --algorithm-list subsets the emitted algorithms/profiles (comma-separated; shrinks big-robot builds)")
-    print("                    where --no-mujoco-kernels skips the mjx twins (the dominant humanoid build cost)")
-    print("                    where -o sets the output header path (default grid.cuh)")
-    print("                    where --print-nvcc-flags prints the nvcc flags to compile the header with and exits")
+    _argument_parser(NO_ARG_OPTION).print_help()
     if NO_ARG_OPTION:
         print("Alternative usage assuming grid.cuh is already generated: script.py")
 
@@ -45,14 +35,33 @@ def validateFile(FILE_PATH, NO_ARG_OPTION=False):
         sys.exit(1)
 
 
-def parseInputs(NO_ARG_OPTION=False):
+def _scalar_or_vector(raw):
+    try:
+        values = [float(item) for item in raw.split(",")]
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected a scalar or comma-separated vector") from exc
+    return values[0] if len(values) == 1 else values
+
+
+def _argument_parser(NO_ARG_OPTION):
     parser = argparse.ArgumentParser(
         description="Process a URDF file and Generate Optimized CUDA Kinematics and Dynamics Code."
     )
     parser.add_argument("urdf_path", nargs="?" if NO_ARG_OPTION else None,
                         help="The path to the URDF file")
-    parser.add_argument("-t", "--fixed-target-names", default="", type=str,
+    parser.add_argument("-t", "--fixed-target-names", "--ee-joint-names", default="", type=str,
                         help="Fixed joint kinematic target names")
+    parser.add_argument("--dtype", choices=("float32", "float64"), default="float32")
+    parser.add_argument("--use-joint-dynamics", action="store_true")
+    parser.add_argument("--friction-model", choices=("sign", "tanh"), default="sign")
+    parser.add_argument("--friction-width", type=_scalar_or_vector)
+    parser.add_argument("--armature", type=_scalar_or_vector)
+    for table in ("inertia", "transform", "joint-dynamics", "armature"):
+        parser.add_argument(f"--runtime-{table}", action="store_true")
+    parser.add_argument("--assume-unit-quaternions", action="store_true")
+    parser.add_argument("--enable-contact-runtime", action="store_true")
+    parser.add_argument("--contact-frames", nargs="+", metavar="JOINT")
+    parser.add_argument("--cost-frames", nargs="+", metavar="FRAME")
     parser.add_argument("-n", "--namespace", default="grid", type=str,
                         help="File namespace name")
     parser.add_argument("-d", "--debug", default=False, action="store_true",
@@ -89,7 +98,7 @@ def parseInputs(NO_ARG_OPTION=False):
     parser.add_argument("--algorithm-list", default=None, type=str,
                         help="Comma-separated algorithm/profile subset to emit (e.g. "
                              "'dynamics' or 'inverse_dynamics,minv,forward_dynamics'). "
-                             "Default: the full 'all' profile. Subsetting is how "
+                             "Default: the same full profile and opt-in operations as the Python binding. Subsetting is how "
                              "big-robot (humanoid) builds stay inside RAM.")
     parser.add_argument("--no-mujoco-kernels", default=False, action="store_true",
                         help="Skip instantiating the MuJoCo-convention (mjx) kernel twins "
@@ -99,7 +108,7 @@ def parseInputs(NO_ARG_OPTION=False):
                         help="Output header path (default grid.cuh in the current directory)")
     parser.add_argument("--report-sphere-overlap", type=pathlib.Path, metavar="JSON",
                         help="Save the CPU overlap report for the fine sphere cover (implies -c)")
-    parser.add_argument("--overlap-poses", type=pathlib.Path, metavar="JSON",
+    parser.add_argument("--overlap-poses", "--overlap-named-poses", type=pathlib.Path, metavar="JSON",
                         help="Add named GRiD-order configurations from a JSON object to the overlap sample")
     parser.add_argument("--overlap-margin-m", type=float, metavar="METRES",
                         help="Also report clearances below this margin; exclusions use strict overlap only")
@@ -115,6 +124,11 @@ def parseInputs(NO_ARG_OPTION=False):
                         help="Print the nvcc flags to compile a generated header with "
                              "(the list the Python wrapper and the tests use) and exit; "
                              "needs no URDF")
+    return parser
+
+
+def parseInputs(NO_ARG_OPTION=False):
+    parser = _argument_parser(NO_ARG_OPTION)
     args = parser.parse_args()
     for limit in (args.warn_origin_m, args.warn_origin_rad):
         if limit is not None:
@@ -143,7 +157,10 @@ def parseInputs(NO_ARG_OPTION=False):
     # consumer's unpack).
     if args.spherized_urdf and args.collision_native:
         parser.error('--spherized-urdf and --collision-native select different geometry models')
-    if args.floating_base and args.planar_base:
+    from grid_codegen.build_options import BuildOptions, DEFAULT_ALGORITHMS, split_algorithm_list
+    try:
+        BuildOptions(floating_base=args.floating_base, planar_base=args.planar_base).validate_base()
+    except ValueError:
         parser.error('-f/--floating-base and -p/--planar-base are mutually exclusive')
     if args.overlap_margin_m is not None and args.report_sphere_overlap is None:
         parser.error("--overlap-margin-m requires --report-sphere-overlap")
@@ -166,9 +183,13 @@ def parseInputs(NO_ARG_OPTION=False):
         sys.exit(1)
     if args.floating_base:
         args.debug = False
-    if args.algorithm_list is not None:
-        args.algorithm_list = [a.strip() for a in args.algorithm_list.replace(";", ",").split(",")
-                               if a.strip()]
+    args.algorithm_list = (list(DEFAULT_ALGORITHMS) if args.algorithm_list is None
+                           else split_algorithm_list(args.algorithm_list))
+    try:
+        BuildOptions(algorithm_list=args.algorithm_list, use_joint_dynamics=args.use_joint_dynamics,
+                     friction_model=args.friction_model, friction_width=args.friction_width).code_options()
+    except ValueError as exc:
+        parser.error(str(exc))
 
     print("Running with: DEBUG_MODE = " + str(args.debug))
     print("           FLOATING_BASE = " + str(args.floating_base))
@@ -261,7 +282,17 @@ def main():
               "--spherized-urdf with a sphere model you already have.")
         sys.exit(1)
 
-    codegen = GRiDCodeGenerator(robot, args.debug, True, FILE_NAMESPACE=args.namespace)
+    codegen = GRiDCodeGenerator(
+        robot, args.debug, True, FILE_NAMESPACE=args.namespace, dtype=args.dtype,
+        USE_JOINT_DYNAMICS=args.use_joint_dynamics, FRICTION_MODEL=args.friction_model,
+        FRICTION_WIDTH=0.03 if args.friction_width is None else args.friction_width,
+        armature=args.armature, runtime_joint_dynamics=args.runtime_joint_dynamics,
+        runtime_armature=args.runtime_armature,
+    )
+    contact_frames = None
+    if args.contact_frames:
+        from grid_codegen.algorithms._f_ext_contact import contact_frames_from_urdf
+        contact_frames = contact_frames_from_urdf(robot, args.contact_frames)
     if args.algorithm_list is not None:
         # The same check gen_all_code runs, done first so a typo exits with a
         # message instead of a traceback from inside the generator.
@@ -289,7 +320,12 @@ def main():
         exclude_always_overlapping=args.exclude_always_overlapping,
         overlap_named_poses=named_poses, overlap_margin_m=args.overlap_margin_m,
         algorithm_list=args.algorithm_list,
-        enable_mujoco_kernels=(False if args.no_mujoco_kernels else None),
+        enable_mujoco_kernels=not args.no_mujoco_kernels,
+        assume_unit_quaternions=args.assume_unit_quaternions,
+        runtime_inertia=args.runtime_inertia, runtime_transform=args.runtime_transform,
+        runtime_joint_dynamics=args.runtime_joint_dynamics, runtime_armature=args.runtime_armature,
+        enable_contact_runtime=args.enable_contact_runtime, contact_frames=contact_frames,
+        cost_frames=args.cost_frames,
         output_path=args.output,
         emit_plant=(True if args.plant else None),
     )

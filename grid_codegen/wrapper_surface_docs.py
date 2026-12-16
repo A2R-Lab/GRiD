@@ -24,7 +24,7 @@ JAX_OP_DOCS: dict[str, str] = {
         '// Single flat buffer; the Python layer splits the (p_com, J_com) tuple.\n'
     ),
     'coriolis_matrix': (
-        '// coriolis_matrix(q, qd) → C(q,qd), NV*NV row-major  [d_workspace, gravity]\n'
+        '// coriolis_matrix(q, qd) → C(q,qd), NV*NV row-major  [d_workspace]\n'
     ),
     'crba': (
         '// crba(q) → M  (kernel writes the full mass matrix; no symmetrize needed)\n'
@@ -109,7 +109,7 @@ JAX_OP_DOCS: dict[str, str] = {
         '// Q_QD_U_STRIDE), the qdd occupying the u-slot — mirroring idsva_so.\n'
     ),
     'kinetic_energy_regressor': (
-        '// kinetic_energy_regressor(q, qd) → y_KE, 10*NUM_BODIES  [gravity, no workspace]\n'
+        '// kinetic_energy_regressor(q, qd) → y_KE, 10*NUM_BODIES  [no workspace]\n'
     ),
     'minv': (
         '// minv(q) → Minv  (kernel writes lower triangle only; symmetrize Python-side)\n'

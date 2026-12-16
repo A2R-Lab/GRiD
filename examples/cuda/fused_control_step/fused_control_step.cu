@@ -20,7 +20,7 @@
 // numbers belong to a quiet GPU; the correctness check is valid anywhere.
 //
 // Header: generated with algorithm_list=["inverse_dynamics"] by
-// examples/cuda/gen_iiwa14_header.py (build_and_time.sh runs it). The same
+// `grid-generate ... --algorithm-list inverse_dynamics` (build_and_time.sh runs it). The same
 // code works for any fixed-base robot header; a floating base changes the
 // input widths (see examples/cuda/README.md, "Adapting to another robot").
 // =============================================================================
@@ -29,6 +29,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -133,7 +134,7 @@ static void layered_control_step(
         }
     // stage 2: host-to-device copies, the generated kernel, device-to-host copy
     grid::inverse_dynamics<T, /*USE_QDD_FLAG=*/true, /*USE_COMPRESSED_MEM=*/true>(
-        hd_data, d_robotModel, gravity, b.B, dim3(b.B), dim3(threads), streams);
+        hd_data, d_robotModel, nullptr, gravity, b.B, dim3(b.B), dim3(threads), streams);
     // stage 3 on the host
     for (int e = 0; e < b.B * n; ++e) {
         b.tau[e] = hd_data->h_c[e];
@@ -169,6 +170,8 @@ static Batch<T> make_batch(int B) {
 template <typename T>
 static double worst_rel_err(const std::vector<T> &a, const std::vector<T> &ref, int B) {
     constexpr int n = grid::NUM_JOINTS;
+    if (B <= 0 || a.size() != static_cast<size_t>(B) * n || a.size() != ref.size())
+        return std::numeric_limits<double>::infinity();
     double worst = 0.0;
     for (int k = 0; k < B; ++k) {
         double num = 0.0, den = 0.0;
@@ -176,6 +179,8 @@ static double worst_rel_err(const std::vector<T> &a, const std::vector<T> &ref, 
             const double d = double(a[k * n + i]) - double(ref[k * n + i]);
             num += d * d; den += double(ref[k * n + i]) * double(ref[k * n + i]);
         }
+        if (!std::isfinite(num) || !std::isfinite(den))
+            return std::numeric_limits<double>::infinity();
         worst = std::max(worst, std::sqrt(num) / std::max(std::sqrt(den), 1e-9));
     }
     return worst;
@@ -189,6 +194,7 @@ static double median(std::vector<float> v) {
 
 struct Options {
     int batch = 256, repeats = 200, threads = 128, warmup = 20;
+    bool correctness_only = false;
     std::string json, arch = "unknown";
 };
 
@@ -204,11 +210,13 @@ static Options parse(int argc, char **argv) {
         else if (a == "--repeats") o.repeats = atoi(next("--repeats"));
         else if (a == "--threads") o.threads = atoi(next("--threads"));
         else if (a == "--warmup") o.warmup = atoi(next("--warmup"));
+        else if (a == "--correctness-only") o.correctness_only = true;
         else if (a == "--json") o.json = next("--json");
         else if (a == "--arch") o.arch = next("--arch");
         else { fprintf(stderr, "unknown argument %s\n", argv[i]); exit(2); }
     }
     if (o.batch < 1 || o.repeats < 1 || o.threads < 1) { fprintf(stderr, "bad option value\n"); exit(2); }
+    if (o.correctness_only && !o.json.empty()) { fprintf(stderr, "--json requires timing\n"); exit(2); }
     return o;
 }
 
@@ -272,59 +280,59 @@ static int run(const Options &opt) {
     const bool ok = worst < tol;
     printf("correctness: fused vs layered over %d states, worst rel_err tau=%.3e q_next=%.3e qd_next=%.3e (tol %.0e) %s\n",
            B, e_tau, e_q, e_qd, tol, ok ? "OK" : "FAIL");
-    if (!ok) return 1;
+    if (ok && !opt.correctness_only) {
+        // --- timing: medians of cudaEvent-timed repeats after warm-up -----------
+        cudaEvent_t e0, e1;
+        gpuErrchk(cudaEventCreate(&e0));
+        gpuErrchk(cudaEventCreate(&e1));
+        std::vector<float> t_fused, t_layered;
+        t_fused.reserve(opt.repeats); t_layered.reserve(opt.repeats);
 
-    // --- timing: medians of cudaEvent-timed repeats after warm-up -----------
-    cudaEvent_t e0, e1;
-    gpuErrchk(cudaEventCreate(&e0));
-    gpuErrchk(cudaEventCreate(&e1));
-    std::vector<float> t_fused, t_layered;
-    t_fused.reserve(opt.repeats); t_layered.reserve(opt.repeats);
+        for (int r = 0; r < opt.warmup; ++r) launch_fused();
+        gpuErrchk(cudaDeviceSynchronize());
+        for (int r = 0; r < opt.repeats; ++r) {
+            gpuErrchk(cudaEventRecord(e0));
+            launch_fused();
+            gpuErrchk(cudaEventRecord(e1));
+            gpuErrchk(cudaEventSynchronize(e1));
+            float ms = 0; gpuErrchk(cudaEventElapsedTime(&ms, e0, e1));
+            t_fused.push_back(ms * 1000.0f);
+        }
 
-    for (int r = 0; r < opt.warmup; ++r) launch_fused();
-    gpuErrchk(cudaDeviceSynchronize());
-    for (int r = 0; r < opt.repeats; ++r) {
-        gpuErrchk(cudaEventRecord(e0));
-        launch_fused();
-        gpuErrchk(cudaEventRecord(e1));
-        gpuErrchk(cudaEventSynchronize(e1));
-        float ms = 0; gpuErrchk(cudaEventElapsedTime(&ms, e0, e1));
-        t_fused.push_back(ms * 1000.0f);
+        for (int r = 0; r < opt.warmup; ++r) run_layered();
+        gpuErrchk(cudaDeviceSynchronize());
+        for (int r = 0; r < opt.repeats; ++r) {
+            // The streams are blocking, so events on the legacy default stream
+            // order against the host function's copies and launch; the host
+            // stages run between the two records and are inside the interval.
+            gpuErrchk(cudaEventRecord(e0));
+            run_layered();
+            gpuErrchk(cudaEventRecord(e1));
+            gpuErrchk(cudaEventSynchronize(e1));
+            float ms = 0; gpuErrchk(cudaEventElapsedTime(&ms, e0, e1));
+            t_layered.push_back(ms * 1000.0f);
+        }
+
+        const double fused_us = median(t_fused), layered_us = median(t_layered);
+        printf("timing: batch=%d threads=%d repeats=%d  fused=%.2f us  layered=%.2f us  (medians; %s)\n",
+               B, threads, opt.repeats, fused_us, layered_us, opt.arch.c_str());
+
+        if (!opt.json.empty()) {
+            FILE *f = fopen(opt.json.c_str(), "w");
+            if (!f) { fprintf(stderr, "cannot write %s\n", opt.json.c_str()); return 1; }
+            fprintf(f, "{\"example\": \"fused_control_step\", \"batch\": %d, \"fused_us\": %.3f, "
+                       "\"layered_us\": %.3f, \"repeats\": %d, \"arch\": \"%s\"}\n",
+                    B, fused_us, layered_us, opt.repeats, opt.arch.c_str());
+            fclose(f);
+            printf("wrote %s\n", opt.json.c_str());
+        }
+
+        gpuErrchk(cudaEventDestroy(e0));
+        gpuErrchk(cudaEventDestroy(e1));
     }
-
-    for (int r = 0; r < opt.warmup; ++r) run_layered();
-    gpuErrchk(cudaDeviceSynchronize());
-    for (int r = 0; r < opt.repeats; ++r) {
-        // The streams are blocking, so events on the legacy default stream
-        // order against the host function's copies and launch; the host
-        // stages run between the two records and are inside the interval.
-        gpuErrchk(cudaEventRecord(e0));
-        run_layered();
-        gpuErrchk(cudaEventRecord(e1));
-        gpuErrchk(cudaEventSynchronize(e1));
-        float ms = 0; gpuErrchk(cudaEventElapsedTime(&ms, e0, e1));
-        t_layered.push_back(ms * 1000.0f);
-    }
-
-    const double fused_us = median(t_fused), layered_us = median(t_layered);
-    printf("timing: batch=%d threads=%d repeats=%d  fused=%.2f us  layered=%.2f us  (medians; %s)\n",
-           B, threads, opt.repeats, fused_us, layered_us, opt.arch.c_str());
-
-    if (!opt.json.empty()) {
-        FILE *f = fopen(opt.json.c_str(), "w");
-        if (!f) { fprintf(stderr, "cannot write %s\n", opt.json.c_str()); return 1; }
-        fprintf(f, "{\"example\": \"fused_control_step\", \"batch\": %d, \"fused_us\": %.3f, "
-                   "\"layered_us\": %.3f, \"repeats\": %d, \"arch\": \"%s\"}\n",
-                B, fused_us, layered_us, opt.repeats, opt.arch.c_str());
-        fclose(f);
-        printf("wrote %s\n", opt.json.c_str());
-    }
-
-    gpuErrchk(cudaEventDestroy(e0));
-    gpuErrchk(cudaEventDestroy(e1));
     for (T *p : {d_q, d_qd, d_q_des, d_qd_des, d_qdd_des, d_tau, d_q_next, d_qd_next}) gpuErrchk(cudaFree(p));
     grid::close_grid<T>(streams, d_robotModel, hd_data);
-    return 0;
+    return ok ? 0 : 1;
 }
 
 int main(int argc, char **argv) {

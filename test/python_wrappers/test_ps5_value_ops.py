@@ -126,7 +126,7 @@ def test_potential_energy_regressor(iiwa):
     y = handle.potential_energy_regressor(s["q"], gravity=-9.81)
     assert y.shape == (_B, 10 * NB)
     for i, q in enumerate(s["q"]):
-        y_ref = ref.potential_energy_regressor(q.astype(np.float64), GRAVITY=-9.81)
+        y_ref = ref.potential_energy_regressor(q.astype(np.float64), gravity=-9.81)
         assert _max_err(y[i], y_ref) < _TOL
 
 

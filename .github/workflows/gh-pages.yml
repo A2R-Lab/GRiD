@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - 'docs/**'
+      # pages include these files (literalinclude, download)
+      - 'examples/**'
       - 'bindings/grid_rbd/**'
       - 'grid_codegen/**'
       - 'external/**'
@@ -14,6 +16,8 @@ on:
     branches: [main]
     paths:
       - 'docs/**'
+      # pages include these files (literalinclude, download)
+      - 'examples/**'
       - 'bindings/grid_rbd/**'
       - 'grid_codegen/**'
       - 'external/**'

@@ -854,3 +854,35 @@ def test_pinocchio_candidates_respect_small_ceiling():
     assert adapter.candidates(1024) == [1]
     adapter.ceiling = 6
     assert adapter.candidates(128) == [1, 2, 4, 6]
+
+
+@pytest.mark.parametrize("op", ["crba", "minv"])
+def test_mujoco_cpu_dense_inertia(op):
+    mujoco = pytest.importorskip("mujoco")
+    from test.benchmarks.release.competitors import SimulatorAdapter
+
+    # Two coupled hinges exercise off-diagonal entries and state updates.
+    model = mujoco.MjModel.from_xml_string("""
+        <mujoco><worldbody><body><joint/>
+        <geom type="sphere" size=".15" mass="1" pos=".5 0 0"/>
+        <body pos="1 0 0"><joint/>
+        <geom type="sphere" size=".1" mass="2" pos=".3 0 0"/>
+        </body></body></worldbody></mujoco>""")
+    adapter = SimulatorAdapter.__new__(SimulatorAdapter)
+    adapter.m, adapter.backend, adapter.op = model, "mujoco_cpu", op
+    adapter.qs = np.array([[0., 0.], [.2, 1.3]])
+    adapter.vs = adapter.ts = np.zeros_like(adapter.qs)
+    adapter.prepare(2)
+    result = adapter.host()
+    assert not np.allclose(result[0], result[1])
+    d = mujoco.MjData(model)
+    for q, matrix in zip(adapter.qs, result):
+        d.qpos[:] = q
+        mujoco.mj_forward(model, d)
+        for basis in np.eye(model.nv):
+            product = np.empty_like(basis)
+            mujoco.mj_mulM(model, d, product, basis)
+            if op == "crba":
+                np.testing.assert_allclose(matrix @ basis, product, atol=1e-12)
+            else:
+                np.testing.assert_allclose(matrix @ product, basis, atol=1e-12)

@@ -423,6 +423,25 @@ static inline void reset_f_ext(GridCtx *ctx, const T* f_ext, int batch) {
     cudaMemset(g_data->d_f_ext, 0, n * sizeof(T));
 }
 
+// Force-producing kernels use the context output buffer on the default stream.
+// Restore the rows touched by this call even when a downstream CUDA check fails.
+class GridForceOutput {
+public:
+    GridForceOutput(T *device, int batch)
+        : device_(device), bytes_(static_cast<size_t>(batch) * 6 * grid::NUM_BODIES * sizeof(T)) {}
+    GridForceOutput(const GridForceOutput&) = delete;
+    GridForceOutput& operator=(const GridForceOutput&) = delete;
+    ~GridForceOutput() { if (device_) cudaMemset(device_, 0, bytes_); }
+    cudaError_t clear() {
+        cudaError_t result = cudaMemset(device_, 0, bytes_);
+        if (result == cudaSuccess) device_ = nullptr;
+        return result;
+    }
+private:
+    T *device_;
+    size_t bytes_;
+};
+
 // com uses the COMPRESSED input layout (h_q / d_q, stride NUM_JOINTS), unlike
 // the other surfaces which read the [q,qd,u]-interleaved h_q_qd_u.
 static inline void pack_q(GridCtx *ctx, const T* q, int batch, int num_joints) {

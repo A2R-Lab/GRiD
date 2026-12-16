@@ -52,12 +52,13 @@ is false (mirrors the regressor s_Y spill). cmm_time_variation's 6*NV output nev
 spills, but its two-stage contraction stages 6*NV*NV qd-scaled partials in the
 workspace SO band (dccrba-output sub-region) at ALL tiers.
 """
+from grid_codegen.kernel_sigs import HostSpec, kernel_definition
 
 import numpy as np
 
 from ._coriolis import _emit_crm_cm, _emit_crf_cm, _coriolis_int_array as _dccrba_int_array
-from grid_codegen.helpers._code_generation_helpers import host_q_input_transfer_lines, gen_emit_host_result_transfer, _gen_mjx_build_R_lines, gen_workspace_repoint_line, host_q_qd_input_transfer_lines, mangle_host_func_defs, wrap_host_single_call_timing
-from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper_head
+from grid_codegen.helpers._code_generation_helpers import host_q_input_transfer_lines, gen_emit_host_result_transfer, _gen_mjx_build_R_lines, gen_workspace_repoint_line, host_q_qd_input_transfer_lines, wrap_host_single_call_timing
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
 from ._centroidal import _centroidal_inner_temp_mem_size
 from ._frame_jacobian import _root_translation_chain
 
@@ -710,8 +711,7 @@ def gen_cmm_time_variation_kernel(self, single_call_timing=False):
     out_size = 6 * nv
     in_size = 2 * n
     sJ = _dccrba_sweep_J_count(self)
-    func_def = ("void cmm_time_variation_kernel(T *d_out, unsigned char *d_workspace, const T *d_q_qd, const int stride_q_qd, "
-                "const robotModel<T> *d_robotModel, const int NUM_TIMESTEPS) {")
+    func_def = kernel_definition("cmm_time_variation")
     if single_call_timing:
         func_def = func_def.replace("kernel(", "kernel_single_timing(")
     self.gen_add_func_doc("Compute cmm_time_variation (Adot) per timestep", [], [], None)
@@ -792,15 +792,13 @@ def gen_cmm_time_variation_host(self, mode=0):
     macro = "CMM_TIME_VARIATION_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()"
     single_call_timing = (mode == 1)
     compute_only = (mode == 2)
-    func_def_start = ("void cmm_time_variation(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, "
-                      "const int num_timesteps,")
-    func_def_end = "                      const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec("cmm_time_variation")
     self.gen_add_func_doc("Compute cmm_time_variation (Adot)", [], [], None)
     # MUJOCO_OUTPUT (floating only) host flag, LAST: forwarded to the kernel launch
     # naming the tier positionally (<T, GRID_DEFAULT_RESOURCE_TIER, MUJOCO_OUTPUT>) to
     # reach the trailing flag. Default false -> byte-identical pin codegen.
-    mjx_host = gen_host_wrapper_head(self, "cmm_time_variation", func_def_start, func_def_end, kind_rule="kinematics")
+    mjx_host = gen_host_wrapper(self, host, single_call_timing, compute_only,
+        kind_rule='kinematics')
     if mjx_host:
         ktmpl = "<T, RESOURCE_TIER, MUJOCO_OUTPUT>"
         kname = "cmm_time_variation_kernel" + ("_single_timing" if single_call_timing else "") + ktmpl
@@ -843,8 +841,7 @@ def gen_dccrba_kernel(self, single_call_timing=False):
     nv = self.robot.get_num_vel()
     out_size = 6 * nv * nv
     in_size = n
-    func_def = ("void dccrba_kernel(T *d_dccrba, unsigned char *d_workspace, const T *d_q, const int stride_q, "
-                "const robotModel<T> *d_robotModel, const int NUM_TIMESTEPS) {")
+    func_def = kernel_definition("dccrba")
     if single_call_timing:
         func_def = func_def.replace("kernel(", "kernel_single_timing(")
     self.gen_add_func_doc("Compute the dCCRBA tensor dA_dq[:,k,m] per timestep", [], [], None)
@@ -928,15 +925,13 @@ def gen_dccrba_host(self, mode=0):
     macro = "DCCRBA_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()"
     single_call_timing = (mode == 1)
     compute_only = (mode == 2)
-    func_def_start = ("void dccrba(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, "
-                      "const int num_timesteps,")
-    func_def_end = "                      const dim3 block_dimms, const dim3 thread_dimms, cudaStream_t *streams) {"
-    func_def_start, func_def_end = mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, compute_only)
+    host = HostSpec("dccrba")
     self.gen_add_func_doc("Compute the dCCRBA tensor dA_dq[:,k,m]", [], [], None)
     # MUJOCO_OUTPUT (floating only) host flag, LAST: forwarded to the kernel launch
     # naming the tier positionally (<T, GRID_DEFAULT_RESOURCE_TIER, MUJOCO_OUTPUT>) to
     # reach the trailing flag. Default false -> byte-identical pin codegen.
-    mjx_host = gen_host_wrapper_head(self, "dccrba", func_def_start, func_def_end, kind_rule="kinematics")
+    mjx_host = gen_host_wrapper(self, host, single_call_timing, compute_only,
+        kind_rule='kinematics')
     # The non-timing kernel carries the MUJOCO_OUTPUT epilogue; name the tier
     # positionally so the trailing flag binds. The single-timing kernel takes the
     # flag too (host forwarding) but elides the epilogue (perf-phase follow-up).

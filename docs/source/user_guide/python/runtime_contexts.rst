@@ -1,0 +1,167 @@
+Runtime contexts
+================
+
+A compiled robot library is immutable and owns no device memory. Everything a
+call needs at run time lives in a runtime context: the device arena and the
+allocator pool it was carved from, the robot tables (inertias, transforms,
+joint dynamics, attached tools), the CUDA streams, the per-algorithm launch
+overrides and a device profile captured at creation. Every call on every
+backend names its context and resolves it at call time. Contexts isolate
+concurrent pipelines on one GPU; they are not a multi-GPU mechanism.
+
+The default context
+-------------------
+
+A handle from ``register_robot``, ``get_robot`` or ``load_robot`` uses the
+library's default context (``handle.ctx_id == 0``). It is created on the first
+call, shared by every handle over the same library that did not ask for its
+own, closed by the last owner or by the runner's ``close_arena()``, and
+created again on the next call. Each creation has a new model epoch, so work
+captured against an earlier one is refused.
+
+Explicit contexts
+-----------------
+
+``handle.context(workspace_slots=...)`` creates a new context on the same
+library and returns a handle bound to it, on the numpy, jax and torch handles.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 76
+
+   * - Property
+     - Rule
+   * - Isolation
+     - The context has its own arena, allocator pool, tables and launch
+       overrides. A mutation of one context (``set_inertia_params``,
+       ``attach_tool``, ``set_threads_for``, …) is invisible to the others,
+       and an allocation failure in one leaves the others usable.
+   * - Ownership
+     - The handle is the one owner of its context. A jax or torch view
+       references the handle, never the context.
+   * - Closing
+     - ``close()`` is idempotent. No new call is admitted, admitted calls
+       drain, the device completes, then the memory is released. A handle
+       dropped without ``close()`` is finalized at garbage collection.
+   * - ``workspace_slots=N``
+     - Caps the per-block workspace slot count; ``0`` fits it automatically.
+       The explicit cap beats ``GRID_WORKSPACE_TIMESTEP_SLOTS``, which beats
+       the automatic fit. A batch above the cap is processed in strides.
+
+.. _identity-rules:
+
+Context ids are 64-bit and salted per loaded library.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 50 50
+
+   * - Id
+     - Result
+   * - Minted by another robot's library
+     - Rejected: ``unknown context id, or a context of another robot
+       artifact``.
+   * - Closed
+     - Never resolves again (``context is closed``) and never aliases a new
+       context.
+   * - In the middle of closing
+     - Refuses new calls (``context is closing``).
+
+A call that was admitted always runs against a live context, even if another
+thread closes the context concurrently.
+
+Device profile
+--------------
+
+``handle.device_profile`` is the record captured when the handle's context was
+created: the device compute capability and the one the library was compiled
+for (a mismatch refuses to create the context), total and free device memory,
+the arena bytes and workspace slot count that were fitted, the compiled
+``max_batch``, the shared-memory cap and whether the arena was carved from a
+caller-owned slab. A slab too small for the arena fails at creation with
+nothing published.
+
+Mutation, model versions and autograd
+-------------------------------------
+
+Compute calls hold their context's admission lock shared. Every model mutation
+(``set_inertia_params``, ``set_transform_params``, ``set_joint_dynamics``,
+``attach_tool``, ``detach_tool``) and every launch override
+(``set_threads_per_block``, ``set_threads_for``, …) holds it exclusive. A
+mutation is therefore ordered after every admitted call and before every later
+one: a thread calling ``forward_dynamics`` while another swaps the inertia
+table sees the old or the new model, never a torn table.
+
+Each model mutation gives its context a strictly larger
+``handle.model_version``. Versions are drawn from one counter per library,
+which also advances on every context creation, so the values are not
+contiguous. A new context or a re-created default context gets a fresh value.
+Launch overrides do not change it.
+
+A thread override is a request, not permission to exceed a compiled kernel's
+resource limit. Native, JAX and PyTorch launches clamp to that kernel's
+``maxThreadsPerBlock``, so the requested value is not the executed thread
+count; ``kernel_max_threads`` reports the limit for the algorithms that expose
+it.
+
+The version keeps autograd correct across mutations. A torch or JAX forward
+stamps the version it ran under on the device when it executes, also under
+``jax.jit``. Each gradient kernel of the backward reads the stamp and refuses
+to run if the model has changed: ``model mutated between forward and backward
+(version A -> B); recompute the forward``.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 50 50
+
+   * - Case
+     - Result
+   * - A jitted ``jax.grad`` called after ``set_inertia_params``
+     - Differentiates the new model: its forward and backward run in one
+       execution.
+   * - A forward whose backward is deferred across a mutation, or across a
+       re-creation of the default context
+     - The backward raises.
+   * - ``end_effector_pose_runtime`` offsets
+     - Inputs of the call, not model state. They change no version.
+
+The check costs each backward one 4-byte device-to-host read, which is a
+stream synchronization. Direct gradient calls do not pay it.
+
+Captured graphs (torch ``capture`` / ``GraphCallable``)
+--------------------------------------------------------
+
+A captured graph holds device addresses and the model epoch of its capture,
+which is frozen: a graph never observes a later model.
+
+* A replay after a model mutation raises ``RuntimeError``; capture again.
+* A replay after the context was closed raises. A ``GraphCallable`` holds its
+  handle, so the context is not collected under a live graph, but an explicit
+  ``close()`` still wins.
+* Replays of one graph are serialized.
+* ``static_out`` is an owned tensor that the next replay overwrites. Clone it
+  to keep a value, and order a reader on another stream (``wait_stream``)
+  before the next replay.
+* Capturing a backward is not supported.
+
+Synchronisation limits
+----------------------
+
+The admission lock orders submissions. It does not wait for outstanding GPU
+work.
+
+* Setters synchronize the whole device, which guarantees that a mutation
+  never lands under a kernel still reading the table.
+* The numpy input pack drains the device.
+* The stamp check of each backward is a synchronization point.
+* Concurrent asynchronous calls on one context share its scratch buffers.
+  Use one context per pipeline.
+
+Execution is therefore not fully asynchronous.
+:doc:`../getting_started/compatibility` lists the other stated limits.
+
+Code that includes ``grid.cuh`` directly is unaffected: ``init_gridData``,
+``init_gridData_checked`` and ``close_grid`` keep their signatures (the checked
+initializer has an optional trailing allocator-pool argument), and the
+``grid_device_alloc`` and ``grid_device_free`` overloads without a pool remain
+the default-pool spellings.

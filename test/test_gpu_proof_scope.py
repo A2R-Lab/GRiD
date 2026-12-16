@@ -64,7 +64,8 @@ def test_release_policy_requires_exact_recorded_scope():
     'grid_codegen/input.py', 'bindings/grid_rbd/input.py', 'bindings/src/input.py',
     'test/conftest.py', 'test/cuda_equivalents/input.py', 'grid_assets/input.py',
     'tools/check_installed_numerics.py',
-    'bindings/examples/consumer_artifact_migration.py',
+    'test/python_wrappers/input.py',  # the directory that holds consumer_artifact_migration.py
+    'examples/first_result_iiwa14.py', 'examples/first_result_go2.py',
     'bindings/tests/test_mujoco_kernel.py',
     'test/diagnostics/branched_clearance.py', 'test/diagnostics/branched_clearance.cu',
     'test/diagnostics/excluded_clearance.py', 'test/fixtures/gen3_overlap_015.json', 'test/_sphere_cover_fixture.py',
