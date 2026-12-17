@@ -252,7 +252,9 @@ def _codegen_source_hash() -> str:
     # flags here silently reuses a stale .so (this is how an enable_idsva_so_world_frame
     # default change went unbuilt). Hash it explicitly; keep the rest of the binding
     # package out so runtime-only file churn doesn't force needless rebuilds.
-    for name in ("_compile.py", "_model.py"):
+    # The splitter also generates compile inputs. Editing its implementation
+    # requires regeneration, but identical output can reuse the existing binary.
+    for name in ("_compile.py", "_model.py", "_units.py"):
         compile_py = Path(__file__).resolve().parent / name
         try:
             h.update(("bindings/grid_rbd/" + name).encode())
@@ -752,6 +754,12 @@ def compute_content_key(source_dir: Path, options: dict[str, Any],
     h.update((source_dir / "grid.cuh").read_bytes())
     h.update((source_dir / "wrapper.cu").read_bytes())
     h.update((source_dir / "wrapper_common.cuh").read_bytes())   # shared unit header (multi-TU build)
+    # A splitter change can alter what nvcc sees without changing the template.
+    # Follow the linker order, before deriving the torch namespace from this key.
+    from ._compile import _unit_order
+    for unit in _unit_order(sorted(source_dir.glob("wrapper_*.cu"))):
+        h.update(unit.name.encode() + b"\0")
+        h.update(hashlib.sha256(unit.read_bytes()).digest())
     h.update(f"arch={cuda_arch};max_batch={max_batch}".encode())
     archs = effective_cuda_archs(cuda_arch)   # multi-arch (opt-in): one -gencode per arch
     if archs is not None:

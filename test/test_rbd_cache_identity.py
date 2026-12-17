@@ -675,3 +675,34 @@ def test_inline_and_file_bake_the_same_planned_launch_profile(stubs, monkeypatch
     assert cold_meta["launch_config_robot"] == "iiwa14"
     assert cold_key == key
     assert (cold_so.parent / "grid.cuh").read_bytes() == (so.parent / "grid.cuh").read_bytes()
+
+
+def test_splitter_edit_rechecks_generation_without_forcing_nvcc(stubs, tmp_path, monkeypatch):
+    # Model a splitter-only source edit in an editable installation.
+    monkeypatch.setattr(_cache, "__file__", str(tmp_path / "_cache.py"))
+    splitter = tmp_path / "_units.py"
+    splitter.write_text("# first revision\n")
+    key = _warm(stubs)[0]
+    splitter.write_text("# refactor with identical emitted units\n")
+    assert not _warm(stubs, plan_only=True)["cached"]
+    assert _warm(stubs)[0] == key
+    assert (stubs.generate_calls, stubs.compile_calls) == (2, 1)
+
+
+def test_content_key_tracks_emitted_units_in_link_order(tmp_path, monkeypatch):
+    from grid_rbd import _compile
+
+    def key():
+        return _cache.compute_content_key(tmp_path, {}, ARCH, 8)
+
+    for name in ("wrapper.cu", "grid.cuh", "wrapper_common.cuh", "wrapper_core.cu", "wrapper_misc.cu"):
+        (tmp_path / name).write_text("// " + name)
+    original = key()
+    unit = tmp_path / "wrapper_core.cu"
+    unit.write_text("int changed_by_splitter;")
+    assert key() != original
+    unit.write_text("// wrapper_core.cu")
+    assert key() == original
+    order = _compile._unit_order
+    monkeypatch.setattr(_compile, "_unit_order", lambda paths: order(paths)[::-1])
+    assert key() != original
