@@ -1448,6 +1448,7 @@ def test_real_indirect_inputs_and_telemetry_are_narrow():
     (_P, "test_cuda_executable_equivalence", "bindings/grid_rbd"),
     (_P, "test_smem_poison", "bindings/grid_rbd"),  # nested run of the flagship module
     (_P, "test_cuda_plant_gradient_arena", "bindings/grid_rbd"),
+    (_P, "test_cuda_plant_gradient_arena", "bindings/src"),
     # Fixture models inside the URDFParser checkout: replay records no hash for them.
     (_P, "test_cuda_spherical_equivalence", "external/URDFParser"),  # path parts
     (_P, "test_cuda_model_descriptor", "external/URDFParser"),  # directory string
@@ -1514,3 +1515,23 @@ def test_parser_fixture_models_make_the_parser_pin_an_input(tmp_path, monkeypatc
         (cuda / f"test_{name}.py").write_text(source)
         paths = rss._shard_fingerprint_paths({f"test_{name}"})
         assert ("external/URDFParser" in paths) == (name not in {"code_only", "other_fixtures"}), name
+
+
+@pytest.mark.parametrize("statement,native", [
+    ("import grid_rbd as g; create = g.register_robot", True),
+    ("from grid_rbd import load_robot as create", True),
+    ("from grid_rbd.torch import get_robot as create", True),
+    ("import grid_rbd.conventions; create = grid_rbd.get_robot", True),
+    ("from grid_rbd.conventions import kinematic_urdf as create", False),
+    ("import grid_rbd.conventions as maps; create = maps.built_geometry", False),
+    ("import unrelated as g; create = g.register_robot", False),
+])
+def test_native_runner_dependency_follows_helper_imports(tmp_path, monkeypatch, statement, native):
+    monkeypatch.setattr(rss, "REPO_ROOT", tmp_path)
+    cuda = tmp_path / _P
+    cuda.mkdir(parents=True)
+    (cuda / "test_new.py").write_text("from .helper import create as load\n")
+    (cuda / "helper.py").write_text(statement + "\n")
+    paths = rss._shard_fingerprint_paths({"test_new"})
+    assert ("bindings/src" in paths) is native
+    assert ("bindings/grid_rbd" in paths) == ("grid_rbd" in statement)

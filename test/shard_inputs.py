@@ -88,6 +88,9 @@ def _references(path: str, source: bytes):
                 literals.add(value)
         elif isinstance(node, ast.Import):
             names.update(a.name for a in node.names)
+            # An unaliased dotted import also binds the package itself.
+            if any(a.name.startswith("grid_rbd.") and not a.asname for a in node.names):
+                names.add("grid_rbd")
         elif isinstance(node, ast.ImportFrom):
             base = resolve_name("." * node.level + (node.module or ""), package)
             names.add(base)
@@ -148,6 +151,11 @@ def _local_modules(root: Path, path: str, names: set[str], members: set[str], un
         top = name.partition(".")[0]
         if top in _PACKAGES:
             yield _PACKAGES[top]
+            # A registration, lookup or load can reach the compiled Runner.
+            # Follow the import, even if a helper re-exports it under an alias.
+            # Only the standalone conventions module is known to be Python-only.
+            if top == "grid_rbd" and name.split(".")[:2] != ["grid_rbd", "conventions"]:
+                yield "bindings/src"
             continue
         if top in _GENERATOR or name == "external.URDFParser" or name.startswith("external.URDFParser."):
             continue
