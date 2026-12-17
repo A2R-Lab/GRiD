@@ -1740,6 +1740,10 @@ def register_robot(
         name=name, urdf_path=urdf_path, _profile_overlay="torch",
         **_grid_rbd._registration_options(locals()),
     )
+    return _from_base(base, output_convention)
+
+
+def _from_base(base, output_convention):
     _install_torch_device_pool(base)  # arena carved from torch's caching allocator
     cache_key, so_path = _registered_artifact(base)
     return TorchRobotHandle(base, cache_key, so_path,
@@ -1768,12 +1772,10 @@ def get_robot(name: str, cache_dir: str | Path | None = None, *,
     ``output_convention`` ('pinocchio' or 'mujoco') mirrors register_robot and
     can also be set later via the handle's ``output_convention`` property."""
     _require_torch()  # fail early with install guidance if torch is missing
-    _grid_rbd._register_on_miss(name, cache_dir, urdf_path, register_opts, output_convention=output_convention)   # just-in-time compile on a miss
-    base = _grid_rbd.get_robot(name, cache_dir=cache_dir, _profile_overlay="torch")  # E6
-    _install_torch_device_pool(base)
-    cache_key, so_path = _registered_artifact(base)
-    return TorchRobotHandle(base, cache_key, so_path,
-                            output_convention=output_convention)
+    base = _grid_rbd.get_robot(name, cache_dir=cache_dir, urdf_path=urdf_path,
+                               output_convention=output_convention, _profile_overlay="torch",
+                               **register_opts)
+    return _from_base(base, output_convention)
 
 
 __all__ = ["TorchRobotHandle", "GraphCallable", "register_robot", "get_robot",

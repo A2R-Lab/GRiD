@@ -782,23 +782,6 @@ def _registration_options(arguments):
     return {name: arguments[name] for name in _BUILD_KEYWORDS}
 
 
-def _register_on_miss(name: str, cache_dir, urdf_path: str | None, register_opts: dict,
-                      *, output_convention: str) -> None:
-    """get_robot's just-in-time path: a miss with a URDF registers it (the
-    build notice tells the user what is happening); a hit is untouched."""
-    if urdf_path is None:
-        if register_opts:
-            raise TypeError(
-                f"get_robot() received build options {sorted(register_opts)} but no urdf_path=. "
-                "A registered robot is looked up by name only; pass urdf_path= to build it "
-                "on a miss, or drop the build options.")
-        return
-    cd = Path(cache_dir).expanduser() if cache_dir else default_cache_dir()
-    if manifest_lookup(cd, name) is None:
-        register_robot(name, urdf_path, cache_dir=cache_dir,
-                       output_convention=output_convention, **register_opts)
-
-
 def get_robot(name: str, cache_dir: str | Path | None = None, *,
               backend: str = "numpy",
               output_convention: str = "pinocchio",
@@ -830,13 +813,23 @@ def get_robot(name: str, cache_dir: str | Path | None = None, *,
         from . import torch as _torch_backend
         return _torch_backend.get_robot(name, cache_dir, output_convention=output_convention,
                                         urdf_path=urdf_path, **register_opts)
-    _register_on_miss(name, cache_dir, urdf_path, register_opts, output_convention=output_convention)
-    cache_dir = Path(cache_dir).expanduser() if cache_dir else default_cache_dir()
-    entry = manifest_lookup(cache_dir, name)
+    if urdf_path is None and register_opts:
+        raise TypeError(
+            f"get_robot() received build options {sorted(register_opts)} but no urdf_path=. "
+            "A registered robot is looked up by name only; pass urdf_path= to build it "
+            "on a miss, or drop the build options.")
+    root = Path(cache_dir).expanduser() if cache_dir else default_cache_dir()
+    entry = manifest_lookup(root, name)
     if entry is None:
-        raise RobotNotRegisteredError(name)
+        if urdf_path is None:
+            raise RobotNotRegisteredError(name)
+        # A second lookup could return a different registration of this name.
+        # Keep the exact handle we just built, including its backend overlay.
+        return register_robot(name, urdf_path, cache_dir=cache_dir,
+                              output_convention=output_convention,
+                              _profile_overlay=_profile_overlay, **register_opts)
     cache_key = entry["cache_key"]
-    so_path = store_dir(cache_dir, cache_key) / "robot.so"
+    so_path = store_dir(root, cache_key) / "robot.so"
     if not so_path.exists():
         raise RuntimeError(
             f"Robot {name!r} is registered but its compiled library is missing from "

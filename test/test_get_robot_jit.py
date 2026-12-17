@@ -41,13 +41,14 @@ def test_miss_with_urdf_registers_then_hit_ignores_it(stubs, monkeypatch):
 
     def rec(name, urdf_path=None, **kw):
         calls.append((name, urdf_path, kw))
-        return _warm(stubs, name=name)
+        _warm(stubs, name=name)
+        return _Handle(name, None, None)
     monkeypatch.setattr(grid_rbd, "detect_cuda_arch", lambda: ARCH)
     monkeypatch.setattr(grid_rbd, "register_robot", rec)
     monkeypatch.setattr(grid_rbd, "RobotHandle", _Handle)
     h = grid_rbd.get_robot("jit", cache_dir=stubs.cache_dir, urdf_path="/robots/jit.urdf", floating_base=True)
     assert calls == [("jit", "/robots/jit.urdf", {"cache_dir": stubs.cache_dir, "floating_base": True,
-                                               "output_convention": "pinocchio"})]
+                                               "output_convention": "pinocchio", "_profile_overlay": "pybind"})]
     assert h.name == "jit"
     # a hit never re-registers, even with a urdf_path
     grid_rbd.get_robot("jit", cache_dir=stubs.cache_dir, urdf_path="/elsewhere.urdf")
@@ -163,3 +164,27 @@ def test_named_hit_keeps_the_build_when_convention_and_options_change(stubs, mon
         assert grid_rbd.manifest_lookup(stubs.cache_dir, "arm") == original
     assert not grid_rbd.build_plan("arm", use_joint_dynamics=False, **opts)["cached"]
     assert (stubs.generate_calls, stubs.compile_calls) == (1, 1)
+
+
+@pytest.mark.parametrize("backend", ["numpy", "jax", "torch"])
+def test_miss_does_not_reopen_another_registration(tmp_path, monkeypatch, backend):
+    """Another thread can rebind the name before register_robot returns."""
+    opened = _Handle("arm", None, None)
+    looked_up = []
+    monkeypatch.setattr(grid_rbd, "manifest_lookup", lambda *a: looked_up.append(a))
+    overlay = {"numpy": "pybind", "jax": None, "torch": "torch"}[backend]
+    if backend != "numpy":
+        mod = import_module(f"grid_rbd.{backend}")
+        monkeypatch.setattr(mod, f"_require_{backend}", lambda: None)
+        monkeypatch.setattr(mod, "_from_base", lambda base, convention: base)
+
+    def register(name, path, **kw):
+        assert kw["_profile_overlay"] == overlay
+        assert kw["output_convention"] == "mujoco"
+        return opened
+
+    # Enter the public lookup first so only the miss calls the stub.
+    monkeypatch.setattr(grid_rbd, "register_robot", register)
+    got = grid_rbd.get_robot("arm", tmp_path, backend=backend, urdf_path="arm.urdf",
+                             output_convention="mujoco")
+    assert got is opened and len(looked_up) == 1
