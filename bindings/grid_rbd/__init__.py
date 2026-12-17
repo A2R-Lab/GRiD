@@ -31,7 +31,6 @@ from typing import Any, Iterable
 
 from . import _cache
 from ._cache import (
-    has_quaternion_coordinates,
     build_identity,
     compute_cache_key,
     compute_content_key,
@@ -51,7 +50,7 @@ from ._cache import (
     store_dir,
     write_build_inputs,
 )
-from ._compile import _launch_config_options, compile_sources, generate_sources
+from ._compile import _model_code_options, compile_sources, generate_sources
 from ._store import entry_metadata, publish_entry, staging_dir
 from ._handle import RobotHandle, SecondOrderID, SecondOrderFD
 from ._model import describe_model
@@ -609,11 +608,14 @@ def warm_robot(
         )
 
     # Only options that affect generated code go into the cache key.
-    code_options = {
-        "floating_base": bool(floating_base),
-        "max_batch": int(max_batch_size),
-        "ee_joint_names": list(ee_joint_names) if ee_joint_names else [],
-    }
+    if enable_tool:
+        runtime_inertia = True
+    code_options = _model_code_options(urdf_bytes, locals(), launch_profile="ffi")
+    code_options["max_batch"] = int(max_batch_size)
+    if enable_tool:
+        code_options["enable_contact_runtime"] = True
+    if contact_frames:
+        code_options["contact_frames"] = list(contact_frames)
     from grid_codegen.sphere_overlap_policy import overlap_input_identity, overlap_options
     sampling = overlap_options(exclude_always_overlapping, overlap_named_poses, overlap_margin_m)
     if collision or sampling:
@@ -626,32 +628,6 @@ def warm_robot(
         code_options["collision_meshes"] = _collision_mesh_identity(urdf_p) if urdf_p else []
         code_options["sphere_overlap_inputs"] = overlap_input_identity()
         code_options.update(sampling)
-    if enable_tool:
-        runtime_inertia = True
-        code_options["enable_contact_runtime"] = True
-    from grid_codegen.build_options import BuildOptions
-    model_options = BuildOptions(
-        floating_base=floating_base, planar_base=planar_base, algorithm_list=algorithm_list,
-        enable_mujoco_kernels=enable_mujoco_kernels, use_joint_dynamics=use_joint_dynamics,
-        friction_model=friction_model, friction_width=friction_width, runtime_inertia=runtime_inertia,
-        runtime_transform=runtime_transform, runtime_joint_dynamics=runtime_joint_dynamics,
-        runtime_armature=runtime_armature, armature=armature)
-    code_options.update(model_options.code_options())
-    if dtype == "float64":
-        code_options["dtype"] = "float64"
-    if contact_frames:
-        code_options["contact_frames"] = list(contact_frames)
-    if cost_frames:
-        code_options["cost_frames"] = [str(n) for n in cost_frames]
-    # Quaternions (the floating base, spherical joints) are normalised inside the generated
-    # code unless the caller states that every input is already unit. In the cache key only
-    # when True, and only for a model that carries a quaternion, where it changes the header.
-    if assume_unit_quaternions and has_quaternion_coordinates(urdf_bytes, floating_base):
-        code_options["assume_unit_quaternions"] = True
-    # The bindings use the FFI profile, with per-operation fallback to host settings.
-    code_options["launch_config_profile"] = "ffi"
-    code_options.update(_launch_config_options(
-        urdf_bytes, floating_base, cuda_arch, override=launch_config_robot, planar_base=planar_base))
     if not plan_only and not code_options.get("launch_config"):
         _warn_if_no_ffi_autotune(name, floating_base)
     import shutil as _shutil

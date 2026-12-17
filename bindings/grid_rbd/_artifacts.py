@@ -49,7 +49,7 @@ from ._cache import (_KEY_SCHEMA, _arch_loadable, _sweep_dead_staging_dirs, cano
                      default_cache_dir, detect_cuda_arch, effective_cuda_archs, keymap_lookup,
                      keymap_record, package_version, read_build_inputs, stale_hit_reasons,
                      write_build_inputs)
-from ._compile import _launch_config_options, _nvcc_default_flags, _build_jobs, find_nvcc, generate_grid_cuh
+from ._compile import _model_code_options, _nvcc_default_flags, _build_jobs, find_nvcc, generate_grid_cuh
 from ._store import entry_metadata, publish_entry, publish_object, staging_dir
 from ._consumer_toolchain import resolve_consumer_toolchain
 from ._consumer_dependencies import discover_dependencies
@@ -237,25 +237,8 @@ def _code_options(urdf_path: Path, cuda_arch: int, *, floating_base, ee_joint_na
                   assume_unit_quaternions: bool = False, planar_base: bool = False) -> dict[str, Any]:
     if dtype not in ("float32", "float64"):
         raise ValueError(f"dtype must be 'float32' or 'float64', got {dtype!r}")
-    opts: dict[str, Any] = {
-        "floating_base": bool(floating_base),
-        "ee_joint_names": list(ee_joint_names) if ee_joint_names else [],
-        "cuda_arch": int(cuda_arch),
-    }
-    from grid_codegen.build_options import BuildOptions
-    model_options = BuildOptions(
-        floating_base=floating_base, planar_base=planar_base, algorithm_list=algorithm_list,
-        enable_mujoco_kernels=enable_mujoco_kernels, use_joint_dynamics=use_joint_dynamics,
-        friction_model=friction_model, friction_width=friction_width, runtime_inertia=runtime_inertia,
-        runtime_transform=runtime_transform, runtime_joint_dynamics=runtime_joint_dynamics,
-        runtime_armature=runtime_armature, armature=armature)
-    opts.update(model_options.code_options())
-    if dtype == "float64":
-        opts["dtype"] = "float64"
-    if assume_unit_quaternions and _cache.has_quaternion_coordinates(Path(urdf_path).read_bytes(), floating_base):
-        opts["assume_unit_quaternions"] = True
-    if cost_frames:
-        opts["cost_frames"] = [str(n) for n in cost_frames]
+    opts = _model_code_options(Path(urdf_path).read_bytes(), locals(), launch_profile=launch_config_profile)
+    opts["cuda_arch"] = int(cuda_arch)
     if contact_frames:
         opts["contact_frames"] = [str(n) for n in contact_frames]
     if emit_plant is not None:
@@ -294,11 +277,6 @@ def _code_options(urdf_path: Path, cuda_arch: int, *, floating_base, ee_joint_na
     elif not strict_collision:
         raise ValueError("strict_collision=False applies to the spherizer (collision=True or "
                          "collision_native=True); a supplied spherized_urdf is validated, not spherized")
-    if launch_config_profile is not None:
-        opts["launch_config_profile"] = str(launch_config_profile)
-    opts.update(_launch_config_options(
-        Path(urdf_path).read_bytes(), floating_base, cuda_arch, opts.get("launch_config_profile", "ffi"),
-        override=launch_config_robot, planar_base=planar_base))
     return opts
 
 
