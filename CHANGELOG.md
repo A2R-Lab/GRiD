@@ -10,6 +10,14 @@ Rigid Body Dynamics with Analytical Gradients*. That implementation is preserved
 in the archival [robot-acceleration/GRiD](https://github.com/robot-acceleration/GRiD)
 repository. Everything below describes the packaged A2R-Lab releases.
 
+## Unreleased
+
+- Breaking change for standalone MuJoCo converters. Replace the implicit
+  free base or boolean flag with `descriptor=handle.model_descriptor` for
+  configuration and velocity conversion. The new `a_to_mujoco` and
+  `a_from_mujoco` take GRiD configuration and velocity in both directions
+  and include the acceleration of the rotating frame.
+
 ## [0.7.6] — 2026-12-10
 
 Public interfaces are uniform across the generated header, the NumPy, PyTorch

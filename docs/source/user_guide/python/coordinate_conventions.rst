@@ -235,12 +235,25 @@ velocity matrix ``P(q)`` with ``v_pin = P v``, and the Jacobian of the
 configuration map. A handle's ``model_descriptor`` property works in place of
 ``describe_model``.
 
-For MuJoCo, ``q_to_mujoco``, ``q_from_mujoco``, ``v_to_mujoco`` and
-``v_from_mujoco`` convert the floating base block of one state. Pass
-``descriptor=`` to either configuration helper to reorder the quaternions of
-spherical joints as well; without it every entry after the free base is
-preserved. Both models must have the same independent joints in the same
-order. To get GRiD's outputs in MuJoCo's coordinates, use the MuJoCo
+Starting in 0.7.7, all six MuJoCo converters require ``descriptor=``.
+Replace the old ``floating_base`` argument or implicit free base with
+``handle.model_descriptor`` or the result of ``describe_model``. Both models
+must have the same independent joints in the same order.
+
+.. code-block:: python
+
+   from grid_rbd import conventions
+
+   d = handle.model_descriptor
+   q = conventions.q_from_mujoco(qpos, descriptor=d)
+   v = conventions.v_from_mujoco(q, qvel, descriptor=d)
+   a = conventions.a_from_mujoco(q, v, qacc, descriptor=d)
+
+Use GRiD ``q`` and ``v`` in both directions, including when calling
+``v_to_mujoco`` and ``a_to_mujoco``. The configuration helpers reorder free
+and ball quaternions. The acceleration helpers include the change in
+world velocity caused by rotation of the base.
+To get GRiD's outputs in MuJoCo's coordinates, use the MuJoCo
 interfaces instead (:doc:`mjx_convention`).
 
 Two cases are outside these functions. A mimic follower owns no GRiD

@@ -71,6 +71,10 @@ of GRiD, Pinocchio and MuJoCo and the maps between them.
 
 .. autofunction:: grid_rbd.conventions.v_from_mujoco
 
+.. autofunction:: grid_rbd.conventions.a_to_mujoco
+
+.. autofunction:: grid_rbd.conventions.a_from_mujoco
+
 Registration
 ------------
 

@@ -15,9 +15,9 @@ Pinocchio
     planar base with a Pinocchio planar root joint.
 
 MuJoCo
-    Configuration helpers accept a model descriptor to reorder every floating
-    and spherical quaternion. Without a descriptor they convert the floating
-    base only. Velocity helpers convert base velocity. Joint order must match.
+    Pass the model descriptor to every converter. Both models must have
+    the same independent joints in the same order. Use GRiD q and v as
+    inputs for the velocity and acceleration maps in either direction.
 
 All functions take and return one state: 1-D float64 arrays.
 """
@@ -38,6 +38,8 @@ __all__ = [
     "q_from_mujoco",
     "v_to_mujoco",
     "v_from_mujoco",
+    "a_to_mujoco",
+    "a_from_mujoco",
 ]
 
 _SCALAR_KINDS = ("revolute", "continuous", "prismatic", "helical", "screw")
@@ -283,13 +285,6 @@ class PinocchioMap:
         return self.velocity_matrix(q) @ _vector(tau, self.nv, "tau")
 
 
-def _row(value, name):
-    out = np.asarray(value, dtype=np.float64)
-    if out.ndim != 1:
-        raise ValueError(f"{name} must be one state (a 1-D array), got shape {out.shape}")
-    return out[None, :]
-
-
 def _mujoco_configuration_order(descriptor, *, to_mujoco, base=True):
     """Index array ``order`` with ``q_out = q_in[..., order]`` for one model.
 
@@ -310,46 +305,65 @@ def _mujoco_configuration_order(descriptor, *, to_mujoco, base=True):
     return order
 
 
-def _mujoco_configuration(value, floating_base, descriptor, *, to_mujoco):
-    if descriptor is None:
-        convert = _mujoco.q_pin_to_mjx if to_mujoco else _mujoco.q_mjx_to_pin
-        return convert(_row(value, "q"), True if floating_base is None else floating_base)[0]
-
+def _checked_configuration(q, descriptor):
     from grid_codegen.model_descriptor import validate_descriptor
+
     validate_descriptor(descriptor)
-    if floating_base is not None and floating_base != descriptor["floating_base"]:
-        raise ValueError("floating_base disagrees with descriptor")
-    q = _vector(value, descriptor["nq"], "q")
-    return q[_mujoco_configuration_order(descriptor, to_mujoco=to_mujoco)]
+    return _vector(q, descriptor["nq"], "q")
 
 
-def q_to_mujoco(q, floating_base=None, *, descriptor=None):
-    """Convert xyzw to wxyz for a model with matching joint order in MuJoCo.
+def q_to_mujoco(q, *, descriptor):
+    """Reorder every free and ball quaternion from xyzw to wxyz."""
+    return _checked_configuration(q, descriptor)[_mujoco_configuration_order(descriptor, to_mujoco=True)]
 
-    Pass a GRiD descriptor to include ball joints. Without it, convert only
-    the free base (enabled by default). Scalars retain their positions.
+
+def q_from_mujoco(q_mujoco, *, descriptor):
+    """Reorder every free and ball quaternion from wxyz to xyzw."""
+    return _checked_configuration(q_mujoco, descriptor)[_mujoco_configuration_order(descriptor, to_mujoco=False)]
+
+
+def _base_frame(q, descriptor):
+    q = _checked_configuration(q, descriptor)
+    floating = descriptor["floating_base"]
+    return (_mujoco.base_rotation(q[None, :]) if floating else None), floating
+
+
+def v_to_mujoco(q, v, *, descriptor):
+    """Rotate free-base linear velocity into world axes using GRiD q."""
+    rotation, floating = _base_frame(q, descriptor)
+    v = _vector(v, descriptor["nv"], "v")
+    return _mujoco.v_pin_to_mjx(v[None, :], rotation, floating)[0]
+
+
+def v_from_mujoco(q, v_mujoco, *, descriptor):
+    """Rotate free-base linear velocity into body axes using GRiD q."""
+    rotation, floating = _base_frame(q, descriptor)
+    v = _vector(v_mujoco, descriptor["nv"], "v_mujoco")
+    return _mujoco.v_mjx_to_pin(v[None, :], rotation, floating)[0]
+
+
+def _mujoco_acceleration(q, v, a, descriptor, *, to_mujoco):
+    rotation, floating = _base_frame(q, descriptor)
+    v = _vector(v, descriptor["nv"], "v")[None, :]
+    a = _vector(a, descriptor["nv"], "a" if to_mujoco else "a_mujoco")[None, :]
+    convert = _mujoco.accel_pin_to_mjx if to_mujoco else _mujoco.accel_mjx_to_pin
+    return convert(a, v, rotation, floating)[0]
+
+
+def a_to_mujoco(q, v, a, *, descriptor):
+    """Convert one GRiD acceleration to MuJoCo for the same joint order.
+
+    Supply GRiD configuration ``q`` (xyzw) and velocity ``v``. The free base's
+    world linear acceleration is ``R @ (a_linear + omega × v_linear)``, where
+    ``R`` rotates from the body to the world. All remaining entries are unchanged.
     """
-    return _mujoco_configuration(q, floating_base, descriptor, to_mujoco=True)
+    return _mujoco_acceleration(q, v, a, descriptor, to_mujoco=True)
 
 
-def q_from_mujoco(q_mujoco, floating_base=None, *, descriptor=None):
-    """Inverse of q_to_mujoco for the same descriptor or floating_base flag."""
-    return _mujoco_configuration(q_mujoco, floating_base, descriptor, to_mujoco=False)
+def a_from_mujoco(q, v, a_mujoco, *, descriptor):
+    """Convert one MuJoCo acceleration to GRiD with GRiD ``q`` and ``v``.
 
-
-def v_to_mujoco(q, v, floating_base=True):
-    """GRiD's velocity with the base linear part rotated into the world frame.
-
-    ``q`` is GRiD's configuration (``xyzw``)."""
-    q, v = _row(q, "q"), _row(v, "v")
-    rotation = _mujoco.base_rotation(q) if floating_base else None
-    return _mujoco.v_pin_to_mjx(v, rotation, floating_base)[0]
-
-
-def v_from_mujoco(q, v_mujoco, floating_base=True):
-    """A MuJoCo velocity with the base linear part rotated into the body frame.
-
-    ``q`` is GRiD's configuration (``xyzw``)."""
-    q, v_mujoco = _row(q, "q"), _row(v_mujoco, "v_mujoco")
-    rotation = _mujoco.base_rotation(q) if floating_base else None
-    return _mujoco.v_mjx_to_pin(v_mujoco, rotation, floating_base)[0]
+    Only ``a_mujoco`` is in MuJoCo coordinates. For a MuJoCo state, convert
+    the configuration first, then the velocity using that configuration.
+    """
+    return _mujoco_acceleration(q, v, a_mujoco, descriptor, to_mujoco=False)
