@@ -218,7 +218,7 @@ def _host_tier_for(doc, base, key):
 
 
 def autotune_base(robot, base, n, iters, warmup, want_algos, build_algos=None,
-                  surface="jax"):
+                  surface="jax", launch_config_robot=None):
     import grid_rbd
 
     floating = base == "floating"
@@ -236,6 +236,8 @@ def autotune_base(robot, base, n, iters, warmup, want_algos, build_algos=None,
         # footprint. Methods outside the subset simply won't exist on the handle and are
         # skipped by the sweep loop below.
         precompile_kw["tiers"] = [{"algorithm_list": list(build_algos)}]
+    if launch_config_robot is not None:
+        precompile_kw.setdefault("tiers", [{}])[0]["launch_config_robot"] = launch_config_robot
     grid_rbd.precompile(name, urdf, floating_base=floating,
                         max_batch_size=max(256, n), backends=(surface,), **precompile_kw)
     if surface == "jax":

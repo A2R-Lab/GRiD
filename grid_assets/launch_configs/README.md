@@ -14,7 +14,15 @@ that is correct but not optimal.
 ```
 grid_assets/launch_configs/<robot>/<gpu>.json
 ```
-- `<robot>`: the robot name (matches the URDF/codegen robot id, e.g. `iiwa14`, `go2`, `g1`).
+- `<robot>`: the exact table ID, such as `iiwa14`, `go2` or `g1`.
+  Automatic selection uses the reviewed URDF byte digests in
+  `grid_codegen/launch_config.py`. A filename, XML name or registration
+  alias cannot select tuning. These digests identify current assets and
+  do not establish which source revisions were used in historical sweeps.
+  Pass `launch_config_robot="my_arm"` to registration or
+  `--launch-config-robot my_arm` to the CLI to use a custom table.
+  For a pre-parsed Robot without source bytes the generator defaults to
+  conservative settings. Pass `LAUNCH_CONFIG_ROBOT="my_arm"` to opt in.
 - `<gpu>`: a GPU key, `<model>_<arch>` lowercased, e.g. `rtx5090_sm120`.
 
 ## File format

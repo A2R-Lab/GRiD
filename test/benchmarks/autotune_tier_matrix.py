@@ -16,14 +16,13 @@ The wrapper instantiates every kernel/host launcher at
 `grid::launch_cfg<GRID_ALGO_*>::TIER` (bindings/grid_rbd/wrapper_template.cu),
 and that table is baked by gen_add_launch_config_helpers from
 `grid_assets/launch_configs/<resolved-robot>/<DEFAULT_GPU>.json`
-(grid_codegen/_launch_config.py:load_launch_config). The robot is resolved from
-the URDF FILENAME STEM, exact-directory-match first
-(bindings/grid_rbd/_compile.py:_resolve_launch_config_robot). So per tier we:
+(grid_codegen/launch_config.py:load_launch_config). Per tier we pass the probe
+ID explicitly through precompile:
   1. write a TEMPORARY probe config dir
      grid_assets/launch_configs/tierprobe_<robot>_<tier>/<DEFAULT_GPU>.json whose
      host `bases` force EVERY launch-config algo to that tier (both bases);
-  2. copy the robot's URDF to <tmp>/tierprobe_<robot>_<tier>.urdf so the stem
-     resolves to that probe dir (verified by a pre-flight load_launch_config
+  2. copy the robot's URDF to <tmp>/tierprobe_<robot>_<tier>.urdf for model input
+     and select the matching table explicitly (verified by a pre-flight load_launch_config
      call before any build — never assumed);
   3. run autotune_ffi.autotune_base on the probe name (its module-level
      get_urdf_path is redirected to the probe URDF for the probe name only).
@@ -34,7 +33,7 @@ on rerun (3 builds/robot/base total). Probe config dirs are deleted afterwards
 (--keep-probes to inspect them); recreating them identically cache-hits.
 
 INTEGRITY GUARDS:
-  * pre-flight: the probe stem must resolve to the probe dir and
+  * pre-flight: the explicit ID must resolve to the probe dir and
     load_launch_config must return every algo at the forced tier, else abort
     before building anything.
   * post-build: each algo's introspected kernel ceiling
@@ -168,8 +167,8 @@ def _preflight(stem, probe_urdf, tier, bases):
     """Prove (never assume) the loader resolves the probe: the stem must map to
     the probe dir, and load_launch_config must return EVERY algo at the forced
     tier for each requested base. Raises RuntimeError before any build."""
-    from grid_rbd._compile import _resolve_launch_config_robot
-    resolved = _resolve_launch_config_robot(str(probe_urdf))
+    from grid_codegen.launch_config import resolve_launch_robot
+    resolved = resolve_launch_robot(Path(probe_urdf).read_bytes(), stem)
     if resolved != stem:
         raise RuntimeError(
             f"probe pre-flight: URDF stem {stem!r} resolved to launch-config "
@@ -243,7 +242,7 @@ def sweep_tier(robot, base, tier, n, iters, warmup, want_algos, build_algos,
                     # later call is a content-keyed cache hit.
                     picks, max_perf = af.autotune_base(
                         stem, base, n, iters, warmup, {algo_sym},
-                        build_algos=build_algos, surface=SURFACE)
+                        build_algos=build_algos, surface=SURFACE, launch_config_robot=stem)
                 except Exception as e:  # noqa: BLE001 — report, don't crash (task contract)
                     err = f"{type(e).__name__}: {e}"
                     problems.append({"algo": key, "error": err[:500]})

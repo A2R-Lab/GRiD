@@ -1280,16 +1280,17 @@ class RobotHandle(ConventionMixin):
         the wrong algo)."""
         from grid_codegen.GRiDCodeGenerator import (
             LAUNCH_CONFIG_TIER_SYMBOL,
-            LAUNCH_CONFIG_DEFAULT_GPU, load_launch_config, _launch_configs_dir)
+            LAUNCH_CONFIG_DEFAULT_GPU, load_launch_config)
         from grid_codegen.algo_registry import build_launch_config_algo_to_symbol
-        import json, os
+        import json
         robot_key = self._meta.get("launch_config_robot")
         if not robot_key:
             return None
         gpu = self._meta.get("launch_config_gpu", LAUNCH_CONFIG_DEFAULT_GPU)
         floating = self.floating_base
         base = "floating" if floating else "fixed"
-        path = os.path.join(_launch_configs_dir(), str(robot_key), str(gpu) + ".json")
+        from grid_codegen.launch_config import _profile_path
+        path = _profile_path(robot_key, gpu)
         try:
             with open(path) as f:
                 doc = json.load(f)

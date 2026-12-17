@@ -393,3 +393,22 @@ def test_overlap_sampling_implementation_is_part_of_preparation_identity(consume
     updated = consumer.build(collision=True, plan_only=True)
     assert plan["input_key"] != updated["input_key"]
     assert updated["code_options"]["sphere_overlap_inputs"] == identity
+
+
+def test_prepared_profile_follows_source_and_explicit_override(consumer, monkeypatch):
+    from grid_assets import robot_urdf
+    from grid_rbd._compile import generate_grid_cuh
+
+    monkeypatch.setattr(artifacts, "generate_grid_cuh", generate_grid_cuh)
+    opts = dict(algorithm_list=["inverse_dynamics"], enable_mujoco_kernels=False)
+    stock = robot_urdf("iiwa14").read_text()
+    consumer.urdf.write_text(stock)
+    first = consumer.build(**opts)
+    assert "launch_configs/iiwa14/" in (first.store_dir / "grid.cuh").read_text()
+    consumer.urdf.write_text(stock + " ")
+    unknown = consumer.build(**opts)
+    assert "conservative fallback" in (unknown.store_dir / "grid.cuh").read_text()
+    assert unknown.content_key != first.content_key
+    explicit = consumer.build(launch_config_robot="iiwa14", **opts)
+    assert (explicit.store_dir / "grid.cuh").read_bytes() == (first.store_dir / "grid.cuh").read_bytes()
+    assert explicit.content_key != unknown.content_key

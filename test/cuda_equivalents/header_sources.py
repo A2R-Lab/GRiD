@@ -7,6 +7,7 @@ import hashlib
 from pathlib import Path
 
 from grid_codegen import resources
+from grid_codegen.launch_config import _launch_configs_dir, resolve_launch_robot
 from grid_codegen.helpers import _lin_alg_helpers as glass
 from RBDReference.equivalents import reference_backend
 
@@ -24,9 +25,15 @@ def _python_sources(package):
     return _digest(root, (path.relative_to(root) for path in root.rglob("*.py") if path.is_file()))
 
 
+def launch_robot(path):
+    return resolve_launch_robot(Path(path).read_bytes())
+
+
 def header_sources():
     """Hash the resolved sources, including uncommitted GLASS header changes."""
+    configs = Path(_launch_configs_dir())
     return {
+        "launch_tables": _digest(configs, (p.relative_to(configs) for p in configs.glob("*/*.json"))),
         "codegen_hash": _python_sources("grid_codegen"),
         "parser_hash": _python_sources("URDFParser"),
         "adapter_hash": hashlib.sha256(Path(reference_backend.__file__).read_bytes()).hexdigest(),

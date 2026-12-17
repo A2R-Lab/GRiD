@@ -1858,6 +1858,7 @@ def register_robot(
     runtime_transform: bool = False,
     enable_tool: bool = False,
     contact_frames: list[str] | tuple[str, ...] | None = None,
+    launch_config_robot: str | None = None,
     enable_mujoco_kernels: bool = True,
     assume_unit_quaternions: bool = False,
     dtype: str = "float32",

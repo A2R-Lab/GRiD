@@ -17,6 +17,11 @@ repository. Everything below describes the packaged A2R-Lab releases.
   configuration and velocity conversion. The new `a_to_mujoco` and
   `a_from_mujoco` take GRiD configuration and velocity in both directions
   and include the acceleration of the rotating frame.
+- Launch settings now follow the exact URDF contents. A renamed stock
+  model keeps its settings. Edited models use conservative defaults unless
+  you select a table with `launch_config_robot=` or `--launch-config-robot`.
+  Pass `LAUNCH_CONFIG_ROBOT=` to tune a pre-parsed Robot.
+- Wrapper cache reuse now accounts for the actual ordered compilation units.
 
 ## [0.7.6] — 2026-12-10
 

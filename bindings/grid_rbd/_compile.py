@@ -56,48 +56,19 @@ def _nvcc_default_flags() -> list[str]:
     return kernel_flags() + _NVCC_WRAPPER_FLAGS
 
 
-def _resolve_launch_config_robot(urdf_path: str) -> str:
-    """Map a URDF filename stem to its grid_assets/launch_configs/<robot> key.
+def _launch_config_options(urdf_bytes: bytes, floating_base: bool, cuda_arch: int,
+                           profile: str = "ffi", *, override=None, planar_base=False) -> dict[str, Any]:
+    """Resolve once for planning, baking, and the runtime overlay identity."""
+    from grid_codegen.launch_config import load_launch_config, resolve_launch_robot, select_launch_config_gpu
 
-    grid_assets/launch_configs/ is keyed by canonical robot id (iiwa14, go2, g1, h2_plus), but the
-    URDF filename stem is often longer (iiwa14_primitive_collision, g1_29dof). Without
-    this, the binding looked up grid_assets/launch_configs/iiwa14_primitive_collision/ (a MISS) and
-    fell back to the conservative (TIER_SHARED, MAX_PERF_LEVEL_THREADS) default for every
-    algo — i.e. it never applied the autotuned per-algo {tier, threads}. Match the stem
-    exactly first, else by the longest grid_assets/launch_configs/<name> the stem starts with. Returns
-    the bare stem when nothing matches (an un-tuned robot stays on the safe fallback)."""
-    stem = Path(urdf_path).stem
-    try:
-        from grid_codegen.GRiDCodeGenerator import _launch_configs_dir
-        lc = Path(_launch_configs_dir())
-        if (lc / stem).is_dir():
-            return stem
-        cands = [d.name for d in lc.iterdir()
-                 if d.is_dir() and (stem == d.name or stem.startswith(d.name))]
-        if cands:
-            return max(cands, key=len)  # longest = most specific match
-    except Exception:
-        pass
-    return stem
-
-
-def _launch_config_options(source: str, floating_base: bool, cuda_arch: int,
-                           profile: str = "ffi") -> dict[str, Any]:
-    """Resolve the same launch table for the input key and for generation.
-
-    Use the filename for a file and the registration name for inline XML.
-    The staged filename robot.urdf has no relationship to the tuned model.
-    """
-    from grid_codegen.launch_config import load_launch_config, select_launch_config_gpu
-
-    robot = _resolve_launch_config_robot(source)
+    robot = resolve_launch_robot(urdf_bytes, override, planar_base=planar_base)
     gpu = select_launch_config_gpu(robot, cuda_arch)
     config = load_launch_config(robot, bool(floating_base), gpu=gpu, profile=profile)
-    options = {"launch_config_gpu": gpu}
+    if override is not None and not config:
+        raise ValueError(f"No launch config for {override!r} on {gpu} with floating_base={floating_base}")
+    options = {"launch_config_gpu": gpu, "launch_config_robot": robot}
     if config:
-        # Retuning must invalidate the pointer even when the model is unchanged.
-        options["launch_config_robot"] = robot
-        options["launch_config"] = {k: dict(v) for k, v in sorted(config.items())}
+        options["launch_config"] = config
     return options
 
 
@@ -187,21 +158,15 @@ def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path) 
     # existing cache entry stays valid and the sign-model header is byte-identical.
     friction_model = str(options.get("friction_model", "sign"))
     friction_width = options.get("friction_width", 0.03)
-    # Direct generation can omit the plan. A tuned inline build must keep its
-    # planned robot id instead of inferring it from the staging path.
-    launch_config_robot = options.get("launch_config_robot") or _resolve_launch_config_robot(urdf_path)
-    # The binding IS the jax/torch FFI launch path, whose per-algo thread optimum
-    # differs from the C++/host one (the SAME kernel: e.g. iiwa14 fd host-best=128 but
-    # FFI-best=768 for batch-to-land). Bake the "ffi" profile (ffi_bases, autotune_ffi.py)
-    # so adopters get the FFI-fast config by default; per-algo fallback to host `bases`
-    # keeps un-FFI-tuned algos on the safe pick. Override with launch_config_profile.
     launch_config_profile = options.get("launch_config_profile", "ffi")
-    # W15: the GPU profile is DEVICE-keyed (warm_robot resolves it from the
-    # detected/explicit cuda_arch and puts it in the cache key); fall back to
-    # the same selection here so a direct generate_grid_cuh call agrees.
-    from grid_codegen.launch_config import select_launch_config_gpu
-    launch_config_gpu = options.get("launch_config_gpu") or select_launch_config_gpu(
-        launch_config_robot, options.get("cuda_arch"))
+    launch = options
+    if "launch_config_gpu" not in options or "launch_config_robot" not in options:
+        launch = _launch_config_options(
+            Path(urdf_path).read_bytes(), robot.floating_base, options.get("cuda_arch"),
+            launch_config_profile, override=options.get("launch_config_robot"),
+            planar_base=options.get("planar_base", False))
+    launch_config_robot = launch["launch_config_robot"]
+    launch_config_gpu = launch["launch_config_gpu"]
     cg = GRiDCodeGenerator(robot, debug_mode, FILE_NAMESPACE=file_namespace,
                            dtype=codegen_dtype, USE_JOINT_DYNAMICS=use_joint_dynamics,
                            armature=options.get("armature"),
@@ -209,6 +174,9 @@ def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path) 
                            LAUNCH_CONFIG_ROBOT=launch_config_robot,
                            LAUNCH_CONFIG_PROFILE=launch_config_profile,
                            LAUNCH_CONFIG_GPU=launch_config_gpu)
+
+    # Do not reopen a retuned JSON between hashing the plan and emitting code.
+    cg._planned_launch_config = launch.get("launch_config", {})
 
     # D.4 / Phase 5: runtime-mutable inertia table. options["runtime_inertia"]
     # (default absent/False) gates the codegen `runtime_inertia` flag (emits the

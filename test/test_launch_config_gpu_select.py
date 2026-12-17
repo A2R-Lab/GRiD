@@ -41,3 +41,75 @@ def test_generator_bakes_the_selected_profile_name(tmp_path):
     gen.gen_all_code(algorithm_list=["inverse_dynamics"], output_path=str(tmp_path / "g.cuh"),
                      enable_mujoco_kernels=False)
     assert "grid_assets/launch_configs/iiwa14/rtx5090_sm120.json" in (tmp_path / "g.cuh").read_text()
+
+
+def test_profiles_are_bound_to_source_not_paths_or_names(tmp_path):
+    from pathlib import Path
+    import grid_rbd
+    from grid_codegen.launch_config import _MODEL_PROFILES, resolve_launch_robot
+    from grid_assets import robot_urdf
+
+    for robot_id in ("iiwa14", "go2", "baxter", "h1_2", "h2_plus", "g1"):
+        xml = Path(robot_urdf(robot_id)).read_bytes()
+        assert resolve_launch_robot(xml) == robot_id
+        assert resolve_launch_robot(xml + b" ") is None
+        assert resolve_launch_robot(xml, planar_base=True) is None
+    assert len(_MODEL_PROFILES) == 6
+    for model in ("iiwa14", "go2"):
+        assert resolve_launch_robot(Path(grid_rbd.example_urdf(model)).read_bytes()) == model
+
+    path = tmp_path / "g1_mine.urdf"
+    path.write_bytes(Path(robot_urdf("iiwa14")).read_bytes())
+    opts = dict(cuda_arch=120, cache_dir=tmp_path / "cache")
+    auto = grid_rbd.build_plan("g1_mine", path, **opts)
+    assert auto["code_options"]["launch_config_robot"] == "iiwa14"
+    assert auto["input_key"] == grid_rbd.build_plan("other", urdf_string=path.read_text(), **opts)["input_key"]
+    path.write_text(path.read_text() + " ")
+    fallback = grid_rbd.build_plan("iiwa14", path, **opts)
+    assert fallback["code_options"]["launch_config_robot"] is None
+    assert "launch_config" not in fallback["code_options"]
+    explicit = grid_rbd.build_plan("iiwa14", path, launch_config_robot="iiwa14", **opts)
+    assert explicit["code_options"] == auto["code_options"]
+    assert explicit["input_key"] != fallback["input_key"]
+    assert not opts["cache_dir"].exists()
+
+
+def test_unbound_robot_and_lookalikes_cannot_acquire_a_profile():
+    from types import SimpleNamespace
+    from grid_codegen.launch_config import baked_launch_cfg
+    import pytest
+    import grid_rbd
+
+    robot = SimpleNamespace(floating_base=False, get_name=lambda: "iiwa14")
+    assert not baked_launch_cfg(SimpleNamespace(robot=robot, launch_config_robot=None))
+    assert not load_launch_config("g1_mine", False)
+    assert not load_launch_config("iiwa", False)
+    for key in ("g1_mine", "../iiwa14", "/tmp/test", "*", ""):
+        with pytest.raises(ValueError, match="launch"):
+            grid_rbd.build_plan("test", grid_rbd.example_urdf("iiwa14"), cuda_arch=120,
+                                launch_config_robot=key)
+
+
+def test_custom_table_change_rekeys_and_emits_the_planned_snapshot(tmp_path, monkeypatch):
+    import json
+    import grid_rbd
+    from grid_rbd._compile import generate_grid_cuh
+    from grid_codegen import launch_config
+
+    table = tmp_path / "custom" / "rtx5090_sm120.json"
+    table.parent.mkdir()
+    monkeypatch.setattr(launch_config, "_launch_configs_dir", lambda: str(tmp_path))
+    path = grid_rbd.example_urdf("iiwa14")
+
+    def plan(threads):
+        table.write_text(json.dumps({"bases": {"fixed": {"fd": {"tier": "shared", "threads": threads}}}}))
+        return grid_rbd.build_plan("unrelated", path, cuda_arch=120, launch_config_robot="custom",
+                                   algorithm_list=["forward_dynamics"])
+
+    before, after = plan(96), plan(128)
+    assert before["input_key"] != after["input_key"]
+    for item, threads in ((before, 96), (after, 128)):
+        header = tmp_path / "grid.cuh"
+        meta = generate_grid_cuh(path, item["code_options"], header)
+        assert meta["launch_config_robot"] == "custom"
+        assert f"(({threads}) < tier_max_threads<TIER_SHARED>" in header.read_text()

@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 from test.receipt_cache_counts import record_cache_event
-from test.cuda_equivalents.header_sources import header_sources
+from test.cuda_equivalents.header_sources import header_sources, launch_robot
 from grid_codegen import GRiDCodeGenerator
 from grid_codegen.env_knobs import generation_env
 from grid_codegen.nvcc_flags import CXX_STANDARD_FLAG, kernel_flags
@@ -729,6 +729,8 @@ def _generate_grid_header(
         dtype=dtype,
     )
     codegen_kwargs = {} if dtype == "float" else {"dtype": dtype}
+    if resolved_model is not None:
+        codegen_kwargs["LAUNCH_CONFIG_ROBOT"] = launch_robot(resolved_model.urdf_path)
     if not _cache_enabled():
         record_cache_event("header", "bypass")
         _progress(config, f"generating header for {project_model.spec.robot_id}-{project_model.base_mode}")

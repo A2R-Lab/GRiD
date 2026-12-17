@@ -133,36 +133,16 @@ def _warn_fp64_alpha() -> None:
 
 
 def _warn_if_no_ffi_autotune(robot_ident: str, floating_base: bool) -> None:
-    """Emit a one-time-per-(robot,base) warning when a robot resolves to NO
-    FFI-autotuned launch_config and will fall back to a conservative bake.
-
-    The jax/torch FFI launch path is acutely sensitive to the per-block thread
-    count: without a baked per-algo ``ffi_bases`` entry the robot lands on the
-    conservative (TIER_SHARED, MAX_PERF_LEVEL_THREADS) default, which can be
-    100-150x off the fast regime ([[project_grid_jax_ffi_thread_pathology]]).
-    Mirrors the resolve in :py:func:`register_robot` (``profile="ffi"``); a no-op
-    (no warning) whenever an entry exists or the config can't be resolved at all
-    (no codegen package → nothing to warn about). Best-effort: never raises."""
+    """Warn for a resolved fallback without doing a second profile lookup."""
     key = (str(robot_ident), bool(floating_base))
     if key in _FFI_AUTOTUNE_WARNED:
         return
-    try:
-        from grid_codegen.GRiDCodeGenerator import load_launch_config
-    except Exception:
-        return  # no codegen package (sdist install) → can't assess; stay silent
-    try:
-        lc = load_launch_config(robot_ident, bool(floating_base), profile="ffi")
-    except Exception:
-        return
-    if lc:
-        return  # has an FFI-autotuned config → fast regime, nothing to warn about
     _FFI_AUTOTUNE_WARNED.add(key)
     warnings.warn(
         f"grid_rbd: no FFI-autotuned thread config for {robot_ident!r} "
         f"(floating_base={bool(floating_base)}); using a conservative thread "
         f"bake. The jax/torch FFI launch path may run far below peak throughput. "
-        f"Run `python test/benchmarks/autotune_ffi.py --robot {robot_ident} "
-        f"--base {'floating' if floating_base else 'fixed'}` to tune it, or set "
+        f"Set launch_config_robot= to an exact table ID or use "
         f"handle.set_threads_per_block(n) explicitly.",
         stacklevel=3,
     )
@@ -221,6 +201,7 @@ def register_robot(
     exclude_always_overlapping: bool = False,
     overlap_named_poses=None, overlap_margin_m: float | None = None,
     algorithm_list: list[str] | tuple[str, ...] | str | None = None,
+    launch_config_robot: str | None = None,
     enable_mujoco_kernels: bool = True,
     assume_unit_quaternions: bool = False,
     _profile_overlay: str | None = "pybind",
@@ -231,6 +212,9 @@ def register_robot(
     it under cache_dir (default ~/.cache/grid-rbd/). Idempotent: if a cache
     entry matching (urdf, options, grid_rbd version, cuda_arch) already
     exists, the existing .so is reused — no recompile.
+
+    ``launch_config_robot`` selects an exact tuning table ID. If omitted, only
+    exact matches to known URDF bytes select a table automatically.
 
     ``collision=True`` bakes the URDF's collision spheres at ``collision_res`` metres.
     ``exclude_always_overlapping=True`` also enables that cover and removes fine
@@ -474,15 +458,6 @@ def register_robot(
     _validate_build_options(output_convention, floating_base, planar_base, enable_mujoco_kernels, dtype)
     if dtype == "float64":
         _warn_fp64_alpha()   # alpha tier: one UserWarning per process
-    # Warn before dispatch so a missing profile is visible on every backend.
-    try:
-        from grid_rbd._compile import _resolve_launch_config_robot
-        _ident = _resolve_launch_config_robot(
-            urdf_path if urdf_path is not None else name)
-        _warn_if_no_ffi_autotune(_ident, floating_base)
-    except Exception:
-        pass
-
     options = _registration_options(locals())
     if backend in ("jax", "torch"):
         if backend == "jax":
@@ -575,6 +550,7 @@ def warm_robot(
     exclude_always_overlapping: bool = False,
     overlap_named_poses=None, overlap_margin_m: float | None = None,
     algorithm_list: list[str] | tuple[str, ...] | str | None = None,
+    launch_config_robot: str | None = None,
     enable_mujoco_kernels: bool = True,
     assume_unit_quaternions: bool = False,
     plan_only: bool = False,
@@ -675,7 +651,9 @@ def warm_robot(
     # The bindings use the FFI profile, with per-operation fallback to host settings.
     code_options["launch_config_profile"] = "ffi"
     code_options.update(_launch_config_options(
-        str(urdf_p) if urdf_path is not None else name, floating_base, cuda_arch))
+        urdf_bytes, floating_base, cuda_arch, override=launch_config_robot, planar_base=planar_base))
+    if not plan_only and not code_options.get("launch_config"):
+        _warn_if_no_ffi_autotune(name, floating_base)
     import shutil as _shutil
 
     # Two-stage content-addressed store (2026-08-19, see _cache.py): the input

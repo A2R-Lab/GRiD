@@ -103,7 +103,11 @@ def test_both_header_caches_follow_resolved_sources(tmp_path, monkeypatch):
     monkeypatch.setattr(sources.glass, "_glass_root", lambda: tmp_path)
     monkeypatch.setattr(sources.glass, "_GLASS_BASE_FILES", ["vendored.cuh"])
     monkeypatch.setattr(sources.glass, "_glass_commit", lambda: "rev1")
-    files = (codegen / "emit.py", parser / "links.py", adapter, tmp_path / "vendored.cuh")
+    tables = tmp_path / "tables" / "probe"
+    tables.mkdir(parents=True)
+    monkeypatch.setattr(sources, "_launch_configs_dir", lambda: tables.parent)
+    files = (codegen / "emit.py", parser / "links.py", adapter, tmp_path / "vendored.cuh",
+             tables / "device.json")
     for path in files:
         path.write_text("original")
     generated = []
@@ -130,7 +134,7 @@ def test_both_header_caches_follow_resolved_sources(tmp_path, monkeypatch):
     monkeypatch.setattr(sources.glass, "_glass_commit", lambda: "rev2")
     key, body = lookup()
     assert key != original[0] and body != original[1]
-    assert len(generated) == 6
+    assert len(generated) == len(files) + 2
     monkeypatch.setenv("GRID_BENCH_ALGORITHM_LIST", "inverse_dynamics")
     assert lookup()[1] != body
     assert generated[-1] == ["inverse_dynamics"]

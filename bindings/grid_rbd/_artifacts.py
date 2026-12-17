@@ -231,7 +231,7 @@ def _code_options(urdf_path: Path, cuda_arch: int, *, floating_base, ee_joint_na
                   enable_mujoco_kernels, cost_frames, contact_frames, use_joint_dynamics, friction_model,
                   friction_width, runtime_inertia, runtime_transform, runtime_joint_dynamics, emit_plant,
                   collision, collision_res, collision_native, spherized_urdf, strict_collision,
-                  launch_config_profile, runtime_armature: bool = False, armature=None,
+                  launch_config_profile, launch_config_robot=None, runtime_armature: bool = False, armature=None,
                   exclude_always_overlapping: bool = False,
                   overlap_named_poses=None, overlap_margin_m: float | None = None,
                   assume_unit_quaternions: bool = False, planar_base: bool = False) -> dict[str, Any]:
@@ -297,7 +297,8 @@ def _code_options(urdf_path: Path, cuda_arch: int, *, floating_base, ee_joint_na
     if launch_config_profile is not None:
         opts["launch_config_profile"] = str(launch_config_profile)
     opts.update(_launch_config_options(
-        str(urdf_path), floating_base, cuda_arch, opts.get("launch_config_profile", "ffi")))
+        Path(urdf_path).read_bytes(), floating_base, cuda_arch, opts.get("launch_config_profile", "ffi"),
+        override=launch_config_robot, planar_base=planar_base))
     return opts
 
 
@@ -563,7 +564,8 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
                    strict_collision: bool = True,
                    exclude_always_overlapping: bool = False,
                    overlap_named_poses=None, overlap_margin_m: float | None = None,
-                   launch_config_profile: str | None = None) -> ConsumerArtifact | dict[str, Any]:
+                   launch_config_profile: str | None = None,
+                   launch_config_robot: str | None = None) -> ConsumerArtifact | dict[str, Any]:
     """Build (or reuse) the consumer's artifact for one robot and return where it is.
 
     `consumer` names the namespace in the cache directory (one per consuming project);
@@ -597,7 +599,8 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
     fill failed and would be replaced by a bounding-box cover, or a model with no spheres,
     stops the build instead of silently changing the clearance rows; False accepts them
     with the warning. `launch_config_profile` (default: the bindings' "ffi" profile) names
-    the baked launch-configuration profile.
+    the baked launch-configuration profile. `launch_config_robot` overrides
+    automatic URDF matching with an exact table ID.
 
     `plan_only=True` reports what a build would use without generating or compiling;
     validating an existing entry still invokes dependency preprocessing. Cold plans
@@ -648,7 +651,7 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
         collision_res=collision_res, collision_native=collision_native, spherized_urdf=spherized_urdf,
         strict_collision=strict_collision, exclude_always_overlapping=exclude_always_overlapping,
         overlap_named_poses=overlap_named_poses, overlap_margin_m=overlap_margin_m,
-        launch_config_profile=launch_config_profile,
+        launch_config_profile=launch_config_profile, launch_config_robot=launch_config_robot,
         planar_base=planar_base)
     identity = artifact_identity(cuda_arch)
     toolchain = resolve_consumer_toolchain(xflags, lflags)
