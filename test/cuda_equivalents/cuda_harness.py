@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 
 from test.receipt_cache_counts import record_cache_event
+from test.header_sources import header_sources
 from grid_codegen import GRiDCodeGenerator
 from grid_codegen.env_knobs import generation_env
 from grid_codegen.nvcc_flags import CXX_STANDARD_FLAG, kernel_flags
@@ -511,44 +512,9 @@ def _hash_file(path: Path) -> str:
     return _sha256_bytes(path.read_bytes())
 
 
-def _hash_tree(root: Path, suffixes: tuple[str, ...]) -> str:
-    digest = hashlib.sha256()
-    for path in sorted(root.rglob("*")):
-        if not path.is_file() or path.suffix not in suffixes:
-            continue
-        if "__pycache__" in path.parts:
-            continue
-        digest.update(path.relative_to(root).as_posix().encode("utf-8"))
-        digest.update(b"\0")
-        digest.update(path.read_bytes())
-        digest.update(b"\0")
-    return digest.hexdigest()
-
-
 def _stable_json_hash(payload: dict) -> str:
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return _sha256_bytes(encoded)
-
-
-def _glass_commit() -> str:
-    """HEAD commit of the vendored GLASS submodule.
-
-    GLASS is vendored into every generated grid.cuh at codegen time
-    (``grid_codegen/helpers/_lin_alg_helpers.py``), so its content is a
-    codegen INPUT every bit as much as the GRiDCodeGenerator .py tree. The
-    header cache key must fold it in, otherwise a GLASS bump leaves the cache
-    falsely hitting headers vendored from the OLD GLASS. Fall back to a hash of
-    the vendored base sources if git is unavailable (e.g. an exported tree)."""
-    glass_root = REPO_ROOT / "external" / "GLASS"
-    try:
-        return subprocess.check_output(
-            ["git", "-C", str(glass_root), "rev-parse", "HEAD"],
-            text=True,
-            stderr=subprocess.DEVNULL,
-        ).strip()
-    except Exception:
-        base = glass_root / "src" / "base"
-        return _hash_tree(base, (".cuh",)) if base.exists() else "unknown"
 
 
 from grid_codegen.cuda_env import detect_cuda_arch as _probe_cuda_arch  # noqa: E402
@@ -671,10 +637,7 @@ def _header_cache_key(
         "urdf_path": str(urdf_path),
         "urdf_hash": _hash_file(urdf_path) if urdf_path.exists() else "missing",
         "robot_description_revision": resolved_model.revision,
-        "codegen_hash": _hash_tree(REPO_ROOT / "grid_codegen", (".py",)),
-        # GLASS is vendored into the header at codegen time, so its commit is a
-        # codegen input — fold it in so a GLASS bump invalidates stale headers.
-        "glass_commit": _glass_commit(),
+        **header_sources(),
         "target_shared_mem_bytes": os.environ.get("GRID_CUDA_TARGET_SHARED_MEM_BYTES", "default"),
         "shared_mem_type_size_bytes": os.environ.get("GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES", "default"),
         "codegen_profile": os.environ.get("GRID_CODEGEN_PROFILE", "all"),
