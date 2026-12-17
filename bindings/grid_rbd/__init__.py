@@ -6,15 +6,14 @@ Two-tier user model:
   handle = grid_rbd.register_robot(name="iiwa14", urdf_path="iiwa.urdf")
 
   # Many times after, fast:
-  qdd = handle.forward_dynamics(q, qd, u)   # (B, NJ) → (B, NJ)
+  qdd = handle.forward_dynamics(q, qd, u)   # q has width nq; qd, u and qdd have width nv
 
 Registration parses the URDF, generates a per-robot grid.cuh via GRiDCodeGenerator,
 compiles a small .so wrapping the generated kernels, and caches the .so under
 ~/.cache/grid-rbd/. Subsequent registrations of the same robot reuse the cache.
 
-The handle is what you call algorithm methods on. All methods take and return
-2D arrays where axis 0 is the batch dimension; batch=1 is fine for single-call
-use.
+Use axis 0 for the batch, including a batch of one. Result dimensions
+depend on the operation.
 """
 from __future__ import annotations
 

@@ -5,10 +5,9 @@ returns. It bridges the pybind11 Runner (which dlopens the .so and calls
 its C ABI) to numpy/Python conventions, and adds shape validation +
 helpful error messages.
 
-All algorithm methods take and return 2D arrays where axis 0 is the
-batch dimension. Single-sample calls are supported too: ``_accept_1d``
-lets each method accept 1D (unbatched) inputs and return unbatched
-outputs (internally computed as batch=1 with negligible overhead).
+Axis 0 indexes the batch. Results may be vectors, matrices or higher
+derivatives per sample. Methods wrapped with ``_accept_1d`` also accept
+a single unbatched vector and return unbatched results.
 
 Gravity convention
 ------------------
@@ -431,14 +430,12 @@ class RobotHandle(ConventionMixin):
     # body count nb. The legacy names stay; these are read-only aliases.
     @property
     def nq(self) -> int:
-        """Configuration width: ``q`` is ``(B, nq)``. Floating base: 7 (pos + quat xyzw) + joints."""
+        """Configuration width of ``q``. Count seven entries for a floating root and four per spherical joint."""
         return self._runner.num_joints
 
     @property
     def nv(self) -> int:
-        """Tangent/velocity width: ``qd``/``qdd``/``u`` INPUTS, dynamics vector
-        OUTPUTS and every matrix/gradient axis are ``nv`` wide. Floating base:
-        6 + joints."""
+        """Tangent width of ``qd``, ``qdd`` and ``u``. Count six entries for a floating root and three per spherical joint."""
         return self._runner.num_vel
 
     @property
@@ -3107,27 +3104,21 @@ class RobotHandle(ConventionMixin):
         return self._shape_out("plant_step_gradient", raw)
 
     def plant_step_hessian(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None):
-        """Second-order sensitivity of the integrator step x_{k+1} = [q; v].
+        """Differentiate the step gradient for Euler or semi-implicit Euler.
 
-        x is (B, NUM_POS + NUM_VEL); u is (B, NUM_VEL). Returns the s_d2AB
-        surface of shape (B, 2*NV, 3*NV, 3*NV):
+        For ``x`` of shape ``(B, nq + nv)`` and ``u`` of shape ``(B, nv)``,
+        return ``(B, 2*nv, 3*nv, 3*nv)``. In ``H[batch, o, a, c]``, vary
+        direction ``a`` and differentiate entry ``[o, c]`` of the step gradient.
+        Inputs follow ``[dq, dv, du]`` and outputs follow ``[dq_next, dv_next]``.
 
-            H[batch, o, a, c] = d G(perturb(z, epsilon*e_a))[o,c] / d epsilon
+        On scalar coordinates this is the component Hessian. On floating
+        bases and fixed bases with spherical joints, each gradient uses its
+        own input tangent basis and predicted output anchor. The result may
+        be asymmetric. Symmetrizing it cannot recover a fixed-chart Hessian
+        or the curvature of a shooting defect.
 
-        with z = [dq; dv; du] and output rows [position-tangent; velocity].
-        Each G uses its own input tangent basis and predicted-output anchor.
-        On manifold coordinates this moving-gradient sensitivity can be
-        asymmetric: it is NOT the fixed-chart Hessian or a shooting-defect
-        Hessian. Symmetrization does not supply the missing transport terms.
-        See the public integration-conventions reference for the precise maps.
-        Matches ``RBDReference.plant_step_hessian``. Pass-through to
-        grid::integrator_hessian_device (composes fdsva_so + dt-scaled assembly).
-
-        Scope: euler / semi_implicit_euler on fixed and floating bases (multi-stage
-        step Hessians are not generated; those codes return the rc=3 error).
-        Fixed-base spherical coordinates use their SO(3) retract as well.
-        Other integrators return rc=3; this NumPy method does not imply a
-        JAX/Torch second-derivative handle method or general manifold support.
+        JAX and PyTorch delegate to this method on concrete arrays.
+        Multi-stage integrators do not provide a step Hessian.
 
         On the MuJoCo interfaces ``f_ext`` follows ``wrench_convention`` (see
         :py:meth:`inverse_dynamics`). Under the default ``"mujoco_world_com"`` the

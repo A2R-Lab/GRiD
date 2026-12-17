@@ -21,19 +21,19 @@ Every handle exposes three read-only widths.
      - Meaning
    * - ``nq``
      - ``num_joints``
-     - Configuration width: ``q`` is ``(B, nq)``. Fixed base: the joint
-       count. Floating base: ``7 + joints``, ``[p(3), quat xyzw(4), joints]``.
+     - Configuration width of ``q``, shape ``(B, nq)``. A floating root
+       adds seven entries (position and quaternion). A spherical joint
+       contributes four. The alias counts coordinates, not physical joints.
    * - ``nv``
      - ``num_vel``
-     - Tangent width: ``qd``, ``qdd`` and ``u`` are ``(B, nv)``, and matrix
-       and gradient outputs are ``nv`` wide (``minv`` is ``(B, nv, nv)``,
-       ``*_gradient`` blocks have ``nv`` columns). Floating base:
-       ``6 + joints``, ``[v_lin(3), omega(3), joints]``, both base parts in
-       the body frame.
+     - Tangent width of ``qd``, ``qdd`` and ``u``, shape ``(B, nv)``.
+       A floating root adds six entries (linear then angular velocity).
+       A spherical joint contributes three.
    * - ``nb``
      - ``num_bodies``
      - Body count, base included on a floating base: ``f_ext`` is
-       ``(B, nb, 6)`` or ``(B, 6*nb)``, one wrench per body in the link frame.
+       ``(B, nb, 6)`` or ``(B, 6*nb)``. See :doc:`external_forces` for the
+       frame and row order on each interface.
 
 The rules are the same on the NumPy, JAX and PyTorch handles.
 
@@ -42,12 +42,14 @@ The rules are the same on the NumPy, JAX and PyTorch handles.
   ``nv``, as in Pinocchio and MuJoCo. ``inverse_dynamics``,
   ``forward_dynamics``, ``aba``, ``nonlinear_effects`` and
   ``generalized_gravity`` return ``(B, nv)``.
-* On a fixed base with scalar joints ``nq == nv``. A floating base has
-  ``nq == nv + 1``, and each spherical joint adds one more.
+* On a fixed base with scalar joints ``nq == nv``. Each quaternion
+  (floating root or spherical joint) adds one to ``nq - nv``.
 * An ``nq``-wide array passed for a velocity on such a robot raises a
   ``ValueError`` that names the tangent width. Nothing is padded or sliced.
-* A quaternion is ``[x, y, z, w]``; the identity is ``[0, 0, 0, 1]``.
-* The base velocity is ordered ``[linear; angular]``.
+* GRiD's standard convention uses ``[x, y, z, w]`` (identity
+  ``[0, 0, 0, 1]``) and body-frame base velocities. The MuJoCo interface
+  uses ``[w, x, y, z]`` and world-frame linear velocity. Both order the
+  base velocity as ``[linear; angular]``.
 
 :doc:`../../api_reference/operand_validation` lists what each handle coerces
 and refuses. The padded buffer that the generated kernels read is internal to
