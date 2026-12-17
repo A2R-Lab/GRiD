@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 from test.receipt_cache_counts import record_cache_event
-from test.header_sources import header_sources
+from test.cuda_equivalents.header_sources import header_sources
 from grid_codegen import GRiDCodeGenerator
 from grid_codegen.env_knobs import generation_env
 from grid_codegen.nvcc_flags import CXX_STANDARD_FLAG, kernel_flags

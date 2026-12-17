@@ -81,7 +81,7 @@ def test_both_header_caches_follow_resolved_sources(tmp_path, monkeypatch):
 
     # The standalone benchmark prepends checkout paths on import.
     monkeypatch.setattr(sys, "path", list(sys.path))
-    from test import header_sources as sources
+    from test.cuda_equivalents import header_sources as sources
     from test.benchmarks.baselines.grid import run
 
     monkeypatch.setattr(run, "CACHE_ROOT", tmp_path / "cache")
