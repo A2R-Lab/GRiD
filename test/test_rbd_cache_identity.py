@@ -649,3 +649,29 @@ def test_identical_sphere_headers_keep_source_identity_per_registration(stubs, t
     # The original compile record remains the identity of the publishing source.
     published = json.loads((so.parent / "meta.json").read_text())
     assert identity(published)["urdf_sha256"] == hashlib.sha256(a).hexdigest()
+
+
+@pytest.mark.parametrize("first", ["inline", "file"])
+def test_inline_and_file_bake_the_same_planned_launch_profile(stubs, monkeypatch, first):
+    """A shared input key must give the same launch table in either cold order."""
+    from grid_rbd._compile import generate_sources
+
+    monkeypatch.setattr(grid_rbd, "generate_sources", generate_sources)
+    path = Path(grid_rbd.example_urdf("iiwa14"))
+    inputs = {"file": {"urdf_path": path}, "inline": {"urdf_string": path.read_text()}}
+    opts = dict(cuda_arch=ARCH, cache_dir=stubs.cache_dir, algorithm_list=["inverse_dynamics"])
+    plans = [grid_rbd.build_plan("iiwa14", **src, **opts) for src in inputs.values()]
+    assert plans[0]["code_options"]["launch_config"]
+    assert plans[0]["input_key"] == plans[1]["input_key"]
+
+    other = "file" if first == "inline" else "inline"
+    key, so, meta = grid_rbd.warm_robot("iiwa14", **inputs[first], **opts)
+    assert meta["launch_config_robot"] == "iiwa14"
+    assert grid_rbd.warm_robot("iiwa14", **inputs[other], **opts)[:2] == (key, so)
+    assert stubs.compile_calls == 1
+    # Generate independently so the shared pointer cannot hide a different bake.
+    opts["cache_dir"] = stubs.cache_dir / "independent"
+    cold_key, cold_so, cold_meta = grid_rbd.warm_robot("iiwa14", **inputs[other], **opts)
+    assert cold_meta["launch_config_robot"] == "iiwa14"
+    assert cold_key == key
+    assert (cold_so.parent / "grid.cuh").read_bytes() == (so.parent / "grid.cuh").read_bytes()

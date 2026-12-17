@@ -81,6 +81,26 @@ def _resolve_launch_config_robot(urdf_path: str) -> str:
     return stem
 
 
+def _launch_config_options(source: str, floating_base: bool, cuda_arch: int,
+                           profile: str = "ffi") -> dict[str, Any]:
+    """Resolve the same launch table for the input key and for generation.
+
+    Use the filename for a file and the registration name for inline XML.
+    The staged filename robot.urdf has no relationship to the tuned model.
+    """
+    from grid_codegen.launch_config import load_launch_config, select_launch_config_gpu
+
+    robot = _resolve_launch_config_robot(source)
+    gpu = select_launch_config_gpu(robot, cuda_arch)
+    config = load_launch_config(robot, bool(floating_base), gpu=gpu, profile=profile)
+    options = {"launch_config_gpu": gpu}
+    if config:
+        # Retuning must invalidate the pointer even when the model is unchanged.
+        options["launch_config_robot"] = robot
+        options["launch_config"] = {k: dict(v) for k, v in sorted(config.items())}
+    return options
+
+
 def find_nvcc() -> str:
     nvcc = shutil.which("nvcc")
     if not nvcc:
@@ -167,14 +187,9 @@ def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path) 
     # existing cache entry stays valid and the sign-model header is byte-identical.
     friction_model = str(options.get("friction_model", "sign"))
     friction_width = options.get("friction_width", 0.03)
-    # A1b launch-config bake: the grid_assets/launch_configs/<robot>/<gpu>.json dir is keyed
-    # by the CANONICAL robot id (e.g. "iiwa14", "go2", "g1"), which the URDF FILENAME
-    # stem often EXCEEDS (iiwa14_primitive_collision, g1_29dof). Resolve the stem to its
-    # launch_configs key (exact, else longest-prefix) so codegen bakes the autotuned
-    # per-algo {tier,threads}; without this it MISSED and fell back to conservative
-    # defaults. (No options override exists: warm_robot builds options from an
-    # allowlist — thread a kwarg through it first if custom ids ever need one.)
-    launch_config_robot = _resolve_launch_config_robot(urdf_path)
+    # Direct generation can omit the plan. A tuned inline build must keep its
+    # planned robot id instead of inferring it from the staging path.
+    launch_config_robot = options.get("launch_config_robot") or _resolve_launch_config_robot(urdf_path)
     # The binding IS the jax/torch FFI launch path, whose per-algo thread optimum
     # differs from the C++/host one (the SAME kernel: e.g. iiwa14 fd host-best=128 but
     # FFI-best=768 for batch-to-land). Bake the "ffi" profile (ffi_bases, autotune_ffi.py)

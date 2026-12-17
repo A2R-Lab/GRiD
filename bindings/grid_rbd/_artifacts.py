@@ -49,7 +49,7 @@ from ._cache import (_KEY_SCHEMA, _arch_loadable, _sweep_dead_staging_dirs, cano
                      default_cache_dir, detect_cuda_arch, effective_cuda_archs, keymap_lookup,
                      keymap_record, package_version, read_build_inputs, stale_hit_reasons,
                      write_build_inputs)
-from ._compile import _nvcc_default_flags, _build_jobs, find_nvcc, generate_grid_cuh
+from ._compile import _launch_config_options, _nvcc_default_flags, _build_jobs, find_nvcc, generate_grid_cuh
 from ._store import entry_metadata, publish_entry, publish_object, staging_dir
 from ._consumer_toolchain import resolve_consumer_toolchain
 from ._consumer_dependencies import discover_dependencies
@@ -296,21 +296,8 @@ def _code_options(urdf_path: Path, cuda_arch: int, *, floating_base, ee_joint_na
                          "collision_native=True); a supplied spherized_urdf is validated, not spherized")
     if launch_config_profile is not None:
         opts["launch_config_profile"] = str(launch_config_profile)
-    # The baked per-algorithm launch configuration is not derivable from the URDF bytes; fold
-    # the resolved values in so a re-autotune re-keys the artifact (as register_robot does).
-    try:
-        from grid_codegen.GRiDCodeGenerator import load_launch_config
-        from grid_codegen.launch_config import select_launch_config_gpu
-        from ._compile import _resolve_launch_config_robot
-        lc_robot = _resolve_launch_config_robot(str(urdf_path))
-        lc_gpu = select_launch_config_gpu(lc_robot, cuda_arch)
-        opts["launch_config_gpu"] = lc_gpu
-        lc = load_launch_config(lc_robot, bool(floating_base), gpu=lc_gpu,
-                                profile=opts.get("launch_config_profile", "ffi"))
-        if lc:
-            opts["launch_config"] = {k: dict(v) for k, v in sorted(lc.items())}
-    except Exception:
-        pass
+    opts.update(_launch_config_options(
+        str(urdf_path), floating_base, cuda_arch, opts.get("launch_config_profile", "ffi")))
     return opts
 
 

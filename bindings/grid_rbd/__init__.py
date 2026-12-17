@@ -51,7 +51,7 @@ from ._cache import (
     store_dir,
     write_build_inputs,
 )
-from ._compile import compile_sources, generate_sources
+from ._compile import _launch_config_options, compile_sources, generate_sources
 from ._store import entry_metadata, publish_entry, staging_dir
 from ._handle import RobotHandle, SecondOrderID, SecondOrderFD
 from ._model import describe_model
@@ -672,30 +672,10 @@ def warm_robot(
     # when True, and only for a model that carries a quaternion, where it changes the header.
     if assume_unit_quaternions and has_quaternion_coordinates(urdf_bytes, floating_base):
         code_options["assume_unit_quaternions"] = True
-    # Launch-config bake (A1b + FFI autotune): the binding launches via the jax/torch
-    # FFI path, so it bakes the "ffi" profile (ffi_bases) by default — see
-    # _compile.generate_grid_cuh + GRiDCodeGenerator.load_launch_config. The per-algo
-    # {tier,threads} that get baked are NOT derivable from urdf_bytes, so without these
-    # the cache would NOT invalidate when grid_assets/launch_configs/ changes (e.g. after re-running
-    # autotune_ffi.py) or when the profile differs. Fold BOTH the profile and the
-    # RESOLVED config values into the cache key so a re-autotune rebuilds the .so.
+    # The bindings use the FFI profile, with per-operation fallback to host settings.
     code_options["launch_config_profile"] = "ffi"
-    try:
-        from grid_codegen.GRiDCodeGenerator import load_launch_config
-        from grid_codegen.launch_config import select_launch_config_gpu
-        from grid_rbd._compile import _resolve_launch_config_robot
-        _lc_robot = _resolve_launch_config_robot(str(urdf_p) if urdf_path is not None else name)
-        # W15: the profile is keyed on the DEVICE this build targets (falls back
-        # to the default profile with a one-time warning); it rides the cache key
-        # so two GPUs on one cache dir never share a mis-tuned .so.
-        _lc_gpu = select_launch_config_gpu(_lc_robot, cuda_arch)
-        code_options["launch_config_gpu"] = _lc_gpu
-        _lc = load_launch_config(_lc_robot, bool(floating_base), gpu=_lc_gpu, profile="ffi")
-        if _lc:
-            # canonical, json-safe fingerprint of the baked per-algo {tier,threads}
-            code_options["launch_config"] = {k: dict(v) for k, v in sorted(_lc.items())}
-    except Exception:
-        pass  # un-resolvable config -> conservative fallback bakes; key stays urdf-derived
+    code_options.update(_launch_config_options(
+        str(urdf_p) if urdf_path is not None else name, floating_base, cuda_arch))
     import shutil as _shutil
 
     # Two-stage content-addressed store (2026-08-19, see _cache.py): the input
