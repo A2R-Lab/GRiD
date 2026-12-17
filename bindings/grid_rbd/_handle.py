@@ -32,6 +32,18 @@ from grid_codegen.armature import validated_armature
 from ._surface_common import ConventionMixin, MujocoDerivativeViewMixin, MujocoViewBase, _external_force_rows
 
 
+def _world_fd_qq(minv, id_qq, dM_dq, fd_dq):
+    """Configuration block of forward dynamics with a world-fixed load.
+
+    id_qq already includes the load Hessian. The two product-rule terms
+    exchange the q directions, but id_qq itself need not be symmetric.
+    Keep each caller's working precision until its own output conversion.
+    """
+    coupling = np.einsum("bilk,blj->bijk", dM_dq, fd_dq)
+    rhs = id_qq + coupling + coupling.transpose(0, 1, 3, 2)
+    return -np.einsum("bil,bljk->bijk", minv, rhs)
+
+
 def _unbatch(out):
     """Squeeze a leading batch dim of size 1 off a method result — an array,
     ``None``, or a (possibly named) tuple of arrays. Used by ``_accept_1d`` to
@@ -518,15 +530,6 @@ class RobotHandle(ConventionMixin):
             view = _MujocoView(self)
             self._mujoco_view = view
         return view
-
-    def _mjx_active(self, convention=None) -> bool:
-        """True when the free-root transforms should run (mujoco AND a floating
-        base). ``convention`` is an optional per-call override (thread-safe; the
-        :py:attr:`mujoco` view passes it instead of mutating shared state).
-        The quaternion order of ball joints does not depend on this flag: the
-        public boundary converts it on fixed and floating bases alike
-        (``_surface_common._mujoco_boundary``)."""
-        return self._resolve_convention(convention) == "mujoco" and self.floating_base
 
     _MJX_TWINS_ADVICE = (
         "needs a floating-base robot built with the MuJoCo (mjx) kernel twins. "
@@ -1991,8 +1994,7 @@ class RobotHandle(ConventionMixin):
             # the velocity, mixed and input blocks do not depend on how the force is held
             blocks = [np.array(t, dtype=np.float64) for t in self._shape_out(
                 "fdsva_so", self._runner.fdsva_so(q, qd, u, 4 * nv ** 3, gravity, link, None))]
-            coupling = np.einsum("bilk,blj->bijk", id_blocks[3], fd_dq)
-            blocks[0] = -np.einsum("bil,bljk->bijk", Minv, id_blocks[0] + coupling + coupling.transpose(0, 1, 3, 2))
+            blocks[0] = _world_fd_qq(Minv, id_blocks[0], id_blocks[3], fd_dq)
             result = _mujoco.second_order_fd_pin_to_mjx(blocks, fd_dq, fd_dqd, Minv, qdd, qd_pin, u_pin, R)
         flat = np.stack(result, axis=1).reshape(batch, 4 * nv ** 3)
         if out is None:
@@ -2848,9 +2850,8 @@ class RobotHandle(ConventionMixin):
             qdd = self.forward_dynamics(q, qd, u, **load)
             id_qq, _, _, dM_dq = self.idsva_so(q, qd, qdd, **load)
             fd_dq = self.forward_dynamics_gradient(q, qd, u, **load)[:, :, :NV]
-            coupling = np.einsum("bilk,blj->bijk", dM_dq, fd_dq)
-            rhs = id_qq + coupling + coupling.transpose(0, 1, 3, 2)
-            blocks[0][...] = -np.einsum("bil,bljk->bijk", self.minv(q, _convention="pinocchio"), rhs)
+            blocks.d2qdd_dqdq[...] = _world_fd_qq(
+                self.minv(q, _convention="pinocchio"), id_qq, dM_dq, fd_dq)
         return blocks
 
     def integrator(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None):

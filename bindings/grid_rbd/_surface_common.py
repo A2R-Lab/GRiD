@@ -372,6 +372,15 @@ class ConventionMixin:
             raise ValueError(f"convention must be 'pinocchio' or 'mujoco', got {conv!r}")
         return conv
 
+    def _mjx_active(self, convention=None) -> bool:
+        """True when the free-root transforms should run (mujoco AND a floating
+        base). ``convention`` is an optional per-call override (thread-safe; the
+        :py:attr:`mujoco` view passes it instead of mutating shared state).
+        The quaternion order of ball joints does not depend on this flag: the
+        public boundary converts it on fixed and floating bases alike
+        (``_surface_common._mujoco_boundary``)."""
+        return self._resolve_convention(convention) == "mujoco" and self.floating_base
+
     def _resolve_wrench_convention(self, wrench_convention=None, convention=None) -> str:
         """The external-force layout of this call. The MuJoCo interfaces default
         to MuJoCo's own ``xfrc_applied`` (``"mujoco_world_com"``); the standard
@@ -736,14 +745,6 @@ class BaseDelegateMixin(ConventionMixin):
         """Inverse of :py:meth:`xfrc_from_mujoco` (numpy).
         See :py:meth:`grid_rbd.RobotHandle.xfrc_to_mujoco`."""
         return self._base.xfrc_to_mujoco(mujoco_body_names, xfrc)
-
-    def _mjx_active(self, convention=None) -> bool:
-        """True when the free-root transforms should engage: the resolved
-        convention is ``"mujoco"`` AND the robot is floating-base (mirrors the
-        numpy handle's ``_mjx_active``). The quaternion order of ball joints
-        does not depend on this flag: the public boundary converts it on fixed
-        and floating bases alike (``_mujoco_boundary``)."""
-        return self._resolve_convention(convention) == "mujoco" and self.floating_base
 
     def attach_tool(self, joint, *, mass, com=(0.0, 0.0, 0.0), inertia=None,
                     tip_transform=None):
