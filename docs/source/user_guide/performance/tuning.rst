@@ -71,7 +71,21 @@ checklist is in `grid_assets/launch_configs/README.md
 The profile baked into a build
 ------------------------------
 
-The launch profile baked into a build is the one among
+GRiD checks the URDF bytes against the known models before choosing a
+launch table. Renaming a file or passing its text inline preserves the
+match. Edits, even to comments, disable automatic tuning. A planar base
+also uses conservative settings. Check
+``grid_rbd.build_plan(name, path)["code_options"]["launch_config_robot"]``
+for the matched ID or ``None``.
+
+To use your own table, install it under
+``grid_assets/launch_configs/my_arm/`` in the checkout and pass
+``launch_config_robot="my_arm"`` to registration or ``build_artifact``.
+For the CLI use ``--launch-config-robot my_arm``. A pre-parsed robot alone
+carries no source bytes. Supply ``LAUNCH_CONFIG_ROBOT="my_arm"`` to
+``GRiDCodeGenerator`` to select its table explicitly.
+
+For the Python build, the GPU profile is the one among
 ``grid_assets/launch_configs/<robot>/*.json`` whose name ends in
 ``_sm<arch>`` for the ``cuda_arch`` being built. Several profiles for one
 architecture resolve to the default, else the first by name; GPU models that

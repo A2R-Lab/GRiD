@@ -22,7 +22,8 @@ directory. You can also supply your own URDF path.
 ``-f`` selects a floating base. ``--no-mujoco-kernels`` omits the
 MuJoCo-convention kernels. ``--dtype`` accepts ``float32`` (default) or
 ``float64`` and sizes the generated scratch for that type. Collision geometry
-is on :doc:`collisions`.
+is on :doc:`collisions`. See :ref:`baked-launch-profile` for automatic
+model matching and the ``--launch-config-robot`` override.
 
 Profiles
 --------

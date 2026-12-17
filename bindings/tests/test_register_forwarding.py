@@ -39,6 +39,7 @@ _MATERIAL = dict(
     armature=[0, 0, 0, 0, 0, 0, .25],
     enable_tool=True, contact_frames=["foot_fl", "foot_fr"],
     enable_mujoco_kernels=False, assume_unit_quaternions=True, dtype="float32",
+    launch_config_robot="custom_table",
 )
 
 
