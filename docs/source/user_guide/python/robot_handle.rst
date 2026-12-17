@@ -50,22 +50,22 @@ wrench per body with ``handle.nb``. Each spherical joint and each floating
 base contributes one more configuration entry than velocity entries.
 See :doc:`coordinate_conventions` for the order within a row.
 
-* **Dynamics.** Inverse dynamics without an acceleration returns the bias
+* Inverse dynamics without an acceleration returns the bias
   torque. Forward dynamics solves for acceleration. The mass matrix
   ``M`` above has shape ``(64, handle.nv, handle.nv)``. Use the keyword
   ``gravity`` to change the signed acceleration along world z, and
   :doc:`external_forces` to choose the frame for ``f_ext``.
-* **Derivatives.** Configuration derivatives act on tangent directions.
+* Configuration derivatives act on tangent directions.
   Read second-order results by name, for example
   ``handle.idsva_so(q, qd).d2tau_dvdq`` and
   ``handle.fdsva_so(q, qd, u).d2qdd_dudq``. All four blocks share a
   shape, so swapping two can go unnoticed. See
   :doc:`../getting_started/migrating_to_0_7_6` for the field order.
-* **Kinematics.** Use :py:meth:`~grid_rbd.RobotHandle.end_effector_pose`
+* Use :py:meth:`~grid_rbd.RobotHandle.end_effector_pose`
   for baked targets and :py:meth:`~grid_rbd.RobotHandle.frame_jacobian`
   for a frame selected at call time. Choose the frame convention explicitly
   when comparing velocities or accelerations with another library.
-* **Identification.** :ref:`constructing-a-regressor-parameter-vector`
+* :ref:`constructing-a-regressor-parameter-vector`
   covers the ten inertial parameters per body. See :doc:`differentiation`
   for JAX and PyTorch gradients and :doc:`runtime_model_parameters` for
   changes to an existing handle.
