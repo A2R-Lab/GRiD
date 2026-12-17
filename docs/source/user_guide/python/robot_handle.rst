@@ -70,6 +70,37 @@ See :doc:`coordinate_conventions` for the order within a row.
   for JAX and PyTorch gradients and :doc:`runtime_model_parameters` for
   changes to an existing handle.
 
+More operations by task
+~~~~~~~~~~~~~~~~~~~~~~~
+
+.. list-table::
+   :widths: 30 70
+
+   * - Separate dynamics terms
+     - ``minv`` returns the inverse mass matrix. ``generalized_gravity``
+       and ``coriolis_matrix`` isolate gravity and velocity effects.
+   * - Track an end effector
+     - Use ``end_effector_pose_gradient`` for baked targets or
+       ``end_effector_pose_gradient_runtime`` for per-call targets.
+       Both differentiate in the tangent coordinates of the configuration.
+   * - Work in a task frame
+     - ``frame_jacobian_dot`` gives the time derivative of the Jacobian.
+       ``osc_inertia`` gives the operational-space inertia.
+   * - Differentiate frame motion
+     - Pair ``frame_velocity`` with ``frame_velocity_gradient``, or
+       ``frame_acceleration`` with ``frame_acceleration_gradient``.
+       In LOCAL_WORLD_ALIGNED the acceleration is classical.
+   * - Track whole-body motion
+     - ``com`` returns the centre of mass and its Jacobian. ``ccrba``
+       returns the momentum matrix and momentum. Use ``dccrba`` for
+       the matrix's configuration derivative and ``cmm_time_variation``
+       for its time derivative along a velocity.
+   * - Identify inertial parameters
+     - Compare ``energy`` with the predictions of ``kinetic_energy_regressor``
+       and ``potential_energy_regressor``. On JAX and PyTorch,
+       ``forward_dynamics_parameter_gradient`` gives acceleration sensitivity
+       to the inertial parameters.
+
 A method that was not built into the robot (``algorithm_list``) raises an
 error that names it. :doc:`../../api_reference/cuda_support_status` lists
 availability by backend and joint type.
@@ -122,13 +153,14 @@ a rebuild.
 
 Choose the derivative width by the quantity you are differentiating.
 
-* :py:meth:`~grid_rbd.RobotHandle.quadratic_state_cost` uses the stored
-  state ``[q, qd]``, width ``nq + nv``. The input cost uses ``nv``.
-* The geometric costs :py:meth:`~grid_rbd.RobotHandle.ee_pos_cost`,
-  :py:meth:`~grid_rbd.RobotHandle.com_cost` and
-  :py:meth:`~grid_rbd.RobotHandle.momentum_cost` return a tangent gradient of
-  width ``2*nv`` and a Gauss–Newton Hessian. The joint barriers return only
-  the Hessian diagonal.
+* ``quadratic_state_cost`` uses the stored
+  state ``[q, qd]``, width ``nq + nv``. ``quadratic_input_cost`` uses ``nv``.
+* The geometric costs ``ee_pos_cost``,
+  ``com_cost`` and
+  ``momentum_cost`` return a tangent gradient of
+  width ``2*nv`` and a Gauss–Newton Hessian. The joint barriers
+  ``joint_position_barrier``, ``joint_velocity_barrier`` and
+  ``joint_torque_barrier`` return only the Hessian diagonal.
 * :py:meth:`~grid_rbd.RobotHandle.plant_step` returns a stored state.
   Its gradient maps tangent state and control perturbations to a tangent
   state change, so its shape is ``(B, 2*nv, 3*nv)``. On quaternion models
