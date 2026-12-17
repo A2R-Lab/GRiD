@@ -30,9 +30,9 @@ and the threads per block of each algorithm are performance choices that
 depend on the robot and the GPU. Measured choices are stored in
 ``grid_assets/launch_configs/<robot>/<gpu>.json``. The generator bakes the
 matching file into the header, and the host launchers and the Python handles
-take their defaults from it. Without a file for the robot and GPU, GRiD uses
-a conservative default that is correct and slower. A handle can also load a
-profile at run time with ``apply_profile_overlay``.
+take their defaults from it. If the GPU architecture has no matching file,
+the Python build tries the default profile. Missing entries use conservative
+settings. A handle can also load a profile at run time with ``apply_profile_overlay``.
 
 **Checkout-only · GPU.** Run from the repository root to autotune a robot
 and write the override.
@@ -58,7 +58,8 @@ The script:
    ``gpu``, ``cuda_arch``, ``gpu_name``, ``autotune_N``, ``source`` and
    ``bases``.
 
-Then regenerate the robot's header, which finds the new file, and rebuild.
+Regenerate the header and rebuild. For a custom model, select the table
+explicitly as shown below.
 The sweep times batches of ``N=256`` (override with ``AUTOTUNE_N``). Run it
 on a quiet GPU.
 
@@ -72,8 +73,9 @@ The profile baked into a build
 ------------------------------
 
 GRiD checks the URDF bytes against the known models before choosing a
-launch table. Renaming a file or passing its text inline preserves the
-match. Edits, even to comments, disable automatic tuning. A planar base
+launch table. Renaming a file preserves the match. For inline XML, use
+``path.read_bytes().decode("utf-8")`` to keep the original line endings.
+Even a comment or newline change disables automatic tuning. A planar base
 also uses conservative settings. Check
 ``grid_rbd.build_plan(name, path)["code_options"]["launch_config_robot"]``
 for the matched ID or ``None``.

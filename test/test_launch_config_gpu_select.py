@@ -113,3 +113,52 @@ def test_custom_table_change_rekeys_and_emits_the_planned_snapshot(tmp_path, mon
         meta = generate_grid_cuh(path, item["code_options"], header)
         assert meta["launch_config_robot"] == "custom"
         assert f"(({threads}) < tier_max_threads<TIER_SHARED>" in header.read_text()
+
+
+def test_tier_probe_plans_original_model_and_preserves_existing_tables(tmp_path, monkeypatch):
+    import grid_rbd
+    import pytest
+    from grid_codegen import launch_config
+    from test.benchmarks import autotune_tier_matrix as matrix
+
+    monkeypatch.setattr(matrix, "_launch_configs_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(launch_config, "_launch_configs_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(grid_rbd, "detect_cuda_arch", lambda: 120)
+    path = grid_rbd.example_urdf("iiwa14")
+    for tier in matrix.TIERS:
+        with matrix._probe_environment("iiwa14", tier) as stem:
+            matrix._preflight(stem, path, tier, ("fixed", "floating"))
+            with pytest.raises(RuntimeError, match="algos not at"):
+                matrix._preflight(stem, path, "lite" if tier == "shared" else "shared", ("fixed",))
+        assert not (tmp_path / stem).exists()
+
+    with matrix._probe_environment("iiwa14", "shared", keep=True) as stem:
+        table = next((tmp_path / stem).glob("*.json"))
+    with matrix._probe_environment("iiwa14", "shared"):
+        assert table.is_file()
+    table.write_text("unrelated")
+    with pytest.raises(FileExistsError), matrix._probe_environment("iiwa14", "shared"):
+        pass
+    assert table.read_text() == "unrelated"
+
+
+def test_tier_override_reaches_precompile_without_changing_the_model(monkeypatch):
+    import grid_rbd
+    import pytest
+    from test.benchmarks import autotune_ffi
+
+    class StopBeforeBuild(Exception):
+        pass
+
+    def intercept(name, path, **kwargs):
+        assert name == "autotune_ffi_tierprobe_iiwa14_lite_fixed"
+        assert path == "original.urdf"
+        assert kwargs["tiers"] == [{"algorithm_list": ["inverse_dynamics"],
+                                    "launch_config_robot": "tierprobe_iiwa14_lite"}]
+        raise StopBeforeBuild
+
+    monkeypatch.setattr(autotune_ffi, "get_urdf_path", {"iiwa14": "original.urdf"}.__getitem__)
+    monkeypatch.setattr(grid_rbd, "precompile", intercept)
+    with pytest.raises(StopBeforeBuild):
+        autotune_ffi.autotune_base("iiwa14", "fixed", 1, 0, 0, {"inverse_dynamics"},
+                                   build_algos=["inverse_dynamics"], launch_config_robot="tierprobe_iiwa14_lite")
