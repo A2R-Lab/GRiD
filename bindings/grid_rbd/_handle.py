@@ -540,18 +540,11 @@ class RobotHandle(ConventionMixin):
         implementation (bindings/grid_rbd/_out_transform.py) replacing the
         per-method hand reshape/transpose chains. ``raw`` may arrive in the
         _core allocation shape — it is flattened per batch item first."""
-        from grid_codegen.abi_specs import ABI_SPECS, py_dim_tokens
-        from ._out_transform import apply_out_layout, resolve_dims
-        spec = ABI_SPECS[key]
-        nv = self.num_vel
+        from ._out_transform import shape_out_for
         raw = np.asarray(raw)
-        raw = raw.reshape(raw.shape[0], -1)
-        toks = py_dim_tokens(self.num_joints, nv, self.num_ees,
-                             int(getattr(self._runner, "num_bodies", 0) or 0))
-        eye = np.eye(nv, dtype=raw.dtype)
-        return apply_out_layout(raw, spec.out_layout,
-                                resolve_dims(spec.out_layout, toks),
-                                nv=nv, mjx=mjx, eye=eye)
+        return shape_out_for(key, raw.reshape(raw.shape[0], -1), nq=self.nq, nv=self.nv,
+                             nee=self.num_ees, nb=int(getattr(self._runner, "num_bodies", 0) or 0),
+                             mjx=mjx, make_eye=lambda: np.eye(self.nv, dtype=raw.dtype))
 
     def _grad_out(self, key: str, raw, out):
         """First-order gradient result. Default: the shared grad_concat chain (a fresh
@@ -1968,9 +1961,9 @@ class RobotHandle(ConventionMixin):
             # blocks and the four second-order tensors
             grad = self._shape_out("inverse_dynamics_gradient",
                                    self._runner.inverse_dynamics_gradient(q, qd, acc, gravity, None, None))
-            blocks = [np.array(t, dtype=np.float64) for t in self._shape_out(
-                "idsva_so", self._runner.idsva_so(q, qd, acc, 4 * nv ** 3, gravity, None, None))]
-            blocks[0] -= H
+            raw = self._runner.idsva_so(q, qd, acc, 4 * nv ** 3, gravity, None, None)
+            blocks = SecondOrderID(*(np.array(t, dtype=np.float64) for t in self._shape_out("idsva_so", raw)))
+            blocks.d2tau_dqdq[...] -= H
             return grad[:, :, :nv] - C, grad[:, :, nv:], blocks
 
         if qfrc is None:
@@ -1990,9 +1983,9 @@ class RobotHandle(ConventionMixin):
             fd_dqd = self._shape_out("forward_dynamics_gradient",
                                      self._runner.forward_dynamics_gradient(q, qd, u, gravity, link, None))[:, :, nv:]
             # the velocity, mixed and input blocks do not depend on how the force is held
-            blocks = [np.array(t, dtype=np.float64) for t in self._shape_out(
-                "fdsva_so", self._runner.fdsva_so(q, qd, u, 4 * nv ** 3, gravity, link, None))]
-            blocks[0] = _world_fd_qq(Minv, id_blocks[0], id_blocks[3], fd_dq)
+            raw = self._runner.fdsva_so(q, qd, u, 4 * nv ** 3, gravity, link, None)
+            blocks = SecondOrderFD(*(np.array(t, dtype=np.float64) for t in self._shape_out("fdsva_so", raw)))
+            blocks.d2qdd_dqdq[...] = _world_fd_qq(Minv, id_blocks.d2tau_dqdq, id_blocks.dM_dq, fd_dq)
             result = _mujoco.second_order_fd_pin_to_mjx(blocks, fd_dq, fd_dqd, Minv, qdd, qd_pin, u_pin, R)
         flat = np.stack(result, axis=1).reshape(batch, 4 * nv ** 3)
         if out is None:
@@ -2846,10 +2839,10 @@ class RobotHandle(ConventionMixin):
         if world:
             load = dict(gravity=gravity, f_ext=f_ext, wrench_convention="mujoco_world_com", _convention="mujoco")
             qdd = self.forward_dynamics(q, qd, u, **load)
-            id_qq, _, _, dM_dq = self.idsva_so(q, qd, qdd, **load)
+            inverse = self.idsva_so(q, qd, qdd, **load)
             fd_dq = self.forward_dynamics_gradient(q, qd, u, **load)[:, :, :NV]
             blocks.d2qdd_dqdq[...] = _world_fd_qq(
-                self.minv(q, _convention="pinocchio"), id_qq, dM_dq, fd_dq)
+                self.minv(q, _convention="pinocchio"), inverse.d2tau_dqdq, inverse.dM_dq, fd_dq)
         return blocks
 
     def integrator(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None):

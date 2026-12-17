@@ -429,6 +429,30 @@ class BaseDelegateMixin(ConventionMixin):
     ``RobotHandle`` (``self._base``): tool welding, runtime parameter tables,
     thread-count control, metadata, and the shared output-convention contract."""
 
+    # ─── metadata (delegated) ────────────────────────────────────────────
+    @property
+    def name(self) -> str:        return self._base.name
+    @property
+    def num_joints(self) -> int:  return self._base.num_joints
+    @property
+    def num_vel(self) -> int:     return self._base.num_vel
+    @property
+    def num_ees(self) -> int:     return self._base.num_ees
+    @property
+    def num_bodies(self) -> int:  return self._base.num_bodies
+    @property
+    def nq(self) -> int:          return self._base.num_joints
+    @property
+    def nv(self) -> int:          return self._base.num_vel
+    @property
+    def nb(self) -> int:          return self._base.num_bodies
+    @property
+    def floating_base(self) -> bool: return self._base.floating_base
+    @property
+    def planar_base(self) -> bool: return self._base.planar_base
+    @property
+    def max_batch(self) -> int:   return self._base.max_batch
+
     @property
     def model_descriptor(self):
         """Baked GRiD-native coordinate/frame metadata, independent of IO adapter."""

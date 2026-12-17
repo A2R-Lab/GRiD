@@ -672,44 +672,11 @@ class TorchRobotHandle(BaseDelegateMixin):
         return type(self)(self._base.context(workspace_slots=workspace_slots), self._cache_key,
                           str(self._so_path), output_convention=self.output_convention)
 
-    # ─── metadata (delegated) ────────────────────────────────────────────
-    @property
-    def name(self) -> str:        return self._base.name
-    @property
-    def num_joints(self) -> int:  return self._base.num_joints
-    @property
-    def num_vel(self) -> int:     return self._base.num_vel
-    @property
-    def num_ees(self) -> int:     return self._base.num_ees
-    @property
-    def num_bodies(self) -> int:  return self._base.num_bodies
-    @property
-    def nq(self) -> int:          return self._base.num_joints
-    @property
-    def nv(self) -> int:          return self._base.num_vel
-    @property
-    def nb(self) -> int:          return self._base.num_bodies
-    @property
-    def floating_base(self) -> bool: return self._base.floating_base
-    @property
-    def planar_base(self) -> bool: return self._base.planar_base
-    @property
-    def max_batch(self) -> int:   return self._base.max_batch
-
-    # ─── output convention (mjx parity) ──────────────────────────────────
-    # output_convention property/setter + _mjx_active come from BaseDelegateMixin
-    # (numpy semantics: "mujoco" on a fixed base is a uniform-interface no-op).
-
     def _shape_out(self, key, raw, *, mjx: bool = False):
-        """Apply the spec's out_layout (A3 slice 4) via the shared transform
-        module — replaces the reshape chains copied verbatim from _handle.py."""
         import torch
         from .._out_transform import shape_out_for
-        nv = self.num_vel
-        return shape_out_for(key, raw, nq=self.num_joints, nv=nv,
-                             nee=self.num_ees, nb=int(self.num_bodies),
-                             mjx=mjx,
-                             eye=torch.eye(nv, dtype=raw.dtype, device=raw.device))
+        return shape_out_for(key, raw, nq=self.nq, nv=self.nv, nee=self.num_ees, nb=int(self.nb),
+                             mjx=mjx, make_eye=lambda: torch.eye(self.nv, dtype=raw.dtype, device=raw.device))
 
     def _fns_for(self, convention):
         """Per-convention autograd Function registry (lazily built + cached).

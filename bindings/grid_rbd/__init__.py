@@ -37,6 +37,7 @@ from ._cache import (
     overlap_content_key,
     default_cache_dir,
     detect_cuda_arch,
+    has_quaternion_coordinates,  # retained import for existing callers
     _untracked_compiler_environment,
     keymap_lookup,
     keymap_record,
