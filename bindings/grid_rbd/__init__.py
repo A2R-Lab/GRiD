@@ -21,6 +21,7 @@ from __future__ import annotations
 from ._cache_events import record_cache_event
 
 import hashlib
+import inspect
 import logging
 import os
 import time
@@ -474,22 +475,7 @@ def register_robot(
     _validate_build_options(output_convention, floating_base, planar_base, enable_mujoco_kernels, dtype)
     if dtype == "float64":
         _warn_fp64_alpha()   # alpha tier: one UserWarning per process
-    # Wave 2a: dtype="float64" is supported on ALL backends — the fp64 .so now
-    # carries fp64 jax (GRID_FFI_T) and torch (GRID_TORCH_DTYPE) surfaces.
-    # runtime_inertia / runtime_transform are supported on ALL backends: the jax
-    # FFI + torch custom-op kernels read the SAME device-resident mutable table the
-    # numpy runner pokes (a single dlopen'd .so → one d_inertia_params /
-    # d_transform_params __device__ global), exactly like runtime_joint_dynamics
-    # (test_runtime_joint_dynamics::test_poke_seen_across_surfaces). A poke through
-    # any surface is seen by all three.
-    # use_joint_dynamics is a BUILD-TIME codegen flag baked into the id/fd/aba/*_gradient
-    # kernels (not a per-algo GRID_HAS_* gate); the jax/torch FFI handlers call those same
-    # baked symbols. So all three backends support it — it just re-keys the cache. (C5.)
-    # FFI-autotune coverage warning (Friction 9). All three backends launch their
-    # fast (jax/torch) path through the FFI thread-config; a robot with no baked
-    # ffi_bases entry falls back to a conservative thread count that can be far off
-    # the fast regime. Warn once per (robot, base) BEFORE dispatch so it covers
-    # numpy / jax / torch uniformly. Best-effort + one-shot (never raises).
+    # Warn before dispatch so a missing profile is visible on every backend.
     try:
         from grid_rbd._compile import _resolve_launch_config_robot
         _ident = _resolve_launch_config_robot(
@@ -498,26 +484,7 @@ def register_robot(
     except Exception:
         pass
 
-    # Forward the same build request to every backend. Leave an omitted
-    # dynamics override unset until warm_robot resolves the build identity.
-    options = dict(
-        urdf_string=urdf_string, floating_base=floating_base,
-        planar_base=planar_base,
-        ee_joint_names=ee_joint_names, max_batch_size=max_batch_size,
-        cache_dir=cache_dir, force_rebuild=force_rebuild, cuda_arch=cuda_arch,
-        dtype=dtype, runtime_inertia=runtime_inertia,
-        runtime_transform=runtime_transform,
-        runtime_joint_dynamics=runtime_joint_dynamics,
-        runtime_armature=runtime_armature, armature=armature,
-        output_convention=output_convention,
-        use_joint_dynamics=use_joint_dynamics, enable_tool=enable_tool,
-        friction_model=friction_model, friction_width=friction_width,
-        contact_frames=contact_frames, cost_frames=cost_frames,
-        algorithm_list=algorithm_list, enable_mujoco_kernels=enable_mujoco_kernels,
-        collision=collision, collision_res=collision_res, exclude_always_overlapping=exclude_always_overlapping,
-        overlap_named_poses=overlap_named_poses, overlap_margin_m=overlap_margin_m,
-        assume_unit_quaternions=assume_unit_quaternions,
-    )
+    options = _registration_options(locals())
     if backend in ("jax", "torch"):
         if backend == "jax":
             from . import jax as framework
@@ -867,6 +834,19 @@ def warm_robot(
     if not untracked_inputs:
         keymap_record(cache_dir, input_key, content_key)
     return bind_registration(content_key, so_path, meta)
+
+
+# Keep explicit public signatures for help() and type checkers. Forward
+# only the build keywords, never backend controls or temporary locals.
+_BUILD_KEYWORDS = tuple(
+    p.name for p in inspect.signature(warm_robot).parameters.values()
+    if p.kind == inspect.Parameter.KEYWORD_ONLY and p.name != "plan_only"
+)
+
+
+def _registration_options(arguments):
+    """Leave omitted overrides as None until warm_robot resolves baked physics."""
+    return {name: arguments[name] for name in _BUILD_KEYWORDS}
 
 
 def _register_on_miss(name: str, cache_dir, urdf_path: str | None, register_opts: dict,

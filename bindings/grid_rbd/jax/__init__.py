@@ -1892,33 +1892,8 @@ def register_robot(
                 "jax.config.update('jax_enable_x64', True) before register_robot "
                 "(without it jax silently downcasts float64 arrays to float32).")
     base = _grid_rbd.register_robot(
-        output_convention=output_convention,
-        name=name,
-        urdf_path=urdf_path,
-        urdf_string=urdf_string,
-        floating_base=floating_base,
-        planar_base=planar_base,
-        ee_joint_names=ee_joint_names,
-        max_batch_size=max_batch_size,
-        cache_dir=cache_dir,
-        force_rebuild=force_rebuild,
-        cuda_arch=cuda_arch,
-        collision=collision, collision_res=collision_res, exclude_always_overlapping=exclude_always_overlapping,
-        overlap_named_poses=overlap_named_poses, overlap_margin_m=overlap_margin_m,
-        algorithm_list=algorithm_list,
-        use_joint_dynamics=use_joint_dynamics,  # C5: baked into id/fd/aba/*_gradient kernels
-        friction_model=friction_model, friction_width=friction_width,  # smooth friction (tanh)
-        cost_frames=cost_frames,  # plant menu frame residuals
-        runtime_joint_dynamics=runtime_joint_dynamics,  # C5: mutable damping/friction table
-        runtime_armature=runtime_armature, armature=armature,
-        runtime_inertia=runtime_inertia,  # D.4: mutable inertia table (FFI reads the same device global)
-        runtime_transform=runtime_transform,  # mutable joint-origin table (shared device global)
-        enable_tool=enable_tool,  # tool welding: attach_tool/detach_tool/tool_fext surface
-        contact_frames=contact_frames,  # multi-contact f_ext frames (baked); forwarded, never dropped
-        assume_unit_quaternions=assume_unit_quaternions,
-        enable_mujoco_kernels=enable_mujoco_kernels,
-        dtype=dtype,  # pin-only builds (RAM/compile-time)
-        _profile_overlay=None,  # jax's baked default IS the ffi profile — no overlay
+        name=name, urdf_path=urdf_path, _profile_overlay=None,
+        **_grid_rbd._registration_options(locals()),
     )
     # E6 batch-switch: arm the small-batch regime from ffi_bases_by_n (no-op
     # when the config has no by-n block or the .so predates the switch).

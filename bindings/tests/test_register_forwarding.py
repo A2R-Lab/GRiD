@@ -83,3 +83,20 @@ def test_backend_register_forwards_to_the_numpy_root(monkeypatch, backend):
     got = ei.value.kwargs
     missing = {k: v for k, v in _MATERIAL.items() if got.get(k) != v}
     assert not missing, f"{backend}.register_robot dropped/changed on the way to the root: {missing}"
+
+
+@pytest.mark.parametrize("backend", ["numpy", "jax", "torch"])
+def test_dispatch_only_forwards_the_shared_build_keywords(monkeypatch, backend):
+    """Catch dropped default options and accidental forwarding of local state."""
+    expected = {p.name: p.default for p in inspect.signature(grid_rbd.warm_robot).parameters.values()
+                if p.kind == p.KEYWORD_ONLY and p.name != "plan_only"}
+    expected.update(output_convention="mujoco", urdf_string="<robot/>")
+    if backend == "numpy":
+        monkeypatch.setattr(grid_rbd, "warm_robot", _stub)
+    else:
+        mod = pytest.importorskip(f"grid_rbd.{backend}")
+        monkeypatch.setattr(mod, "register_robot", _stub)
+    with pytest.raises(_Captured) as ei:
+        grid_rbd.register_robot("default_probe", backend=backend, output_convention="mujoco",
+                                urdf_string="<robot/>")
+    assert ei.value.kwargs == expected

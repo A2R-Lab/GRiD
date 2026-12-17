@@ -1736,26 +1736,8 @@ def register_robot(
     algorithm_list and rebuild" error. ``None`` ⇒ the full default profile."""
     _require_torch()  # fail early with install guidance if torch is missing
     base = _grid_rbd.register_robot(
-        output_convention=output_convention,
-        name=name, urdf_path=urdf_path, urdf_string=urdf_string,
-        floating_base=floating_base, planar_base=planar_base, ee_joint_names=ee_joint_names,
-        max_batch_size=max_batch_size, cache_dir=cache_dir,
-        force_rebuild=force_rebuild, cuda_arch=cuda_arch,
-        collision=collision, collision_res=collision_res, exclude_always_overlapping=exclude_always_overlapping,
-        overlap_named_poses=overlap_named_poses, overlap_margin_m=overlap_margin_m,
-        algorithm_list=algorithm_list, use_joint_dynamics=use_joint_dynamics,  # C5
-        friction_model=friction_model, friction_width=friction_width,  # smooth friction (tanh)
-        cost_frames=cost_frames,  # plant menu frame residuals
-        runtime_joint_dynamics=runtime_joint_dynamics,  # C5 mutable damping/friction table
-        runtime_armature=runtime_armature, armature=armature,
-        runtime_inertia=runtime_inertia,  # D.4: mutable inertia table (torch op reads same device global)
-        runtime_transform=runtime_transform,  # mutable joint-origin table (shared device global)
-        enable_tool=enable_tool,  # tool welding: attach_tool/detach_tool/tool_fext surface
-        contact_frames=contact_frames,  # multi-contact f_ext frames (baked); forwarded, never dropped
-        assume_unit_quaternions=assume_unit_quaternions,
-        enable_mujoco_kernels=enable_mujoco_kernels,  # pin-only builds (RAM/compile-time)
-        dtype=dtype,  # Wave 2a: fp64 .so carries an fp64 torch surface
-        _profile_overlay="torch",  # E6 torch threads overlay
+        name=name, urdf_path=urdf_path, _profile_overlay="torch",
+        **_grid_rbd._registration_options(locals()),
     )
     _install_torch_device_pool(base)  # arena carved from torch's caching allocator
     cache_key, so_path = _registered_artifact(base)
