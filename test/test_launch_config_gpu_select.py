@@ -46,7 +46,7 @@ def test_generator_bakes_the_selected_profile_name(tmp_path):
 def test_profiles_are_bound_to_source_not_paths_or_names(tmp_path):
     from pathlib import Path
     import grid_rbd
-    from grid_codegen.launch_config import _MODEL_PROFILES, resolve_launch_robot
+    from grid_codegen.launch_config import _model_profiles, resolve_launch_robot
     from grid_assets import robot_urdf
 
     for robot_id in ("iiwa14", "go2", "baxter", "h1_2", "h2_plus", "g1"):
@@ -54,7 +54,7 @@ def test_profiles_are_bound_to_source_not_paths_or_names(tmp_path):
         assert resolve_launch_robot(xml) == robot_id
         assert resolve_launch_robot(xml + b" ") is None
         assert resolve_launch_robot(xml, planar_base=True) is None
-    assert len(_MODEL_PROFILES) == 6
+    assert len(_model_profiles()) == 6
     for model in ("iiwa14", "go2"):
         assert resolve_launch_robot(Path(grid_rbd.example_urdf(model)).read_bytes()) == model
 

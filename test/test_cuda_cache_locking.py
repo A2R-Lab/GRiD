@@ -107,7 +107,7 @@ def test_both_header_caches_follow_resolved_sources(tmp_path, monkeypatch):
     tables.mkdir(parents=True)
     monkeypatch.setattr(sources, "_launch_configs_dir", lambda: tables.parent)
     files = (codegen / "emit.py", parser / "links.py", adapter, tmp_path / "vendored.cuh",
-             tables / "device.json")
+             tables / "device.json", tables.parent / "sources.json")
     for path in files:
         path.write_text("original")
     generated = []

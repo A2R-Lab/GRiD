@@ -43,17 +43,10 @@ def _launch_configs_dir():
     return str(resource_path('launch_configs'))
 
 
-# Reviewed source snapshots, independent of the filenames in a checkout.
-# Do not regenerate on import: an edited asset must lose its automatic match.
-# The original tuning records do not attest to the bytes used for the sweep.
-_MODEL_PROFILES = {
-    "ab936bfb412f9d94e54563107078d6862349975ee8235e5590f235b3664e6d51": "baxter",
-    "e1dc89366bf96aa33ba4ef211884f6d81320ddd2ac6f8b1ad82986e64008be31": "g1",
-    "7d19fe48e2e689ee1a032ab99f2a4a8b671d87e73de48d3e65811682a5b48b9e": "go2",
-    "dcf7f22984a77adddb58a9f6a3baa2692c665c3700431f7bd96c6b887f9b164e": "h1_2",
-    "212533d728ca52c948df44d30393291137b69f4371cdb3a2bce703f3c4ad042a": "h2_plus",
-    "94a986da7077a211ea9a869cf25a61ed414b975ec59f564359f12b09e016ba34": "iiwa14",
-}
+def _model_profiles():
+    """Reviewed URDF snapshots. An edited asset must lose its automatic match."""
+    from .resources import resource_path
+    return json.loads((resource_path("launch_configs") / "sources.json").read_bytes())
 
 
 def _profile_id(value):
@@ -68,7 +61,7 @@ def resolve_launch_robot(urdf_bytes, override=None, *, planar_base=False):
         return _profile_id(override)
     if planar_base:
         return None
-    return _MODEL_PROFILES.get(hashlib.sha256(urdf_bytes).hexdigest())
+    return _model_profiles().get(hashlib.sha256(urdf_bytes).hexdigest())
 
 
 def _profile_path(robot_id, gpu):

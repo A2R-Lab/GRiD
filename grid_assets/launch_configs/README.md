@@ -16,7 +16,7 @@ grid_assets/launch_configs/<robot>/<gpu>.json
 ```
 - `<robot>`: the exact table ID, such as `iiwa14`, `go2` or `g1`.
   Automatic selection uses the reviewed URDF byte digests in
-  `grid_codegen/launch_config.py`. A filename, XML name or registration
+  [`sources.json`](sources.json). A filename, XML name or registration
   alias cannot select tuning. These digests identify current assets and
   do not establish which source revisions were used in historical sweeps.
   Pass `launch_config_robot="my_arm"` to registration or

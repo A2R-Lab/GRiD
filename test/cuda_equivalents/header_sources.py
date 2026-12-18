@@ -33,7 +33,7 @@ def header_sources():
     """Hash the resolved sources, including uncommitted GLASS header changes."""
     configs = Path(_launch_configs_dir())
     return {
-        "launch_tables": _digest(configs, (p.relative_to(configs) for p in configs.glob("*/*.json"))),
+        "launch_tables": _digest(configs, (p.relative_to(configs) for p in configs.rglob("*.json"))),
         "codegen_hash": _python_sources("grid_codegen"),
         "parser_hash": _python_sources("URDFParser"),
         "adapter_hash": hashlib.sha256(Path(reference_backend.__file__).read_bytes()).hexdigest(),

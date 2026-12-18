@@ -54,6 +54,7 @@ CPU_TESTS = \
 	bindings/tests/test_mujoco_transforms.py \
 	bindings/tests/test_register_forwarding.py \
 	docs/test_doc_examples.py \
+	test/cuda_equivalents/test_cuda_codegen_layout.py::test_codegen_does_not_select_algorithms_by_fixture_name_or_filename \
 	test/cuda_equivalents/test_cuda_collision_native.py::test_parse_native_rows \
 	test/cuda_equivalents/test_cuda_collision_native.py::test_broad_tier_covering_property \
 	test/cuda_equivalents/test_cuda_multi_target_raw_evaluators.py::test_header_without_a_multi_target_batch_emits_no_raw_evaluators \
