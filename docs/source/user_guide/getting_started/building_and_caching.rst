@@ -75,8 +75,8 @@ path in the build notice. Use ``list_registered()`` to inspect named builds.
        ``register_robot`` or ``precompile`` again; a byte-identical build is
        found in the cache without ``nvcc``.
 
-The toolchain that built an entry (``nvcc``, host compiler, GLASS content) does
-not block a load: a shipped cache loads on a machine that never had it.
+A named lookup needs the matching runtime libraries and GPU architecture.
+It can load a shipped cache without discovering a compiler or SDK headers.
 
 .. _compile-on-first-use:
 
@@ -142,8 +142,8 @@ content-key inputs are unchanged, the build reuses the library. See
   architecture and per toolchain.
 * A content-key miss recompiles only the units whose inputs changed. A change
   to ``grid.cuh`` recompiles every unit.
-* The cache directory is portable: build once, then ship or keep the
-  directory, and a matching machine does not compile.
+* To use a shipped library without rebuilding, call ``get_robot(name)``.
+  Registering from source checks the local build environment again.
 
 These environment variables are part of the input key (the list is
 ``grid_codegen/env_knobs.py``):
@@ -185,6 +185,12 @@ that GRiD can hash. The cache treats them as follows.
 
    * - Setting
      - Effect on registration
+   * - JAX and PyTorch build settings
+     - Both keys include the enabled frameworks, include paths, C++ standard,
+       ABI flags and linker arguments. For example, installing missing JAX
+       headers changes the key even if the JAX version stays the same.
+       If you replace SDK files in place without changing versions or flags,
+       pass ``force_rebuild=True``.
    * - ``CPATH``, ``C_INCLUDE_PATH`` or ``CPLUS_INCLUDE_PATH`` defined, even
        as an empty string
      - Every unit is recompiled into a new store entry. Shared objects and
