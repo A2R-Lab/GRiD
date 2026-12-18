@@ -12,6 +12,10 @@ repository. Everything below describes the packaged A2R-Lab releases.
 
 ## Unreleased
 
+- Updated GLASS to `c846896` for more accurate small rotations in floating-base
+  integration and its Jacobians. Regenerate standalone headers to pick up
+  the fix. Existing wrapper registrations rebuild on the next registration.
+
 - Breaking change for standalone MuJoCo converters. Replace the implicit
   free base or boolean flag with `descriptor=handle.model_descriptor` for
   configuration and velocity conversion. The new `a_to_mujoco` and
