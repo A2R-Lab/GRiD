@@ -21,7 +21,8 @@ repository. Everything below describes the packaged A2R-Lab releases.
   model keeps its settings. Edited models use conservative defaults unless
   you select a table with `launch_config_robot=` or `--launch-config-robot`.
   Pass `LAUNCH_CONFIG_ROBOT=` to tune a pre-parsed Robot.
-- Wrapper cache reuse now accounts for the actual ordered compilation units.
+- Wrapper cache reuse now accounts for the ordered compilation units, effective
+  C++ standard and resolved Torch and JAX compiler and linker flags.
 
 ## [0.7.6] — 2026-12-10
 

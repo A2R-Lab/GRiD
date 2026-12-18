@@ -48,12 +48,12 @@ _log = logging.getLogger("grid_rbd")
 _NVCC_WRAPPER_FLAGS = ["--compiler-options=-fPIC"]
 
 
-def _nvcc_default_flags() -> list[str]:
+def _nvcc_default_flags(kernel: list[str] | None = None) -> list[str]:
     """The shared kernel flags (grid_codegen/nvcc_flags.py, the list the native
     tests and the examples also compile with) followed by the wrapper-only
     flags. Read at build time so GRID_NVCC_FP_FLAGS applies to this build."""
     from grid_codegen.nvcc_flags import kernel_flags
-    return kernel_flags() + _NVCC_WRAPPER_FLAGS
+    return (kernel_flags() if kernel is None else kernel) + _NVCC_WRAPPER_FLAGS
 
 
 def _launch_config_options(urdf_bytes: bytes, floating_base: bool, cuda_arch: int,
@@ -602,6 +602,33 @@ def _mjx_signature_flags(cuh_path: Path) -> list[str]:
     return flags
 
 
+def _wrapper_flags(kernel: list[str] | None = None) -> dict[str, list[str]]:
+    """Resolve the exact SDK and compiler flags shared by both keys and nvcc.
+
+    The staging directory and the core unit's content-derived Torch namespace
+    are added only after the content key is known.
+    """
+    base = _nvcc_default_flags(kernel)
+    sdk = []
+    jax = _jax_ffi_include_dir()
+    if jax and jax.exists():
+        sdk.extend(["-DGRID_RBD_WITH_JAX=1", f"-I{jax}", "--expt-relaxed-constexpr"])
+    torch = _torch_build_flags()
+    if torch is not None:
+        from grid_codegen.nvcc_flags import CXX_STANDARD_FLAG
+        std = _required_cxx_std(torch["includes"])
+        base = [f"-std={std}" if flag == CXX_STANDARD_FLAG else flag for flag in base]
+        sdk.append("-DGRID_RBD_WITH_TORCH=1")
+        sdk.extend(f"-I{inc}" for inc in torch["includes"])
+        for lib in torch["libdirs"]:
+            sdk.extend([f"-L{lib}", "-Xlinker", f"-rpath,{lib}"])
+        sdk.extend(["-ltorch", "-ltorch_cpu", "-ltorch_cuda", "-lc10", "-lc10_cuda"])
+        sdk.append(f"-D_GLIBCXX_USE_CXX11_ABI={torch['cxx11_abi']}")
+        if "--expt-relaxed-constexpr" not in base + sdk:
+            sdk.append("--expt-relaxed-constexpr")
+    return {"base": base, "sdk": sdk}
+
+
 def compile_so(
     wrapper_cu: Path,
     out_so: Path,
@@ -618,6 +645,7 @@ def compile_so(
     object_cache_dir: Path | None = None,
     reuse_objects: bool = True,
     cuda_archs: list[int] | None = None,
+    build_inputs: dict[str, Any] | None = None,
 ) -> None:
     """Invoke nvcc to build wrapper.cu → robot.so.
 
@@ -645,11 +673,16 @@ def compile_so(
     """
     nvcc = find_nvcc()
     from . import _cache
-    archs = _cache.effective_cuda_archs(cuda_arch, cuda_archs)
+    if build_inputs is None:
+        archs = _cache.effective_cuda_archs(cuda_arch, cuda_archs)
+        flags = _wrapper_flags()
+    else:
+        archs = build_inputs.get("cuda_archs")
+        flags = build_inputs["wrapper_flags"]
     gencode_archs = archs if archs is not None else [cuda_arch]
     arch = "+".join(f"sm_{a}" for a in gencode_archs)
     core_flags: list[str] = []   # flags only the core unit is compiled with
-    cmd = [nvcc] + _nvcc_default_flags() + [
+    cmd = [nvcc] + flags["base"] + [
         f"-gencode=arch=compute_{a},code=sm_{a}" for a in gencode_archs
     ] + [
         f"-DGRID_RBD_MAX_BATCH={max_batch}",
@@ -699,42 +732,10 @@ def compile_so(
     if runtime_armature:
         cmd.append("-DGRID_RBD_RUNTIME_ARMATURE")
 
-    # JAX FFI handlers: when jax is available, point nvcc at its FFI include
-    # dir and define GRID_RBD_WITH_JAX so the wrapper template emits its
-    # handler block.
-    jax_inc = _jax_ffi_include_dir()
-    if jax_inc and jax_inc.exists():
-        cmd.extend([
-            "-DGRID_RBD_WITH_JAX=1",
-            f"-I{jax_inc}",
-            "--expt-relaxed-constexpr",  # required by xla/ffi/api headers
-        ])
-
-    # PyTorch custom ops: when torch is available, point nvcc at its
-    # include/lib dirs, match its CXX11 ABI, and define GRID_RBD_WITH_TORCH so
-    # the wrapper emits its op block. The op-library name is keyed by the
-    # cache_key so two robots don't collide.
-    tflags = _torch_build_flags()
-    if tflags is not None:
-        cmd.append("-DGRID_RBD_WITH_TORCH=1")
-        std = _required_cxx_std(tflags["includes"])
-        from grid_codegen.nvcc_flags import CXX_STANDARD_FLAG
-        cmd[:] = [f"-std={std}" if f == CXX_STANDARD_FLAG else f for f in cmd]
-        for inc in tflags["includes"]:
-            cmd.append(f"-I{inc}")
-        for ld in tflags["libdirs"]:
-            # -rpath must go through the linker (nvcc rejects bare -Wl,...).
-            cmd.extend([f"-L{ld}", "-Xlinker", f"-rpath,{ld}"])
-        cmd.extend(["-ltorch", "-ltorch_cpu", "-ltorch_cuda", "-lc10", "-lc10_cuda"])
-        cmd.append(f"-D_GLIBCXX_USE_CXX11_ABI={tflags['cxx11_abi']}")
-        if "--expt-relaxed-constexpr" not in cmd:
-            cmd.append("--expt-relaxed-constexpr")
-        key = (torch_op_key or "default")
-        # op-namespace token must be a valid C identifier (hex prefix is). Only
-        # the core unit names the namespace (its TORCH_LIBRARY delegates to the
-        # families' grid_rbd_torch_def_/impl_ functions), so the key is a
-        # core-only flag: family objects stay identical across store entries.
-        core_flags.append(f"-DGRID_RBD_TORCH_KEY={key}")
+    cmd.extend(flags["sdk"])
+    if "-DGRID_RBD_WITH_TORCH=1" in flags["sdk"]:
+        # Only the core names the namespace. Family objects remain reusable.
+        core_flags.append(f"-DGRID_RBD_TORCH_KEY={torch_op_key or 'default'}")
 
     if extra_flags:
         cmd.extend(extra_flags)
@@ -1005,6 +1006,7 @@ def compile_sources(
     torch_op_key: str | None = None,
     object_cache_dir: Path | None = None,
     reuse_objects: bool = True,
+    build_inputs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The nvcc half: compile target_dir's grid.cuh + wrapper units → robot.so
     and persist meta.json. Returns the completed meta dict. ``object_cache_dir``
@@ -1046,7 +1048,7 @@ def compile_sources(
                # Host-template signature flags, derived from the header just
                # generated (floating builds carry a MUJOCO_OUTPUT template param
                # on most host launchers even when enable_mujoco_kernels=False).
-               extra_flags=_mjx_signature_flags(cuh_path))
+               build_inputs=build_inputs, extra_flags=_mjx_signature_flags(cuh_path))
 
     # Persist meta.json
     meta["cuda_arch"] = cuda_arch
@@ -1056,7 +1058,7 @@ def compile_sources(
     # correct; performance may differ from an arch-native build). Absent from
     # a single-arch build's meta.
     from ._cache import effective_cuda_archs
-    archs = effective_cuda_archs(cuda_arch)
+    archs = effective_cuda_archs(cuda_arch) if build_inputs is None else build_inputs.get("cuda_archs")
     if archs is not None:
         meta["cuda_archs"] = archs
         meta["cuda_archs_tuning"] = (

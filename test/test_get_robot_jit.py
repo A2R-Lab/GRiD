@@ -125,7 +125,7 @@ def test_get_robot_miss_matches_registration_physics(tmp_path, monkeypatch, back
     class Captured(Exception):
         pass
 
-    def capture(urdf, options, arch):
+    def capture(urdf, options, arch, *, identity):
         raise Captured(options)
 
     monkeypatch.setattr(grid_rbd, "build_identity", lambda arch: {})

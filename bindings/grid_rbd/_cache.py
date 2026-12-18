@@ -323,39 +323,17 @@ def canonical_options(options: dict[str, Any]) -> str:
     return json.dumps(options, sort_keys=True, separators=(",", ":"))
 
 
-def compute_cache_key(urdf_bytes: bytes, options: dict[str, Any], cuda_arch: int) -> str:
-    """Compute the content-addressable cache key for a (urdf, options, arch)
-    combination. The package version is mixed in so upgrades invalidate
-    correctly."""
+def compute_cache_key(urdf_bytes: bytes, options: dict[str, Any], cuda_arch: int,
+                      *, identity: dict[str, Any] | None = None) -> str:
+    """Stage 1 also invalidates on generator changes, before emitting sources."""
+    if identity is None:
+        identity = build_identity(cuda_arch)
     h = hashlib.sha256()
     h.update(urdf_bytes)
     h.update(canonical_options(options).encode())
-    h.update(f"arch={cuda_arch}".encode())
-    # Multi-arch (opt-in): the embedded arch list; a fat build never collides
-    # with the single-arch build of the same inputs (unset = no bytes added).
-    archs = effective_cuda_archs(cuda_arch)
-    if archs is not None:
-        h.update(f"archs={archs}".encode())
     h.update(f"grid_rbd={package_version()}".encode())
-    h.update(f"wrapper={_wrapper_template_hash()}".encode())
-    # Mix in the codegen source hash so editing GRiDCodeGenerator / URDFParser
-    # re-keys the cache (the generated grid.cuh is not itself in the key). Empty
-    # string for sdist installs (no codegen package) → no effect there.
     h.update(f"codegen={_codegen_source_hash()}".encode())
-    # Mix in the torch ABI tag so a torch-aware build isn't reused under an
-    # incompatible torch version (the TORCH_LIBRARY symbols bake in the ABI).
-    # Empty string when torch is absent → no effect on no-torch builds.
-    h.update(f"{_torch_abi_tag()}".encode())
-    # Mix in the JAX-FFI tag so a .so built without jax (no FFI symbols) isn't
-    # reused by a later jax-enabled session, and a jax-version bump that changes
-    # the FFI ABI re-keys. Empty when jax is absent → no effect on no-jax builds.
-    h.update(f"{_jax_ffi_tag()}".encode())
-    # Audit W05 (2026-09-22): the toolchain / GLASS-content / env-knob identity.
-    # Before this the stage-1 hit could hand back a .so built by another nvcc
-    # or against other GLASS headers (the content key knew, but a bykey hit
-    # never recomputed it). cuda_arch/torch/jax above are repeated inside the
-    # identity dict; hashing them twice is harmless and keeps the dict whole.
-    h.update(("identity=" + canonical_options(build_identity(cuda_arch))).encode())
+    h.update(canonical_options(identity).encode())
     return h.hexdigest()
 
 
@@ -631,28 +609,33 @@ def _nvcc_kernel_flags() -> list[str]:
     return kernel_flags()
 
 
-def build_identity(cuda_arch: int) -> dict[str, Any]:
-    """Every artifact-shaping input that is NOT a caller option, as a readable
-    dict (persisted beside each store entry as build_inputs.json). Folded into
-    the stage-1 key; its toolchain subset is folded into the content key."""
-    identity: dict[str, Any] = {
+def load_identity(cuda_arch: int) -> dict[str, Any]:
+    """Loading an existing artifact requires compatible ABIs, without build tools."""
+    return {
         "key_schema": _KEY_SCHEMA,
-        "wrapper_build_key_epoch": _WRAPPER_BUILD_KEY_EPOCH.decode("ascii"),
         "cuda_arch": int(cuda_arch),
+        "wrapper_template": _wrapper_template_hash(),
+        "torch_abi": _torch_abi_tag(),
+        "jax_ffi": _jax_ffi_tag(),
+    }
+
+
+def build_identity(cuda_arch: int) -> dict[str, Any]:
+    """Snapshot the inputs used for lookup, compilation and build_inputs.json."""
+    from ._compile import _wrapper_flags
+    kernel = _nvcc_kernel_flags()
+    identity = {
+        **load_identity(cuda_arch),
+        "wrapper_build_key_epoch": _WRAPPER_BUILD_KEY_EPOCH.decode("ascii"),
         "nvcc": _nvcc_identity(),
         "host_cxx": _wrapper_host_tag(),
         "glass_content": _glass_content_hash(),
         "glass_commit": _glass_tag(),  # label only; content decides
         "compile_py": _compile_source_hash(),
-        "wrapper_template": _wrapper_template_hash(),
-        "torch_abi": _torch_abi_tag(),
-        "jax_ffi": _jax_ffi_tag(),
         "generation_env": _generation_env(),
         "bindings_env": _bindings_env(),
-        # The resolved shared nvcc list (grid_codegen/nvcc_flags.py), so a
-        # GRID_NVCC_FP_FLAGS override never honours a pointer recorded under
-        # another flag set.
-        "nvcc_kernel_flags": _nvcc_kernel_flags(),
+        "nvcc_kernel_flags": kernel,
+        "wrapper_flags": _wrapper_flags(kernel),
         "nvcc_flag_environment": _nvcc_flag_environment(),
     }
     # Multi-arch (opt-in): recorded only when set so the single-arch identity
@@ -745,12 +728,17 @@ def overlap_content_key(content_key: str, report: dict, exclude: bool) -> str:
 
 
 def compute_content_key(source_dir: Path, options: dict[str, Any],
-                        cuda_arch: int, max_batch: int) -> str:
+                        cuda_arch: int, max_batch: int, *,
+                        identity: dict[str, Any] | None = None) -> str:
     """Content-addressed key for a generated-source dir: exactly the inputs
     nvcc sees (source bytes + flag drivers + toolchain + ABI tags)."""
     h = hashlib.sha256()
-    h.update(_WRAPPER_BUILD_KEY_EPOCH)
-    h.update(canonical_options(_nvcc_flag_environment()).encode())
+    if identity is None:
+        identity = build_identity(cuda_arch)
+    # Generated bytes below already reflect the template and generation knobs.
+    # Track GLASS by content. New compiler inputs automatically affect both keys.
+    generation_only = {"generation_env", "wrapper_template", "glass_commit"}
+    h.update(canonical_options({k: v for k, v in identity.items() if k not in generation_only}).encode())
     h.update((source_dir / "grid.cuh").read_bytes())
     h.update((source_dir / "wrapper.cu").read_bytes())
     h.update((source_dir / "wrapper_common.cuh").read_bytes())   # shared unit header (multi-TU build)
@@ -760,30 +748,12 @@ def compute_content_key(source_dir: Path, options: dict[str, Any],
     for unit in _unit_order(sorted(source_dir.glob("wrapper_*.cu"))):
         h.update(unit.name.encode() + b"\0")
         h.update(hashlib.sha256(unit.read_bytes()).digest())
-    h.update(f"arch={cuda_arch};max_batch={max_batch}".encode())
-    archs = effective_cuda_archs(cuda_arch)   # multi-arch (opt-in): one -gencode per arch
-    if archs is not None:
-        h.update(f"archs={archs};".encode())
+    h.update(f"max_batch={max_batch}".encode())
     # Options that drive -D flags / template selection in compile_so (the rest
     # of `options` only shapes the generated bytes, already hashed above).
     for k in ("dtype", "runtime_inertia", "runtime_transform",
               "runtime_joint_dynamics", "runtime_armature"):
         h.update(f"{k}={options.get(k)!r};".encode())
-    h.update(f"compile={_compile_source_hash()}".encode())
-    # The flag list lives in grid_codegen/nvcc_flags.py and takes an environment
-    # override, so the hash of _compile.py no longer covers it: fold the
-    # resolved list.
-    h.update(f"nvcc_kernel_flags={' '.join(_nvcc_kernel_flags())};".encode())
-    h.update(canonical_options(_bindings_env()).encode())
-    h.update(f"{_torch_abi_tag()}".encode())
-    h.update(f"{_jax_ffi_tag()}".encode())
-    h.update(f"nvcc={_nvcc_identity()}".encode())
-    h.update(f"host_cxx={_wrapper_host_tag()}".encode())
-    # Content, not commit (W05): the vendored GLASS bytes are inside grid.cuh
-    # already, so this mostly guards the -I include path — but a dirty
-    # submodule must never share a key with the clean commit it sits on.
-    h.update(f"glass={_glass_content_hash()}".encode())
-    h.update(f"key_schema={_KEY_SCHEMA}".encode())
     return h.hexdigest()
 
 

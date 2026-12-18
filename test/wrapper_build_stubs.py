@@ -32,7 +32,7 @@ class BuildStubs:
         return {"NUM_JOINTS": 1, "NUM_VEL": 1, "NUM_EES": 0}
 
     def compile_sources(self, gen_dir, meta, options, *, cuda_arch, max_batch,
-                        torch_op_key, object_cache_dir=None, reuse_objects=True):
+                        torch_op_key, build_inputs, object_cache_dir=None, reuse_objects=True):
         self.compile_calls += 1
         gen_dir = Path(gen_dir)
         (gen_dir / "robot.so").write_bytes(b"\x7fELF-stub")

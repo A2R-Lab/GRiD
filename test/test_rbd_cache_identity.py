@@ -648,3 +648,68 @@ def test_content_key_tracks_emitted_units_in_link_order(tmp_path, monkeypatch):
     order = _compile._unit_order
     monkeypatch.setattr(_compile, "_unit_order", lambda paths: order(paths)[::-1])
     assert key() != original
+
+
+@pytest.mark.parametrize("change", ["torch", "jax", "standard", "include", "link"])
+def test_framework_command_changes_invalidate_both_cache_stages(stubs, monkeypatch, tmp_path, change):
+    """Same Python package versions, different compiler-visible SDK configuration."""
+    from grid_rbd import _compile
+    monkeypatch.delenv("GRID_RBD_CXX_STD", raising=False)
+    inc = tmp_path / "torch"
+    (inc / "ATen").mkdir(parents=True)
+    guard = inc / "ATen" / "ATen.h"
+    guard.write_text("#if __cplusplus < 201703L\n")
+    jax = tmp_path / "jax"
+    jax.mkdir()
+    torch = {"includes": [inc], "libdirs": [tmp_path], "cxx11_abi": 1}
+    monkeypatch.setattr(_compile, "_jax_ffi_include_dir", lambda: jax)
+    monkeypatch.setattr(_compile, "_torch_build_flags", lambda: torch)
+    monkeypatch.setattr(_compile, "find_nvcc", lambda: "nvcc")
+    commands = []
+    monkeypatch.setattr(_compile, "_build_units", lambda cmd, *a, **kw: commands.append(cmd))
+
+    def build():
+        _compile.compile_so(tmp_path / "wrapper.cu", tmp_path / "robot.so", ARCH)
+        return _warm(stubs)[0]
+
+    old = build()
+    if change == "torch":
+        torch = None
+    elif change == "jax":
+        jax.rmdir()
+    elif change == "standard":
+        guard.write_text("#if __cplusplus < 202002L\n")
+    elif change == "include":
+        torch["includes"].append(tmp_path / "more")
+    else:
+        torch["libdirs"] = [tmp_path / "elsewhere"]
+    new = build()
+    assert commands[0] != commands[1]
+    assert old != new
+    assert (stubs.generate_calls, stubs.compile_calls) == (2, 2)
+    assert _warm(stubs)[0] == new
+    assert (stubs.generate_calls, stubs.compile_calls) == (2, 2)
+
+
+def test_registration_uses_one_sdk_snapshot_and_named_load_needs_none(stubs, monkeypatch, tmp_path):
+    from grid_rbd import _compile
+
+    def unexpected(*args):
+        pytest.fail("rediscovered SDK flags after building the input key")
+
+    def discover():
+        monkeypatch.setattr(_compile, "_torch_build_flags", unexpected)
+        return {"includes": [tmp_path], "libdirs": [], "cxx11_abi": 0}
+
+    def capture(cmd, directory, output, arch, **kwargs):
+        assert f"-I{tmp_path}" in cmd and "-D_GLIBCXX_USE_CXX11_ABI=0" in cmd
+        output.write_bytes(b"stub")
+
+    monkeypatch.setattr(_compile, "_torch_build_flags", discover)
+    monkeypatch.setattr(_compile, "find_nvcc", lambda: "nvcc")
+    monkeypatch.setattr(_compile, "_build_units", capture)
+    monkeypatch.setattr(grid_rbd, "compile_sources", _compile.compile_sources)
+    _, so, _ = _warm(stubs)
+    assert f"-I{tmp_path}" in _cache.read_build_inputs(so.parent)["wrapper_flags"]["sdk"]
+    monkeypatch.setattr(_cache, "_nvcc_identity", unexpected)
+    assert _get(stubs, monkeypatch).so_path == str(so)
