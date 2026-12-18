@@ -1443,6 +1443,10 @@ def test_real_indirect_inputs_and_telemetry_are_narrow():
 
 @pytest.mark.parametrize("suite,module,required", [
     ("test/python_wrappers", "test_consumer_artifact", "test/python_wrappers/consumer_artifact_kernel.cu"),
+    ("test/python_wrappers", "test_mujoco_world_wrench_classes", "test/python_wrappers/wrapper_models.py"),
+    ("test/python_wrappers", "test_mujoco_world_wrench_classes", "test/python_wrappers/wrench_fp32.py"),
+    ("test/python_wrappers", "test_mujoco_world_wrench_fp32", "test/python_wrappers/mujoco_oracles.py"),
+    ("test/python_wrappers", "test_mujoco_world_wrench_fp32", "test/python_wrappers/wrench_case.py"),
     (_P, "test_cuda_menu_workspace", f"{_P}/consumer_indy7.urdf"),
     (_P, "test_cuda_plant_workspace", f"{_P}/consumer_acrobot.urdf"),
     (_P, "test_cuda_executable_equivalence", "bindings/grid_rbd"),

@@ -11,8 +11,10 @@ import grid_rbd
 import numpy as np
 import pytest
 
-from .test_mujoco_world_wrench import (GRAVITY, MODELS, TWIN_ALGORITHMS, Case, _floating_second_order_oracle,
-                                        _floating_step_oracle, _urdf)
+from .wrench_case import (
+    GRAVITY, MODELS, TWIN_ALGORITHMS, Case, _ambient, _floating_second_order_oracle,
+    _floating_step_oracle, _host, _points, _state_tangent, _urdf,
+)
 
 pytestmark = [pytest.mark.python_wrappers, pytest.mark.fp64_alpha]
 
@@ -44,17 +46,6 @@ def surface_case(request):
     return Case(model, False)
 
 
-def _points(case, seed=41):
-    """A point of application on every body, away from the baked centre of mass."""
-    rng = np.random.default_rng(seed)
-    return case.handle.xfrc_points + rng.normal(0, 0.2, (case.handle.num_bodies, 3))
-
-
-def _host(value):
-    import torch
-    return value.detach().cpu().numpy() if isinstance(value, torch.Tensor) else np.asarray(value)
-
-
 def _surfaces(case):
     """``(name, handle, to surface array)`` for jax and torch."""
     import jax
@@ -66,35 +57,6 @@ def _surfaces(case):
 
 def _schemes(case):
     return ("euler", "semi_implicit_euler") if case.floating else SINGLE_STAGE + MULTISTAGE
-
-
-def _ambient(case, tangent, qpos):
-    """The configuration cotangent autodiff returns for a tangent-space cotangent in
-    the coordinates of a MuJoCo-interface call: the chart map of every quaternion
-    block, in MuJoCo's order."""
-    from grid_rbd._vjp_common import _configuration_cotangent
-    h = case.handle
-    if h.num_joints == h.num_vel:
-        return tangent
-    layout = h.configuration_layout
-    if case.floating:
-        return _configuration_cotangent(tangent, qpos, mjx=True, layout=layout)
-    to_grid, to_mujoco = h._mujoco_ball_orders()[:2]
-    return _configuration_cotangent(tangent, qpos[..., to_grid], mjx=False, layout=layout)[..., to_mujoco]
-
-
-def _state_tangent(case, weight, state):
-    """A state cotangent pulled onto the tangent rows of the step Jacobian."""
-    from grid_rbd._vjp_common import integrator_state_cotangent
-    h = case.handle
-    nq, nv = h.num_joints, h.num_vel
-    if nq == nv:
-        return weight
-    layout = h.configuration_layout
-    if case.floating:
-        return integrator_state_cotangent(weight, state, nq=nq, nv=nv, mjx=True, layout=layout)
-    order = h._mujoco_ball_orders()[2]
-    return integrator_state_cotangent(weight[..., order], state[..., order], nq=nq, nv=nv, mjx=False, layout=layout)
 
 
 def _standard_state_tangent(case, weight, state):
