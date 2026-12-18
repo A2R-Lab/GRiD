@@ -108,9 +108,31 @@ def device_functions(source):
     return out
 
 
+# The vendored GLASS series accepts double constants but casts every coefficient
+# before arithmetic. Check the complete body since its multiline declaration is
+# outside device_functions' single-line signature grammar. A change must fail closed.
+_SERIES5 = """__device__ __forceinline__ T series5(T x, double c0, double c1, double c2,
+    double c3, double c4) {
+    return static_cast<T>(c0) + x*(static_cast<T>(c1) + x*(static_cast<T>(c2)
+        + x*(static_cast<T>(c3) + x*static_cast<T>(c4))));
+}"""
+_COEFFICIENT = rf"{_NUM}(?:\s*/\s*{_NUM})?"
+_SERIES_CALL = re.compile(rf"\bseries5<T>\((?:x|theta\*theta)(?:,\s*{_COEFFICIENT}){{5}}\)")
+
+
+def _check_series(source):
+    if "series5<T>(" not in source:
+        return source
+    code = "\n".join(map(code_of, source.splitlines()))
+    assert " ".join(_SERIES5.split()) in " ".join(code.split()), "review GLASS series5 arithmetic"
+    assert len(_SERIES_CALL.findall(code)) == code.count("series5<T>("), "review GLASS series5 arguments"
+    # Keep line numbers and any computations before or after the call visible.
+    return _SERIES_CALL.sub(lambda m: "series5<T>(x)" + "\n" * m[0].count("\n"), source)
+
+
 def impure_lines(source):
     found = []
-    for name, _, body in device_functions(source):
+    for name, _, body in device_functions(_check_series(source)):
         if name in DELIBERATE_DOUBLE:
             continue
         for number, line in body:
@@ -218,6 +240,20 @@ def test_canary_is_caught_by_both_scanners(body):
 def test_pure_line_passes_both_scanners(body):
     assert impure_lines(_device(body)) == []
     assert stray_double_lines(_stray(body)) == []
+
+
+def test_series_coefficients_require_constants_and_casts_before_arithmetic():
+    call = "series5<T>(theta*theta, 1.0, -1.0/2.0, 1.0/24.0,\n    -1.0/720.0, 1.0/40320.0)"
+    source = _SERIES5 + "\n" + _device("return " + call + ";")
+    assert not impure_lines(source)
+    with pytest.raises(AssertionError, match="series5 arithmetic"):
+        impure_lines(source.replace("static_cast<T>(c2)", "c2"))
+    for bad in (call.replace("theta*theta", "2.0*theta"), call.replace("-1.0/720.0", "x/720.0"),
+                "series5<T>(x, 1, 2, 3, 4, x)"):
+        with pytest.raises(AssertionError, match="series5 arguments"):
+            impure_lines(source.replace(call, bad))
+    for bad in ("2.0*" + call, call + " + 1.0", call.replace("series5", "other")):
+        assert impure_lines(source.replace(call, bad)), bad
 
 
 def test_impure_text_is_rejected_by_the_printer_check():
