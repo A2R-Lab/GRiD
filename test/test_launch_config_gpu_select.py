@@ -162,3 +162,17 @@ def test_tier_override_reaches_precompile_without_changing_the_model(monkeypatch
     with pytest.raises(StopBeforeBuild):
         autotune_ffi.autotune_base("iiwa14", "fixed", 1, 0, 0, {"inverse_dynamics"},
                                    build_algos=["inverse_dynamics"], launch_config_robot="tierprobe_iiwa14_lite")
+
+
+def test_flagship_peers_keep_stock_launch_profiles_on_both_bases():
+    """A peer pin can change the URDF without changing the bundled copy."""
+    from test.cuda_equivalents import cuda_harness
+
+    tuned = {"iiwa14", "go2", "g1", "h1_2", "baxter"}
+    for base in ("fixed", "floating"):
+        specs = {case.values[0].robot_id: case.values[0]
+                 for case in cuda_harness.build_cuda_case_params(base)}
+        assert tuned <= specs.keys()
+        for name in sorted(tuned):
+            path = cuda_harness.resolve_robot_spec(specs[name]).urdf_path
+            assert cuda_harness.launch_robot(path) == name, (base, name, str(path))
