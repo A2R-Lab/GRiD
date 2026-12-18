@@ -18,7 +18,7 @@ import pytest
 import grid_rbd
 from grid_rbd import _cache, _compile
 
-ARCH = 120
+from test.wrapper_build_stubs import ARCH, _HandleStub, stubs
 
 URDF_OK = """<robot name="okbot">
   <link name="base"/>
@@ -58,48 +58,9 @@ URDF_MESH = URDF_OK.replace(
 
 # ─── stubs: the build halves never run ───────────────────────────────────────
 
-class _Stubs:
-    def __init__(self):
-        self.generate_calls = 0
-        self.compile_calls = 0
-
-    def generate_sources(self, urdf_path, options, out_dir):
-        self.generate_calls += 1
-        out_dir = Path(out_dir)
-        (out_dir / "grid.cuh").write_text("// grid.cuh stub\n")
-        (out_dir / "wrapper.cu").write_text("// wrapper\n")
-        (out_dir / "wrapper_common.cuh").write_text("// common\n")
-        return {"NUM_JOINTS": 1, "NUM_VEL": 1, "NUM_EES": 0}
-
-    def compile_sources(self, gen_dir, meta, options, *, cuda_arch, max_batch,
-                        torch_op_key, object_cache_dir=None, reuse_objects=True):
-        self.compile_calls += 1
-        gen_dir = Path(gen_dir)
-        (gen_dir / "robot.so").write_bytes(b"\x7fELF-stub")
-        meta = dict(meta, cuda_arch=cuda_arch, max_batch=max_batch)
-        (gen_dir / "meta.json").write_text(json.dumps(meta))
-        return meta
-
-
-class _HandleStub:
-    def __init__(self, name, so_path, entry):
-        self.name, self.so_path, self.entry = name, so_path, entry
-
-    def apply_profile_overlay(self, *_):
-        pass
-
-
 @pytest.fixture
 def cache_dir(tmp_path):
     return tmp_path / "grid-rbd"
-
-
-@pytest.fixture
-def stubs(monkeypatch):
-    st = _Stubs()
-    monkeypatch.setattr(grid_rbd, "generate_sources", st.generate_sources)
-    monkeypatch.setattr(grid_rbd, "compile_sources", st.compile_sources)
-    return st
 
 
 @pytest.fixture
