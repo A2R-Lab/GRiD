@@ -352,3 +352,28 @@ def test_the_planned_width_is_one_admission_accepts(tmp_path):
     # A class with no bound at a width is charged the floor there, in both.
     h2.record('wrapper', 'go2', 'narrow', 2, 3 * GIB)            # no process size
     assert h2.largest_kb(4, 16 * GIB) == h2.predict_kb('wrapper', 'go2', 'narrow', 4, 16 * GIB) == 16 * GIB
+
+
+def test_partial_wrapper_record_only_raises_peak_even_after_reload(tmp_path):
+    path = tmp_path / 'classes.json'
+    h = history.ClassHistory(path)
+    klass = ('wrapper', 'g1', 'recipe', 2)
+    partial = 'GRID_WRAPPER_UNITS {"status":"PARTIAL","compiled":1,"reused":13,"total":14}'
+    full = 'GRID_WRAPPER_UNITS {"status":"BUILT","compiled":14,"reused":0,"total":14}'
+
+    def observed(log, gib):
+        return h.record_build(klass, log, gib * GIB, 2 * GIB, 1.0)
+
+    def charge(width=2):
+        return history.ClassHistory(path).predict_kb(*klass[:3], width, 8 * GIB) // GIB
+
+    assert not observed(partial, 2) and charge() == 8
+    assert not observed(partial, 10) and charge() == 10
+    assert charge(1) == charge(4) == 8
+    assert observed(full, 5) and charge() == 10
+    assert not observed(partial, 12) and charge() == 12
+    assert not observed(partial, 3) and charge() == 12
+    for bad in (partial.replace('13', '1'), partial.replace('13', '-1'), partial.replace('PARTIAL', 'RELINK'),
+                partial.replace('PARTIAL', 'BUILT'), partial + '\n' + full):
+        assert not observed(bad, 24) and charge() == 12
+    assert history.ClassHistory(path).rows['wrapper|g1|recipe']['2']['full'] is True

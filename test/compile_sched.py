@@ -457,10 +457,7 @@ class RamScheduler:
             text = Path(job.log_path).read_text(errors="replace")
         except OSError:
             return
-        kind, robot, name, units = job.klass
-        if self.class_history.shows_build(kind, text):
-            self.class_history.record(kind, robot, name, units, result.peak_kb,
-                                      result.proc_kb, result.secs)
+        self.class_history.record_build(job.klass, text, result.peak_kb, result.proc_kb, result.secs)
 
     def _launch(self, job: Job, pred_kb: int, running: dict, busy_groups: set) -> bool:
         env = dict(os.environ)

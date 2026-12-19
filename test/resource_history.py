@@ -80,7 +80,7 @@ def shard_floor_kb(targets: list[str]) -> int:
 # The identity above changes with every source edit, so its history is lost at
 # each commit. A class names what is built (kind, robot, recipe) and how wide
 # (compiler units), not the bytes, so a measurement survives a code change.
-# Only real compiles are recorded: a cache hit measures a relink.
+# Only complete compiles qualify a class. Partial peaks can raise the charge.
 CLASS_SCHEMA = 1
 BUILD_MARKERS = ('cache miss', 'compiling runner', 'compiling the dynamics', 'BUILT ')
 
@@ -89,21 +89,30 @@ def log_shows_build(text: str) -> bool:
     return any(marker in text for marker in BUILD_MARKERS)
 
 
-def confirmed_build(kind: str, text: str) -> bool:
-    """Legacy wrapper logs guessed from duration. Only trust an explicit full build."""
+def _build_sample(kind: str, text: str) -> str | None:
+    """Distinguish full compiles from partial peaks without a duration or RSS heuristic."""
     if kind != "wrapper":
-        return log_shows_build(text)
+        return "full" if log_shows_build(text) else None
     prefix = "GRID_WRAPPER_UNITS "
     rows = [line[len(prefix):] for line in text.splitlines() if line.startswith(prefix)]
     if len(rows) != 1:
-        return False
+        return None
     try:
         row = json.loads(rows[0])
     except ValueError:
-        return False
-    return (isinstance(row, dict) and row.get("status") == "BUILT"
-            and all(type(row.get(k)) is int for k in ("compiled", "reused", "total"))
-            and row["compiled"] == row["total"] > 0 and row["reused"] == 0)
+        return None
+    if not isinstance(row, dict) or any(type(row.get(k)) is not int for k in ("compiled", "reused", "total")):
+        return None
+    compiled, reused = row["compiled"], row["reused"]
+    if compiled <= 0 or reused < 0 or compiled + reused != row["total"]:
+        return None
+    if reused:
+        return "partial" if row.get("status") == "PARTIAL" else None
+    return "full" if row.get("status") == "BUILT" else None
+
+
+def confirmed_build(kind: str, text: str) -> bool:
+    return _build_sample(kind, text) == "full"
 
 
 def recipe_name(recipe: object) -> str:
@@ -166,8 +175,6 @@ class ClassHistory:
     may hold another: reads and writes take a thread lock, and a write merges
     the stored maxima under a file lock before it replaces the file."""
 
-    shows_build = staticmethod(confirmed_build)
-
     def __init__(self, path: Path):
         self.path = Path(path)
         self._lock = threading.RLock()
@@ -191,11 +198,22 @@ class ClassHistory:
         if cur.get('full') or sample.get('full'):
             rows[key][units]['full'] = True
 
-    def record(self, kind, robot, name, units, tree_kb, proc_kb=0, secs=0.0) -> None:
+    def record_build(self, klass, text, tree_kb, proc_kb, secs) -> bool:
+        """Return whether this was a complete build. A partial only raises the
+        observed tree peak, never supplying a process bound for other widths."""
+        sample = _build_sample(klass[0], text)
+        if sample == "full":
+            self.record(*klass, tree_kb, proc_kb, secs)
+            return True
+        if sample == "partial":
+            self.record(*klass, tree_kb, full=False)
+        return False
+
+    def record(self, kind, robot, name, units, tree_kb, proc_kb=0, secs=0.0, *, full=True) -> None:
         if tree_kb <= 0:
             return
         sample = dict(tree_kb=int(tree_kb), proc_kb=max(0, int(proc_kb)), secs=max(0.0, float(secs)))
-        if kind == 'wrapper':  # callers admit only confirmed cold builds
+        if kind == 'wrapper' and full:
             sample['full'] = True
         with self._lock:
             self._merge(self.rows, self.key(kind, robot, name), str(int(units)), sample)
@@ -245,8 +263,8 @@ class ClassHistory:
         """What admission charges a recorded class before margin, or None when
         nothing bounds it. A measurement at this width is charged in full; a
         bound from another width never exceeds the floor it replaces."""
-        # A legacy wrapper observation can raise the charge at its width,
-        # but it did not distinguish a full compile from a relink.
+        # Legacy and partial wrapper observations only raise the charge at
+        # their width. Only full builds supply cold or cross-width bounds.
         observed = row.get(str(units), {}).get('tree_kb', 0)
         if kind == 'wrapper':
             row = {u: sample for u, sample in row.items() if sample.get('full')}
@@ -297,18 +315,16 @@ def import_run(history: 'ClassHistory', compile_dir: Path, ledger: dict) -> int:
     for name, ident in identities.items():
         log = compile_dir / f'{name}.log'
         entry = ledger.get(ident['key'])
-        if not entry or not log.exists() or not confirmed_build(ident['kind'], log.read_text(errors='replace')):
+        if not entry or not log.exists():
             continue
         time_file = compile_dir / f'{name}.time'
         m = re.search(r'Maximum resident set size \(kbytes\):\s*(\d+)',
                       time_file.read_text() if time_file.exists() else '')
         recipe = ident['recipe']
-        history.record(ident['kind'], recipe.get('robot', ''), recipe_name(recipe),
-                       # A native job is one compiler at a time at any width.
-                       1 if ident['kind'] == 'native' else
-                       int(ident['environment'].get('GRID_RBD_BUILD_JOBS', 2)),
-                       entry['peak_kb'], int(m.group(1)) if m else 0, entry.get('secs', 0.0))
-        count += 1
+        units = 1 if ident['kind'] == 'native' else int(ident['environment'].get('GRID_RBD_BUILD_JOBS', 2))
+        klass = (ident['kind'], recipe.get('robot', ''), recipe_name(recipe), units)
+        count += history.record_build(klass, log.read_text(errors='replace'),
+                                      entry['peak_kb'], int(m.group(1)) if m else 0, entry.get('secs', 0.0))
     return count
 
 

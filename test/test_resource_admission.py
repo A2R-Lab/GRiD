@@ -219,16 +219,15 @@ def _job(name, tmp_path, **kw):
 
 
 class _History:
-    shows_build = staticmethod(lambda kind, text: kind == "native" and "compiling runner" in text)
-
     def __init__(self, peaks):
         self.peaks, self.recorded = peaks, []
 
     def predict_kb(self, kind, robot, name, units, floor_kb):
         return self.peaks.get(name, floor_kb)
 
-    def record(self, *row):
-        self.recorded.append(row[:4])
+    def record_build(self, klass, text, tree_kb, proc_kb, secs):
+        assert klass[0] == 'native' and 'compiling runner' in text
+        self.recorded.append(klass)
 
 
 def test_scheduler_charges_the_measured_class_and_records_real_builds(tmp_path, monkeypatch):
