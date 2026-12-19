@@ -159,3 +159,43 @@ def test_pages_tracks_generated_inputs_on_pull_requests_and_main():
             assert included(path), (event, path)
         assert not included("test/compile_sched.py")
     assert workflow["on"]["push"]["branches"] == ["main"]
+
+
+def test_package_and_publish_share_the_pax_repack():
+    for name in ('packages', 'publish'):
+        workflow = yaml.load((ROOT / f'.github/workflows/{name}.yml').read_text(),
+                             Loader=yaml.BaseLoader)
+        if name == 'packages':
+            assert 'tools/repack_sdist.sh' in workflow['on']['pull_request']['paths']
+        recipe, = (step['run'] for job in workflow['jobs'].values() for step in job['steps']
+                   if 'python -m build' in step.get('run', ''))
+        assert 'bash tools/repack_sdist.sh "$sd"' in recipe
+        assert '--format=gnu' not in recipe
+
+
+def test_sdist_pax_long_paths_are_reproducible(tmp_path):
+    import gzip
+    import io
+    import tarfile
+
+    path = 'grid_rbd-1/' + 'a' * 120 + '.py'
+    outputs = []
+    for timestamp in (100, 200):
+        archive = tmp_path / f'build-{timestamp}.tar.gz'
+        with tarfile.open(archive, 'w:gz', format=tarfile.GNU_FORMAT) as source:
+            entry = tarfile.TarInfo(path)
+            entry.size, entry.mtime, entry.mode = 3, timestamp, 0o755
+            source.addfile(entry, io.BytesIO(b'abc'))
+        subprocess.run(['bash', ROOT / 'tools/repack_sdist.sh', archive],
+                       env=dict(os.environ, SOURCE_DATE_EPOCH='42'), check=True)
+        outputs.append(archive.read_bytes())
+        with tarfile.open(archive) as result:
+            member = result.getmember(path)
+            assert member.pax_headers == {'path': path}
+            assert (member.uid, member.gid, member.mtime) == (0, 0, 42)
+            assert member.mode & 0o111
+            assert result.extractfile(member).read() == b'abc'
+            header = gzip.decompress(outputs[-1])[member.offset:member.offset + 512]
+            assert header[156:157] == tarfile.XHDTYPE
+            assert header[257:265] == tarfile.POSIX_MAGIC
+    assert outputs[0] == outputs[1]

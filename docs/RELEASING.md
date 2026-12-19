@@ -559,7 +559,8 @@ ordinary push. Its jobs, in order:
    built.
 2. `build` (CPython 3.10 / 3.11 / 3.12 / 3.13) refuses a tag that does not equal
    `v<pyproject version>`; builds the sdist and the wheel from that sdist under
-   `SOURCE_DATE_EPOCH` (reproducible artifacts), `auditwheel repair`s, `twine check`s,
+   `SOURCE_DATE_EPOCH`, repacks the sdist in reproducible PAX format with
+   `tools/repack_sdist.sh`, runs `auditwheel repair` and `twine check`,
    installs the wheel into a fresh venv outside the checkout with no GPU or build tools
    and runs `tools/check_installed_package.py`; uploads one sdist (the 3.12 job's) plus
    every wheel and their `SHA256SUMS-cp*.txt` as the `release-cp*` artifacts.
