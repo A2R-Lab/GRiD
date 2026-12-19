@@ -811,7 +811,7 @@ def _unit_object_key(unit: Path, source_dir: Path, compile_cmd: list[str], *, ho
         host_tag = _cache._wrapper_host_tag(compile_cmd[1:])
     h.update(f"nvcc={_cache._nvcc_identity()};host_cxx={host_tag};"
              f"glass={_cache._glass_content_hash()};{_cache._torch_abi_tag()};"
-             f"{_cache._jax_ffi_tag()};key_schema={_cache._KEY_SCHEMA}".encode())
+             f"{_cache._jax_ffi_tag()};key_schema={_cache._KEY_SCHEMA};numerics={_cache._NUMERICS}".encode())
     return h.hexdigest()
 
 

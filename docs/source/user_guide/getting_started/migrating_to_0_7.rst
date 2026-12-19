@@ -70,7 +70,7 @@ actually includes, including a transitive or shadowing one, invalidates the
 artifact. Manual ``headers=`` lists remain available as a supplement. This
 means a warm *lookup* needs the compiler and the sources. A prepared
 *application* that calls ``load_artifact`` needs neither; it checks the saved
-descriptor, header hash and binary hash and loads. Containers that ship
+numerical version, descriptor, header hash and binary hash. Containers that ship
 without a toolchain must use the prepared path. System headers excluded by the
 compiler's dependency output are an environment assumption: the toolkit and
 host compiler identities are recorded, their contents are not.

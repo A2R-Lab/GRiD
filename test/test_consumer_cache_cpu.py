@@ -17,7 +17,7 @@ def consumer(tmp_path, monkeypatch):
     source.write_text('// consumer\n')
     state = SimpleNamespace(generated=0, compiled=0, urdf=urdf, source=source)
     monkeypatch.setattr(artifacts, "artifact_identity", lambda arch: {
-        "key_schema": artifacts._KEY_SCHEMA, "artifact_schema": artifacts.ARTIFACT_SCHEMA, "cuda_arch": arch})
+        "numerics": artifacts._cache._NUMERICS, "key_schema": artifacts._KEY_SCHEMA, "artifact_schema": artifacts.ARTIFACT_SCHEMA, "cuda_arch": arch})
     monkeypatch.setattr(artifacts, "_compile_command", lambda gen, *a: ["fake-nvcc", f"-I{gen}"])
     monkeypatch.setattr(artifacts, "_toolchain_tag", lambda: "fake-toolchain")
     monkeypatch.setattr(artifacts, "_validate_python_exports", lambda *a: None)
@@ -412,3 +412,35 @@ def test_prepared_profile_follows_source_and_explicit_override(consumer, monkeyp
     explicit = consumer.build(launch_config_robot="iiwa14", **opts)
     assert (explicit.store_dir / "grid.cuh").read_bytes() == (first.store_dir / "grid.cuh").read_bytes()
     assert explicit.content_key != unknown.content_key
+
+
+@pytest.mark.parametrize("value", [None, "older", True])
+def test_prepared_artifact_rejects_stale_numerics_and_rebuilds(consumer, value):
+    first = consumer.build()
+    record = first.store_dir / "build_inputs.json"
+    data = json.loads(record.read_text())
+    if value is None:
+        data.pop("numerics", None)
+    else:
+        data["numerics"] = value
+    record.write_text(json.dumps(data))
+    opts = dict(cache_dir=consumer.urdf.parent / "cache", cuda_arch=120)
+    with pytest.raises(artifacts.ArtifactIncompatibleError, match="numerics.*build_artifact"):
+        artifacts.load_artifact("cpu-probe", "robot", **opts)
+    assert not consumer.build(plan_only=True)["cached"]
+    assert consumer.build().compiled
+    assert artifacts.load_artifact("cpu-probe", "robot", **opts).path == first.path
+
+
+def test_numerics_changes_consumer_pointer_content_and_object(consumer, monkeypatch):
+    def unit_key():
+        return artifacts._unit_object_key(consumer.source, first.store_dir, [], ["nvcc"],
+                                          python_abi=None, toolchain=None, dependencies=None)
+
+    first = consumer.build()
+    previous = unit_key()
+    monkeypatch.setattr(artifacts._cache, "_NUMERICS", "future")
+    assert not consumer.build(plan_only=True)["cached"]
+    second = consumer.build()
+    assert first.content_key != second.content_key
+    assert second.compiled and unit_key() != previous

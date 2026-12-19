@@ -13,8 +13,11 @@ repository. Everything below describes the packaged A2R-Lab releases.
 ## Unreleased
 
 - Updated GLASS to `c846896` for more accurate small rotations in floating-base
-  integration and its Jacobians. Regenerate standalone headers to pick up
-  the fix. Existing wrapper registrations rebuild on the next registration.
+  and spherical-joint integration and their Jacobians. Regenerate standalone
+  headers. Rebuild all older named robots with `register_robot` or `precompile`
+  and prepared consumer artifacts with `build_artifact`. Loads now reject
+  binaries without the current numerical compatibility version, even on
+  models unaffected by the fix.
 
 - Breaking change for standalone MuJoCo converters. Replace the implicit
   free base or boolean flag with `descriptor=handle.model_descriptor` for

@@ -87,6 +87,9 @@ _SCHEMA_VERSION = 1
 # content-keyed store is untouched, and identical builds are still reused
 # through the content key. Migration = selective rebuild, never a global wipe.
 _KEY_SCHEMA = 2
+# Bump only when existing binaries would retain a numerical defect. Shared
+# across wrappers and consumers, including prepared loads without a compiler.
+_NUMERICS = "lie-series-1"
 # Build-key epoch only. Registered libraries retain their load ABI. Earlier
 # object and build keys could be populated while implicit includes were active.
 _WRAPPER_BUILD_KEY_EPOCH = b"wrapper-implicit-includes-v1"
@@ -610,9 +613,10 @@ def _nvcc_kernel_flags() -> list[str]:
 
 
 def load_identity(cuda_arch: int) -> dict[str, Any]:
-    """Loading an existing artifact requires compatible ABIs, without build tools."""
+    """Loading an existing artifact requires compatible numerics and ABIs, without build tools."""
     return {
         "key_schema": _KEY_SCHEMA,
+        "numerics": _NUMERICS,
         "cuda_arch": int(cuda_arch),
         "wrapper_template": _wrapper_template_hash(),
         "torch_abi": _torch_abi_tag(),
@@ -689,8 +693,8 @@ def stale_hit_reasons(entry_dir: Path, identity: dict[str, Any]) -> list[str]:
 # host_cxx, GLASS content, compile flags and generation env are provenance.
 # What decides whether dlopen + the C ABI + the framework op tables are sound:
 # the wrapper the .so was generated from, the torch/jax ABIs its tables were
-# compiled against, the GPU it was compiled for, and the key schema.
-LOAD_IDENTITY_KEYS = ("key_schema", "cuda_arch", "wrapper_template", "torch_abi", "jax_ffi")
+# compiled against, the GPU it was compiled for, and the key and numerical versions.
+LOAD_IDENTITY_KEYS = ("key_schema", "numerics", "cuda_arch", "wrapper_template", "torch_abi", "jax_ffi")
 
 
 def load_incompat_reasons(entry_dir: Path, identity: dict[str, Any]) -> list[str]:

@@ -69,14 +69,17 @@ path in the build notice. Use ``list_registered()`` to inspect named builds.
    * - ``RobotNotRegisteredError``
      - The name is absent.
    * - ``StaleRobotError``
-     - The registered build cannot be loaded by this ``grid_rbd``: it was
-       built from another wrapper, another torch or jax ABI or another GPU
-       architecture, or before the build-identity record existed. Run
-       ``register_robot`` or ``precompile`` again; a byte-identical build is
-       found in the cache without ``nvcc``.
+     - The record is missing or the build has incompatible numerics, wrapper,
+       framework ABI or GPU architecture. Run ``register_robot`` or ``precompile``
+       again with the original source and options.
 
-A named lookup needs the matching runtime libraries and GPU architecture.
-It can load a shipped cache without discovering a compiler or SDK headers.
+A named lookup can load a compatible shipped cache without discovering a
+compiler or SDK headers. A numerical fix can invalidate older binaries even
+when their ABI still matches. This includes the small-angle fix for floating
+bases and spherical joints. Rebuild all earlier registrations, including
+fixed arms. For a prepared consumer, ``load_artifact`` raises
+``ArtifactIncompatibleError`` until you rebuild with ``build_artifact``.
+On a runtime-only machine, deploy the rebuilt cache from the build host.
 
 .. _compile-on-first-use:
 

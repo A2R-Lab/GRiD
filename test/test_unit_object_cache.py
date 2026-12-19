@@ -292,3 +292,12 @@ def test_changing_compiler_during_compilation_does_not_publish_the_object(env, t
     with pytest.raises(RuntimeError, match="host compiler changed"):
         _build(src, objects)
     assert not list(objects.glob("*.o"))
+
+
+def test_numerics_change_recompiles_all_units(env, monkeypatch):
+    fake, src, objects = env
+    _build(src, objects)
+    fake.compiled.clear()
+    monkeypatch.setattr(_cache, "_NUMERICS", "future")
+    _build(src, objects)
+    assert len(fake.compiled) == 3

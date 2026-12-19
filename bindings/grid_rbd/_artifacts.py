@@ -19,7 +19,7 @@ The identity covers the URDF bytes, the codegen options, the codegen tree, the c
 sources and headers by content, the defines and flags, the toolchain, the CUDA architecture
 and the package version; a pointer is honoured only when the identity recorded beside the
 artifact equals the current one. `load_artifact` returns a prepared artifact without a
-toolchain, refusing one recorded for another architecture or key schema. The caller loads the
+toolchain, refusing one recorded for incompatible numerics, architecture or key schema. The caller loads the
 artifact itself (dlopen, ctypes, its own binding); GRiD never binds the consumer's symbols.
 """
 from __future__ import annotations
@@ -60,10 +60,10 @@ _log = logging.getLogger("grid_rbd")
 
 ARTIFACT_SCHEMA = 2
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
-# What a load must match: key schema, device, and the ABI for Python extensions. The
+# What a load must match: key schema, numerical version, device, and the ABI for Python extensions. The
 # toolchain, GLASS content and the codegen tree are provenance, recorded but not required to
 # load a prepared artifact on a box that never had them.
-LOAD_IDENTITY_KEYS = ("key_schema", "artifact_schema", "cuda_arch", "python_abi")
+LOAD_IDENTITY_KEYS = ("key_schema", "numerics", "artifact_schema", "cuda_arch", "python_abi")
 _SOURCE_SUFFIXES = (".cu", ".cpp", ".cc", ".cxx")
 
 
@@ -138,6 +138,7 @@ def artifact_identity(cuda_arch: int) -> dict[str, Any]:
     """Every artifact-shaping input that is not a caller argument, recorded beside each entry."""
     identity: dict[str, Any] = {
         "key_schema": _KEY_SCHEMA,
+        "numerics": _cache._NUMERICS,
         "artifact_schema": ARTIFACT_SCHEMA,
         "cuda_arch": int(cuda_arch),
         "nvcc": _cache._nvcc_identity(),
@@ -308,6 +309,7 @@ def _toolchain_tag() -> str:
 def _hash_build_context(h, python_abi, toolchain, dependencies) -> None:
     """The declarations both build keys open with: the Python ABI, the consumer toolchain
     identity and the dependency capture, each canonically serialized."""
+    h.update(("numerics=" + _cache._NUMERICS).encode())
     h.update(("python_abi=" + canonical_options(python_abi)).encode())
     h.update(("consumer_toolchain=" + canonical_options(toolchain)).encode())
     h.update(("dependencies=" + canonical_options(dependencies)).encode())
@@ -752,8 +754,9 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
             replace = replace or _abi_disagreement(cached_meta, recorded, python_extension, python_abi) is not None
             replace = replace or cached_meta.get("dependencies") != dependencies
             replace = replace or cached_meta.get("sphere_overlap") != generated.get("sphere_overlap")
-            replace = replace or not _schema_ok(cached_meta) or (recorded is not None and (
-                not _schema_ok(recorded) or recorded.get('key_schema') != _KEY_SCHEMA))
+            replace = replace or not _schema_ok(cached_meta) or recorded is None or (
+                not _schema_ok(recorded) or recorded.get("key_schema") != _KEY_SCHEMA
+                or recorded.get("numerics") != _cache._NUMERICS)
             try:
                 validate_model_association(entry_dir, cached_meta, artifact_name, expected_descriptor_id)
             except ValueError:
@@ -762,8 +765,6 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
             record_cache_event("consumer", "hit")
             check_build_inputs()
             meta = cached_meta
-            if read_build_inputs(entry_dir) is None:
-                write_build_inputs(entry_dir, identity)
         else:
             record_cache_event("consumer", "bypass" if force_rebuild else "miss")
             _log.info("grid_rbd: building consumer artifact %s/%s (%d unit(s))", consumer, name, len(srcs))
@@ -813,7 +814,7 @@ def load_artifact(consumer: str, name: str, cache_dir: str | Path | None = None,
                   cuda_arch: int | None = None, *, expected_descriptor_id: str | None = None) -> ConsumerArtifact:
     """The prepared artifact `name` of `consumer`, without a toolchain: the manifest names it,
     the entry must be whole and recorded for this device (or one of a fat build's devices) and
-    key schema. Declared Python extensions must match this interpreter's ABI.
+    key schema, with compatible numerics. Declared Python extensions must match this interpreter's ABI.
     With no detectable GPU and no `cuda_arch`, the recorded device is trusted."""
     _check_name(consumer, "consumer")
     _check_name(name, "name")
@@ -844,6 +845,8 @@ def load_artifact(consumer: str, name: str, cache_dir: str | Path | None = None,
             reasons.append("python_abi: metadata and identity declarations disagree; rebuild the artifact")
         elif abi is not None and abi != _python_abi_identity():
             reasons.append(f"python_abi: recorded {abi!r} != current {_python_abi_identity()!r}")
+    if recorded.get("numerics") != _cache._NUMERICS:
+        reasons.append("numerics: incompatible or missing version, rebuild with build_artifact")
     if recorded.get("key_schema") != _KEY_SCHEMA:
         reasons.append(f"key_schema: recorded {recorded.get('key_schema')!r} != current {_KEY_SCHEMA!r}")
     if not _schema_ok(recorded):

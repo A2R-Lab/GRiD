@@ -46,7 +46,6 @@ from ._cache import (
     manifest_lookup,
     manifest_register,
     _sweep_dead_staging_dirs,
-    read_build_inputs,
     stale_hit_reasons,
     store_dir,
     write_build_inputs,
@@ -73,7 +72,7 @@ except Exception:  # pragma: no cover - only hit when not installed
 
 class StaleRobotError(RuntimeError):
     """Raised by get_robot() when the manifest names a build this grid_rbd
-    cannot soundly load (built from another wrapper / framework ABI / GPU
+    cannot soundly load (built with incompatible numerics / wrapper / framework ABI / GPU
     arch, or before the build-identity record existed). The fix is a
     rebuild through register_robot / precompile — byte-identical sources
     re-hit the content store without nvcc."""
@@ -734,13 +733,15 @@ def warm_robot(
         entry_dir = store_dir(cache_dir, content_key)
         so_path = entry_dir / "robot.so"
         cached_meta = entry_metadata(entry_dir, "robot.so")
-        if cached_meta is not None and not (force_rebuild or untracked_inputs):
+        # A damaged or legacy record must never be relabelled as current.
+        replace = force_rebuild or bool(untracked_inputs)
+        if cached_meta is not None and load_incompat_reasons(entry_dir, identity):
+            replace = True
+        if cached_meta is not None and not replace:
             # Identical build already in the store (e.g. a codegen edit whose
             # emitted bytes are unchanged) — generation-only reuse, no nvcc.
             record_cache_event("wrapper", "hit")
             meta = cached_meta
-            if read_build_inputs(entry_dir) is None:
-                write_build_inputs(entry_dir, identity)  # entry predates W05
         else:
             # The op namespace must match the PUBLISHED dir name, not the
             # staging dir's — pass it explicitly.
@@ -761,7 +762,7 @@ def warm_robot(
             _build_notice_end(name, time.monotonic() - t_build, cache_dir, untracked_inputs)
             check_build_inputs()
             write_build_inputs(gen_dir, identity)  # published with the entry
-            meta = publish_entry(gen_dir, entry_dir, "robot.so", force=force_rebuild)
+            meta = publish_entry(gen_dir, entry_dir, "robot.so", force=replace)
     finally:
         _shutil.rmtree(gen_dir, ignore_errors=True)  # no-op when published
 

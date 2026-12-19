@@ -224,7 +224,8 @@ def test_pointer_without_sidecar_is_a_miss(stubs):
     (so.parent / _cache.BUILD_INPUTS_FILE).unlink()
     _warm(stubs)
     assert stubs.generate_calls == 2
-    assert (so.parent / _cache.BUILD_INPUTS_FILE).exists(), "sidecar back-filled"
+    assert stubs.compile_calls == 2
+    assert (so.parent / _cache.BUILD_INPUTS_FILE).exists()
 
 
 @pytest.mark.parametrize("missing", ["robot.so", "meta.json", "grid.cuh"])
@@ -713,3 +714,33 @@ def test_registration_uses_one_sdk_snapshot_and_named_load_needs_none(stubs, mon
     assert f"-I{tmp_path}" in _cache.read_build_inputs(so.parent)["wrapper_flags"]["sdk"]
     monkeypatch.setattr(_cache, "_nvcc_identity", unexpected)
     assert _get(stubs, monkeypatch).so_path == str(so)
+
+
+@pytest.mark.parametrize("value", [None, "older", True])
+def test_stale_numerics_refused_before_loading_and_repaired(stubs, monkeypatch, value):
+    key, so, _ = _warm(stubs)
+    sidecar = so.parent / _cache.BUILD_INPUTS_FILE
+    record = json.loads(sidecar.read_text())
+    if value is None:
+        record.pop("numerics", None)
+    else:
+        record["numerics"] = value
+    sidecar.write_text(json.dumps(record))
+    with pytest.raises(grid_rbd.StaleRobotError, match="numerics.*register_robot"):
+        _get(stubs, monkeypatch)
+    assert not _warm(stubs, plan_only=True)["cached"]
+    assert _warm(stubs)[0] == key
+    assert stubs.compile_calls == 2
+    assert _get(stubs, monkeypatch).so_path == str(so)
+
+
+def test_changed_numerics_invalidates_wrapper_without_a_toolchain_on_load(stubs, monkeypatch):
+    key, so, _ = _warm(stubs)
+    monkeypatch.setattr(_cache, "_NUMERICS", "future")
+    with monkeypatch.context() as runtime:
+        runtime.setattr(_cache, "build_identity", lambda *_: pytest.fail("build on lookup"))
+        with pytest.raises(grid_rbd.StaleRobotError, match="numerics"):
+            _get(stubs, runtime)
+    assert not _warm(stubs, plan_only=True)["cached"]
+    assert _warm(stubs)[0] != key
+    assert so.exists() and stubs.compile_calls == 2
