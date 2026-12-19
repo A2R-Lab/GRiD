@@ -12,6 +12,10 @@ repository. Everything below describes the packaged A2R-Lab releases.
 
 ## Unreleased
 
+- Updated the bundled GLASS headers to `5313b4b` for the opt-in
+  `glass::pcg_checked` solver. Generated plant code now compiles when a
+  consumer includes the top-level `glass.cuh` before a vendored `grid.cuh`.
+
 ## [0.7.7] — 2026-12-19
 
 - Updated GLASS to `c846896` for more accurate small rotations in floating-base

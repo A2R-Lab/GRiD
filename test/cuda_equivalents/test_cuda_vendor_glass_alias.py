@@ -35,10 +35,10 @@ RUNNER = Path(__file__).with_name("cuda_safe_init_runner.cu")
 URDF = REPO / "grid_assets" / "robots" / "iiwa14.urdf"
 
 
-def _gen(out, **kw):
+def _gen(out, *, algorithm_list=None, **kw):
     robot = parse_from_source(str(URDF), floating_base=False)
     gen = generator_for(robot, DEBUG_MODE=False, NEED_PRINT_MAT=False, FILE_NAMESPACE="grid")
-    gen.gen_all_code(algorithm_list=["inverse_dynamics", "forward_dynamics"], output_path=str(out),
+    gen.gen_all_code(algorithm_list=algorithm_list or ["inverse_dynamics", "forward_dynamics"], output_path=str(out),
                      enable_mujoco_kernels=False, **kw)
     return gen, out.read_text()
 
@@ -89,8 +89,16 @@ def test_vendor_glass_false_compiles_against_top_level_glass_and_runs(tmp_path):
         "static_assert(grid::INVERSE_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<float>() > 0, \"sizer is constexpr\");\n"
         "static_assert(grid::FORWARD_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<float, grid::TIER_SHARED>() > 0, \"tiered sizer is constexpr\");\n"
         "int main(){ return 0; }\n")
+    # Consumers can also use top-level GLASS solvers alongside a default
+    # vendored plant. Include GLASS first to expose ambiguous namespace lookup.
+    _, plant = _gen(build / "plant.cuh", emit_plant=True,
+                    algorithm_list=["inverse_dynamics", "end_effector_pose", "end_effector_pose_gradient"])
+    assert "void ee_pos_cost_hessian(" in plant and "void gravity_torque(" in plant
+    (build / "coexist.cu").write_text(
+        '#include "glass.cuh"\n#include "plant.cuh"\n'
+        'int main() { return 0; }\n')
     arch = _detect_cuda_arch()
-    for src, exe in ((RUNNER.name, "runner.exe"), ("sizers.cu", "sizers.exe")):
+    for src, exe in (("coexist.cu", "coexist.exe"), (RUNNER.name, "runner.exe"), ("sizers.cu", "sizers.exe")):
         r = cached_nvcc_run(["nvcc", *kernel_flags(), f"-arch=sm_{arch}", "-I", str(build),
                             "-I", str(GLASS_ROOT), f"-DGRID_TEST_XI_SIZE={xi.group(1)}",
                             f"-DGRID_TEST_JL_SIZE={jl.group(1)}", "-o", str(build / exe), str(build / src)],

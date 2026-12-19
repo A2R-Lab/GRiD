@@ -1274,7 +1274,7 @@ def gen_ee_pos_cost(self, with_d2ee = False):
     self.gen_add_code_line("s_psd_qb[r + " + str(nv) + "*c] = s_hess[r + " + str(nx) + "*c];")
     self.gen_add_end_control_flow()
     self.gen_add_sync()
-    self.gen_add_code_line("glass::eig_clamp<T, " + str(nv) + ">(s_psd_qb, psd_reg_eps, s_psd_eig);")
+    self.gen_add_code_line("grid::glass::eig_clamp<T, " + str(nv) + ">(s_psd_qb, psd_reg_eps, s_psd_eig);")
     self.gen_add_sync()
     self.gen_add_parallel_loop("ind", str(nv * nv))
     self.gen_add_code_line("int r = ind % " + str(nv) + "; int c = ind / " + str(nv) + ";")

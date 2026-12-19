@@ -377,7 +377,7 @@ def gen_gravity_torque(self):
     if layout.topology_count > 0:
         self.gen_add_code_line("load_topology_helpers<T>(s_topology_helpers, d_robotModel);")
     self.gen_load_update_XImats_helpers_function_call()
-    self.gen_add_code_line("glass::set_const<T, " + str(nv) + ">(static_cast<T>(0), s_qd0);")
+    self.gen_add_code_line("grid::glass::set_const<T, " + str(nv) + ">(static_cast<T>(0), s_qd0);")
     self.gen_add_sync()
     self.gen_inverse_dynamics_inner_function_call(compute_c=True, use_qdd_input=False,
                                                   updated_var_names=dict(s_c_name="s_g", s_qd_name="s_qd0", d_f_ext_name="nullptr"))
