@@ -12,6 +12,8 @@ repository. Everything below describes the packaged A2R-Lab releases.
 
 ## Unreleased
 
+## [0.7.7] — 2026-12-19
+
 - Updated GLASS to `c846896` for more accurate small rotations in floating-base
   and spherical-joint integration and their Jacobians. Regenerate standalone
   headers. Rebuild all older named robots with `register_robot` or `precompile`
@@ -1144,6 +1146,7 @@ update on top of that, organised here by theme:
 - Closed kinematic loops are unsupported.
 - No Windows, macOS, Jetson or precompiled-robot wheels.
 
+[0.7.7]: https://github.com/A2R-Lab/GRiD/compare/v0.7.6...v0.7.7
 [0.7.6]: https://github.com/A2R-Lab/GRiD/compare/v0.7.5...v0.7.6
 [0.7.5]: https://github.com/A2R-Lab/GRiD/compare/v0.7.4...v0.7.5
 [0.7.4]: https://github.com/A2R-Lab/GRiD/compare/v0.7.3...v0.7.4
