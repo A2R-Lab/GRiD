@@ -622,7 +622,9 @@ class RobotHandle(ConventionMixin):
           Older metadata without the gate record returns ``None``.
         - ``mjx``: the MuJoCo-convention twin symbol is REALLY present in the
           dlopen'd .so (ground truth), for methods that have a twin.
-        - ``out_shape``: trailing per-batch-item output dims (ints).
+        - ``out_shape``: per-item buffer dimensions before the Python method
+          reshapes or groups outputs. For example, ``world_wrench_jacobian``
+          returns a matrix from a flat buffer of ``nv * 6 * nb`` elements.
         - ``tier``/``threads``: the build's tuned tier and requested width before
           kernel limits and runtime overrides. Both are ``None`` when untuned
           or when the library predates the recorded configuration.
@@ -631,8 +633,9 @@ class RobotHandle(ConventionMixin):
           does not apply).
         - ``batch_threshold``/``threads_small``: the ARMED E6 batch-switch state
           (see :py:meth:`apply_batch_overlay`) — calls with batch <=
-          ``batch_threshold`` launch at ``threads_small`` instead of
-          ``threads``. Both ``None`` when the switch is not armed for the algo.
+          ``batch_threshold`` use ``threads_small`` unless an explicit global
+          override takes priority. Both are ``None`` when the switch is
+          unarmed or its compiled index is unknown.
         """
         from grid_codegen.abi_specs import ABI_SPECS, expand_py_out_dims
         built_surfaces = self._meta.get("built_surfaces", {})
