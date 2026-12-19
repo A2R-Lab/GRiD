@@ -626,8 +626,8 @@ class RobotHandle(ConventionMixin):
           reshapes or groups outputs. For example, ``world_wrench_jacobian``
           returns a matrix from a flat buffer of ``nv * 6 * nb`` elements.
         - ``tier``/``threads``: the build's tuned tier and requested width before
-          kernel limits and runtime overrides. Both are ``None`` when untuned
-          or when the library predates the recorded configuration.
+          kernel limits and runtime overrides. Both are ``None`` for unbuilt or
+          untuned methods and for libraries without a recorded configuration.
         - ``max_threads``: the compiled kernel's real ``__launch_bounds__``
           ceiling via :py:meth:`kernel_max_threads` (``None`` where the probe
           does not apply).
@@ -658,7 +658,7 @@ class RobotHandle(ConventionMixin):
                 max_threads = mt if mt and mt > 0 else None
             except Exception:
                 max_threads = None
-            cfg = baked.get(key) or {}
+            cfg = {} if built_surfaces.get(key) is False else (baked.get(key) or {})
             sw = None
             if key in indexes:
                 threshold, width = self._runner.get_batch_switch(indexes[key])

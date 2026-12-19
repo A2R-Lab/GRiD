@@ -432,6 +432,7 @@ enabled by ``inverse_dynamics`` without appearing in the list of requested
 algorithms. Model and coordinate restrictions still apply at call time.
 
 ``tier`` and ``threads`` describe the tuning choice recorded at build time.
+Both are ``None`` for methods omitted from the build.
 The actual block width can differ because of kernel limits, a runtime
 override or a small-batch switch. The latter reports its active threshold
 and width as ``batch_threshold`` and ``threads_small``. Installing a different

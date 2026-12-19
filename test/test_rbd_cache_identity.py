@@ -726,8 +726,12 @@ def test_stale_numerics_refused_before_loading_and_repaired(stubs, monkeypatch, 
     else:
         record["numerics"] = value
     sidecar.write_text(json.dumps(record))
-    with pytest.raises(grid_rbd.StaleRobotError, match="numerics.*register_robot"):
+    with pytest.raises(grid_rbd.StaleRobotError, match="numerics.*register_robot") as exc:
         _get(stubs, monkeypatch)
+    assert "full rebuild" in str(exc.value)
+    assert "usually quick" not in str(exc.value)
+    assert "recorded None" not in str(exc.value)
+    assert exc.value.reasons[0].startswith("numerics:")
     assert not _warm(stubs, plan_only=True)["cached"]
     assert _warm(stubs)[0] == key
     assert stubs.compile_calls == 2

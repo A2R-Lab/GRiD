@@ -74,17 +74,24 @@ class StaleRobotError(RuntimeError):
     """Raised by get_robot() when the manifest names a build this grid_rbd
     cannot soundly load (built with incompatible numerics / wrapper / framework ABI / GPU
     arch, or before the build-identity record existed). The fix is a
-    rebuild through register_robot / precompile — byte-identical sources
-    re-hit the content store without nvcc."""
+    rebuild through register_robot or precompile. A numerical correction
+    invalidates the compiled objects as well as the linked library."""
 
     def __init__(self, name: str, reasons: list[str]):
         self.reasons = list(reasons)
+        details = [
+            "numerics: this library predates a numerical correction and needs a full rebuild"
+            if reason.startswith("numerics: recorded None ") else
+            "numerics: incompatible numerical version, full rebuild required"
+            if reason.startswith("numerics:") else reason
+            for reason in reasons
+        ]
         super().__init__(
             f"The cached build of robot {name!r} was made by a different grid_rbd "
-            f"setup and cannot be loaded here: {'; '.join(reasons)}. Rebuild it with "
+            f"setup and cannot be loaded here: "
+            f"{'; '.join(details)}. Rebuild it with "
             f"grid_rbd.register_robot(name={name!r}, urdf_path=...) or "
-            f"grid_rbd.precompile(...); unchanged sources reuse the cached objects, "
-            f"so the rebuild is usually quick."
+            f"grid_rbd.precompile(...)."
         )
 
 

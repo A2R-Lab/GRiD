@@ -249,6 +249,12 @@ def test_compiled_profile_survives_replacement_and_missing_tables(tmp_path, monk
         assert handle.apply_batch_overlay("ffi") == 0
         assert not requests and not switches
 
+    # The table covers more methods than this Minv-only library.
+    handle._meta["baked_launch_config"]["crba"] = {"tier": "TIER_SHARED", "threads": 64}
+    absent = handle.capabilities()["crba"]
+    assert absent["built"] is False
+    assert absent["tier"] is absent["threads"] is None
+
     write_table("shared")
     assert report() == ("TIER_LITE", 128, None, None)
     refused()
