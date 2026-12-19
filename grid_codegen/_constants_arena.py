@@ -135,12 +135,14 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
     # (nv*10*NB, ~277KB on h2_plus -> unlaunchable) routes to the L2-pinned d_workspace
     # SO section at any tier whose full arena overflows the target, keeping s_vaf +
     # inputs + XImats + RNEA scratch in smem. Small robots stay rung 0 (s_Y in smem).
-    _idr_Y_count          = nv*10*self.robot.get_num_bodies()
-    (_idr_t_count_full, _idr_t_count_surgical) = compose_arena_rungs("inverse_dynamics_regressor", self._arena_ctx)   # Step 3.5d fold
-    self.inverse_dynamics_regressor_spill_tier_3way = select_shared_tier_3way(_idr_t_count_full, _idr_t_count_surgical)
-    self.inverse_dynamics_regressor_t_count_per_tier = tuple(
-        (_idr_t_count_full, _idr_t_count_surgical)[i] for i in self.inverse_dynamics_regressor_spill_tier_3way)
-    self.inverse_dynamics_regressor_spill_Y_ws_count = _idr_Y_count
+    def selected_rungs(key):
+        # The same ordered rungs drive the audit count, the spill flags
+        # and the shared-memory macros. Keep emitter-only choices local.
+        rungs = compose_arena_rungs(key, self._arena_ctx)
+        picks = select_shared_tier_3way(*rungs)
+        return rungs[0], picks, tuple(rungs[i] for i in picks)
+
+    _idr_t_count_full, idr_picks, idr_counts = selected_rungs("inverse_dynamics_regressor")
     # PS5 energy regressors. Both outputs are 10*NUM_BODIES (no DoF sweep).
     # KE (spatial / XImats domain): s_q_qd(n+nv) + s_y_ke(10NB) + s_vaf(18*NB mimic, else 18n)
     #   + RNEA forward scratch + XI_size.
@@ -155,12 +157,9 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
     # output -> SO band). On h2_plus the inner band (18330 t ~73KB) dominates and the full
     # arena is ~121KB (UNLAUNCHABLE); the output-spill rung is ~95KB (PERF-launchable) and the
     # whole-band rung ~22KB (LITE/MINIMAL).
-    (_coriolis_t_full, _coriolis_t_output_spill, _coriolis_t_workspace) = \
-        compose_arena_rungs("coriolis_matrix", self._arena_ctx)   # Step 3.3 fold
-    self.coriolis_matrix_spill_tier_3way = select_shared_tier_3way(_coriolis_t_full, _coriolis_t_output_spill, _coriolis_t_workspace)
-    # whole-band spill (inner scratch -> d_workspace) fires only at the deepest rung (index 2).
-    self.coriolis_matrix_t_count_per_tier = tuple(
-        (_coriolis_t_full, _coriolis_t_output_spill, _coriolis_t_workspace)[i] for i in self.coriolis_matrix_spill_tier_3way)
+    # Coriolis dispatch and its independent spill test also read these.
+    (_coriolis_t_full, self.coriolis_matrix_spill_tier_3way,
+     self.coriolis_matrix_t_count_per_tier) = selected_rungs("coriolis_matrix")
     # PS5 dCCRBA (kinematics / XmatsHom domain). The shared inner pool is the
     # SHRUNK (no-J) centroidal_inner pool + 6*n_int per-unit phi band
     # (== _dccrba_inner_temp_mem_size). The Jw sweep band (6*nv*NB) is carved as a
@@ -172,12 +171,7 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
     # Jw band; its tiny 6*nv output never spills): L0 keeps s_J in smem, L1 spills
     # it to the d_workspace SO band.
     #   base = s_q_qd(2n) + s_out(6nv) + s_A(6nv) + s_com(3) + s_extra(4) + inner + XHom.
-    (_cmm_t_count_full, _cmm_t_count_Jspill) = compose_arena_rungs("cmm_time_variation", self._arena_ctx)   # Step 3.3 fold
-    self.cmm_time_variation_spill_tier_3way = select_shared_tier_3way(_cmm_t_count_full, _cmm_t_count_Jspill)
-    self.cmm_time_variation_t_count_per_tier = tuple(
-        (_cmm_t_count_full, _cmm_t_count_Jspill)[i] for i in self.cmm_time_variation_spill_tier_3way
-    )
-    self.cmm_time_variation_spill_J_ws_count = _dccrba_sJ
+    _cmm_t_count_full, cmm_picks, cmm_counts = selected_rungs("cmm_time_variation")
     # dccrba (full 6*nv*nv tensor). 3-rung ladder: L0 keeps the s_dccrba output
     # (6*nv*nv) AND s_J in smem; L1 spills the output to d_workspace but keeps s_J
     # in smem (today's surgical rung on robots that fit it); L2 (NEW) spills BOTH
@@ -955,7 +949,7 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
     # so reuse is safe and costs no new allocation. Fold their spill counts into
     # the max so the per-timestep workspace always covers them.
     _fpg_spill_ws = self.forward_dynamics_parameter_gradient_spill_Y_ws_count if any(p >= 1 for p in self.forward_dynamics_parameter_gradient_spill_tier_3way) else 0
-    _idr_spill_ws = self.inverse_dynamics_regressor_spill_Y_ws_count if any(p >= 1 for p in self.inverse_dynamics_regressor_spill_tier_3way) else 0
+    _idr_spill_ws = nv * 10 * self.robot.get_num_bodies() if any(p >= 1 for p in idr_picks) else 0
     _feg_spill_ws = self.f_ext_gradient_spill_out_ws_count if any(p >= 1 for p in self.f_ext_gradient_spill_tier_3way) else 0
     # f_ext_gradient_dq spills its MIMIC per-sub slab (6*nsub) into the same SO band.
     _feg_dq_spill_ws = self.f_ext_gradient_dq_spill_slab_ws_count if any(p >= 1 for p in self.f_ext_gradient_dq_spill_tier_3way) else 0
@@ -975,7 +969,7 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
     # never run concurrently so the overlay is free). At the J-spilled tier the
     # Jw band additionally sits after it at GRID_DCCRBA_J_OFFSET_BYTES =
     # SO_TEMP_OFFSET + 6*nv*nv*sizeof(T), so the term also spans the band.
-    _cmm_spill_ws = 6 * nv * nv + (self.cmm_time_variation_spill_J_ws_count if any(p >= 1 for p in self.cmm_time_variation_spill_tier_3way) else 0)
+    _cmm_spill_ws = 6 * nv * nv + (_dccrba_sJ if any(p >= 1 for p in cmm_picks) else 0)
     # com/ccrba/energy place their Jw band at the SAME GRID_DCCRBA_J_OFFSET_BYTES
     # sub-offset (SO_TEMP_OFFSET + 6*nv*nv), so the band must span that offset region
     # plus the Jw band itself when any of them spills (same robots cmm spills).
@@ -1075,7 +1069,7 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
                              "const int GRID_END_EFFECTOR_POSE_GRADIENT_SHARED_TIER_VALUE = " + str(self.end_effector_pose_gradient_spill_tier) + ";", \
                              # DE-GATE #2: 1 if the DEFAULT tier spills the dccrba output or Jw band / cmm Jw band
                              # into d_workspace (so init_gridData must allocate d_workspace in the kinematics path).
-                             "const int GRID_DCCRBA_USES_WORKSPACE_TEMP = " + str(1 if (self.dccrba_spill_tier_3way[0] >= 1 or self.cmm_time_variation_spill_tier_3way[0] >= 1 or self.com_spill_tier_3way[0] >= 1 or self.ccrba_spill_tier_3way[0] >= 1 or self.energy_spill_tier_3way[0] >= 1) else 0) + ";", \
+                             "const int GRID_DCCRBA_USES_WORKSPACE_TEMP = " + str(1 if (self.dccrba_spill_tier_3way[0] >= 1 or cmm_picks[0] >= 1 or self.com_spill_tier_3way[0] >= 1 or self.ccrba_spill_tier_3way[0] >= 1 or self.energy_spill_tier_3way[0] >= 1) else 0) + ";", \
                              # osc_inertia (kinematics-path) spill-F rung needs d_workspace; the dynamics
                              # block does not allocate it for a kinematics-only codegen -> signal the lazy-alloc.
                              "const int GRID_OSC_INERTIA_USES_WORKSPACE = " + str(1 if self.osc_inertia_spill_tier_3way[0] >= 1 else 0) + ";", \
@@ -1146,9 +1140,9 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
                              ""])
     self.gen_add_code_lines([
                              "template <typename T> __host__ __device__ constexpr size_t INVERSE_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES() { return grid_shared_arena_bytes<T>(" + str(id_t_count) + ", TOPOLOGY_HELPERS_COUNT); }",
-                             *_tier_bytes_lines("INVERSE_DYNAMICS_REGRESSOR_DYNAMIC_SHARED_MEM_BYTES", self.inverse_dynamics_regressor_t_count_per_tier),
+                             *_tier_bytes_lines("INVERSE_DYNAMICS_REGRESSOR_DYNAMIC_SHARED_MEM_BYTES", idr_counts),
                              # g1-spill: per-tier placement of s_Y -- true => smem, false => d_workspace.
-                             _tier_ternary_line("INVERSE_DYNAMICS_REGRESSOR_Y_IN_SMEM", "bool", (("true" if self.inverse_dynamics_regressor_spill_tier_3way[0] == 0 else "false"), ("true" if self.inverse_dynamics_regressor_spill_tier_3way[1] == 0 else "false"), ("true" if self.inverse_dynamics_regressor_spill_tier_3way[2] == 0 else "false"))),
+                             _tier_ternary_line("INVERSE_DYNAMICS_REGRESSOR_Y_IN_SMEM", "bool", tuple("true" if i == 0 else "false" for i in idr_picks)),
                              # PS5 energy regressors (each output 10*NUM_BODIES, fits every tier -> no spill).
                              "template <typename T> __host__ __device__ constexpr size_t KINETIC_ENERGY_REGRESSOR_DYNAMIC_SHARED_MEM_BYTES() { return grid_shared_arena_bytes<T>(" + str(self.kinetic_energy_regressor_t_count) + ", TOPOLOGY_HELPERS_COUNT); }",
                              # PS5 Coriolis matrix C(q,qd) (nv x nv; fits smem at FULL -> no spill).
@@ -1241,9 +1235,9 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
                              # PS5 dCCRBA (kinematics domain, uses the EE linalg scratch like ccrba):
                              # cmm_time_variation (Adot, 6*nv; no spill) + dccrba (6*nv*nv; per-tier
                              # surgical spill of the output to the d_workspace SO band).
-                             *_tier_bytes_lines("CMM_TIME_VARIATION_DYNAMIC_SHARED_MEM_BYTES", self.cmm_time_variation_t_count_per_tier),
+                             *_tier_bytes_lines("CMM_TIME_VARIATION_DYNAMIC_SHARED_MEM_BYTES", cmm_counts),
                              # DE-GATE #2: per-tier placement of the cmm Jw sweep band -- true => smem, false => d_workspace.
-                             _tier_ternary_line("CMM_J_IN_SMEM", "bool", (("true" if self.cmm_time_variation_spill_tier_3way[0] == 0 else "false"), ("true" if self.cmm_time_variation_spill_tier_3way[1] == 0 else "false"), ("true" if self.cmm_time_variation_spill_tier_3way[2] == 0 else "false"))),
+                             _tier_ternary_line("CMM_J_IN_SMEM", "bool", tuple("true" if i == 0 else "false" for i in cmm_picks)),
                              *_tier_bytes_lines("DCCRBA_DYNAMIC_SHARED_MEM_BYTES", self.dccrba_t_count_per_tier),
                              # per-tier placement of the s_dccrba output -- true => smem, false => d_workspace.
                              _tier_ternary_line("DCCRBA_OUTPUT_IN_SMEM", "bool", (("true" if self.dccrba_spill_tier_3way[0] == 0 else "false"), ("true" if self.dccrba_spill_tier_3way[1] == 0 else "false"), ("true" if self.dccrba_spill_tier_3way[2] == 0 else "false"))),
