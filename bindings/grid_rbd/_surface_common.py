@@ -429,6 +429,12 @@ class BaseDelegateMixin(ConventionMixin):
     ``RobotHandle`` (``self._base``): tool welding, runtime parameter tables,
     thread-count control, metadata, and the shared output-convention contract."""
 
+    def _shape_out(self, key, raw, *, mjx: bool = False):
+        """Resolve ABI widths once. Allocate a backend identity only for minv."""
+        from ._out_transform import shape_out_for
+        return shape_out_for(key, raw, nq=self.nq, nv=self.nv, nee=self.num_ees, nb=int(self.nb),
+                             mjx=mjx, make_eye=lambda: self._inertia_eye(raw))
+
     # ─── metadata (delegated) ────────────────────────────────────────────
     @property
     def name(self) -> str:        return self._base.name

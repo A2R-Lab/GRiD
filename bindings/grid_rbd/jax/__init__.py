@@ -265,11 +265,9 @@ class JaxRobotHandle(BaseDelegateMixin):
             return call(*args, ctx_id=cid, **attrs)
         return _bound
 
-    def _shape_out(self, key, raw, *, mjx: bool = False):
+    def _inertia_eye(self, raw):
         import jax.numpy as jnp
-        from .._out_transform import shape_out_for
-        return shape_out_for(key, raw, nq=self.nq, nv=self.nv, nee=self.num_ees, nb=int(self.nb),
-                             mjx=mjx, make_eye=lambda: jnp.eye(self.nv, dtype=raw.dtype))
+        return jnp.eye(self.nv, dtype=raw.dtype)
 
     def _mt(self, convention, method, symbol):
         """Register (and return) the FFI target for a DIRECT (non-custom_vjp) method,

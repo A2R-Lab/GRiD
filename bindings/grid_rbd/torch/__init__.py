@@ -672,11 +672,9 @@ class TorchRobotHandle(BaseDelegateMixin):
         return type(self)(self._base.context(workspace_slots=workspace_slots), self._cache_key,
                           str(self._so_path), output_convention=self.output_convention)
 
-    def _shape_out(self, key, raw, *, mjx: bool = False):
+    def _inertia_eye(self, raw):
         import torch
-        from .._out_transform import shape_out_for
-        return shape_out_for(key, raw, nq=self.nq, nv=self.nv, nee=self.num_ees, nb=int(self.nb),
-                             mjx=mjx, make_eye=lambda: torch.eye(self.nv, dtype=raw.dtype, device=raw.device))
+        return torch.eye(self.nv, dtype=raw.dtype, device=raw.device)
 
     def _fns_for(self, convention):
         """Per-convention autograd Function registry (lazily built + cached).

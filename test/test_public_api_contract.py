@@ -87,3 +87,51 @@ def test_only_triangular_inverse_inertia_requests_an_identity():
     assert not calls
     np.testing.assert_array_equal(shape_out_for("minv", raw, **opts), [[[1., 2.], [2., 3.]]])
     assert calls == [1]
+
+
+def test_frameworks_keep_the_same_public_parameters_and_abi_coverage():
+    import inspect
+    from grid_codegen.abi_specs import ABI_SPECS
+    from grid_rbd.jax import JaxRobotHandle
+    from grid_rbd.torch import TorchRobotHandle
+
+    def declared(cls):
+        return {name: inspect.signature(fn.fget if isinstance(fn, property) else fn)
+                for name, fn in inspect.getmembers_static(cls) if not name.startswith('_')
+                and (isinstance(fn, property) or inspect.isfunction(fn))}
+
+    jax, torch = declared(JaxRobotHandle), declared(TorchRobotHandle)
+    assert torch.keys() - jax.keys() == {'capture'}
+    assert not jax.keys() - torch.keys()
+    for name in jax:
+        assert jax[name].parameters == torch[name].parameters, name
+
+    # These symbols are native composition helpers or plant-only kernels.
+    internal = {
+        'f_ext_contact', 'f_ext_gradient_dq', 'fk_batched',
+        'integrator_world_wrench', 'world_wrench_gradient_point', 'world_wrench_hessian_point',
+        'plant_com_cost', 'plant_ee_pos_cost', 'plant_momentum_cost',
+        'plant_joint_position_barrier', 'plant_joint_torque_barrier',
+        'plant_joint_velocity_barrier', 'plant_quadratic_input_cost', 'plant_quadratic_state_cost',
+    }
+    assert ABI_SPECS.keys() - jax.keys() == internal
+
+
+@pytest.mark.parametrize('framework', ['jax', 'torch'])
+def test_framework_outputs_keep_batch_axes_and_derivative_order(framework):
+    import numpy as np
+    from grid_rbd.jax import JaxRobotHandle
+    from grid_rbd.torch import TorchRobotHandle
+
+    cls = JaxRobotHandle if framework == 'jax' else TorchRobotHandle
+    handle = SimpleNamespace(nq=4, nv=3, num_ees=1, nb=2)
+    raw = np.arange(2*4*18).reshape(2, 4, 18)
+    mass = cls._shape_out(handle, 'crba', raw[..., :9])
+    assert mass.shape == (2, 4, 3, 3)
+    for name in ('inverse_dynamics_gradient', 'forward_dynamics_gradient'):
+        gradient = cls._shape_out(handle, name, raw)
+        assert gradient.shape == (2, 4, 3, 6)
+        for column in range(6):
+            np.testing.assert_array_equal(gradient[..., column], raw[..., 3*column:3*column+3])
+        with pytest.raises(ValueError):
+            cls._shape_out(handle, name, raw[..., :-1])
