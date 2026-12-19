@@ -221,10 +221,10 @@ class ClassHistory:
         nothing bounds it. A measurement at this width is charged in full; a
         bound from another width never exceeds the floor it replaces."""
         # A wrapper can report BUILT for a relink of cached objects.
-        # A sub-GiB sample alone cannot qualify a cold wrapper at any width.
+        # A sample below 2 GiB alone cannot qualify a cold wrapper at any width.
         if kind == 'wrapper':
             row = {width: sample for width, sample in row.items()
-                   if sample['tree_kb'] >= GIB_KB}
+                   if sample['tree_kb'] >= 2 * GIB_KB}
         peak = cls._at(row, units)
         if peak is None:
             return None

@@ -433,7 +433,7 @@ machine. It recorded the 0.7.5 release receipt at `e9e5065d` with
   same robot. A shard's class includes its ordered test IDs and parameters.
   The exact job's largest recorded peak sets a lower bound on either
   estimate before the margin. A wrapper can report a build when it only
-  relinked cached objects. Wrapper samples below 1 GiB cannot establish a
+  relinked cached objects. Wrapper samples below 2 GiB cannot establish a
   cold allowance, even when a log says the build succeeded.
   `python test/resource_history.py --import-run <run>/shards/compile` seeds the
   history from a finished serial or bounded-overlap run.

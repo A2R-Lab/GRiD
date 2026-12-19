@@ -139,12 +139,16 @@ def test_unseen_recipe_keeps_its_cold_allowance_after_smaller_builds(tmp_path):
     assert h.predict_kb('wrapper', 'go2', 'new', 4, 16 * GIB) == 16 * GIB
 
 
-def test_wrapper_relink_does_not_predict_a_cold_compile(tmp_path):
+@pytest.mark.parametrize("peak", [800_000, GIB, 2 * GIB - 1])
+def test_wrapper_relink_does_not_predict_a_cold_compile(tmp_path, peak):
     history = resource_history.ClassHistory(tmp_path / 'classes.json')
     # A link-only wrapper can print BUILT even when every object was cached.
-    history.record('wrapper', 'arm', 'a', 2, 800_000, proc_kb=800_000)
+    history.record('wrapper', 'arm', 'a', 2, peak, proc_kb=peak)
     assert history.predict_kb('wrapper', 'arm', 'a', 2, 8 * GIB) == 8 * GIB
     assert history.largest_kb(2, 8 * GIB) == 8 * GIB
+    assert history.predict_kb('wrapper', 'arm', 'a', 1, 8 * GIB) == 8 * GIB
+    history.record('wrapper', 'arm', 'a', 2, 2 * GIB, proc_kb=GIB)
+    assert history.predict_kb('wrapper', 'arm', 'a', 2, 8 * GIB) == 2 * GIB
     history.record('wrapper', 'arm', 'a', 2, 4 * GIB, proc_kb=2 * GIB)
     assert history.predict_kb('wrapper', 'arm', 'a', 2, 8 * GIB) == 4 * GIB
 
