@@ -24,9 +24,8 @@ from pathlib import Path
 
 import pytest
 
-from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.model_codegen import generator_for, parse_from_source
 from grid_codegen.helpers._lin_alg_helpers import _glass_git_head
-from URDFParser import URDFParser
 from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 
@@ -37,8 +36,8 @@ URDF = REPO / "grid_assets" / "robots" / "iiwa14.urdf"
 
 
 def _gen(out, **kw):
-    robot = URDFParser().parse(str(URDF), floating_base=False)
-    gen = GRiDCodeGenerator(robot, DEBUG_MODE=False, NEED_PRINT_MAT=False, FILE_NAMESPACE="grid")
+    robot = parse_from_source(str(URDF), floating_base=False)
+    gen = generator_for(robot, DEBUG_MODE=False, NEED_PRINT_MAT=False, FILE_NAMESPACE="grid")
     gen.gen_all_code(algorithm_list=["inverse_dynamics", "forward_dynamics"], output_path=str(out),
                      enable_mujoco_kernels=False, **kw)
     return gen, out.read_text()

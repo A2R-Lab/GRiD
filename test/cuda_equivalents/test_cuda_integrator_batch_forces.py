@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from RBDReference.tests.model_sources import resolve_robot_spec
-from RBDReference.equivalents.reference_backend import build_project_adapter
+from test.cuda_equivalents.model_codegen import project_from_source
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch, _parse_runner_output
 from test.cuda_equivalents.executable_cache import cached_nvcc_executable
 from test.cuda_equivalents.test_cuda_integrator_equivalence import (
@@ -25,7 +25,7 @@ RUNNER_SOURCE = Path(__file__).with_name("cuda_integrator_batch_forces_runner.cu
 @pytest.mark.parametrize("robot,base", [("iiwa14", "fixed"), ("go2", "floating")])
 def test_integrator_batch_forces(tmp_path, robot, base):
     spec = _robot_spec(robot, base)
-    model = build_project_adapter(spec, resolve_robot_spec(spec), base_mode=base)
+    model = project_from_source(spec, resolve_robot_spec(spec), base_mode=base)
     _generate_header(model, tmp_path)
     arch = _detect_cuda_arch()
     exe, cmd = cached_nvcc_executable(

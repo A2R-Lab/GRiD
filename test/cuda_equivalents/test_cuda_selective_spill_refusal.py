@@ -19,9 +19,8 @@ import subprocess
 
 import pytest
 from grid_assets import robot_urdf
-from URDFParser import URDFParser
 
-from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.model_codegen import generator_for, parse_from_source
 from grid_codegen.nvcc_flags import kernel_flags
 from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
@@ -45,8 +44,8 @@ def headers(tmp_path_factory):
     for robot in ("iiwa14", "fr3"):
         folder = tmp_path_factory.mktemp(robot)
         with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink):
-            parsed = URDFParser().parse(str(robot_urdf(robot)), floating_base=False)
-            GRiDCodeGenerator(parsed, FILE_NAMESPACE="grid").gen_all_code(
+            parsed = parse_from_source(str(robot_urdf(robot)), floating_base=False)
+            generator_for(parsed, FILE_NAMESPACE="grid").gen_all_code(
                 output_path=str(folder / "grid.cuh"), algorithm_list=ALGORITHMS)
         (folder / "probe.cu").write_text(PROBE)
         out[robot] = folder

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.model_codegen import generator_for, parse_from_source, project_from_source
 from grid_codegen.nvcc_flags import kernel_flags
 from grid_codegen.algorithms._idsva_so import (
     idsva_so_parent_topology_needs_reference_order_output_repair,
@@ -20,7 +20,6 @@ from RBDReference.tests.model_sources import (
     iter_robot_cases,
     resolve_robot_spec,
 )
-from RBDReference.equivalents.reference_backend import build_project_adapter
 
 
 CONST_RE = re.compile(r"const int (?P<name>[A-Z0-9_]+) = (?P<value>-?[0-9]+);")
@@ -72,10 +71,10 @@ def _generate_header(
             f"Could not resolve manifest {spec.robot_id}. Run ./install/developer_install.sh "
             f"before executing CUDA codegen tests. Resolution error: {exc}"
         )
-    project_model = build_project_adapter(spec, resolved, base_mode=base_mode)
+    project_model = project_from_source(spec, resolved, base_mode=base_mode)
     header_path = tmp_path / f"{robot_id}_{base_mode}_{target_shared_bytes or 'default'}.cuh"
     with _temporary_env({"GRID_CUDA_TARGET_SHARED_MEM_BYTES": target_shared_bytes}):
-        codegen = GRiDCodeGenerator(
+        codegen = generator_for(
             project_model.robot,
             DEBUG_MODE=False,
             NEED_PRINT_MAT=False,
@@ -102,8 +101,8 @@ def _codegen_for_robot(robot_id: str, base_mode: str):
             f"Could not resolve manifest {spec.robot_id}. Run ./install/developer_install.sh "
             f"before executing CUDA codegen tests. Resolution error: {exc}"
         )
-    project_model = build_project_adapter(spec, resolved, base_mode=base_mode)
-    return GRiDCodeGenerator(
+    project_model = project_from_source(spec, resolved, base_mode=base_mode)
+    return generator_for(
         project_model.robot,
         DEBUG_MODE=False,
         NEED_PRINT_MAT=False,
@@ -1038,24 +1037,22 @@ def test_tracking_cost_fc_overloads_emit_and_compile(tmp_path):
     instantiates all three against the generated header."""
     import subprocess as _sp
     import shutil as _sh
-    from URDFParser import URDFParser as _P
-    from grid_codegen.GRiDCodeGenerator import GRiDCodeGenerator as _G
     from grid_codegen.algorithms._f_ext_contact import contact_frames_from_urdf as _cf
 
     urdf = str(REPO_ROOT / "grid_assets" / "robots" / "iiwa14.urdf")
     algos = ["end_effector_pose", "end_effector_pose_gradient", "f_ext_gradient"]
 
     with open(os.devnull, "w") as devnull, contextlib.redirect_stdout(devnull):
-        robot = _P().parse(urdf, floating_base=False)
+        robot = parse_from_source(urdf, floating_base=False)
         frames = _cf(robot, ["iiwa_joint_ee"])
         fc_header = tmp_path / "fc" / "grid.cuh"
         fc_header.parent.mkdir()
-        _G(robot, FILE_NAMESPACE="grid").gen_all_code(
+        generator_for(robot, FILE_NAMESPACE="grid").gen_all_code(
             algorithm_list=algos, output_path=str(fc_header), contact_frames=frames)
-        robot2 = _P().parse(urdf, floating_base=False)
+        robot2 = parse_from_source(urdf, floating_base=False)
         plain_header = tmp_path / "plain" / "grid.cuh"
         plain_header.parent.mkdir()
-        _G(robot2, FILE_NAMESPACE="grid").gen_all_code(
+        generator_for(robot2, FILE_NAMESPACE="grid").gen_all_code(
             algorithm_list=algos, output_path=str(plain_header))
 
     fc_text = fc_header.read_text()

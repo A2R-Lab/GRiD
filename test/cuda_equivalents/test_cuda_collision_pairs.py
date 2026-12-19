@@ -27,7 +27,7 @@ from pathlib import Path
 
 import pytest
 
-from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.model_codegen import generator_for, parse_from_source
 from grid_codegen.algorithms._collision import collision_spec_from_urdf
 from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
@@ -43,12 +43,11 @@ RUNNER_SOURCE = Path(__file__).with_name("cuda_collision_pairs_runner.cu")
 @pytest.mark.developer_only
 @pytest.mark.robot_smoke
 def test_collision_distance_pairs_fd(tmp_path):
-    from URDFParser import URDFParser
     urdf = robot_urdf("iiwa14")
     if not urdf.exists():
         pytest.skip("iiwa14.urdf not found")
     with open(os.devnull, "w") as devnull, contextlib.redirect_stdout(devnull):
-        robot = URDFParser().parse(str(urdf), floating_base=False)
+        robot = parse_from_source(str(urdf), floating_base=False)
         if robot is None:
             pytest.skip("iiwa14 URDF parse failed")
         spec = collision_spec_from_urdf(robot, str(urdf), resolution=0.06)
@@ -57,7 +56,7 @@ def test_collision_distance_pairs_fd(tmp_path):
         header = build_dir / "grid.cuh"
         # SPLIT codegen: collision emission is collision_spec-driven; the list only
         # needs one ee key to satisfy the include_any_kinematics gate.
-        GRiDCodeGenerator(robot, FILE_NAMESPACE="grid").gen_all_code(
+        generator_for(robot, FILE_NAMESPACE="grid").gen_all_code(
             codegen_profile="kinematics", output_path=str(header), collision_spec=spec)
 
     nvcc = shutil.which("nvcc")

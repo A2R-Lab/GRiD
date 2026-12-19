@@ -31,7 +31,7 @@ from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 from test.cuda_equivalents.ee_cost_header import generate_ee_cost_header
 from RBDReference.tests.model_sources import resolve_robot_spec, iter_robot_cases
 from RBDReference.tests import MANIFEST_PATH
-from RBDReference.equivalents.reference_backend import build_project_adapter
+from test.cuda_equivalents.model_codegen import project_from_source
 
 
 RUNNER_SOURCE = Path(__file__).with_name("cuda_ee_psd_clamp_runner.cu")
@@ -83,7 +83,7 @@ def test_ee_pos_cost_hessian_psd_clamp(tmp_path, robot_id, base_mode):
         resolved = resolve_robot_spec(spec)
     except RuntimeError as exc:
         pytest.skip(f"could not resolve manifest {spec.robot_id}: {exc}")
-    project_model = build_project_adapter(spec, resolved, base_mode=base_mode)
+    project_model = project_from_source(spec, resolved, base_mode=base_mode)
 
     build_dir = tmp_path / f"{robot_id}_{base_mode}_ee_psd"
     build_dir.mkdir()

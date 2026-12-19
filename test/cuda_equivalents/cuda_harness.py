@@ -1088,16 +1088,9 @@ def _assert_order_independent(executable: Path, compile_cmd: list[str], stdins: 
 def _thread_counts() -> tuple[int, ...]:
     """Block thread counts to sweep each CUDA equivalence case over.
 
-    Defaults to a single warp (32), a non-multiple of 32 (96) to exercise partial
-    trailing warps, the sentinel 0 = the robot's MAX_PERF_LEVEL_THREADS (the count real
-    GRiD usage launches at, resolved DYNAMICALLY in the runner from the generated
-    header — never hardcoded, since it varies per robot: iiwa14=352, go2=288,
-    g1/h1_2=512), and one session-random multi-warp count. The runner clamps every
-    requested count to MAX_PERF_LEVEL_THREADS (the kernels' __launch_bounds__ cap);
-    at the sentinel it further clamps each launch to that kernel's real
-    maxThreadsPerBlock (cudaFuncGetAttributes), which is the production launch
-    (the host wrappers and bindings clamp the same way). Explicit counts are
-    launched as requested.
+    By default sweep 32, 96, 100 (a partial trailing warp), and 0.
+    Zero requests the runner's maximum, subject to kernel launch limits.
+    It does not select the per-algorithm settings used by bindings.
     Sweeping thread counts catches thread-count-dependent races (missing
     __syncthreads between a write phase and a read/accumulate phase that happens
     to be correct only within a single warp) that a fixed 32-thread launch hides.

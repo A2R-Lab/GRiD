@@ -9,7 +9,7 @@ import pytest
 
 from test.cuda_equivalents.hessian_checks import assert_velocity_hessian_symmetric
 
-from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.model_codegen import generator_for, project_from_source
 from test.cuda_equivalents.cuda_harness import (
     _build_cuda_samples,
     _detect_cuda_arch,
@@ -26,7 +26,6 @@ from RBDReference.tests.model_sources import (
     iter_robot_cases,
     resolve_robot_spec,
 )
-from RBDReference.equivalents.reference_backend import build_project_adapter
 from RBDReference.equivalents import build_adapter, resolve_backend
 
 
@@ -137,7 +136,7 @@ def _generate_second_order_header(
     header_path = build_dir / "grid.cuh"
     env_updates = {"GRID_CUDA_TARGET_SHARED_MEM_BYTES": target_shared_bytes}
     with _temporary_env(env_updates):
-        codegen = GRiDCodeGenerator(
+        codegen = generator_for(
             project_model.robot,
             DEBUG_MODE=False,
             NEED_PRINT_MAT=False,
@@ -482,7 +481,7 @@ def test_fixed_second_order_forced_fallback_matches_python_reference(tmp_path, r
             f"Could not resolve manifest {spec.robot_id}. Run ./install/developer_install.sh "
             f"before executing CUDA equivalence tests. Resolution error: {exc}"
         )
-    project_model = build_project_adapter(spec, resolved, base_mode="fixed")
+    project_model = project_from_source(spec, resolved, base_mode="fixed")
     reference_model = _build_so_oracle(spec, resolved, "fixed")
     samples = _second_order_samples(project_model)
     target_shared_bytes = _second_order_target_shared_bytes()
@@ -556,7 +555,7 @@ def test_floating_second_order_diagnostic_matches_python_reference(tmp_path, rob
             f"Could not resolve manifest {spec.robot_id}. Run ./install/developer_install.sh "
             f"before executing CUDA equivalence tests. Resolution error: {exc}"
         )
-    project_model = build_project_adapter(spec, resolved, base_mode="floating")
+    project_model = project_from_source(spec, resolved, base_mode="floating")
     reference_model = _build_so_oracle(spec, resolved, "floating")
     samples = _floating_second_order_samples(project_model)
     target_shared_bytes = _second_order_target_shared_bytes()

@@ -176,3 +176,24 @@ def test_flagship_peers_keep_stock_launch_profiles_on_both_bases():
         for name in sorted(tuned):
             path = cuda_harness.resolve_robot_spec(specs[name]).urdf_path
             assert cuda_harness.launch_robot(path) == name, (base, name, str(path))
+
+
+def test_cuda_fixture_source_identity_across_both_parsers(tmp_path):
+    from types import SimpleNamespace
+    from grid_assets import robot_urdf
+    from grid_codegen.launch_config import baked_launch_cfg
+    from test.cuda_equivalents.model_codegen import generator_for, parse_from_source, project_from_source
+
+    path = tmp_path / "g1_mine.urdf"
+    source = robot_urdf("iiwa14").read_bytes()
+    from URDFParser import URDFParser
+    unbound = URDFParser().parse(str(robot_urdf("iiwa14")))
+    assert not baked_launch_cfg(generator_for(unbound))
+    expected = load_launch_config("iiwa14", False)
+    assert expected
+    for data, table in ((source, expected), (source + b" ", {})):
+        path.write_bytes(data)
+        normal = parse_from_source(path)
+        strict = project_from_source(None, SimpleNamespace(urdf_path=path), "fixed").robot
+        for robot in normal, strict:
+            assert baked_launch_cfg(generator_for(robot)) == table

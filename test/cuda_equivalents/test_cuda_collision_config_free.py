@@ -23,13 +23,12 @@ from pathlib import Path
 
 import pytest
 
-from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.model_codegen import generator_for, parse_from_source, project_from_source
 from grid_codegen.algorithms._collision import build_self_cc_ranges
 from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 from RBDReference.tests.model_sources import resolve_robot_spec, iter_robot_cases
 from RBDReference.tests import MANIFEST_PATH
-from RBDReference.equivalents.reference_backend import build_project_adapter
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
@@ -50,7 +49,7 @@ def _robot(robot_id="iiwa14", base_mode="fixed"):
         resolved = resolve_robot_spec(spec)
     except RuntimeError as exc:
         pytest.skip(f"could not resolve {robot_id}: {exc}")
-    return build_project_adapter(spec, resolved, base_mode=base_mode).robot
+    return project_from_source(spec, resolved, base_mode=base_mode).robot
 
 
 def _collision_spec(robot):
@@ -81,7 +80,7 @@ def _two_sphere_spec(robot, anchor_a, anchor_b, radius):
 def _gen_header(robot, build_dir, spec):
     build_dir.mkdir(parents=True, exist_ok=True)
     header = build_dir / "grid.cuh"
-    codegen = GRiDCodeGenerator(robot, FILE_NAMESPACE="grid")
+    codegen = generator_for(robot, FILE_NAMESPACE="grid")
     with open(os.devnull, "w") as devnull, contextlib.redirect_stdout(devnull):
         # SPLIT codegen: collision emission is collision_spec-driven; the list only
         # needs one ee key to satisfy the include_any_kinematics gate.
@@ -136,13 +135,12 @@ def test_collision_config_free_real_robot(tmp_path):
     config_free that compiles and runs. go2 at its home config (q=0) is self-collision-free, so
     the config_free verdict is governed by the environment: empty/far => free, obstacle-on-sphere
     => in-collision. This is the end-to-end certification of the `--collision` pipeline."""
-    from URDFParser import URDFParser
     from grid_codegen.algorithms._collision import collision_spec_from_urdf
     urdf = robot_urdf("go2")
     if not urdf.exists():
         pytest.skip("go2.urdf not found")
     with open(os.devnull, "w") as devnull, contextlib.redirect_stdout(devnull):
-        robot = URDFParser().parse(str(urdf), floating_base=False)
+        robot = parse_from_source(str(urdf), floating_base=False)
         if robot is None:
             pytest.skip("go2 URDF parse failed")
         spec = collision_spec_from_urdf(robot, str(urdf), resolution=0.05)

@@ -36,7 +36,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.model_codegen import generator_for, parse_from_source, project_from_source
 from test.cuda_equivalents.cuda_harness import (
     _build_cuda_samples,
     _detect_cuda_arch,
@@ -47,7 +47,6 @@ from test.cuda_equivalents.hessian_checks import assert_scalar_step_hessian_rows
 from test.cuda_equivalents.executable_cache import cached_nvcc_executable
 from RBDReference.tests import MANIFEST_PATH
 from RBDReference.tests.model_sources import iter_robot_cases, resolve_robot_spec
-from RBDReference.equivalents.reference_backend import build_project_adapter
 
 
 RUNNER_SOURCE = Path(__file__).with_name("cuda_plant_smoke_runner.cu")
@@ -161,7 +160,7 @@ def _cost_frames(project_model):
 
 def _generate_header(project_model, build_dir):
     header = build_dir / "grid.cuh"
-    codegen = GRiDCodeGenerator(project_model.robot, FILE_NAMESPACE="grid")
+    codegen = generator_for(project_model.robot, FILE_NAMESPACE="grid")
     with open(os.devnull, "w") as devnull, contextlib.redirect_stdout(devnull):
         # Full profile is JUSTIFIED here (unlike the other aux suites, which use
         # split codegen): plant_step_hessian consumes fdsva_so + integrator, the
@@ -286,7 +285,7 @@ def test_cuda_plant_matches_reference(tmp_path, robot_id, base_mode):
         resolved = resolve_robot_spec(spec)
     except RuntimeError as exc:
         pytest.skip(f"Could not resolve manifest {spec.robot_id}: {exc}")
-    project_model = build_project_adapter(spec, resolved, base_mode=base_mode)
+    project_model = project_from_source(spec, resolved, base_mode=base_mode)
     build_dir = tmp_path / f"{robot_id}_{base_mode}_plant"
     build_dir.mkdir()
     _generate_header(project_model, build_dir)
@@ -491,7 +490,7 @@ def test_cuda_plant_step_hessian_matches_reference(tmp_path, robot_id, base_mode
         resolved = resolve_robot_spec(spec)
     except RuntimeError as exc:
         pytest.skip(f"Could not resolve manifest {spec.robot_id}: {exc}")
-    project_model = build_project_adapter(spec, resolved, base_mode=base_mode)
+    project_model = project_from_source(spec, resolved, base_mode=base_mode)
     ref = project_model.reference
     build_dir = tmp_path / f"{robot_id}_{base_mode}_plant_hessian"
     build_dir.mkdir()
@@ -602,7 +601,7 @@ def test_cuda_plant_centroidal_costs_match_reference(tmp_path, robot_id, base_mo
         resolved = resolve_robot_spec(spec)
     except RuntimeError as exc:
         pytest.skip(f"Could not resolve manifest {spec.robot_id}: {exc}")
-    project_model = build_project_adapter(spec, resolved, base_mode=base_mode)
+    project_model = project_from_source(spec, resolved, base_mode=base_mode)
     ref = project_model.reference
     build_dir = tmp_path / f"{robot_id}_{base_mode}_plant_centroidal"
     build_dir.mkdir()
@@ -682,7 +681,7 @@ def test_cuda_tangent_state_cost_matches_reference(tmp_path):
         resolved = resolve_robot_spec(spec)
     except RuntimeError as exc:
         pytest.skip(f"Could not resolve manifest {spec.robot_id}: {exc}")
-    project_model = build_project_adapter(spec, resolved, base_mode=base_mode)
+    project_model = project_from_source(spec, resolved, base_mode=base_mode)
     ref = project_model.reference
     build_dir = tmp_path / f"{robot_id}_{base_mode}_tangent"
     build_dir.mkdir()
@@ -777,7 +776,7 @@ def test_cuda_cost_menu_matches_reference(tmp_path, robot_id, base_mode):
         resolved = resolve_robot_spec(spec)
     except RuntimeError as exc:
         pytest.skip(f"Could not resolve manifest {spec.robot_id}: {exc}")
-    project_model = build_project_adapter(spec, resolved, base_mode=base_mode)
+    project_model = project_from_source(spec, resolved, base_mode=base_mode)
     build_dir = tmp_path / f"{robot_id}_{base_mode}_menu"
     build_dir.mkdir()
     _generate_header(project_model, build_dir)
@@ -926,12 +925,11 @@ def test_cuda_cost_menu_matches_reference(tmp_path, robot_id, base_mode):
 def test_tracking_preset_quaternion_chain(tmp_path, floating):
     """Couple a mid-chain ball to scalar joints and, optionally, a free base."""
     from types import SimpleNamespace
-    from URDFParser import URDFParser
     from RBDReference import RBDReference
     from grid_codegen.model_descriptor import descriptor_from_robot
 
     fixture = Path(__file__).resolve().parents[2] / "external/URDFParser/tests/fixtures/mixed_spherical_arm.urdf"
-    robot = URDFParser().parse(str(fixture), floating_base=floating)
+    robot = parse_from_source(str(fixture), floating_base=floating)
     ref = RBDReference(robot)
     model = SimpleNamespace(robot=robot, reference=ref)
     neutral = np.zeros(robot.get_num_pos())
@@ -942,7 +940,7 @@ def test_tracking_preset_quaternion_chain(tmp_path, floating):
     q = ref.integrate(neutral, np.linspace(-0.55, 0.8, nv))
     v = np.linspace(0.7, -0.3, nv)
     u = np.linspace(-0.2, 0.4, nv)
-    GRiDCodeGenerator(robot, FILE_NAMESPACE="grid").gen_all_code(
+    generator_for(robot, FILE_NAMESPACE="grid").gen_all_code(
         algorithm_list=["end_effector_pose", "end_effector_pose_gradient"],
         enable_mujoco_kernels=False, output_path=str(tmp_path / "grid.cuh"))
     exe, _ = cached_nvcc_executable(

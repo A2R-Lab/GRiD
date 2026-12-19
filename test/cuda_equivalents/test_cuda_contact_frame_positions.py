@@ -27,10 +27,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.model_codegen import generator_for, parse_from_source
 from grid_codegen.algorithms._f_ext_contact import contact_frames_from_urdf
 from RBDReference import RBDReference
-from URDFParser import URDFParser
 from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 
@@ -44,7 +43,7 @@ CELLS = [
 
 def _robot(name, floating):
     with contextlib.redirect_stdout(io.StringIO()):
-        return URDFParser().parse(str(REPO / "grid_assets" / "robots" / f"{name}.urdf"), floating_base=floating)
+        return parse_from_source(str(REPO / "grid_assets" / "robots" / f"{name}.urdf"), floating_base=floating)
 
 
 def _q_for(robot, floating, seed=20260920):
@@ -94,7 +93,7 @@ def _oracle_positions(robot, contacts, q):
 
 
 def _build(robot, contacts, build_dir):
-    gen = GRiDCodeGenerator(robot, DEBUG_MODE=False, NEED_PRINT_MAT=False, FILE_NAMESPACE="grid")
+    gen = generator_for(robot, DEBUG_MODE=False, NEED_PRINT_MAT=False, FILE_NAMESPACE="grid")
     with contextlib.redirect_stdout(io.StringIO()):
         gen.gen_all_code(algorithm_list=["inverse_dynamics", "forward_dynamics"],   # NO kinematics algorithm
                          contact_frames=contacts, output_path=str(build_dir / "grid.cuh"),
