@@ -1721,11 +1721,10 @@ def shard_resource_key(spec, extra_args):
 
 
 def shard_class(spec) -> tuple[str, str, str, int]:
-    """Measured class of a whole shard: its test files and the build width,
-    not its bytes or its position in the partition."""
+    """Keep parameterized targets together with their robot and variant.
+    File-only groups let a small cell stand in for a large one."""
     import resource_history
-    files = sorted({target.split('::', 1)[0] for target in spec.targets})
-    return ('shard', '', resource_history.recipe_name(files),
+    return ('shard', '', resource_history.recipe_name(spec.targets),
             positive_int_env('GRID_RBD_BUILD_JOBS', 2))
 
 
@@ -2225,11 +2224,13 @@ def phase_run(shards: list[ShardSpec], out_dir: Path, receipts: bool,
                 predicted = int(SERIAL_PEAK_KB * SERIAL_MARGIN)
                 if resource_ledger is not None:
                     floor = resource_history.shard_floor_kb(spec.targets)
-                    predicted = max(int(floor * SERIAL_MARGIN), resource_ledger.predict_kb(
-                        resource_keys[spec.name], floor, SERIAL_MARGIN))
+                    key = resource_keys[spec.name]
                     if adaptive_profile():
-                        predicted = int(class_history().predict_kb(
-                            *shard_class(spec), floor) * SERIAL_MARGIN)
+                        predicted = resource_ledger.adaptive_kb(
+                            key, class_history(), shard_class(spec), floor, SERIAL_MARGIN)
+                    else:
+                        predicted = max(int(floor * SERIAL_MARGIN),
+                                        resource_ledger.predict_kb(key, floor, SERIAL_MARGIN))
                 if serial_resource_profile():
                     import compile_sched
                     available = compile_sched.mem_available_kb()
