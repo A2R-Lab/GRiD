@@ -512,21 +512,33 @@ extern "C" int grid_kernel_output_size(int op) { return output_size(op); }
 
 // Streams plus the kernel attributes of the ONE operation `op` (per-algorithm
 // registration; the aggregate grid::init_grid<T>() is never called here).
+static thread_local cudaError_t init_error = cudaSuccess;
+extern "C" const char *grid_kernel_init_error() { return cudaGetErrorString(init_error); }
+
 extern "C" void *grid_kernel_create(int op) {
-    if (!op_built(op)) return nullptr;
+    if (!op_built(op)) { init_error = cudaErrorInvalidValue; return nullptr; }
+    KernelCtx *c = new KernelCtx{};
     const char *failed_op = nullptr;
-    const cudaError_t e = register_op(op, &failed_op);
-    if (e != cudaSuccess) {
-        std::fprintf(stderr, "kernel bridge: kernel attribute registration failed in %s: %s\n",
-                     failed_op ? failed_op : "?", cudaGetErrorString(e));
+    init_error = register_op(op, &failed_op);
+    if (init_error == cudaSuccess) init_error = grid::init_grid_streams_checked<T>(&c->streams, &failed_op);
+    if (init_error == cudaSuccess) init_error = grid::init_robotModel_checked<T>(&c->model, &failed_op);
+    if (init_error == cudaSuccess)
+        init_error = grid::init_gridData_checked<T, GRID_KERNEL_MAX_BATCH>(&c->data, &failed_op);
+    if (init_error != cudaSuccess) {
+        std::fprintf(stderr, "kernel bridge: %s failed: %s\n",
+                     failed_op ? failed_op : "initialization", cudaGetErrorString(init_error));
+        grid::close_grid_checked<T>(c->streams, c->model, c->data);
+        delete c;
         return nullptr;
     }
-    KernelCtx *c = new KernelCtx;
-    c->streams = grid::init_grid_streams<T>();
-    c->model = grid::init_robotModel<T>();
-    c->data = grid::init_gridData<T, GRID_KERNEL_MAX_BATCH>();
-    if (!c->streams || !c->model || !c->data) { delete c; return nullptr; }
     return c;
+}
+
+extern "C" int grid_kernel_workspace_slots(void *h) {
+    return static_cast<KernelCtx *>(h)->data->workspace_timestep_slots;
+}
+extern "C" size_t grid_kernel_arena_bytes(void *h) {
+    return grid::gridData_device_bytes<T, GRID_KERNEL_MAX_BATCH>(grid_kernel_workspace_slots(h));
 }
 
 extern "C" void grid_kernel_close(void *h) {

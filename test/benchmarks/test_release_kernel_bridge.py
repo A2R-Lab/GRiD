@@ -30,7 +30,9 @@ def _code():
 def test_bridge_uses_streams_only_init_and_per_algorithm_registration():
     text = _code()
     assert "grid::init_grid<T>()" not in text, "aggregate registration is back"
-    assert "grid::init_grid_streams<T>()" in text
+    assert "grid::init_grid_streams_checked<T>" in text
+    assert "grid::init_gridData_checked<T, GRID_KERNEL_MAX_BATCH>" in text
+    assert "grid::close_grid_checked<T>" in text
     registered = set(re.findall(r"init_grid_kernel_attr_([a-z_0-9]+)_checked<T>\(", text))
     assert registered == set().union(*REGISTRATIONS.values()), registered
     from grid_codegen import kernel_attrs
@@ -48,3 +50,40 @@ def test_bridge_operation_codes_match_the_adapter_table():
     assert "h_end_effector_pose_gradient" in text and "d_end_effector_pose_gradient" in text
     assert "KB_CAT(GRID_RBD_EE_POSE_GRADIENT_FN, _compute_only)" in text
     assert 'grid_kernel_create(int op)' in text
+
+
+def test_registered_bridge_profiles_only_its_own_arena(monkeypatch, tmp_path):
+    """Querying RobotHandle.device_profile would allocate a second full arena."""
+    from types import SimpleNamespace
+    import grid_rbd
+    from test.benchmarks.release.grid_adapter import GridAdapter
+
+    class Handle:
+        meta = {}
+        threads_per_block = -1
+        forward_dynamics = None
+        probes = 0
+
+        @property
+        def device_profile(self):
+            self.probes += 1
+            return {'workspace_slots': 3, 'arena_bytes': 7}
+
+    handle = Handle()
+    monkeypatch.setattr(grid_rbd, 'register_robot', lambda *a, **kw: handle)
+    closed = []
+    bridge = SimpleNamespace(grid_kernel_create=lambda op: 17, grid_kernel_close=closed.append,
+                             grid_kernel_num_joints=lambda: 36, grid_kernel_num_vel=lambda: 35,
+                             grid_kernel_workspace_slots=lambda ctx: 11599,
+                             grid_kernel_arena_bytes=lambda ctx: 29145672448)
+    monkeypatch.setattr(GridAdapter, 'kernel_library', lambda self: bridge)
+    f = SimpleNamespace(spec=SimpleNamespace(robot_id='g1'), urdf='g1.urdf',
+                        base='floating', nq=36, nv=35)
+    adapter = GridAdapter('grid_cuda', 'forward_dynamics', f, 16384, tmp_path)
+    assert handle.probes == 0
+    assert adapter.metadata['workspace_slots'] == 11599
+    assert adapter.metadata['arena_bytes'] == 29145672448
+    adapter.close()
+    assert closed == [17]
+    other = GridAdapter('grid_numpy', 'forward_dynamics', f, 16384, tmp_path)
+    assert handle.probes == 1 and other.metadata['workspace_slots'] == 3
