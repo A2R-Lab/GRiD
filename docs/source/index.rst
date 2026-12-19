@@ -8,8 +8,9 @@ dynamics, kinematics, collisions and analytical derivatives in batches.
   :doc:`try a bundled robot <user_guide/getting_started/first_result>`.
   Inspect the model on CPU or check dynamics on a CUDA GPU.
 * :doc:`Generate a header <user_guide/cuda/codegen>` to call GRiD from your own kernel.
-* When upgrading, check the :doc:`second-order field order <user_guide/getting_started/migrating_to_0_7_6>`
-  and the :doc:`MuJoCo converter arguments <user_guide/python/coordinate_conventions>`.
+* :ref:`Upgrading from 0.7.6 <upgrading-from-0-7-6>` covers rebuilding robots
+  and updating the MuJoCo converters. For older code, also check the
+  :doc:`second-order field order <user_guide/getting_started/migrating_to_0_7_6>`.
 
 .. _library-overview:
 

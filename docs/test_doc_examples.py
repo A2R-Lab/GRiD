@@ -362,3 +362,29 @@ def test_reference_integrator_constant_acceleration():
         assert position_error(steps) < 1e-14
         assert position_error(steps, "constant_acceleration") < 1e-14
         assert position_error(steps, "trapezoidal") < 1e-14
+
+
+def test_upgrade_examples_use_the_installed_model_layout():
+    """Run the new standalone calls exactly as printed, without loading CUDA."""
+    from grid_rbd import conventions, describe_model, example_urdf
+
+    text = (ROOT / "docs/source/user_guide/getting_started/installation.rst").read_text()
+    section = text.split(".. _upgrading-from-0-7-6:", 1)[1].split("Source install for contributors", 1)[0]
+    blocks = re.findall(r"::\n\n((?:   [^\n]*\n)+)", section)
+    calls = [block for block in blocks if "descriptor=" in block]
+    assert len(calls) == 2
+    arm = describe_model(str(example_urdf("iiwa14")))
+    base = describe_model(str(example_urdf("go2")), floating_base=True)
+    rng = np.random.default_rng(7)
+    q = rng.normal(size=base["nq"])
+    q[3:7] /= np.linalg.norm(q[3:7])
+    a = rng.normal(size=base["nv"])
+    names = dict(c=conventions, arm=SimpleNamespace(model_descriptor=arm),
+                 floating=SimpleNamespace(model_descriptor=base),
+                 arm_q=np.zeros(arm["nq"]), arm_v=rng.normal(size=arm["nv"]),
+                 base_q=q, base_v=rng.normal(size=base["nv"]), base_a=a.copy())
+    import textwrap
+    for block in calls:
+        exec(textwrap.dedent(block), names)
+    np.testing.assert_array_equal(names["arm_v_mj"], names["arm_v"])
+    np.testing.assert_allclose(names["base_a"], a, rtol=1e-12, atol=1e-12)
