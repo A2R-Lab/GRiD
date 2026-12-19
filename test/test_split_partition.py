@@ -1437,8 +1437,23 @@ def test_real_indirect_inputs_and_telemetry_are_narrow():
     unrelated = rss.wrapper_fingerprint_paths("test_tool")
     assert f"{_P}/hessian_checks.py" in world
     assert f"{_P}/cuda_harness.py" in centroidal
-    for helper in ("test/receipt_cache_counts.py", f"{_P}/command_cache.py"):
+    for helper in ("test/receipt_cache_counts.py", f"{_P}/osc_inertia_checks.py"):
         assert helper in centroidal and helper not in unrelated
+    frame = rss._shard_fingerprint_paths({"test_cuda_kinematics_thread_invariance"})
+    for helper in ("command_cache.py", "frame_jacobian_runner.py", "cuda_frame_jacobian_smoke_runner.cu"):
+        assert f"{_P}/{helper}" in frame
+        assert f"{_P}/{helper}" not in centroidal
+    for paths in (frame, centroidal):
+        assert f"{_P}/test_cuda_frame_jacobian.py" not in paths
+    for module, helper, indirect in (
+        ("test_cuda_integrator_batch_forces", "integrator_helpers", "integrator_equivalence"),
+        ("test_cuda_momentum_contract", "integrator_helpers", "integrator_equivalence"),
+        ("test_cuda_polynomial_coupling", "force_gradient_runner", "f_ext_gradient_equivalence"),
+        ("test_cuda_f_ext_gradient_spill", "cuda_harness", "f_ext_gradient_equivalence"),
+    ):
+        paths = rss._shard_fingerprint_paths({module})
+        assert f"{_P}/{helper}.py" in paths
+        assert f"{_P}/test_cuda_{indirect}.py" not in paths
 
 
 @pytest.mark.parametrize("suite,module,required", [
@@ -1539,3 +1554,29 @@ def test_native_runner_dependency_follows_helper_imports(tmp_path, monkeypatch, 
     paths = rss._shard_fingerprint_paths({"test_new"})
     assert ("bindings/src" in paths) is native
     assert ("bindings/grid_rbd" in paths) == ("grid_rbd" in statement)
+
+
+@pytest.mark.parametrize("change,reason", [
+    ({}, None),
+    ({"receipt_ok": None}, "tool refused receipt"),
+    ({"receipt_ok": False}, "tool refused receipt"),
+    ({"shard_verdict": "stale"}, "tool refused shard"),
+    ({"oracle_changed": True}, "reference changed"),
+    ({"failed": True}, "recorded non-passing result"),
+    ({"covered": False}, "current inputs not covered"),
+])
+def test_refresh_blocker(change, reason):
+    evidence = dict(receipt_ok=True, shard_verdict="carryable", oracle_changed=False,
+                    failed=False, covered=True)
+    assert rss._refresh_blocker(**{**evidence, **change}) == reason
+
+
+def test_refused_receipt_overrules_contradictory_carryable_shard(monkeypatch):
+    mod = "test_tool"
+    old = {"shards": [_mk_shard(mod, [f"test/python_wrappers/{mod}.py::t"],
+                                rss.wrapper_fingerprint_paths(mod), "same")]}
+    plan = _plan(old, lambda paths: "same")
+    assert plan["shards"][0]["verdict"] == "carryable"
+    plan["receipt"]["carryable"] = False
+    monkeypatch.setattr(rss, "_current_inputs_covered", lambda _: pytest.fail("must stop before replay"))
+    assert rss.plan_refresh(old, [], [mod], {}, 7200, plan) == ([mod], [], [mod], [])

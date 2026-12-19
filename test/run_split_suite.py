@@ -493,6 +493,21 @@ def build_cuda_shards(cuda_k: str | None,
     return pack_cuda_shards(ids, load_durations(), budget_secs), ids
 
 
+def _refresh_blocker(*, receipt_ok, shard_verdict, oracle_changed, failed, covered):
+    """First reason a shard needs a fresh run before any CUDA replay proof."""
+    if receipt_ok is not True:
+        return "tool refused receipt"
+    if shard_verdict != "carryable":
+        return "tool refused shard"
+    if oracle_changed:
+        return "reference changed"
+    if failed:
+        return "recorded non-passing result"
+    if not covered:
+        return "current inputs not covered"
+    return None
+
+
 def plan_refresh(old_receipt: dict, cuda_ids_now: list[str],
                  wrapper_mods_now: list[str], durations: dict,
                  budget_secs: float, carry_plan: dict):
@@ -567,24 +582,20 @@ def plan_refresh(old_receipt: dict, cuda_ids_now: list[str],
     tool_verdict = {sh.get("name"): sh for sh in carry_plan.get("shards") or []}
     carried, stale = [], []
     for s in shards:
-        if oracle_changed:
-            stale.append(s)
-            continue
-        tv = tool_verdict.get(s.get("name"))
-        if tv is None or tv.get("verdict") != "carryable":
-            if tv is not None and plan_receipt.get("carryable", False) \
-                    and tv.get("reason") != "fingerprint changed":
-                print(f"  carry soundness: {s.get('name')} stale — {tv.get('reason')}")
-            stale.append(s)
-            continue
-        if _bad_ids.intersection(s.get("node_ids") or []):
-            stale.append(s)
-            continue
-        # A matching old digest says nothing about newly discovered inputs.
-        if not _current_inputs_covered(s):
-            stale.append(s)
-            continue
-        carried.append(s)
+        tv = tool_verdict.get(s.get("name")) or {}
+        # Resolving the dependency graph is expensive. Do it only after the
+        # receipt and shard have both passed the tool's own checks.
+        eligible = (not oracle_changed and plan_receipt.get("carryable") is True
+                    and tv.get("verdict") == "carryable")
+        reason = _refresh_blocker(
+            receipt_ok=plan_receipt.get("carryable"), shard_verdict=tv.get("verdict"),
+            oracle_changed=oracle_changed, failed=bool(_bad_ids.intersection(s.get("node_ids") or [])),
+            covered=eligible and _current_inputs_covered(s))
+        if reason and not oracle_changed and plan_receipt.get("carryable"):
+            why = tv.get("reason") if reason == "tool refused shard" else reason
+            if why and why != "fingerprint changed":
+                print(f"  carry soundness: {s.get('name')} stale — {why}")
+        (stale if reason else carried).append(s)
 
     # 2026-09-11 byte-neutrality gate (user decision, option 2): cuda narrow
     # fingerprints are test-side only — the GENERATOR inputs (grid_codegen,
