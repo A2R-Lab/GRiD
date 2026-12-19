@@ -50,7 +50,7 @@ from RBDReference.tests.model_sources import iter_robot_cases, resolve_robot_spe
 from RBDReference.tests.state_sampling import build_dynamics_samples
 from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
-from test.cuda_equivalents.test_cuda_f_ext_gradient_equivalence import _parse_runner_output
+from test.cuda_equivalents.cuda_harness import _parse_runner_output
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_REPO_ROOT))

@@ -16,7 +16,7 @@ import pytest
 from RBDReference.equivalents.reference_backend import build_project_adapter
 from RBDReference.tests import MANIFEST_PATH
 from RBDReference.tests.model_sources import iter_robot_cases, resolve_robot_spec
-from test.cuda_equivalents.test_cuda_integrator_equivalence import _samples, _torque_driven
+from test.cuda_equivalents.integrator_helpers import _samples, _torque_driven
 
 # Relative noise per forward-dynamics evaluation. Fitted to the logged G1 RK4 failures
 # (2026-09-28), the GPU behaved like 3e-7..1e-6, so 1e-6 is a conservative float32 model.

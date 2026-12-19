@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from test.cuda_equivalents.test_cuda_frame_jacobian import check_osc_inertia, osc_inertia_summary
+from test.cuda_equivalents.osc_inertia_checks import check_osc_inertia, osc_inertia_summary
 
 
 # Repo root is parent of `test/`. Insert FIRST so this clone's submodules
@@ -346,7 +346,7 @@ def test_osc_inertia(robot):
     # samples with cond(J Minv J^T) >= 1e8 were passed over): the normwise
     # backward error of each column of Lambda as the solution of A x = e_j holds
     # at every conditioning, and the entrywise comparison with the float64 oracle
-    # is added below cond 1e5 (check_osc_inertia, test_cuda_frame_jacobian.py).
+    # is added below cond 1e5 (check_osc_inertia, osc_inertia_checks.py).
     # The float32 round-trip through the 6x6 inverse is looser than the value
     # surfaces, so the entrywise tier keeps the 5e-3 class of the S1 host test.
     records = []

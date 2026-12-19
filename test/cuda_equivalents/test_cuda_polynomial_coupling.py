@@ -568,7 +568,7 @@ def test_polynomial_coupling_f_ext_gradient_matches_projection(tmp_path, floatin
     RBDReference/tests/test_embedding_projection.py."""
     import types
     from test.cuda_equivalents.cuda_harness import _parse_runner_output
-    from test.cuda_equivalents.test_cuda_f_ext_gradient_equivalence import _gen_and_compile, _run
+    from test.cuda_equivalents.force_gradient_runner import _gen_and_compile, _run
 
     urdf = write_polynomial_chain(tmp_path)
     with contextlib.redirect_stdout(io.StringIO()):

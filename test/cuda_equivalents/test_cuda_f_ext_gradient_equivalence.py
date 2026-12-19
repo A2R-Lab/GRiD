@@ -24,31 +24,22 @@ vs analytic at ~5e-3). The pinocchio cross-check stays self.integrate(q, dv) FD-
 Every manifest robot on both bases (widened 2026-10-15), iiwa14 fixed first.
 Narrow with GRID_CUDA_FEG_ROBOTS="iiwa14:fixed,go2:floating".
 """
-from grid_codegen.nvcc_flags import kernel_flags
 import os
-import shutil
-import subprocess
-from pathlib import Path
-
 import numpy as np
 import pytest
-
 from RBDReference.tests import MANIFEST_PATH
 from RBDReference.tests.model_sources import iter_robot_cases, resolve_robot_spec
 from RBDReference.equivalents.pinocchio_backend import build_pinocchio_adapter
 from RBDReference.tests.state_sampling import build_dynamics_samples
 from RBDReference.tests.tolerances import get_tolerance
-
-from test.cuda_equivalents.model_codegen import generator_for, project_from_source
-
-from test.cuda_equivalents.command_cache import cached_nvcc_run
-from test.cuda_equivalents.cuda_harness import (
-    _detect_cuda_arch,
-    _parse_runner_output,
-    GPU_UNAVAILABLE_PATTERNS,
+from test.cuda_equivalents.model_codegen import project_from_source
+from test.cuda_equivalents.cuda_harness import _parse_runner_output
+from test.cuda_equivalents.force_gradient_runner import (
+    RUNNER_SOURCE,
+    _gen_and_compile,
+    _run,
 )
 
-RUNNER_SOURCE = Path(__file__).with_name("cuda_f_ext_gradient_runner.cu")
 
 # (robot_id, base_mode). The A.3 -dJ^T/dq block is the ANALYTIC closed form for all.
 # iiwa14 (fixed) + go2 / g1 (floating) are NON-MIMIC: each sub-job writes its unique
@@ -96,51 +87,6 @@ def _build_adapters(robot_id, base_mode):
             pin = build_pinocchio_adapter(spec, resolved, base_mode=base_mode)
             return spec, proj, pin
     pytest.skip(f"case {robot_id}/{base_mode} not in manifest")
-
-
-def _gen_and_compile(proj, build_dir, floating_base, codegen_profile="all"):
-    header = build_dir / "grid.cuh"
-    codegen = generator_for(
-        proj.robot, DEBUG_MODE=False, NEED_PRINT_MAT=True, FILE_NAMESPACE="grid"
-    )
-    import contextlib
-    with open(os.devnull, "w") as devnull, contextlib.redirect_stdout(devnull):
-        codegen.gen_all_code(include_homogenous_transforms=True, output_path=str(header),
-                             codegen_profile=codegen_profile)
-    nvcc = shutil.which("nvcc") or "/usr/local/cuda/bin/nvcc"
-    if not Path(nvcc).exists():
-        pytest.skip("nvcc not found; install CUDA Toolkit to run CUDA equivalence tests.")
-    arch = _detect_cuda_arch()
-    runner_copy = build_dir / RUNNER_SOURCE.name
-    shutil.copyfile(RUNNER_SOURCE, runner_copy)
-    exe = build_dir / "cuda_f_ext_gradient_runner.exe"
-    cmd = [
-        nvcc, *kernel_flags(),
-        f"-DGRID_CUDA_FLOATING_BASE={1 if floating_base else 0}",
-        "-DGRID_CUDA_LINALG_BACKEND=GRID_LINALG_GLASS",
-        "-I", str(Path(__file__).resolve().parents[2]),
-        "-gencode", f"arch=compute_{arch},code=sm_{arch}",
-        "-gencode", f"arch=compute_{arch},code=compute_{arch}",
-        "-o", str(exe), str(runner_copy),
-    ]
-    result = cached_nvcc_run(cmd, cwd=build_dir, capture_output=True, text=True)
-    if result.returncode != 0:
-        pytest.fail(f"compile failed:\n{' '.join(cmd)}\n{result.stdout}\n{result.stderr}")
-    return exe
-
-
-def _run(exe, stdin_text):
-    result = subprocess.run(
-        [str(exe)], input=stdin_text, cwd=exe.parent, capture_output=True, text=True,
-    )
-    combined = f"{result.stdout}\n{result.stderr}".lower()
-    if result.returncode != 0:
-        if any(p in combined for p in GPU_UNAVAILABLE_PATTERNS):
-            pytest.skip("CUDA runtime unavailable.")
-        if "shared-memory request" in combined and "this device supports" in combined:
-            pytest.skip("Kernel smem request exceeds this GPU's per-block cap.")
-        pytest.fail(f"runner failed:\n{result.stdout}\n{result.stderr}")
-    return result.stdout
 
 
 @pytest.mark.cuda_equivalence

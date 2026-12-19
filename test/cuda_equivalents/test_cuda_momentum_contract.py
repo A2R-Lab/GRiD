@@ -20,7 +20,7 @@ from test.cuda_equivalents.model_codegen import generator_for, project_from_sour
 from RBDReference.tests.model_sources import resolve_robot_spec
 from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch, _build_cuda_samples
-from test.cuda_equivalents.test_cuda_integrator_equivalence import _robot_spec
+from test.cuda_equivalents.integrator_helpers import _robot_spec
 
 ROOT = Path(__file__).resolve().parents[2]
 _ALL_ROBOTS = ("iiwa14", "go2", "g1", "h1_2", "fr3", "rizon4", "gen3", "fetch", "baxter")
