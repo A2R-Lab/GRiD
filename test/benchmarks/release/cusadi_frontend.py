@@ -36,7 +36,7 @@ def pin_function(ca, spec, q, v, t):
                       ca.atan2(r[1, 0], r[0, 0]))
 
 
-def jax_function(ca, spec, q, v, t):
+def jax_function(ca, spec, q, v, t, native_q):
     import jax
     import jax.numpy as jnp
     import numpy as np
@@ -67,6 +67,12 @@ def jax_function(ca, spec, q, v, t):
         args[0][3] = 1
     traced = trace(evaluate)._trace(args)
     raw = ca.Function('raw', traced['syms'], [traced['ys'][0]])
+    # A count-only graph shares the identical trace. Its input already has a
+    # unit quaternion and native joint, velocity and force coordinates. The
+    # tangent retraction uses xyzw internally, so expose its result as wxyz.
+    if spec['floating']:
+        native_q = ca.vertcat(native_q[:3], native_q[6], native_q[3:6], native_q[7:])
+    native = raw(native_q, v, t)
     # Include chart conversion in the measured plan, including the moving
     # frame contribution to acceleration. Inputs and result are project order.
     dynamics = not op.startswith('end_effector_pose')
@@ -86,14 +92,14 @@ def jax_function(ca, spec, q, v, t):
     order = np.argsort(vi).tolist()
     result = raw(q[np.argsort(qi).tolist()], v[order], t[order])
     if not dynamics:
-        return result
+        return result, native
     result = result[vi]
     if spec['floating']:
         linear = R.T @ result[:3]
         if op == 'forward_dynamics':
             linear -= drift
         result = ca.vertcat(linear, result[3:])
-    return result
+    return result, native
 
 
 def retract_second_order(ca, q, delta, floating):
@@ -119,7 +125,7 @@ def export(folder):
     spec = json.loads((folder/'request.json').read_text())
     nq, nv = spec['nq'], spec['nv']
     row = ca.SX.sym('row', spec['width'])
-    q = row[:nq]
+    native_q = q = row[:nq]
     if spec['floating']:
         q = ca.vertcat(q[:3], q[3:7] / ca.norm_2(q[3:7]), q[7:])
     v, t = ((row[nq:nq+nv], row[nq+nv:]) if spec['width'] > nq
@@ -128,25 +134,34 @@ def export(folder):
     if hessian:
         delta = ca.SX.sym('delta', nv)
         q = retract_second_order(ca, q, delta, spec['floating'])
+        native_q = retract_second_order(ca, native_q, delta, spec['floating'])
     if spec['backend'] == 'cusadi2_pin':
         value = pin_function(ca, spec, q, v, t)
+        native = pin_function(ca, spec, native_q, v, t) if spec['floating'] else value
         import pinocchio
         version = pinocchio.__version__
     else:
         import cusadi2
         check_source(Path(cusadi2.__file__).resolve().parents[1])
-        value = jax_function(ca, spec, q, v, t)
+        value, native = jax_function(ca, spec, q, v, t, native_q)
         import jax
         version = jax.__version__
-    if hessian:
-        # The native GRiD layout is pose component, row, column.
-        blocks = [ca.reshape(ca.hessian(value[i], delta)[0].T, nv * nv, 1) for i in range(6)]
-        value = ca.substitute(ca.vertcat(*blocks), delta, ca.DM.zeros(nv))
-    f = ca.Function('dense', [row], [ca.densify(value)])
+
+    def dense(expr):
+        if hessian:
+            # Both graphs keep the same tangent derivative and dense output.
+            blocks = [ca.reshape(ca.hessian(expr[i], delta)[0].T, nv * nv, 1) for i in range(6)]
+            expr = ca.substitute(ca.vertcat(*blocks), delta, ca.DM.zeros(nv))
+        return ca.Function('dense', [row], [ca.densify(expr)])
+
+    f = dense(value)
+    native_count = f.n_instructions() if native is value else dense(native).n_instructions()
     if f.nnz_in(0) != spec['width'] or f.nnz_out(0) != spec['output']:
         raise ValueError('sparse or incorrect boundary')
     f.save(str(folder/'function.casadi'))
-    (folder/'frontend.json').write_text(json.dumps(dict(frontend_version=version, casadi=ca.__version__)))
+    (folder/'frontend.json').write_text(json.dumps(dict(
+        frontend_version=version, casadi=ca.__version__,
+        native_instructions=native_count, dense_instructions=f.n_instructions())))
 
 
 def lower(folder):

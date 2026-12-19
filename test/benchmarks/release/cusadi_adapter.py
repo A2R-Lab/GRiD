@@ -73,7 +73,8 @@ def compile_bridge(folder, include):
     key = build_identity(paths, flags, [*versions, digest(kernel)])
     lib = build_locked(ROOT/'test/benchmarks/results/release-build-cache'/f'cusadi2-{key}.so',
                        lambda out: [nvcc, *flags, source, kernel, '-shared', '-o', out])
-    return lib, key
+    return lib, key, dict(bridge_compiler=str(nvcc), bridge_flags=[*flags, '-shared'],
+                          bridge_toolchains=versions)
 
 
 class CuSADiProgram:
@@ -84,9 +85,9 @@ class CuSADiProgram:
         self.spec = prepare(fixture, operation, backend, folder)
         info = json.loads((folder/'lower.json').read_text())
         self.path = folder/'dense.plan'
-        lib, key = compile_bridge(folder, info.pop('include'))
+        lib, key, build = compile_bridge(folder, info.pop('include'))
         self.library = C.CDLL(str(lib))
-        self.metadata = dict(**info, **json.loads((folder/'frontend.json').read_text()),
+        self.metadata = dict(**build, **info, **json.loads((folder/'frontend.json').read_text()),
                              backend=backend, driver_key=key, driver_sha256=digest(lib),
                              plan_sha256=digest(self.path), mode='level', dense_conversion='in plan')
         self.library.cusadi_create.argtypes = [C.c_char_p, C.c_int, C.c_int, C.c_int]
