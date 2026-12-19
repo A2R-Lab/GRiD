@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 
 import numpy as np
-from .consumer_contract import ROBOTS, EXTRA_ROBOTS, OPERATIONS, build_identity
+from .consumer_contract import ROBOTS, EXTRA_ROBOTS, OPERATIONS, EXTRA_OPERATIONS, output_width, build_identity
 from .grid_adapter import build_locked
 from .protocol import ROOT, digest
 
@@ -38,13 +38,13 @@ def cuda_root():
 
 class ConsumerAdapter:
     def __init__(self, backend, operation, fixture, batch, directory, cpu_threads=1, *, program=None):
-        if fixture.spec.robot_id not in ROBOTS + EXTRA_ROBOTS or operation not in OPERATIONS:
+        if fixture.spec.robot_id not in ROBOTS + EXTRA_ROBOTS or operation not in OPERATIONS + EXTRA_OPERATIONS:
             raise ValueError('outside first consumer slice')
         self.backend = backend
         self.supports_native = backend == 'grid_cuda'
         self.session = self.context = None
         self.adapter = None
-        self.output_width = 6 if operation == 'end_effector_pose' else fixture.nv
+        self.output_width = output_width(operation, fixture.nv)
         self.batch = batch
         self.fp, self.dp = C.POINTER(C.c_float), C.POINTER(C.c_double)
         self.metadata = {}
@@ -137,7 +137,7 @@ class ConsumerAdapter:
                                                     if host_call else 'single mirrored kernel launch; one fence after the output copy')
             self.native_contract = dict(schema=1, boundary='gpu_native_layout', dtype='float32',
                 input_layout='GRiD q_qd_u and qdd arenas; NUM_POS-wide slots',
-                output_row_stride=6 if operation == 'end_effector_pose' else fixture.nq,
+                output_row_stride=self.output_width if operation.startswith('end_effector_pose') else fixture.nq,
                 logical_output_width=self.output_width, batch=batch,
                 fixture_sha256=fixture_digest(fixture),
                 included='compute and device completion',

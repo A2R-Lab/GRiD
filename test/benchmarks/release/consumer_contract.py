@@ -10,18 +10,29 @@ from .protocol import agreement, accuracy_status, ACCURACY_POLICY_VERSION
 VERSION = 1
 BATCHES = (1, 4, 16, 64, 256, 1024)
 OPERATIONS = ('inverse_dynamics', 'end_effector_pose', 'forward_dynamics')
+POSE_HESSIAN = 'end_effector_pose_hessian'
+EXTRA_OPERATIONS = (POSE_HESSIAN,)
 THIRD_FIELD = {'inverse_dynamics': 'a', 'forward_dynamics': 'u'}
 ROBOTS = ('iiwa14', 'go2')
 EXTRA_ROBOTS = ('g1',)
 EXTRA_BATCHES = (4096, 16384)
 
 
+def output_width(operation, nv):
+    if operation == POSE_HESSIAN:
+        return 6 * nv * nv
+    return 6 if operation == 'end_effector_pose' else nv
+
+
 def contract(operation, batch, nq, nv, fixture_sha256):
-    if operation not in OPERATIONS or batch not in BATCHES + EXTRA_BATCHES or min(nq, nv) < 1:
+    if operation not in OPERATIONS + EXTRA_OPERATIONS or batch not in BATCHES + EXTRA_BATCHES or min(nq, nv) < 1:
         raise ValueError('outside the first consumer slice')
     if len(fixture_sha256) != 64 or any(c not in '0123456789abcdef' for c in fixture_sha256):
         raise ValueError('fixture identity must be SHA256')
+    if operation == POSE_HESSIAN and batch not in (16, 64, 256):
+        raise ValueError('pose Hessian pilot supports batches 16, 64 and 256')
     dynamics = operation in THIRD_FIELD
+    width = output_width(operation, nv)
     return dict(schema=VERSION, operation=operation, batch=batch, fixture_sha256=fixture_sha256,
                 input=dict(dtype='float32', layout='row-major', representation='dense',
                            fields=['q', 'v', THIRD_FIELD[operation]] if dynamics else ['q'],
@@ -29,10 +40,11 @@ def contract(operation, batch, nq, nv, fixture_sha256):
                            bytes=4*batch*(nq+2*nv if dynamics else nq),
                            convention='project-order; local tangent; quaternion xyzw'),
                 output=dict(dtype='float32', layout='row-major', representation='dense',
-                            width=nv if dynamics else 6,
-                            bytes=4*batch*(nv if dynamics else 6),
+                            width=width,
+                            bytes=4*batch*width,
                             convention={'inverse_dynamics': 'project generalized force',
                                         'forward_dynamics': 'project generalized acceleration',
+                                        POSE_HESSIAN: 'C order (world xyz and roll pitch yaw, local tangent, local tangent); second derivative of pose(q Exp(delta)) at zero',
                                         'end_effector_pose': 'world xyz; roll pitch yaw'}[operation]),
                 boundaries=['host', 'gpu'], allocation='persistent I/O buffers outside samples; backend internals included',
                 completion='host: result readable on return; gpu: result ready on device on return',

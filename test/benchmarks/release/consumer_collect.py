@@ -1,10 +1,12 @@
 """Bounded collector stage: first-slice native consumer contracts only."""
 import json
 import sys
-from .consumer_contract import BATCHES, ROBOTS, OPERATIONS, compatible, summarize_repeats
+from .consumer_contract import (
+    BATCHES, ROBOTS, OPERATIONS, EXTRA_BATCHES, EXTRA_ROBOTS, EXTRA_OPERATIONS,
+    POSE_HESSIAN, compatible, summarize_repeats,
+)
 from .protocol import write_json
 from .cusadi_adapter import FRONTENDS
-from .consumer_contract import EXTRA_BATCHES, EXTRA_ROBOTS
 
 BACKENDS = ('grid_cuda', 'pinocchio_plain')
 
@@ -12,8 +14,17 @@ BACKENDS = ('grid_cuda', 'pinocchio_plain')
 def plan(args):
     robots, backends = args.robots or list(ROBOTS), args.backends or list(BACKENDS)
     operations, batches = args.operations or list(OPERATIONS), args.batches or list(BATCHES)
-    if not set(robots) <= set(ROBOTS + EXTRA_ROBOTS) or not set(backends) <= set(BACKENDS + FRONTENDS) or not set(operations) <= set(OPERATIONS):
-        raise ValueError('unsupported consumer selection, operations are ' + '/'.join(OPERATIONS))
+    if (not set(robots) <= set(ROBOTS + EXTRA_ROBOTS)
+            or not set(backends) <= set(BACKENDS + FRONTENDS)
+            or not set(operations) <= set(OPERATIONS + EXTRA_OPERATIONS)):
+        raise ValueError('unsupported consumer selection, operations are ' + '/'.join(OPERATIONS + EXTRA_OPERATIONS))
+    if any(len(set(items)) != len(items) for items in (robots, backends, operations)):
+        raise ValueError('duplicate consumer jobs would overwrite evidence')
+    if POSE_HESSIAN in operations:
+        if 'pinocchio_plain' in backends:
+            raise ValueError('no analytical plain Pinocchio pose Hessian adapter')
+        if 'g1' in robots or not set(batches) <= {16, 64, 256}:
+            raise ValueError('pose Hessian pilot requires iiwa14 or go2 and batches 16, 64 or 256')
     if 'g1' in robots and 'inverse_dynamics' in operations:
         raise ValueError('g1 pilot covers only forward dynamics and pose')
     if not batches or not set(batches) <= set(BATCHES + EXTRA_BATCHES) or len(batches) != len(set(batches)):
@@ -25,14 +36,17 @@ def plan(args):
     repeats = 1 if args.correctness_only else args.repeats
     if min(repeats, args.iterations, args.warmups, args.cpu_threads, args.timeout) < 1 or args.warm_seconds < 0:
         raise ValueError('invalid consumer run counts')
+    variants = [(b, t) for b in backends
+                for t in (sorted({1, args.cpu_threads}) if b == 'pinocchio_plain' else [None])]
+    # Preserve a balanced count while rotating which implementation runs first.
     return dict(schema=1, boundary_contract_version=1,
                 purpose='correctness' if args.correctness_only else 'consumer-measurement',
                 batches=batches, repeats=repeats,
                 cpu_thread_policy='report 1 and ceiling separately; no tuning',
                 jobs=[dict(robot=r, backend=b, operation=o, repeat=i, cpu_threads=t) for r in robots
-                      for o in operations for b in backends
-                      for t in (sorted({1, args.cpu_threads}) if b == 'pinocchio_plain' else [None])
-                      for i in range(repeats)])
+                      for o in operations for i in range(repeats)
+                      for offset in [i % len(variants)]
+                      for b, t in variants[offset:] + variants[:offset]])
 
 
 def summarize(captures, *, repeats):

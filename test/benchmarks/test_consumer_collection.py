@@ -162,3 +162,37 @@ def test_only_complete_optional_accuracy_failures_can_continue():
         assert not _complete_validation_failure(job, [4], dict(capture, cells=[altered]))
     for backend in ('grid_cuda', 'pinocchio_plain'):
         assert not _complete_validation_failure(dict(job, backend=backend), [4], dict(capture, backend=backend))
+
+
+def test_hessian_scope_and_rotating_frontend_order():
+    args = SimpleNamespace(robots=['iiwa14', 'go2'], backends=['grid_cuda','cusadi2_jax','cusadi2_pin'],
+        operations=['end_effector_pose_hessian'], batches=[16,64,256], repeats=3, iterations=2,
+        warmups=1, warm_seconds=0, cpu_threads=2, timeout=30, prepare_only=False,
+        correctness_only=False, smoke=False, accuracy_policy='strict')
+    jobs = plan(args)['jobs']
+    assert len(jobs) == 18
+    assert [j['backend'] for j in jobs[:9:3]] == args.backends
+    c = contract(args.operations[0], 64, 19, 18, 'a'*64)
+    assert c['input']['width'] == 19 and c['output']['width'] == 6 * 18 * 18
+    for field, bad in [('batches',[1024]), ('robots',['g1']), ('backends',['pinocchio_plain']),
+                       ('backends',['grid_cuda','grid_cuda'])]:
+        with pytest.raises(ValueError):
+            plan(SimpleNamespace(**{**vars(args),field:bad}))
+
+
+def test_pose_retraction_has_the_right_mixed_terms_and_quaternion_sign():
+    from test.benchmarks.release.cusadi_frontend import retract_second_order
+    # Exercise the expression with NumPy, without installing the optional frontend.
+    def skew(x):
+        a, b, c = x
+        return np.array([[0,-c,b],[c,0,-a],[-b,a,0]])
+
+    ca = SimpleNamespace(skew=skew, SX=SimpleNamespace(eye=np.eye), cross=np.cross,
+                         dot=np.dot, vertcat=lambda *parts: np.concatenate([np.atleast_1d(x) for x in parts]))
+    # Initial 90 degrees about z. Translate along local y and rotate about local x.
+    s = np.sqrt(.5)
+    q = np.array([1.,2.,3.,0.,0.,s,s,.8])
+    d = np.array([0.,.2,0.,.4,0.,0.,.1])
+    result = retract_second_order(ca,q,d,True)
+    np.testing.assert_allclose(result, [.8,2.,3.04,.2*s,.2*s,.98*s,.98*s,.9], atol=1e-14)
+    np.testing.assert_allclose(retract_second_order(ca,q[-1:],d[-1:],False), [.9])

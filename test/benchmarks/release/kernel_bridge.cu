@@ -619,12 +619,16 @@ extern "C" int grid_kernel_time(void *h, int op, const T *q, const T *qd, const 
 // (launch and fence are the generator's). Inverse dynamics and pose keep the mirrored
 // single launch below, which has no fence of its own.
 struct GridConsumer { KernelCtx *kernel; int op, threads; const void *function=nullptr; size_t shared=0; bool host_call=false; };
-static int consumer_dense_width(int op) { return op==OP_EE_POSE ? 6 : grid::NUM_VEL; }
+static bool consumer_pose(int op) { return op==OP_EE_POSE || op==OP_EE_HESS; }
+static int consumer_dense_width(int op) {
+    if(op==OP_EE_HESS) return 6 * grid::NUM_VEL * grid::NUM_VEL;
+    return op==OP_EE_POSE ? 6 : grid::NUM_VEL;
+}
 // Select the same generated kernel/tier as the legacy host wrapper. Setup
 // checks occur once; no numerical kernel or generated header is modified.
 static int consumer_configure(GridConsumer &s) {
-    if(s.op==OP_FD) {
-        if(!op_built(OP_FD)) return -2;
+    if(s.op==OP_FD || s.op==OP_EE_HESS) {
+        if(!op_built(s.op)) return -2;
         s.host_call=true;
         return 0;
     }
@@ -682,7 +686,8 @@ static int consumer_launch_errors() {
     return 0;
 }
 extern "C" void *grid_consumer_create(void *kernel, int op, int threads) {
-    if(!kernel || (op!=OP_ID && op!=OP_EE_POSE && op!=OP_FD)) return nullptr;
+    if(!kernel || (op!=OP_ID && !consumer_pose(op) && op!=OP_FD)) return nullptr;
+    if(consumer_pose(op) && GRID_KERNEL_NUM_EES!=1) return nullptr;
     auto &c=*static_cast<KernelCtx*>(kernel);
     // Match the wrapper's zero padding once, outside samples. Calls update
     // only physical inputs; these operations never write their padding.
@@ -707,12 +712,12 @@ extern "C" int grid_consumer_stage(void *context, const float *input, int batch,
     if(!context || !input || batch<1 || batch>GRID_KERNEL_MAX_BATCH) return -1;
     auto &session=*static_cast<GridConsumer*>(context); auto &c=*session.kernel;
     const int op=session.op,nq=grid::NUM_POS,nv=grid::NUM_VEL,nj=grid::NUM_JOINTS;
-    const int width=nq+(op==OP_EE_POSE?0:2*nv);
+    const int width=nq+(consumer_pose(op)?0:2*nv);
     const auto kind=device?cudaMemcpyDeviceToDevice:cudaMemcpyHostToDevice;
     // Explicit common packed layout -> GRiD arena. These copies/packing costs
     // are inside the new contract, unlike the legacy pre-staged kernel timing.
     KB_CUDA(cudaMemcpy2D(c.data->d_q_qd_u,3*nj*sizeof(T),input,width*sizeof(T),nq*sizeof(T),batch,kind));
-    if(op!=OP_EE_POSE) {
+    if(!consumer_pose(op)) {
         KB_CUDA(cudaMemcpy2D(c.data->d_q_qd_u+nj,3*nj*sizeof(T),input+nq,width*sizeof(T),nv*sizeof(T),batch,kind));
         // third field: acceleration for inverse dynamics, torque for forward dynamics
         if(op==OP_ID) KB_CUDA(cudaMemcpy2D(c.data->d_qdd,nj*sizeof(T),input+nq+nv,width*sizeof(T),nv*sizeof(T),batch,kind));

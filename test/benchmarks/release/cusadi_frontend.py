@@ -69,7 +69,7 @@ def jax_function(ca, spec, q, v, t):
     raw = ca.Function('raw', traced['syms'], [traced['ys'][0]])
     # Include chart conversion in the measured plan, including the moving
     # frame contribution to acceleration. Inputs and result are project order.
-    dynamics = op != 'end_effector_pose'
+    dynamics = not op.startswith('end_effector_pose')
     if spec['floating']:
         x, y, z, w = (q[i] for i in range(3, 7))
         skew = ca.skew(q[3:6])
@@ -96,6 +96,24 @@ def jax_function(ca, spec, q, v, t):
     return result
 
 
+def retract_second_order(ca, q, delta, floating):
+    """Second-order Taylor polynomial of the right SE(3) retraction at zero.
+
+    The translational term is R V(omega) v. Omitting omega x v / 2
+    drops mixed base derivatives. Quaternion order is xyzw.
+    """
+    if not floating:
+        return q + delta
+    u, w = q[3:6], q[6]
+    skew = ca.skew(u)
+    rotation = ca.SX.eye(3) + 2 * (w * skew + skew @ skew)
+    v, omega = delta[:3], delta[3:6]
+    pos = q[:3] + rotation @ (v + .5 * ca.cross(omega, v))
+    scale = 1 - ca.dot(omega, omega) / 8
+    vec = scale * u + .5 * (w * omega + ca.cross(u, omega))
+    return ca.vertcat(pos, vec, scale * w - .5 * ca.dot(u, omega), q[7:] + delta[6:])
+
+
 def export(folder):
     import casadi as ca
     spec = json.loads((folder/'request.json').read_text())
@@ -106,6 +124,10 @@ def export(folder):
         q = ca.vertcat(q[:3], q[3:7] / ca.norm_2(q[3:7]), q[7:])
     v, t = ((row[nq:nq+nv], row[nq+nv:]) if spec['width'] > nq
             else (ca.SX.zeros(nv), ca.SX.zeros(nv)))
+    hessian = spec['operation'] == 'end_effector_pose_hessian'
+    if hessian:
+        delta = ca.SX.sym('delta', nv)
+        q = retract_second_order(ca, q, delta, spec['floating'])
     if spec['backend'] == 'cusadi2_pin':
         value = pin_function(ca, spec, q, v, t)
         import pinocchio
@@ -116,6 +138,10 @@ def export(folder):
         value = jax_function(ca, spec, q, v, t)
         import jax
         version = jax.__version__
+    if hessian:
+        # The native GRiD layout is pose component, row, column.
+        blocks = [ca.reshape(ca.hessian(value[i], delta)[0].T, nv * nv, 1) for i in range(6)]
+        value = ca.substitute(ca.vertcat(*blocks), delta, ca.DM.zeros(nv))
     f = ca.Function('dense', [row], [ca.densify(value)])
     if f.nnz_in(0) != spec['width'] or f.nnz_out(0) != spec['output']:
         raise ValueError('sparse or incorrect boundary')

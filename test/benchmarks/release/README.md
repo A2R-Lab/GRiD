@@ -34,6 +34,19 @@ ceiling, capped by batch, as separate variants with equal repeats. There is no
 tuning sweep or timing-based choice. Warning labels remain visible in
 the aggregation contract; this bounded slice uses strict policy.
 
+### Pose Hessians
+
+Select `--robots iiwa14 go2 --operations end_effector_pose_hessian` with
+`--batches 16 64 256 --backends grid_cuda cusadi2_pin cusadi2_jax`. The plain
+Pinocchio worker has no matching analytical Hessian. The independent reference
+uses central differences of Pinocchio pose gradients and symmetrizes them.
+Every backend returns one dense C-order row shaped as (6, nv, nv). The first
+axis is world xyz, roll, pitch and yaw. The last two axes differentiate the
+pose along the same local tangent retraction. For floating roots its
+translation includes the mixed angular and linear term. Both optional
+front ends differentiate the second-order expansion at zero. The GRiD path
+calls the generated compute-only function and includes its completion fence.
+
 ### Optional cuSADi2 front ends
 
 Set `CUSADI2_PYTHON` to an interpreter with a clean editable cuSADi2 checkout at

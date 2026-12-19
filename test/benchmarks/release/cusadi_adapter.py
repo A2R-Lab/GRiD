@@ -8,7 +8,7 @@ import tempfile
 
 import numpy as np
 
-from .consumer_contract import build_identity
+from .consumer_contract import build_identity, output_width, OPERATIONS, EXTRA_OPERATIONS
 from .grid_adapter import build_locked
 from .protocol import ROOT, digest
 
@@ -17,13 +17,13 @@ SCRIPT = Path(__file__).with_name('cusadi_frontend.py')
 
 
 def request(fixture, operation, backend, folder):
-    pose = operation == 'end_effector_pose'
-    if backend not in FRONTENDS or operation not in ('forward_dynamics', 'inverse_dynamics', 'end_effector_pose'):
+    pose = operation.startswith('end_effector_pose')
+    if backend not in FRONTENDS or operation not in OPERATIONS + EXTRA_OPERATIONS:
         raise ValueError('unsupported cuSADi2 consumer')
     nq, nv = fixture.nq, fixture.nv
     spec = dict(backend=backend, operation=operation, floating=fixture.base == 'floating',
                 urdf=str(fixture.urdf), target=fixture.target, nq=nq, nv=nv,
-                width=nq if pose else nq+2*nv, output=6 if pose else nv)
+                width=nq if pose else nq+2*nv, output=output_width(operation, nv))
     if backend == 'cusadi2_jax':
         from .competitors import mujoco_model
         _, body, qi, vi, xml = mujoco_model(fixture, folder)
