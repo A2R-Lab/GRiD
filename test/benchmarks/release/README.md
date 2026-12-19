@@ -375,7 +375,12 @@ directory and choose which version to retain. Do not merge duplicate repeats.
   standard Pinocchio API only (no codegen class, no simulator output).
 - Each GRiD capture records the fitted `workspace_slots`: a value below the
   batch means the kernels grid-stride with fewer blocks in flight (still
-  correct); B=1024 cells should be read with that column.
+  correct). In the dense consumer report, `workspace_by_repeat` lists repeat
+  IDs and fitted slots. Read `workspace_limited` alongside each ratio. For
+  example, g1 at batch 16,384 fits fewer slots on the 32 GB RTX 5090.
+  Missing, invalid or differing counts prevent pooling and suppress the ratio.
+  GRiD uses its shipped `-prec-div=false -prec-sqrt=false -ftz=true` options.
+  The cuSADi2 bridge uses none of those flags.
 - Default arithmetic is fp32. JAX matrix products use `highest` precision
   (no reduced-precision TF32 default), x64 is disabled, and BARD TF32 is disabled.
   Pinocchio codegen uses `-O3`, without `-Ofast`, and nine significant digits

@@ -69,7 +69,19 @@ def summarize(captures, *, repeats):
         first = cells[0].get('contract', {})
         row = dict(zip(('robot', 'operation', 'batch', 'backend', 'cpu_threads'), key), contract=first,
                    collector_sources=sources, adapter=cells[0].get('adapter'), comparison_eligible=False)
-        if (sorted(ids) == list(range(repeats)) and all(c.get('comparison_eligible')
+        if row['backend'] == 'grid_cuda':
+            slots = [(c.get('adapter') or {}).get('workspace_slots') for c in cells]
+            row['workspace_by_repeat'] = [
+                dict(repeat=i, slots=n, limited=(n < key[2]) if type(n) is int and n > 0 and key[2] else None)
+                for i, n in zip(sorted(ids), slots)]
+            if any(type(n) is not int or n <= 0 for n in slots):
+                row['pooling_error'] = 'missing or invalid workspace slot count'
+            elif len(set(slots)) != 1:
+                row['pooling_error'] = 'workspace slot count changed across repeats'
+            else:
+                row['workspace_slots'] = slots[0]
+                row['workspace_limited'] = row['workspace_by_repeat'][0]['limited']
+        if ('pooling_error' not in row and sorted(ids) == list(range(repeats)) and all(c.get('comparison_eligible')
                 and c.get('validation', {}).get('comparison_eligible')
                 and c['validation'].get('validated_row_ids') == list(range(first.get('batch', 0)))
                 and c['validation'].get('fixture_sha256') == first.get('fixture_sha256') for c in cells)
@@ -106,6 +118,7 @@ def summarize(captures, *, repeats):
                 label = 'cpu_over_grid' if peer['backend'] == 'pinocchio_plain' else 'cusadi2_over_grid'
                 ratios.append(dict(robot=row['robot'], operation=row['operation'], batch=row['batch'],
                                    backend=peer['backend'], cpu_threads=peer['cpu_threads'],
+                                   workspace_slots=row['workspace_slots'], workspace_limited=row['workspace_limited'],
                                    boundary_contract='dense-contract only', **{label: {
                                        b: peer['boundaries'][b]['median_repeat_mean_us'] /
                                           row['boundaries'][b]['median_repeat_mean_us']

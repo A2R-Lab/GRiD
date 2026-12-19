@@ -8,7 +8,7 @@ from test.benchmarks.release.consumer_collect import plan, summarize
 
 
 class Adapter:
-    metadata = {'test_double': True}
+    metadata = {'test_double': True, 'workspace_slots': 4}
     def __init__(self, fault=None):
         self.fault, self.measurements = fault, []
     def once(self, boundary):
@@ -254,3 +254,23 @@ def test_collector_preserves_failed_rows_and_independent_peers(tmp_path, monkeyp
     else:
         assert row['repeat_status'] == ['error']
         assert {'abort': 'exit -6', 'setup': 'out of memory', 'timeout': 'timeout'}[failure] in row['repeat_reasons'][0]
+
+
+def test_workspace_slots_are_reported_and_must_match_across_repeats():
+    meta = contract('inverse_dynamics', 4, 3, 3, 'a'*64)
+    cell = run_cell(Adapter(), meta, np.zeros((4,3)), correctness_only=False,
+                    warmups=1, iterations=2, warm_seconds=0)
+    captures = [dict(robot='iiwa14', operation='inverse_dynamics', backend=backend,
+                     repeat=i, collector_sources={'x': 'a'*64}, cells=[copy.deepcopy(cell)])
+                for backend in ('grid_cuda', 'pinocchio_plain') for i in (1, 0)]
+    for capture in captures[:2]:
+        capture['cells'][0]['adapter']['workspace_slots'] = 3
+    ratio, = summarize(captures, repeats=2)['ratios']
+    assert ratio['workspace_slots'] == 3 and ratio['workspace_limited']
+    for bad in (4, None, 0, True):
+        captures[0]['cells'][0]['adapter']['workspace_slots'] = bad
+        report = summarize(captures, repeats=2)
+        row = report['cells'][0]
+        assert [r['slots'] for r in row['workspace_by_repeat']] == [3, bad]
+        assert 'workspace slot' in row['pooling_error']
+        assert not row['comparison_eligible'] and not report['ratios']
