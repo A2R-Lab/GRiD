@@ -19,7 +19,7 @@ EXCLUDED_USERS = {
 OWNER = "A2R-Lab"
 REPO = "GRiD"
 BRANCH = "main"
-RESULTS_PER_PAGE = 1000
+RESULTS_PER_PAGE = 100
 
 
 def get_user_data_from_username(username):
@@ -154,13 +154,13 @@ def main(_):
     headers = {"Authorization": f"token {token}"}
     data = []
     next_page = f"https://api.github.com/repos/{OWNER}/{REPO}/commits?sha={BRANCH}&per_page={RESULTS_PER_PAGE}"
-    last_page = None
-    while next_page != last_page:
+    # The penultimate page points both "next" and "last" at the final page.
+    while next_page:
         print(f"Fetching page: {next_page}")
         res = requests.get(next_page, headers=headers)
+        res.raise_for_status()
         data.extend(res.json())
         next_page = res.links.get("next", {}).get("url", None)
-        last_page = res.links.get("last", {}).get("url", None)
 
     # Parse the commit response data
     commit_data = []
@@ -407,6 +407,11 @@ def main(_):
 
     # Sort by number of commits
     merged_df.sort_values(by="total_contributions", ascending=False, inplace=True)
+
+    # Multiple email addresses can produce the same displayed credit.
+    merged_df.drop_duplicates(
+        subset=["username", "user_full_name", "avatar_url", "profile"], inplace=True
+    )
 
     final_result = dict(
         projectName=REPO,
