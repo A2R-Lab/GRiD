@@ -104,3 +104,61 @@ def test_pinocchio_thread_variants_are_not_combined():
     assert {r['cpu_threads'] for r in result['ratios']} == {1,4}
     result = summarize(captures[:-1],repeats=3)
     assert [r['cpu_threads'] for r in result['ratios']] == [1]
+
+
+def test_optional_frontends_are_isolated_and_large_batches_are_explicit():
+    from test.benchmarks.release.consumer_contract import compatible
+    args = SimpleNamespace(robots=['g1'], operations=['forward_dynamics'], batches=[256, 1024, 4096, 16384],
+                           backends=['cusadi2_pin', 'cusadi2_jax', 'grid_cuda'], repeats=2,
+                           iterations=2, warmups=1, warm_seconds=0, cpu_threads=2, timeout=30,
+                           prepare_only=False, correctness_only=False, smoke=False, accuracy_policy='strict')
+    p = plan(args)
+    assert len(p['jobs']) == 6 and all(j['cpu_threads'] is None for j in p['jobs'])
+    for batch in args.batches:
+        meta = contract('forward_dynamics', batch, 36, 35, 'b'*64)
+        assert compatible(meta, meta)
+    args.batches = [16385]
+    with pytest.raises(ValueError):
+        plan(args)
+
+
+def test_frontends_never_select_a_winner_or_inherit_another_rows_validation():
+    meta = contract('inverse_dynamics', 4, 3, 3, 'a'*64)
+    cell = run_cell(Adapter(), meta, np.zeros((4, 3)), correctness_only=False,
+                    warmups=1, iterations=2, warm_seconds=0)
+    captures = [dict(robot='iiwa14', operation='inverse_dynamics', backend=b,
+                     repeat=0, collector_sources={'a.py': 'b'*64}, cells=[copy.deepcopy(cell)])
+                for b in ('grid_cuda', 'cusadi2_pin', 'cusadi2_jax')]
+    assert {r['backend'] for r in summarize(captures, repeats=1)['ratios']} == {'cusadi2_pin', 'cusadi2_jax'}
+    captures[1]['cells'][0]['validation']['comparison_eligible'] = False
+    rows = summarize(captures, repeats=1)['ratios']
+    assert len(rows) == 1 and rows[0]['backend'] == 'cusadi2_jax'
+    assert rows[0]['cusadi2_over_grid'] == {'gpu': 1, 'host': 1}
+
+
+def test_optional_driver_rejects_unpinned_or_modified_code(monkeypatch):
+    from test.benchmarks.release import cusadi_frontend as front
+    for tip, status in [('0'*40, ''), (front.PIN, ' M cusadi2/plan.py')]:
+        monkeypatch.setattr(front.subprocess, 'check_output',
+                            lambda cmd, **kw: tip if 'rev-parse' in cmd else status)
+        with pytest.raises(RuntimeError, match='clean source'):
+            front.check_source('.')
+
+
+def test_only_complete_optional_accuracy_failures_can_continue():
+    from test.benchmarks.release.consumer_collect import _complete_validation_failure
+    job = dict(backend='cusadi2_pin', robot='g1', operation='forward_dynamics')
+    meta = contract(job['operation'], 4, 3, 3, 'a'*64)
+    cell = run_cell(Adapter(), meta, np.ones((4, 3)), correctness_only=True,
+                    warmups=1, iterations=2, warm_seconds=0)
+    capture = dict(**job, collector_sources={'source': 'b'*64}, cells=[cell], worker_complete=True)
+    assert _complete_validation_failure(job, [4], capture)
+    assert not _complete_validation_failure(job, [4, 16], capture)
+    for patch in (dict(worker_complete=False), dict(setup_error='failed'), dict(robot='go2'),
+                  dict(cells=[dict(cell, status='error')]), dict(cells=[dict(cell, comparison_eligible=True)])):
+        assert not _complete_validation_failure(job, [4], {**capture, **patch})
+    for patch in (dict(validated_row_ids=[0]), dict(fixture_sha256='c'*64), dict(accuracy_policy='other')):
+        altered = dict(cell, validation={**cell['validation'], **patch})
+        assert not _complete_validation_failure(job, [4], dict(capture, cells=[altered]))
+    for backend in ('grid_cuda', 'pinocchio_plain'):
+        assert not _complete_validation_failure(dict(job, backend=backend), [4], dict(capture, backend=backend))

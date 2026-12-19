@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 
 import numpy as np
-from .consumer_contract import ROBOTS, OPERATIONS, build_identity
+from .consumer_contract import ROBOTS, EXTRA_ROBOTS, OPERATIONS, build_identity
 from .grid_adapter import build_locked
 from .protocol import ROOT, digest
 
@@ -37,8 +37,8 @@ def cuda_root():
 
 
 class ConsumerAdapter:
-    def __init__(self, backend, operation, fixture, batch, directory, cpu_threads=1):
-        if fixture.spec.robot_id not in ROBOTS or operation not in OPERATIONS:
+    def __init__(self, backend, operation, fixture, batch, directory, cpu_threads=1, *, program=None):
+        if fixture.spec.robot_id not in ROBOTS + EXTRA_ROBOTS or operation not in OPERATIONS:
             raise ValueError('outside first consumer slice')
         self.backend = backend
         self.supports_native = backend == 'grid_cuda'
@@ -62,6 +62,11 @@ class ConsumerAdapter:
                 self.context = self.library.grid_consumer_create(self.adapter.kernel_ctx, KERNEL_OPS[operation], self.adapter._threads())
                 self.evaluate = self.library.grid_consumer_eval
                 self.close_context = self.library.grid_consumer_close
+            elif program is not None and program.metadata['backend'] == backend:
+                self.library = program.library
+                self.context = program.create(batch)
+                self.evaluate = self.library.cusadi_eval
+                self.close_context = self.library.cusadi_close
             elif backend == 'pinocchio_plain':
                 from .pin_adapter import PinAdapter
                 self.adapter = PinAdapter(operation, fixture, directory, cpu_threads=cpu_threads, plain=True)
@@ -73,7 +78,7 @@ class ConsumerAdapter:
                 self.evaluate = self.library.pin_consumer_eval
                 self.close_context = self.library.pin_consumer_close
             else:
-                raise ValueError('first slice supports grid_cuda and pinocchio_plain')
+                raise ValueError('unknown consumer backend')
             if not self.context:
                 raise RuntimeError('native consumer context creation failed')
             self.evaluate.argtypes = [C.c_void_p, self.fp, self.fp, C.c_int, C.c_bool]
@@ -100,7 +105,7 @@ class ConsumerAdapter:
             inputs = np.ascontiguousarray(np.concatenate(fixture.args(operation, batch), axis=1), dtype=np.float32)
             session = C.c_void_p()
             self._check(self.driver.consumer_create(C.byref(session), C.cast(self.evaluate, C.c_void_p), self.context,
-                        backend == 'grid_cuda', batch, inputs.shape[1], self.output_width, inputs.ctypes.data_as(self.fp)))
+                        backend != 'pinocchio_plain', batch, inputs.shape[1], self.output_width, inputs.ctypes.data_as(self.fp)))
             self.session = session
             if self.supports_native:
                 self.library.grid_consumer_threads.argtypes = [C.c_void_p]
@@ -114,12 +119,12 @@ class ConsumerAdapter:
                     getattr(self.library, name).argtypes = types
                     getattr(self.library, name).restype = C.c_int
                 self._check(self.library.grid_consumer_stage(self.context, inputs.ctypes.data_as(self.fp), batch, False))
-            self.metadata = {**self.adapter.metadata, 'consumer_bridge_sha256': digest(library),
+            self.metadata = {**(program or self.adapter).metadata, 'consumer_bridge_sha256': digest(library),
                              'consumer_build_identity': key, 'consumer_fixture_sha256': fixture_digest(fixture),
-                             'cpu_threads': cpu_threads if backend != 'grid_cuda' else None,
+                             'cpu_threads': cpu_threads if backend == 'pinocchio_plain' else None,
                              'boundary_io_allocation': 'persistent pinned host and device buffers',
                              'backend_internal_allocations': 'existing algorithm and pool behavior included',
-                             'contract_precision': 'fp32 I/O; Pinocchio dynamics fp32, pose fp64; GRiD fp32'}
+                             'contract_precision': 'fp32 I/O; Pinocchio dynamics fp32, pose fp64; GRiD and cuSADi2 fp32'}
             if self.supports_native:
                 self.library.grid_consumer_host_call.argtypes = [C.c_void_p]
                 self.library.grid_consumer_host_call.restype = C.c_int

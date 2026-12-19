@@ -3,6 +3,8 @@ import json
 import sys
 from .consumer_contract import BATCHES, ROBOTS, OPERATIONS, compatible, summarize_repeats
 from .protocol import write_json
+from .cusadi_adapter import FRONTENDS
+from .consumer_contract import EXTRA_BATCHES, EXTRA_ROBOTS
 
 BACKENDS = ('grid_cuda', 'pinocchio_plain')
 
@@ -10,10 +12,12 @@ BACKENDS = ('grid_cuda', 'pinocchio_plain')
 def plan(args):
     robots, backends = args.robots or list(ROBOTS), args.backends or list(BACKENDS)
     operations, batches = args.operations or list(OPERATIONS), args.batches or list(BATCHES)
-    if not set(robots) <= set(ROBOTS) or not set(backends) <= set(BACKENDS) or not set(operations) <= set(OPERATIONS):
-        raise ValueError('consumers stage only supports iiwa14/go2, grid_cuda/pinocchio_plain, ' + '/'.join(OPERATIONS))
-    if not batches or not set(batches) <= set(BATCHES) or len(batches) != len(set(batches)):
-        raise ValueError('consumer batches must be unique members of 1,4,16,64,256,1024')
+    if not set(robots) <= set(ROBOTS + EXTRA_ROBOTS) or not set(backends) <= set(BACKENDS + FRONTENDS) or not set(operations) <= set(OPERATIONS):
+        raise ValueError('unsupported consumer selection, operations are ' + '/'.join(OPERATIONS))
+    if 'g1' in robots and 'inverse_dynamics' in operations:
+        raise ValueError('g1 pilot covers only forward dynamics and pose')
+    if not batches or not set(batches) <= set(BATCHES + EXTRA_BATCHES) or len(batches) != len(set(batches)):
+        raise ValueError('consumer batches must be unique members of 1,4,16,64,256,1024,4096,16384')
     if args.prepare_only:
         raise ValueError('use --correctness-only for the consumer correctness smoke')
     if args.smoke or args.accuracy_policy != 'strict':
@@ -68,24 +72,56 @@ def summarize(captures, *, repeats):
                    and n['contract'] == native[0]['contract'] for n in native):
                 row['native_layout'] = dict(contract=native[0]['contract'], comparison_eligible=True,
                     summary=summarize_repeats([n['samples_us'] for n in native], expected_repeats=repeats))
+        if not row['comparison_eligible']:
+            row.update(status='ineligible', repeat_status=[c.get('status') for c in cells])
         output.append(row)
     ratios = []
     for row in output:
         if row['backend'] != 'grid_cuda' or not row['comparison_eligible']:
             continue
-        peers = [p for p in output if p['backend'] == 'pinocchio_plain'
+        peers = [p for p in output if p['backend'] in ('pinocchio_plain', *FRONTENDS)
                  and all(p[k] == row[k] for k in ('robot', 'operation', 'batch'))]
         for peer in peers:
             if (peer['comparison_eligible'] and row['collector_sources'] == peer['collector_sources']
                     and compatible(row['contract'], peer['contract'])):
+                label = 'cpu_over_grid' if peer['backend'] == 'pinocchio_plain' else 'cusadi2_over_grid'
                 ratios.append(dict(robot=row['robot'], operation=row['operation'], batch=row['batch'],
-                                   cpu_threads=peer['cpu_threads'], boundary_contract='dense-contract only',
-                                   cpu_over_grid={b: peer['boundaries'][b]['median_repeat_mean_us']/row['boundaries'][b]['median_repeat_mean_us']
-                                                  for b in ('gpu', 'host')
-                                                  if row['boundaries'][b]['median_repeat_mean_us'] > 0}))
+                                   backend=peer['backend'], cpu_threads=peer['cpu_threads'],
+                                   boundary_contract='dense-contract only', **{label: {
+                                       b: peer['boundaries'][b]['median_repeat_mean_us'] /
+                                          row['boundaries'][b]['median_repeat_mean_us']
+                                       for b in ('gpu', 'host')
+                                       if row['boundaries'][b]['median_repeat_mean_us'] > 0}}))
     return dict(schema=1, headline_boundary=None,
                 boundary_labels={'gpu': 'GPU dense contract', 'native_layout': 'GPU native layout (GRiD only)', 'host': 'host dense contract'},
                 cells=output, ratios=ratios)
+
+
+def _complete_validation_failure(job, batches, capture):
+    """Keep a rejected optional frontend visible without suppressing its peer."""
+    if (job['backend'] not in FRONTENDS or not capture.get('worker_complete')
+            or capture.get('setup_error') or not capture.get('collector_sources')
+            or any(capture.get(k) != job[k] for k in ('robot', 'backend', 'operation'))):
+        return False
+    cells = capture.get('cells', [])
+    if [c.get('contract', {}).get('batch') for c in cells] != batches:
+        return False
+    rejected = False
+    for cell in cells:
+        c, v = cell['contract'], cell.get('validation', {})
+        if (not cell.get('adapter') or c.get('operation') != job['operation']
+                or not c.get('fixture_sha256') or c['fixture_sha256'] != v.get('fixture_sha256')
+                or v.get('validated_row_ids') != list(range(c['batch']))
+                or v.get('accuracy_policy') != 'strict'
+                or cell.get('status') != v.get('status')):
+            return False
+        if cell['status'] == 'validation_failed':
+            if v.get('comparison_eligible') is not False or cell.get('comparison_eligible') is not False:
+                return False
+            rejected = True
+        elif cell['status'] != 'validated' or not v.get('comparison_eligible'):
+            return False
+    return rejected
 
 
 def collect(args):
@@ -98,7 +134,7 @@ def collect(args):
     args.output.mkdir(parents=True, exist_ok=False)
     payload['provenance'] = provenance()
     write_json(args.output/'plan.json', payload)
-    failed, captures = False, []
+    failed, rejected, captures = False, False, []
     for job in payload['jobs']:
         name = '{robot}-{operation}-{backend}-t{cpu_threads}-r{repeat}'.format(**job)
         path = args.output/(name+'.json')
@@ -110,18 +146,19 @@ def collect(args):
         if args.correctness_only:
             command.append('--correctness-only')
         rc, expired = run_job(command, args.output/(name+'.log'), args.timeout)
-        failed |= bool(rc or expired)
         capture = json.loads(path.read_text()) if path.exists() else dict(**job, cells=[], error='missing output')
         batches = [c.get('contract', {}).get('batch') for c in capture.get('cells', [])]
-        if sorted(batches, key=str) != sorted(payload['batches'], key=str):
+        if rc == 1 and not expired and _complete_validation_failure(job, payload['batches'], capture):
+            rejected = True
+        elif rc or expired or batches != payload['batches'] or not capture.get('worker_complete'):
             failed = True
         capture['repeat'] = job['repeat']; captures.append(capture)
         if failed:
             break  # keep evidence, stop a broken campaign
     report = summarize(captures, repeats=payload['repeats'])
-    report.update(purpose=payload['purpose'], campaign_complete=not failed and len(captures)==len(payload['jobs']))
+    report.update(purpose=payload['purpose'], validation_rejected=rejected, campaign_complete=not failed and len(captures)==len(payload['jobs']))
     if failed:
         report['ratios'] = []
     write_json(args.output/'consumer-report.json', report)
-    if failed:
+    if failed or rejected:
         raise SystemExit(1)

@@ -12,10 +12,12 @@ BATCHES = (1, 4, 16, 64, 256, 1024)
 OPERATIONS = ('inverse_dynamics', 'end_effector_pose', 'forward_dynamics')
 THIRD_FIELD = {'inverse_dynamics': 'a', 'forward_dynamics': 'u'}
 ROBOTS = ('iiwa14', 'go2')
+EXTRA_ROBOTS = ('g1',)
+EXTRA_BATCHES = (4096, 16384)
 
 
 def contract(operation, batch, nq, nv, fixture_sha256):
-    if operation not in OPERATIONS or batch not in BATCHES or min(nq, nv) < 1:
+    if operation not in OPERATIONS or batch not in BATCHES + EXTRA_BATCHES or min(nq, nv) < 1:
         raise ValueError('outside the first consumer slice')
     if len(fixture_sha256) != 64 or any(c not in '0123456789abcdef' for c in fixture_sha256):
         raise ValueError('fixture identity must be SHA256')
@@ -44,7 +46,7 @@ def compatible(a, b):
     return (isinstance(a, dict) and isinstance(b, dict)
             and required <= a.keys() and required <= b.keys() and a['schema'] == VERSION and a == b
             and a['boundaries'] == ['host', 'gpu']
-            and isinstance(a['batch'], int) and a['batch'] in BATCHES
+            and isinstance(a['batch'], int) and a['batch'] in BATCHES + EXTRA_BATCHES
             and all(isinstance(a[k], dict) and isinstance(a[k].get('width'), int)
                     and a[k]['width'] > 0 and a[k].get('bytes') == 4*a['batch']*a[k]['width']
                     and a[k].get('dtype') == 'float32' and a[k].get('layout') == 'row-major'

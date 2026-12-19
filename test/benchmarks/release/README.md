@@ -34,6 +34,38 @@ ceiling, capped by batch, as separate variants with equal repeats. There is no
 tuning sweep or timing-based choice. Warning labels remain visible in
 the aggregation contract; this bounded slice uses strict policy.
 
+### Optional cuSADi2 front ends
+
+Set `CUSADI2_PYTHON` to an interpreter with a clean editable cuSADi2 checkout at
+`433b3e9f441ef3ad315e4cfb49a30a4fca811cc2`, JAX, MuJoCo and CasADi. For the
+Pinocchio front end also set `PIN_CASADI_PYTHON` to an interpreter with
+`pinocchio.casadi` and a compatible CasADi. Both are optional and run in separate
+processes outside GRiD's Python environment. Use a clean CUDA compiler environment.
+This command previews a correctness check. To run it, add `--execute` and a fresh
+`--output` directory while holding the shared correctness reservation.
+
+```bash
+.venv/bin/python -m test.benchmarks.release.collect --stage consumers \
+  --robots g1 --operations forward_dynamics end_effector_pose \
+  --backends grid_cuda pinocchio_plain cusadi2_pin cusadi2_jax \
+  --batches 256 1024 4096 16384 --correctness-only
+```
+
+The g1 pilot supports these two operations. Batches 4096 and 16384 are
+exploratory. Keep both front ends separate across the whole matrix. The FP32
+level kernels include any coordinate conversion in the plan. The host call
+includes upload, evaluation and download. The device call takes device buffers
+and waits for the result. Compare only like dense boundaries. Leave launch
+settings at the shipped defaults and label any separate tuning experiment.
+
+A fully evaluated optional front end that misses strict accuracy remains
+visible with its failed cells excluded. Other workers still run. The command
+returns a failure code even if the campaign finished. Check `validation_rejected`,
+`campaign_complete`, per-repeat status and the raw worker files. A timeout,
+setup failure or partial result stops collection and suppresses all ratios.
+Correctness runs collect no timing samples.
+
+
 Dry planning (no build, GPU use or timing):
 
 ```bash
