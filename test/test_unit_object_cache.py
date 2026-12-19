@@ -301,3 +301,17 @@ def test_numerics_change_recompiles_all_units(env, monkeypatch):
     monkeypatch.setattr(_cache, "_NUMERICS", "future")
     _build(src, objects)
     assert len(fake.compiled) == 3
+
+
+def test_build_reports_actual_units_after_link_in_callers_context(env):
+    from grid_rbd._cache_events import observe_wrapper
+    _, src, objects = env
+    with observe_wrapper() as outer:
+        _build(src, objects)
+        with observe_wrapper() as inner:
+            _build(src, objects)
+        (src / "wrapper_core.cu").write_text("// changed")
+        _build(src, objects)
+        _build(src, objects, reuse=False)
+    assert outer == [(3, 0), (1, 2), (3, 0)]
+    assert inner == [(0, 3)]

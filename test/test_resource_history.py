@@ -139,18 +139,33 @@ def test_unseen_recipe_keeps_its_cold_allowance_after_smaller_builds(tmp_path):
     assert h.predict_kb('wrapper', 'go2', 'new', 4, 16 * GIB) == 16 * GIB
 
 
-@pytest.mark.parametrize("peak", [800_000, GIB, 2 * GIB - 1])
-def test_wrapper_relink_does_not_predict_a_cold_compile(tmp_path, peak):
-    history = resource_history.ClassHistory(tmp_path / 'classes.json')
-    # A link-only wrapper can print BUILT even when every object was cached.
-    history.record('wrapper', 'arm', 'a', 2, peak, proc_kb=peak)
-    assert history.predict_kb('wrapper', 'arm', 'a', 2, 8 * GIB) == 8 * GIB
-    assert history.largest_kb(2, 8 * GIB) == 8 * GIB
+@pytest.mark.parametrize("peak", [800_000, GIB, 3 * GIB, 12 * GIB])
+def test_wrapper_legacy_peaks_can_only_raise_a_cold_charge(tmp_path, peak):
+    path = tmp_path / 'classes.json'
+    path.write_text(json.dumps(dict(schema=1, classes={
+        'wrapper|arm|a': {'2': dict(tree_kb=peak, proc_kb=peak)}})))
+    history = resource_history.ClassHistory(path)
+    assert history.predict_kb('wrapper', 'arm', 'a', 2, 8 * GIB) == max(8 * GIB, peak)
+    assert history.largest_kb(2, 8 * GIB) == max(8 * GIB, peak)
     assert history.predict_kb('wrapper', 'arm', 'a', 1, 8 * GIB) == 8 * GIB
-    history.record('wrapper', 'arm', 'a', 2, 2 * GIB, proc_kb=GIB)
-    assert history.predict_kb('wrapper', 'arm', 'a', 2, 8 * GIB) == 2 * GIB
-    history.record('wrapper', 'arm', 'a', 2, 4 * GIB, proc_kb=2 * GIB)
-    assert history.predict_kb('wrapper', 'arm', 'a', 2, 8 * GIB) == 4 * GIB
+    history.record('wrapper', 'arm', 'a', 2, GIB, proc_kb=GIB)
+    history = resource_history.ClassHistory(path)
+    assert history.predict_kb('wrapper', 'arm', 'a', 2, 8 * GIB) == max(GIB, peak)
+
+
+@pytest.mark.parametrize("change", [
+    {"total": 0}, {"reused": 1}, {"compiled": 1}, {"compiled": True},
+    {"total": 3.0}, {"status": "RELINK"}, {"status": "PARTIAL"}, {"status": "UNKNOWN"},
+])
+def test_wrapper_build_requires_a_single_consistent_count_record(change):
+    def line(**overrides):
+        data = dict(status="BUILT", compiled=3, reused=0, total=3)
+        return "GRID_WRAPPER_UNITS " + json.dumps(data | overrides) + "\n"
+    check = lambda text: history.confirmed_build("wrapper", "BUILT go2 abc\ncache miss\n" + text)
+    assert check(line())
+    for bad in ("", "GRID_WRAPPER_UNITS {", line() * 2, line(**change)):
+        assert not check(bad)
+
 
 
 def test_shard_measurements_follow_parameterized_targets(tmp_path):
@@ -220,7 +235,8 @@ def test_import_seeds_cold_builds_from_a_finished_run(tmp_path):
     (run / 'resource-identities.json').write_text(json.dumps(dict(
         warm00_go2=ident('wrapper', 'go2', 'k1'), warm01_iiwa14=ident('wrapper', 'iiwa14', 'k2'),
         prewarm_go2=ident('native', 'go2', 'k3'))))
-    (run / 'warm00_go2.log').write_text('BUILT go2 abc\n')
+    (run / 'warm00_go2.log').write_text(
+        'BUILT go2 abc\nGRID_WRAPPER_UNITS {"status":"BUILT","compiled":3,"reused":0,"total":3}\n')
     (run / 'warm00_go2.time').write_text('\tMaximum resident set size (kbytes): 1000\n')
     (run / 'warm01_iiwa14.log').write_text('HIT iiwa14 abc\n')            # cache hit: skipped
     (run / 'prewarm_go2.log').write_text('compiling runner arch=sm_120\n')
@@ -229,7 +245,7 @@ def test_import_seeds_cold_builds_from_a_finished_run(tmp_path):
     h = resource_history.ClassHistory(tmp_path / 'class.json')
     assert resource_history.import_run(h, run, ledger) == 2
     name = resource_history.recipe_name(dict(robot='go2'))
-    assert h.rows[f'wrapper|go2|{name}'] == {'2': dict(tree_kb=4000, proc_kb=1000, secs=9.0)}
+    assert h.rows[f'wrapper|go2|{name}'] == {'2': dict(tree_kb=4000, proc_kb=1000, secs=9.0, full=True)}
     assert list(h.rows[f'native|go2|{name}']) == ['1']
     assert not any(key.startswith('wrapper|iiwa14') for key in h.rows)
 
@@ -309,7 +325,7 @@ def test_a_malformed_class_does_not_discard_the_others(tmp_path):
     path = tmp_path / 'class.json'
     path.write_text(json.dumps(dict(schema=1, classes={
         'wrapper|go2|bad': {'2': {'tree_kb': -1}},
-        'wrapper|iiwa14|ok': {'2': {'tree_kb': 3 * GIB, 'proc_kb': GIB, 'secs': 5}}})))
+        'wrapper|iiwa14|ok': {'2': {'full': True, 'tree_kb': 3 * GIB, 'proc_kb': GIB, 'secs': 5}}})))
     h = resource_history.ClassHistory(path)
     assert list(h.rows) == ['wrapper|iiwa14|ok']
     assert h.predict_kb('wrapper', 'iiwa14', 'ok', 2, 16 * GIB) == 3 * GIB

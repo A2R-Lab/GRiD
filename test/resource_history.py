@@ -89,6 +89,23 @@ def log_shows_build(text: str) -> bool:
     return any(marker in text for marker in BUILD_MARKERS)
 
 
+def confirmed_build(kind: str, text: str) -> bool:
+    """Legacy wrapper logs guessed from duration. Only trust an explicit full build."""
+    if kind != "wrapper":
+        return log_shows_build(text)
+    prefix = "GRID_WRAPPER_UNITS "
+    rows = [line[len(prefix):] for line in text.splitlines() if line.startswith(prefix)]
+    if len(rows) != 1:
+        return False
+    try:
+        row = json.loads(rows[0])
+    except ValueError:
+        return False
+    return (isinstance(row, dict) and row.get("status") == "BUILT"
+            and all(type(row.get(k)) is int for k in ("compiled", "reused", "total"))
+            and row["compiled"] == row["total"] > 0 and row["reused"] == 0)
+
+
 def recipe_name(recipe: object) -> str:
     return hashlib.sha256(json.dumps(recipe, sort_keys=True).encode()).hexdigest()[:16]
 
@@ -130,6 +147,10 @@ def _valid_classes(raw: object, source: Path) -> dict[str, dict[str, dict]]:
             continue
         rows[key] = {u: dict(tree_kb=int(v['tree_kb']), proc_kb=int(v.get('proc_kb', 0)),
                              secs=float(v.get('secs', 0.0))) for u, v in row.items()}
+        if key.startswith('wrapper|'):
+            for u, sample in rows[key].items():
+                if row[u].get('full') is True:
+                    sample['full'] = True
     return rows
 
 
@@ -145,7 +166,7 @@ class ClassHistory:
     may hold another: reads and writes take a thread lock, and a write merges
     the stored maxima under a file lock before it replaces the file."""
 
-    shows_build = staticmethod(log_shows_build)
+    shows_build = staticmethod(confirmed_build)
 
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -167,11 +188,15 @@ class ClassHistory:
     def _merge(rows: dict, key: str, units: str, sample: dict) -> None:
         cur = rows.setdefault(key, {}).get(units, dict(tree_kb=0, proc_kb=0, secs=0.0))
         rows[key][units] = {f: max(cur[f], sample[f]) for f in ('tree_kb', 'proc_kb', 'secs')}
+        if cur.get('full') or sample.get('full'):
+            rows[key][units]['full'] = True
 
     def record(self, kind, robot, name, units, tree_kb, proc_kb=0, secs=0.0) -> None:
         if tree_kb <= 0:
             return
         sample = dict(tree_kb=int(tree_kb), proc_kb=max(0, int(proc_kb)), secs=max(0.0, float(secs)))
+        if kind == 'wrapper':  # callers admit only confirmed cold builds
+            sample['full'] = True
         with self._lock:
             self._merge(self.rows, self.key(kind, robot, name), str(int(units)), sample)
             try:
@@ -220,16 +245,16 @@ class ClassHistory:
         """What admission charges a recorded class before margin, or None when
         nothing bounds it. A measurement at this width is charged in full; a
         bound from another width never exceeds the floor it replaces."""
-        # A wrapper can report BUILT for a relink of cached objects.
-        # A sample below 2 GiB alone cannot qualify a cold wrapper at any width.
+        # A legacy wrapper observation can raise the charge at its width,
+        # but it did not distinguish a full compile from a relink.
+        observed = row.get(str(units), {}).get('tree_kb', 0)
         if kind == 'wrapper':
-            row = {width: sample for width, sample in row.items()
-                   if sample['tree_kb'] >= 2 * GIB_KB}
+            row = {u: sample for u, sample in row.items() if sample.get('full')}
         peak = cls._at(row, units)
         if peak is None:
-            return None
+            return max(floor_kb, observed) if observed else None
         # Small jobs vary by more than the margin: never charge under 1 GiB.
-        return max(GIB_KB, peak if str(units) in row else min(peak, floor_kb))
+        return max(GIB_KB, observed, peak if str(units) in row else min(peak, floor_kb))
 
     def predict_kb(self, kind, robot, name, units, floor_kb: int) -> int:
         """Use the measured recipe or its cold allowance, never a different
@@ -272,7 +297,7 @@ def import_run(history: 'ClassHistory', compile_dir: Path, ledger: dict) -> int:
     for name, ident in identities.items():
         log = compile_dir / f'{name}.log'
         entry = ledger.get(ident['key'])
-        if not entry or not log.exists() or not log_shows_build(log.read_text(errors='replace')):
+        if not entry or not log.exists() or not confirmed_build(ident['kind'], log.read_text(errors='replace')):
             continue
         time_file = compile_dir / f'{name}.time'
         m = re.search(r'Maximum resident set size \(kbytes\):\s*(\d+)',

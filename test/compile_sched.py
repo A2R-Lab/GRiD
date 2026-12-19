@@ -457,8 +457,8 @@ class RamScheduler:
             text = Path(job.log_path).read_text(errors="replace")
         except OSError:
             return
-        if self.class_history.shows_build(text):   # a cache hit measures a relink
-            kind, robot, name, units = job.klass
+        kind, robot, name, units = job.klass
+        if self.class_history.shows_build(kind, text):
             self.class_history.record(kind, robot, name, units, result.peak_kb,
                                       result.proc_kb, result.secs)
 

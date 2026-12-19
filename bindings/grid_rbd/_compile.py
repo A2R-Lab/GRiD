@@ -18,7 +18,7 @@ attached.
 """
 from __future__ import annotations
 
-from ._cache_events import record_cache_event
+from ._cache_events import record_cache_event, record_wrapper_units
 
 import contextlib
 import importlib.resources
@@ -909,7 +909,7 @@ def _build_units(cmd: list[str], source_dir: Path, out_so: Path, arch: str,
                   + (" (+ " + " ".join(core_flags) + " for the core unit)" if core_flags else "") + "\n")
         log.write("$ " + " ".join([nvcc, "--shared", "-o", str(out_so), "<units>.o"] + link_flags) + "\n\n")
 
-    def one(unit: Path) -> tuple[Path, int, float, str]:
+    def one(unit: Path) -> tuple[Path, int, bool, str]:
         ucmd = compile_cmd + (list(core_flags or []) if unit.stem == "wrapper_core" else []) \
             + _split_compile_flags(unit.stem)
         cached = None
@@ -924,7 +924,7 @@ def _build_units(cmd: list[str], source_dir: Path, out_so: Path, arch: str,
                 os.utime(cached)   # a hit is a use: keeps it out of _prune_object_cache
                 with lock, log_path.open("a") as log:
                     log.write(f"[{unit.stem}] cached {cached.name}\n")
-                return cached, 0, 0.0, ""
+                return cached, 0, False, ""
         record_cache_event("wrapper-object", "miss" if cached is not None and reuse_objects else "bypass")
         obj = build_dir / (unit.stem + ".o")
         ulog = build_dir / (unit.stem + ".log")
@@ -940,7 +940,7 @@ def _build_units(cmd: list[str], source_dir: Path, out_so: Path, arch: str,
             # publish atomically (another build may be producing the same key)
             publish_object(obj, cached)
             obj = cached
-        return obj, r.returncode, secs, ulog.read_text()
+        return obj, r.returncode, True, ulog.read_text()
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as ex:
         results = list(ex.map(one, units))
@@ -964,7 +964,8 @@ def _build_units(cmd: list[str], source_dir: Path, out_so: Path, arch: str,
     for obj in objs:   # uncached objects: keep the store entry lean
         if object_cache_dir is None or Path(obj).parent != object_cache_dir:
             Path(obj).unlink(missing_ok=True)
-    compiled = sum(1 for _, _, secs, _ in results if secs > 0)
+    compiled = sum(built for _, _, built, _ in results)
+    record_wrapper_units(compiled, len(units) - compiled)
     _log.info("grid_rbd: built %s from %d units (%d compiled, %d from the object cache; build log: %s)",
               out_so.name, len(units), compiled, len(units) - compiled, log_path)
     if object_cache_dir is not None:

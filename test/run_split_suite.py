@@ -1298,27 +1298,35 @@ def warm_entries(modules: list[str] | None = None) -> list[tuple[str, dict]]:
     return out
 
 
-def _warm_one_entry(desc: str, entry: dict) -> tuple[str, float, str]:
-    """One warm_robot call. Returns (status, secs, detail)."""
+def _warm_one_entry(desc: str, entry: dict, *, counts=None) -> tuple[str, float, str]:
+    """Classify one warm_robot call by successful compile units, never duration."""
     sys.path.insert(0, str(REPO_ROOT))
     from grid_assets import robot_urdf  # noqa: PLC0415
     import grid_rbd  # noqa: PLC0415
+    from grid_rbd._cache_events import observe_wrapper
 
     kw = dict(entry)
     robot = kw.pop("robot")
     t0 = time.monotonic()
     try:
-        if "urdf_string" in kw:  # a recorded request for a model the test wrote itself
-            key, _so_path, _meta = grid_rbd.warm_robot(name=f"__split_warm_{robot}", **kw)
-            dt = time.monotonic() - t0
-            return ("HIT" if dt < 5.0 else "BUILT"), dt, key[:12]
-        urdf = robot_urdf(robot)
-        if not urdf.exists():
-            return "SKIP", 0.0, f"no urdf: {urdf}"
-        key, _so_path, _meta = grid_rbd.warm_robot(
-            name=f"__split_warm_{robot}", urdf_path=str(urdf), **kw)
+        if "urdf_string" not in kw:
+            urdf = robot_urdf(robot)
+            if not urdf.exists():
+                return "SKIP", 0.0, f"no urdf: {urdf}"
+            kw["urdf_path"] = str(urdf)
+        with observe_wrapper() as observed:
+            key, _, _ = grid_rbd.warm_robot(name=f"__split_warm_{robot}", **kw)
         dt = time.monotonic() - t0
-        return ("HIT" if dt < 5.0 else "BUILT"), dt, key[:12]
+        if len(observed) != 1:
+            return "UNKNOWN", dt, key[:12]
+        compiled, reused = observed[0]
+        if counts is not None:
+            counts.update(compiled=compiled, reused=reused, total=compiled + reused)
+        if compiled:
+            status = "PARTIAL" if reused else "BUILT"
+        else:
+            status = "RELINK" if reused else "HIT"
+        return status, dt, key[:12]
     except Exception as exc:  # a warm failure must never stop Phase B
         return "COMPILE-FAIL", time.monotonic() - t0, repr(exc)[:200]
 
@@ -1328,11 +1336,13 @@ def warm_one_worker(spec_path: str) -> int:
     pool (test/compile_sched.py wraps this process with /usr/bin/time -v) and
     write its outcome JSON where the parent expects it."""
     spec = json.loads(Path(spec_path).read_text())
-    status, secs, detail = _warm_one_entry(spec["desc"], spec["entry"])
-    Path(spec["result_path"]).write_text(json.dumps(
-        {"desc": spec["desc"], "status": status, "secs": secs, "detail": detail}))
+    counts = {}
+    status, secs, detail = _warm_one_entry(spec["desc"], spec["entry"], counts=counts)
+    result = dict(desc=spec["desc"], status=status, secs=secs, detail=detail, units=counts)
+    Path(spec["result_path"]).write_text(json.dumps(result))
     print(f"{status} {spec['desc']} {detail}", flush=True)
-    return 0 if status in ("HIT", "BUILT", "SKIP") else 1
+    print("GRID_WRAPPER_UNITS " + json.dumps(dict(status=status, **counts)), flush=True)
+    return 0 if status in ("HIT", "BUILT", "PARTIAL", "RELINK", "UNKNOWN", "SKIP") else 1
 
 
 def phase_warm(out_dir: Path) -> list[tuple[str, str, float, str]]:
@@ -2011,7 +2021,7 @@ def report_pool(pool, out_dir: Path) -> int:
     for name, res in sorted(pool.results.items()):
         detail = ""
         rp = cdir / f"{name}.result.json"
-        if rp.exists():  # wrapper warm job: result JSON carries HIT/BUILT
+        if rp.exists():  # wrapper warm job: result JSON carries unit counts
             try:
                 r = json.loads(rp.read_text())
                 detail = f"{r['status']} {r['detail']}"
