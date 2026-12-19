@@ -31,16 +31,10 @@ if shutil.which("nvcc") is None:
     pytest.skip("nvcc not on PATH; grid-rbd register_robot requires it", allow_module_level=True)
 
 from test.cuda_equivalents.polynomial_coupling_model import write_polynomial_chain
+from .wrapper_models import POLYNOMIAL_ALGORITHMS as _SUPPORTED
 
 pytestmark = pytest.mark.python_wrappers
 
-_SUPPORTED = ["inverse_dynamics", "crba", "minv", "forward_dynamics", "aba",
-              "inverse_dynamics_gradient", "forward_dynamics_gradient",
-              "end_effector_pose", "end_effector_pose_gradient",
-              "frame_jacobian", "frame_jacobian_dot", "frame_velocity", "frame_acceleration",
-              "frame_velocity_gradient", "frame_acceleration_gradient",
-              "integrator", "integrator_gradient", "generalized_gravity", "nonlinear_effects",
-              "inverse_dynamics_regressor", "com", "ccrba", "energy"]
 _B = 4
 _TOL = 3e-4
 

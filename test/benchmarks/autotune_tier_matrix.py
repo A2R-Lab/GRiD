@@ -16,17 +16,14 @@ The wrapper instantiates every kernel/host launcher at
 `grid::launch_cfg<GRID_ALGO_*>::TIER` (bindings/grid_rbd/wrapper_template.cu),
 and that table is baked by gen_add_launch_config_helpers from
 `grid_assets/launch_configs/<resolved-robot>/<DEFAULT_GPU>.json`
-(grid_codegen/_launch_config.py:load_launch_config). The robot is resolved from
-the URDF FILENAME STEM, exact-directory-match first
-(bindings/grid_rbd/_compile.py:_resolve_launch_config_robot). So per tier we:
+(grid_codegen/launch_config.py:load_launch_config). Per tier we pass the probe
+ID explicitly through precompile:
   1. write a TEMPORARY probe config dir
      grid_assets/launch_configs/tierprobe_<robot>_<tier>/<DEFAULT_GPU>.json whose
      host `bases` force EVERY launch-config algo to that tier (both bases);
-  2. copy the robot's URDF to <tmp>/tierprobe_<robot>_<tier>.urdf so the stem
-     resolves to that probe dir (verified by a pre-flight load_launch_config
-     call before any build — never assumed);
-  3. run autotune_ffi.autotune_base on the probe name (its module-level
-     get_urdf_path is redirected to the probe URDF for the probe name only).
+  2. check the resolved build plan for the original URDF and the explicit
+     table before compiling.
+  3. run autotune_ffi.autotune_base with the same robot and table ID.
 warm_robot folds the RESOLVED launch config into the .so cache key
 (bindings/grid_rbd/__init__.py, code_options["launch_config"]), so the three
 tier builds land in three distinct content-keyed cache entries and are REUSED
@@ -34,8 +31,8 @@ on rerun (3 builds/robot/base total). Probe config dirs are deleted afterwards
 (--keep-probes to inspect them); recreating them identically cache-hits.
 
 INTEGRITY GUARDS:
-  * pre-flight: the probe stem must resolve to the probe dir and
-    load_launch_config must return every algo at the forced tier, else abort
+  * pre-flight: the explicit ID must resolve to the probe dir and
+    the build plan must include every algo at the forced tier, else abort
     before building anything.
   * post-build: each algo's introspected kernel ceiling
     (handle.kernel_max_threads, the E1 ABI) must be <= the forced tier's
@@ -68,23 +65,18 @@ import argparse
 import contextlib
 import json
 import platform
-import shutil
 import sys
-import tempfile
 from pathlib import Path
 
 THIS = Path(__file__).resolve()
 REPO_ROOT = THIS.parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
-# Reuse autotune_ffi's measurement machinery wholesale (module import so the
-# probe URDF redirect below can patch ITS get_urdf_path binding, not ours).
 from test.benchmarks import autotune_ffi as af  # noqa: E402
 from grid_codegen.launch_config import (  # noqa: E402
     LAUNCH_CONFIG_DEFAULT_GPU,
     LAUNCH_CONFIG_TIER_SYMBOL,
     _launch_configs_dir,
-    load_launch_config,
 )
 from grid_codegen.algo_registry import build_launch_config_algo_to_symbol  # noqa: E402
 
@@ -126,61 +118,43 @@ def _probe_config_doc(tier):
 
 @contextlib.contextmanager
 def _probe_environment(robot, tier, keep=False):
-    """Create the probe config dir + probe-stem URDF copy; yield (stem, urdf).
-
-    The probe file MUST be named <LAUNCH_CONFIG_DEFAULT_GPU>.json: the codegen
-    bake calls load_launch_config without a gpu argument
-    (grid_codegen/_launch_config.py, gen_add_launch_config_helpers)."""
+    """Keep the URDF unchanged. Only the explicit launch table varies."""
     stem = f"{PROBE_PREFIX}{robot}_{tier}"
-    probe_dir = Path(_launch_configs_dir()) / stem
-    probe_dir.mkdir(parents=True, exist_ok=True)
-    (probe_dir / f"{LAUNCH_CONFIG_DEFAULT_GPU}.json").write_text(
-        json.dumps(_probe_config_doc(tier), indent=2, sort_keys=True) + "\n")
-    tmpdir = tempfile.mkdtemp(prefix="grid_tierprobe_")
+    if Path(stem).name != stem:
+        raise ValueError(f"invalid probe ID {stem!r}")
+    folder = Path(_launch_configs_dir()) / stem
+    path = folder / f"{LAUNCH_CONFIG_DEFAULT_GPU}.json"
+    content = json.dumps(_probe_config_doc(tier), indent=2, sort_keys=True) + "\n"
+    # Never overwrite or remove a previously retained probe or a user's table.
+    created = not folder.exists()
+    if created:
+        folder.mkdir()
+        path.write_text(content)
+    elif not path.is_file() or path.read_text() != content:
+        raise FileExistsError(f"Different launch table already exists in {folder}")
     try:
-        urdf_src = af.get_urdf_path(robot)   # real resolver (patch not active here)
-        probe_urdf = Path(tmpdir) / f"{stem}.urdf"
-        shutil.copyfile(urdf_src, probe_urdf)
-        yield stem, probe_urdf
+        yield stem
     finally:
-        shutil.rmtree(tmpdir, ignore_errors=True)
-        if not keep:
-            shutil.rmtree(probe_dir, ignore_errors=True)
+        if created and not keep:
+            path.unlink()
+            folder.rmdir()
 
 
-@contextlib.contextmanager
-def _patched_urdf(stem, probe_urdf):
-    """Redirect autotune_ffi's get_urdf_path for the probe name ONLY (smallest
-    wrapper over its internals; autotune_ffi.py itself is untouched)."""
-    orig = af.get_urdf_path
+def _preflight(stem, urdf, tier, bases):
+    """Check the exact codegen options the wrapper will use, without building."""
+    from grid_rbd import build_plan
 
-    def patched(robot):
-        return str(probe_urdf) if robot == stem else orig(robot)
-
-    af.get_urdf_path = patched
-    try:
-        yield
-    finally:
-        af.get_urdf_path = orig
-
-
-def _preflight(stem, probe_urdf, tier, bases):
-    """Prove (never assume) the loader resolves the probe: the stem must map to
-    the probe dir, and load_launch_config must return EVERY algo at the forced
-    tier for each requested base. Raises RuntimeError before any build."""
-    from grid_rbd._compile import _resolve_launch_config_robot
-    resolved = _resolve_launch_config_robot(str(probe_urdf))
-    if resolved != stem:
-        raise RuntimeError(
-            f"probe pre-flight: URDF stem {stem!r} resolved to launch-config "
-            f"robot {resolved!r} — the probe dir was not picked up")
     want_sym = LAUNCH_CONFIG_TIER_SYMBOL[tier]
     n_algos = len(build_launch_config_algo_to_symbol())
     for base in bases:
-        cfg = load_launch_config(stem, base == "floating", profile=PROFILE)
+        opts = build_plan(stem, urdf, floating_base=base == "floating",
+                          launch_config_robot=stem)["code_options"]
+        if opts["launch_config_robot"] != stem:
+            raise RuntimeError(f"probe pre-flight: build did not select {stem}")
+        cfg = opts["launch_config"]
         if len(cfg) != n_algos:
             raise RuntimeError(
-                f"probe pre-flight: load_launch_config({stem}, {base}) returned "
+                f"probe pre-flight: build plan for {stem}, {base} returned "
                 f"{len(cfg)}/{n_algos} algos — probe config incomplete")
         bad = {s: c for s, c in cfg.items() if c["tier"] != want_sym}
         if bad:
@@ -227,59 +201,58 @@ def sweep_tier(robot, base, tier, n, iters, warmup, want_algos, build_algos,
     sweeps; problems: [{algo, error}]; status: ok|build_failed|probe_not_applied."""
     cells, problems = {}, []
     status = "ok"
-    with _probe_environment(robot, tier, keep=keep_probes) as (stem, probe_urdf):
-        _preflight(stem, probe_urdf, tier, [base])
-        with _patched_urdf(stem, probe_urdf):
-            for algo_sym, _arity in af.ALGOS:
-                if want_algos and algo_sym not in want_algos:
-                    continue
-                key = af.SYMBOL_TO_KEY.get(algo_sym)
-                if key is None:
-                    continue
-                try:
-                    # One algo per call = per-algo fault isolation (a heavy
-                    # algo's launch failure can't eat the rest of the tier).
-                    # The probe .so build happens on the FIRST call; every
-                    # later call is a content-keyed cache hit.
-                    picks, max_perf = af.autotune_base(
-                        stem, base, n, iters, warmup, {algo_sym},
-                        build_algos=build_algos, surface=SURFACE)
-                except Exception as e:  # noqa: BLE001 — report, don't crash (task contract)
-                    err = f"{type(e).__name__}: {e}"
-                    problems.append({"algo": key, "error": err[:500]})
-                    if _looks_like_build_failure(err):
-                        status = "build_failed"
-                        print(f"  !! {robot}/{base}/{tier}: probe .so build failed — "
-                              f"skipping the rest of this tier\n     {err[:200]}")
-                        break
-                    print(f"  !! {robot}/{base}/{tier}/{key}: sweep failed ({err[:160]})")
-                    continue
-                pk = picks.get(key)
-                if pk is None:
-                    problems.append({"algo": key, "error": "no pick (all thread "
-                                     "candidates failed to launch, or algo absent "
-                                     "from this surface/subset .so)"})
-                    continue
-                ceiling = af._tier_max_threads(tier, max_perf)
-                kmax = int(pk["kernel_max_threads"])
-                if kmax > ceiling:
-                    # A ceiling ABOVE the forced tier's launch-bounds cap proves
-                    # the probe config was not applied to this kernel.
-                    status = "probe_not_applied"
-                    problems.append({"algo": key, "error":
-                                     f"kernel ceiling {kmax} > forced {tier} "
-                                     f"cap {ceiling} — probe NOT applied"})
-                    print(f"  !! {robot}/{base}/{tier}/{key}: kernel ceiling {kmax} "
-                          f"exceeds forced-{tier} cap {ceiling} — PROBE NOT APPLIED")
-                    continue
-                cells[key] = {
-                    "max_threads": kmax,                        # E1 introspection
-                    "max_threads_source": pk.get("tier_source"),
-                    "min_smem": _min_smem(limits, robot, base, key, tier),
-                    "suggested_threads": {PROFILE: int(pk["threads"])},
-                    "us_at_optimal": {PROFILE: float(pk["us"])},
-                    "batch_N": int(n),
-                }
+    with _probe_environment(robot, tier, keep=keep_probes) as stem:
+        _preflight(stem, af.get_urdf_path(robot), tier, [base])
+        for algo_sym, _arity in af.ALGOS:
+            if want_algos and algo_sym not in want_algos:
+                continue
+            key = af.SYMBOL_TO_KEY.get(algo_sym)
+            if key is None:
+                continue
+            try:
+                # One algo per call = per-algo fault isolation (a heavy
+                # algo's launch failure can't eat the rest of the tier).
+                # The probe .so build happens on the FIRST call; every
+                # later call is a content-keyed cache hit.
+                picks, max_perf = af.autotune_base(
+                    robot, base, n, iters, warmup, {algo_sym},
+                    build_algos=build_algos, surface=SURFACE, launch_config_robot=stem)
+            except Exception as e:  # noqa: BLE001 — report, don't crash (task contract)
+                err = f"{type(e).__name__}: {e}"
+                problems.append({"algo": key, "error": err[:500]})
+                if _looks_like_build_failure(err):
+                    status = "build_failed"
+                    print(f"  !! {robot}/{base}/{tier}: probe .so build failed — "
+                          f"skipping the rest of this tier\n     {err[:200]}")
+                    break
+                print(f"  !! {robot}/{base}/{tier}/{key}: sweep failed ({err[:160]})")
+                continue
+            pk = picks.get(key)
+            if pk is None:
+                problems.append({"algo": key, "error": "no pick (all thread "
+                                 "candidates failed to launch, or algo absent "
+                                 "from this surface/subset .so)"})
+                continue
+            ceiling = af._tier_max_threads(tier, max_perf)
+            kmax = int(pk["kernel_max_threads"])
+            if kmax > ceiling:
+                # A ceiling ABOVE the forced tier's launch-bounds cap proves
+                # the probe config was not applied to this kernel.
+                status = "probe_not_applied"
+                problems.append({"algo": key, "error":
+                                 f"kernel ceiling {kmax} > forced {tier} "
+                                 f"cap {ceiling} — probe NOT applied"})
+                print(f"  !! {robot}/{base}/{tier}/{key}: kernel ceiling {kmax} "
+                      f"exceeds forced-{tier} cap {ceiling} — PROBE NOT APPLIED")
+                continue
+            cells[key] = {
+                "max_threads": kmax,                        # E1 introspection
+                "max_threads_source": pk.get("tier_source"),
+                "min_smem": _min_smem(limits, robot, base, key, tier),
+                "suggested_threads": {PROFILE: int(pk["threads"])},
+                "us_at_optimal": {PROFILE: float(pk["us"])},
+                "batch_N": int(n),
+            }
     return cells, problems, status
 
 

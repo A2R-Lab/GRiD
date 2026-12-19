@@ -1,16 +1,8 @@
-name: Peer Suites (opt-in)
+name: Peer Suites
 
-# OPT-IN lane (user decision 2026-09-17): runs the peer-product submodule
-# suites — external/RBDReference (Pinocchio equivalence, CPU) and
-# external/URDFParser (parser units) — AT THEIR PINNED SHAs. Deliberately NOT
-# part of the default cpu-lane in verify-gpu-proof.yml: each peer repo now has
-# its own CI on push, and this lane exists to prove the exact pinned
-# combination inside GRiD on demand (e.g. before/after a pin bump).
-#
-# Triggers: manual dispatch, plus a self-validation run when this workflow
-# file itself changes. (workflow_dispatch is only offered by GitHub once the
-# file exists on the default branch — until the branch merges, the
-# paths-filtered push trigger is what exercises it.)
+# Check both pinned peers on pull requests and pushes to main and dev.
+# Manual dispatch can also select the slow RBDReference cases.
+# Keep these jobs independent of the GRiD CPU lane and GPU proof.
 
 on:
   workflow_dispatch:
@@ -54,7 +46,17 @@ jobs:
         run: |
           RUNSLOW=""
           if [[ "${{ inputs.runslow }}" == "true" ]]; then RUNSLOW="--runslow"; fi
-          python -m pytest external/RBDReference/tests -q $RUNSLOW
+          python -m pytest external/RBDReference/tests -q $RUNSLOW \
+            --durations=0 --durations-min=0 --junitxml="$RUNNER_TEMP/rbdreference.xml"
+
+      - name: Save RBDReference test results
+        if: success() || failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rbdreference-results
+          path: ${{ runner.temp }}/rbdreference.xml
+          retention-days: 7
+          if-no-files-found: error
 
   urdfparser-suite:
     runs-on: ubuntu-latest

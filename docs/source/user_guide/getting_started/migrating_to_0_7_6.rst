@@ -105,8 +105,13 @@ with ``output_convention="mujoco"``). The standard interface is unchanged.
 
 ``grid_rbd.conventions.q_to_mujoco`` and ``q_from_mujoco`` with
 ``descriptor=handle.model_descriptor`` convert a configuration between the two
-layouts. ``RBDReference.equivalents.mujoco_convention.second_order_fd_pin_to_mjx``
-had the same swap as ``fdsva_so`` and returns the documented layout now.
+layouts.
+
+**Checkout-only · Developer oracle.** The comparison helper
+``RBDReference.equivalents.mujoco_convention.second_order_fd_pin_to_mjx``
+had the same swap as ``fdsva_so`` and now returns the documented layout.
+It lives in the RBDReference source checkout. Applications can use the
+conversions above without installing the test helpers.
 
 4. Geometric cost derivatives use the tangent state
 ---------------------------------------------------

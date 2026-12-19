@@ -38,10 +38,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.model_codegen import generator_for, project_from_source
 from RBDReference.tests import MANIFEST_PATH
 from RBDReference.tests.model_sources import iter_robot_cases, resolve_robot_spec
-from RBDReference.equivalents.reference_backend import build_project_adapter
 from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 
@@ -90,7 +89,7 @@ def _gen_header(robot, build_dir, target):
     prev = os.environ.get("GRID_CUDA_TARGET_SHARED_MEM_BYTES")
     os.environ["GRID_CUDA_TARGET_SHARED_MEM_BYTES"] = str(target)
     try:
-        cg = GRiDCodeGenerator(robot, DEBUG_MODE=False, NEED_PRINT_MAT=True, FILE_NAMESPACE="grid")
+        cg = generator_for(robot, DEBUG_MODE=False, NEED_PRINT_MAT=True, FILE_NAMESPACE="grid")
         with open(os.devnull, "w") as devnull, contextlib.redirect_stdout(devnull):
             cg.gen_all_code(algorithm_list=_SUBSET, output_path=str(build_dir / "grid.cuh"))
     finally:
@@ -171,7 +170,7 @@ def test_cuda_fd_du_output_spill_matches_full(tmp_path, robot_id, base_mode):
         resolved = resolve_robot_spec(spec)
     except RuntimeError as exc:
         pytest.skip(f"Could not resolve manifest {spec.robot_id}: {exc}")
-    pm = build_project_adapter(spec, resolved, base_mode=base_mode)
+    pm = project_from_source(spec, resolved, base_mode=base_mode)
     robot, nq, nv = pm.robot, pm.nq, pm.nv
     arch = _detect_cuda_arch()
 

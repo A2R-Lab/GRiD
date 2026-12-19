@@ -3,9 +3,16 @@ Gradient descent through GRiD with plain JAX
 
 This page solves inverse kinematics for the iiwa14 by gradient descent on the
 end-effector position error, with ``jax.grad`` running through GRiD's
-end-effector kinematics. It needs ``pip install "grid-rbd[jax]"``, a CUDA
-``jax`` wheel, ``nvcc`` on the path and a GPU, and no optimiser library. The
-complete script is ``examples/python/ik_gradient_descent.py`` in the repository.
+end-effector kinematics.
+
+**Wheel-only · GPU.** Download
+:download:`ik_gradient_descent.py <../../../../examples/python/ik_gradient_descent.py>`
+and run it from any directory. The wheel includes the iiwa14 model. You need
+``grid-rbd[jax]``, a CUDA build of JAX, an NVIDIA GPU and the
+:doc:`CUDA build tools <../getting_started/installation>`. For the tested
+JAX configuration, install both extras together::
+
+   python -m pip install "grid-rbd[jax]" "jax[cuda12]"
 
 What GRiD provides and what JAX provides
 -----------------------------------------
@@ -31,7 +38,7 @@ Load the robot
    import jax.numpy as jnp
    import grid_rbd
 
-   robot = grid_rbd.load_robot("grid_assets/robots/iiwa14.urdf", backend="jax")
+   robot = grid_rbd.load_robot(grid_rbd.example_urdf("iiwa14"), backend="jax")
    nq = robot.nq
 
 The first call generates and compiles the robot once; later calls load the
@@ -46,15 +53,12 @@ and goal configurations are offsets from a bent-elbow posture. The iiwa14
 zero configuration is fully stretched, where the position Jacobian is
 singular and gradient descent stalls, so the example stays away from it.
 
-.. code-block:: python
-
-   B = 8
-   q_nom = jnp.array([0.0, 0.6, 0.0, -1.2, 0.0, 0.9, 0.0], jnp.float32)
-   joint = jnp.arange(nq, dtype=jnp.float32)
-   item = jnp.arange(B, dtype=jnp.float32)[:, None]
-   q0 = q_nom + 0.2 * jnp.sin(0.9 * joint + 0.3 * item)
-   q_goal = q0 + 0.5 * jnp.sin(1.7 * joint + 0.8 * item + 1.0)
-   p_goal = robot.end_effector_pose(q_goal)[:, :3]
+.. literalinclude:: ../../../../examples/python/ik_gradient_descent.py
+   :language: python
+   :start-at: q_nom =
+   :end-at: p_goal = robot.end_effector_pose
+   :dedent: 4
+   :prepend: B = 8
 
 ``end_effector_pose`` returns ``[xyz, rpy]`` per end effector, so ``[:, :3]``
 keeps the position.
@@ -62,13 +66,11 @@ keeps the position.
 Loss and gradient
 -----------------
 
-.. code-block:: python
-
-   def loss(q):
-       p = robot.end_effector_pose(q)[:, :3]
-       return 0.5 * jnp.sum((p - p_goal) ** 2)
-
-   grad = jax.grad(loss)
+.. literalinclude:: ../../../../examples/python/ik_gradient_descent.py
+   :language: python
+   :start-at: def loss(q):
+   :end-at: grad = jax.grad(loss)
+   :dedent: 4
 
 The loss sums over the batch. Each target's error depends only on its own
 row of ``q``, so the gradient of the sum is the per-target gradient
@@ -79,13 +81,14 @@ problems.
 The descent as one GPU program
 ------------------------------
 
+.. literalinclude:: ../../../../examples/python/ik_gradient_descent.py
+   :language: python
+   :start-at: @jax.jit
+   :end-at: return jax.lax.fori_loop
+   :dedent: 4
+   :prepend: lr = 1.5
+
 .. code-block:: python
-
-   lr = 1.5
-
-   @jax.jit
-   def descend(q, steps):
-       return jax.lax.fori_loop(0, steps, lambda _, q: q - lr * grad(q), q)
 
    q = descend(q0, 300)
    err = jnp.linalg.norm(robot.end_effector_pose(q)[:, :3] - p_goal, axis=1)
@@ -100,14 +103,16 @@ Run it
 
 .. code-block:: shell
 
-   .venv/bin/python examples/python/ik_gradient_descent.py --steps 300 --batch 8
+   python ik_gradient_descent.py --steps 300 --batch 8
+
+For a custom URDF, use ``python ik_gradient_descent.py --urdf /path/to/arm.urdf``.
+The example assumes a fixed-base arm with seven scalar joints and tracks
+the first end effector. The initial posture, step size and 1 mm convergence
+check are tuned for the iiwa14.
 
 The inputs are fixed, so repeated runs agree to rounding. A JAX backward pass
-carries no byte-level guarantee (:ref:`repeatability`). The step size is the
-one tuning knob. The error decreases
-monotonically up to about ``lr = 2`` for these postures and diverges beyond
-that, as plain gradient descent does once the step exceeds the inverse of
-the Jacobian's largest squared singular value. Momentum, a line search or a
+carries no byte-level guarantee (:ref:`repeatability`). If the error grows,
+try a smaller step size with ``--lr``. Momentum, a line search or a
 Gauss-Newton step with ``robot.end_effector_pose_gradient`` all fit the same
 pattern; the handle supplies the Jacobian either way.
 

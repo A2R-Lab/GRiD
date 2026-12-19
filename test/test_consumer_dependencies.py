@@ -54,7 +54,7 @@ def case(tmp_path, monkeypatch):
     state = SimpleNamespace(compiles=0, scans=0, early=early, late=late,
                             header=header, source=source, mutate=None, fail_scan=False)
     monkeypatch.setattr(artifacts, "artifact_identity", lambda arch: {
-        "key_schema": artifacts._KEY_SCHEMA, "artifact_schema": artifacts.ARTIFACT_SCHEMA,
+        "numerics": artifacts._cache._NUMERICS, "key_schema": artifacts._KEY_SCHEMA, "artifact_schema": artifacts.ARTIFACT_SCHEMA,
         "cuda_arch": arch})
     monkeypatch.setattr(artifacts, "resolve_consumer_toolchain", lambda *a: FakeToolchain())
     monkeypatch.setattr(artifacts, "_toolchain_tag", lambda: "fake")

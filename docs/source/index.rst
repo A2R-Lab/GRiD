@@ -4,13 +4,13 @@ GRiD documentation
 GRiD generates CUDA from a robot description (URDF). Use it to compute
 dynamics, kinematics, collisions and analytical derivatives in batches.
 
-* **New here?** :doc:`Install GRiD <user_guide/getting_started/installation>`
-  and :doc:`run the first example <user_guide/getting_started/first_result>`
-  on a bundled robot. Start on CPU. The dynamics check needs CUDA.
-* **Upgrading?** :doc:`Check the 0.7.6 migration guide <user_guide/getting_started/migrating_to_0_7_6>`
-  before unpacking second derivatives.
-* **Building a CUDA application?** :doc:`Generate a header <user_guide/cuda/codegen>`
-  and call GRiD from your own kernel.
+* :doc:`Install GRiD <user_guide/getting_started/installation>` and
+  :doc:`try a bundled robot <user_guide/getting_started/first_result>`.
+  Inspect the model on CPU or check dynamics on a CUDA GPU.
+* :doc:`Generate a header <user_guide/cuda/codegen>` to call GRiD from your own kernel.
+* :ref:`Upgrading from 0.7.6 <upgrading-from-0-7-6>` covers rebuilding robots
+  and updating the MuJoCo converters. For older code, also check the
+  :doc:`second-order field order <user_guide/getting_started/migrating_to_0_7_6>`.
 
 .. _library-overview:
 

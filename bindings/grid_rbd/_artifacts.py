@@ -19,7 +19,7 @@ The identity covers the URDF bytes, the codegen options, the codegen tree, the c
 sources and headers by content, the defines and flags, the toolchain, the CUDA architecture
 and the package version; a pointer is honoured only when the identity recorded beside the
 artifact equals the current one. `load_artifact` returns a prepared artifact without a
-toolchain, refusing one recorded for another architecture or key schema. The caller loads the
+toolchain, refusing one recorded for incompatible numerics, architecture or key schema. The caller loads the
 artifact itself (dlopen, ctypes, its own binding); GRiD never binds the consumer's symbols.
 """
 from __future__ import annotations
@@ -49,7 +49,7 @@ from ._cache import (_KEY_SCHEMA, _arch_loadable, _sweep_dead_staging_dirs, cano
                      default_cache_dir, detect_cuda_arch, effective_cuda_archs, keymap_lookup,
                      keymap_record, package_version, read_build_inputs, stale_hit_reasons,
                      write_build_inputs)
-from ._compile import _nvcc_default_flags, _build_jobs, find_nvcc, generate_grid_cuh
+from ._compile import _model_code_options, _nvcc_default_flags, _build_jobs, find_nvcc, generate_grid_cuh
 from ._store import entry_metadata, publish_entry, publish_object, staging_dir
 from ._consumer_toolchain import resolve_consumer_toolchain
 from ._consumer_dependencies import discover_dependencies
@@ -60,10 +60,10 @@ _log = logging.getLogger("grid_rbd")
 
 ARTIFACT_SCHEMA = 2
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
-# What a load must match: key schema, device, and the ABI for Python extensions. The
+# What a load must match: key schema, numerical version, device, and the ABI for Python extensions. The
 # toolchain, GLASS content and the codegen tree are provenance, recorded but not required to
 # load a prepared artifact on a box that never had them.
-LOAD_IDENTITY_KEYS = ("key_schema", "artifact_schema", "cuda_arch", "python_abi")
+LOAD_IDENTITY_KEYS = ("key_schema", "numerics", "artifact_schema", "cuda_arch", "python_abi")
 _SOURCE_SUFFIXES = (".cu", ".cpp", ".cc", ".cxx")
 
 
@@ -138,6 +138,7 @@ def artifact_identity(cuda_arch: int) -> dict[str, Any]:
     """Every artifact-shaping input that is not a caller argument, recorded beside each entry."""
     identity: dict[str, Any] = {
         "key_schema": _KEY_SCHEMA,
+        "numerics": _cache._NUMERICS,
         "artifact_schema": ARTIFACT_SCHEMA,
         "cuda_arch": int(cuda_arch),
         "nvcc": _cache._nvcc_identity(),
@@ -231,31 +232,14 @@ def _code_options(urdf_path: Path, cuda_arch: int, *, floating_base, ee_joint_na
                   enable_mujoco_kernels, cost_frames, contact_frames, use_joint_dynamics, friction_model,
                   friction_width, runtime_inertia, runtime_transform, runtime_joint_dynamics, emit_plant,
                   collision, collision_res, collision_native, spherized_urdf, strict_collision,
-                  launch_config_profile, runtime_armature: bool = False, armature=None,
+                  launch_config_profile, launch_config_robot=None, runtime_armature: bool = False, armature=None,
                   exclude_always_overlapping: bool = False,
                   overlap_named_poses=None, overlap_margin_m: float | None = None,
                   assume_unit_quaternions: bool = False, planar_base: bool = False) -> dict[str, Any]:
     if dtype not in ("float32", "float64"):
         raise ValueError(f"dtype must be 'float32' or 'float64', got {dtype!r}")
-    opts: dict[str, Any] = {
-        "floating_base": bool(floating_base),
-        "ee_joint_names": list(ee_joint_names) if ee_joint_names else [],
-        "cuda_arch": int(cuda_arch),
-    }
-    from grid_codegen.build_options import BuildOptions
-    model_options = BuildOptions(
-        floating_base=floating_base, planar_base=planar_base, algorithm_list=algorithm_list,
-        enable_mujoco_kernels=enable_mujoco_kernels, use_joint_dynamics=use_joint_dynamics,
-        friction_model=friction_model, friction_width=friction_width, runtime_inertia=runtime_inertia,
-        runtime_transform=runtime_transform, runtime_joint_dynamics=runtime_joint_dynamics,
-        runtime_armature=runtime_armature, armature=armature)
-    opts.update(model_options.code_options())
-    if dtype == "float64":
-        opts["dtype"] = "float64"
-    if assume_unit_quaternions and _cache.has_quaternion_coordinates(Path(urdf_path).read_bytes(), floating_base):
-        opts["assume_unit_quaternions"] = True
-    if cost_frames:
-        opts["cost_frames"] = [str(n) for n in cost_frames]
+    opts = _model_code_options(Path(urdf_path).read_bytes(), locals(), launch_profile=launch_config_profile)
+    opts["cuda_arch"] = int(cuda_arch)
     if contact_frames:
         opts["contact_frames"] = [str(n) for n in contact_frames]
     if emit_plant is not None:
@@ -294,23 +278,6 @@ def _code_options(urdf_path: Path, cuda_arch: int, *, floating_base, ee_joint_na
     elif not strict_collision:
         raise ValueError("strict_collision=False applies to the spherizer (collision=True or "
                          "collision_native=True); a supplied spherized_urdf is validated, not spherized")
-    if launch_config_profile is not None:
-        opts["launch_config_profile"] = str(launch_config_profile)
-    # The baked per-algorithm launch configuration is not derivable from the URDF bytes; fold
-    # the resolved values in so a re-autotune re-keys the artifact (as register_robot does).
-    try:
-        from grid_codegen.GRiDCodeGenerator import load_launch_config
-        from grid_codegen.launch_config import select_launch_config_gpu
-        from ._compile import _resolve_launch_config_robot
-        lc_robot = _resolve_launch_config_robot(str(urdf_path))
-        lc_gpu = select_launch_config_gpu(lc_robot, cuda_arch)
-        opts["launch_config_gpu"] = lc_gpu
-        lc = load_launch_config(lc_robot, bool(floating_base), gpu=lc_gpu,
-                                profile=opts.get("launch_config_profile", "ffi"))
-        if lc:
-            opts["launch_config"] = {k: dict(v) for k, v in sorted(lc.items())}
-    except Exception:
-        pass
     return opts
 
 
@@ -342,6 +309,7 @@ def _toolchain_tag() -> str:
 def _hash_build_context(h, python_abi, toolchain, dependencies) -> None:
     """The declarations both build keys open with: the Python ABI, the consumer toolchain
     identity and the dependency capture, each canonically serialized."""
+    h.update(("numerics=" + _cache._NUMERICS).encode())
     h.update(("python_abi=" + canonical_options(python_abi)).encode())
     h.update(("consumer_toolchain=" + canonical_options(toolchain)).encode())
     h.update(("dependencies=" + canonical_options(dependencies)).encode())
@@ -576,7 +544,8 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
                    strict_collision: bool = True,
                    exclude_always_overlapping: bool = False,
                    overlap_named_poses=None, overlap_margin_m: float | None = None,
-                   launch_config_profile: str | None = None) -> ConsumerArtifact | dict[str, Any]:
+                   launch_config_profile: str | None = None,
+                   launch_config_robot: str | None = None) -> ConsumerArtifact | dict[str, Any]:
     """Build (or reuse) the consumer's artifact for one robot and return where it is.
 
     `consumer` names the namespace in the cache directory (one per consuming project);
@@ -610,7 +579,8 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
     fill failed and would be replaced by a bounding-box cover, or a model with no spheres,
     stops the build instead of silently changing the clearance rows; False accepts them
     with the warning. `launch_config_profile` (default: the bindings' "ffi" profile) names
-    the baked launch-configuration profile.
+    the baked launch-configuration profile. `launch_config_robot` overrides
+    automatic URDF matching with an exact table ID.
 
     `plan_only=True` reports what a build would use without generating or compiling;
     validating an existing entry still invokes dependency preprocessing. Cold plans
@@ -661,7 +631,7 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
         collision_res=collision_res, collision_native=collision_native, spherized_urdf=spherized_urdf,
         strict_collision=strict_collision, exclude_always_overlapping=exclude_always_overlapping,
         overlap_named_poses=overlap_named_poses, overlap_margin_m=overlap_margin_m,
-        launch_config_profile=launch_config_profile,
+        launch_config_profile=launch_config_profile, launch_config_robot=launch_config_robot,
         planar_base=planar_base)
     identity = artifact_identity(cuda_arch)
     toolchain = resolve_consumer_toolchain(xflags, lflags)
@@ -784,8 +754,9 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
             replace = replace or _abi_disagreement(cached_meta, recorded, python_extension, python_abi) is not None
             replace = replace or cached_meta.get("dependencies") != dependencies
             replace = replace or cached_meta.get("sphere_overlap") != generated.get("sphere_overlap")
-            replace = replace or not _schema_ok(cached_meta) or (recorded is not None and (
-                not _schema_ok(recorded) or recorded.get('key_schema') != _KEY_SCHEMA))
+            replace = replace or not _schema_ok(cached_meta) or recorded is None or (
+                not _schema_ok(recorded) or recorded.get("key_schema") != _KEY_SCHEMA
+                or recorded.get("numerics") != _cache._NUMERICS)
             try:
                 validate_model_association(entry_dir, cached_meta, artifact_name, expected_descriptor_id)
             except ValueError:
@@ -794,8 +765,6 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
             record_cache_event("consumer", "hit")
             check_build_inputs()
             meta = cached_meta
-            if read_build_inputs(entry_dir) is None:
-                write_build_inputs(entry_dir, identity)
         else:
             record_cache_event("consumer", "bypass" if force_rebuild else "miss")
             _log.info("grid_rbd: building consumer artifact %s/%s (%d unit(s))", consumer, name, len(srcs))
@@ -845,7 +814,7 @@ def load_artifact(consumer: str, name: str, cache_dir: str | Path | None = None,
                   cuda_arch: int | None = None, *, expected_descriptor_id: str | None = None) -> ConsumerArtifact:
     """The prepared artifact `name` of `consumer`, without a toolchain: the manifest names it,
     the entry must be whole and recorded for this device (or one of a fat build's devices) and
-    key schema. Declared Python extensions must match this interpreter's ABI.
+    key schema, with compatible numerics. Declared Python extensions must match this interpreter's ABI.
     With no detectable GPU and no `cuda_arch`, the recorded device is trusted."""
     _check_name(consumer, "consumer")
     _check_name(name, "name")
@@ -876,6 +845,8 @@ def load_artifact(consumer: str, name: str, cache_dir: str | Path | None = None,
             reasons.append("python_abi: metadata and identity declarations disagree; rebuild the artifact")
         elif abi is not None and abi != _python_abi_identity():
             reasons.append(f"python_abi: recorded {abi!r} != current {_python_abi_identity()!r}")
+    if recorded.get("numerics") != _cache._NUMERICS:
+        reasons.append("numerics: incompatible or missing version, rebuild with build_artifact")
     if recorded.get("key_schema") != _KEY_SCHEMA:
         reasons.append(f"key_schema: recorded {recorded.get('key_schema')!r} != current {_KEY_SCHEMA!r}")
     if not _schema_ok(recorded):

@@ -32,6 +32,7 @@ from test.cuda_equivalents.cuda_harness import (
     _run_flagship_split_cell,
     build_cuda_case_params,
 )
+from test.cuda_equivalents.ee_hessian_oracle import built_ee_hessian_oracle
 
 pytestmark = pytest.mark.fp64_alpha
 
@@ -62,9 +63,11 @@ def build_fp64_flagship_cell_params(base_mode: str):
 
 @pytest.mark.parametrize(("spec", "base_mode", "cell", "num_threads"), build_fp64_flagship_cell_params("fixed"))
 def test_fixed_base_generated_cuda_matches_python_reference_fp64(spec, base_mode, cell, num_threads, tmp_path, request):
-    _run_flagship_split_cell(spec, base_mode, cell, num_threads, tmp_path, request, dtype="double")
+    _run_flagship_split_cell(spec, base_mode, cell, num_threads, tmp_path, request, dtype="double",
+                             ee_hessian_oracle=built_ee_hessian_oracle)
 
 
 @pytest.mark.parametrize(("spec", "base_mode", "cell", "num_threads"), build_fp64_flagship_cell_params("floating"))
 def test_floating_base_generated_cuda_matches_python_reference_fp64(spec, base_mode, cell, num_threads, tmp_path, request):
-    _run_flagship_split_cell(spec, base_mode, cell, num_threads, tmp_path, request, dtype="double")
+    _run_flagship_split_cell(spec, base_mode, cell, num_threads, tmp_path, request, dtype="double",
+                             ee_hessian_oracle=built_ee_hessian_oracle)

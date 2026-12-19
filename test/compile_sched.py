@@ -169,6 +169,11 @@ class Ledger:
                                   if k == robot_key or k.startswith(robot_key + ",")), 0)
         return int(base * margin)
 
+    def adaptive_kb(self, key, history, klass, floor_kb, margin):
+        """A reusable class estimate may never discount this job's exact peak."""
+        estimate = history.predict_kb(*klass, floor_kb)
+        return max(int(estimate * margin), self.predict_kb(key, 0, margin))
+
     def predict_secs(self, key: str, default_secs: float = DEFAULT_SECS) -> float:
         return float(self.data.get(key, {}).get("secs") or default_secs)
 
@@ -379,21 +384,19 @@ class RamScheduler:
                         if used + job.cpus > self.cpu_budget - others:
                             continue
                     default = job.peak_floor_kb if job.peak_floor_kb is not None else self.default_peak_kb
-                    pred = self.ledger.predict_kb(job.ledger_key, default, self.margin)
                     if self.class_history is not None and job.klass is not None:
-                        kind, robot, name, units = job.klass
-                        pred = int(self.class_history.predict_kb(
-                            kind, robot, name, units, default) * self.margin)
-                    elif job.peak_floor_kb is not None:
-                        pred = max(pred, int(job.peak_floor_kb * self.margin))
-                    elif self.strict_memory:
-                        # Shared admission may use measured cold-build peaks,
-                        # still floored at the conservative 8 GiB pool allowance.
-                        # Unseen jobs retain default_peak_kb (16 GiB in the
-                        # release profiles); ledger values never lower that.
-                        floor = (min(DEFAULT_PEAK_KB, self.default_peak_kb)
-                                 if self.admission is not None else self.default_peak_kb)
-                        pred = max(pred, int(floor * self.margin))
+                        pred = self.ledger.adaptive_kb(
+                            job.ledger_key, self.class_history, job.klass, default, self.margin)
+                    else:
+                        pred = self.ledger.predict_kb(job.ledger_key, default, self.margin)
+                        if job.peak_floor_kb is not None:
+                            pred = max(pred, int(job.peak_floor_kb * self.margin))
+                        elif self.strict_memory:
+                            # Shared admission can use cold-build peaks down
+                            # to the 8 GiB pool floor. Unseen jobs keep default.
+                            floor = (min(DEFAULT_PEAK_KB, self.default_peak_kb)
+                                     if self.admission is not None else self.default_peak_kb)
+                            pred = max(pred, int(floor * self.margin))
                     available = mem_available_kb()
                     fits = (predicted_sum + pred <= self.budget_kb
                             and available - pred >= self.floor_kb)

@@ -44,7 +44,7 @@ import pytest
 
 from RBDReference.tests import MANIFEST_PATH
 from RBDReference.tests.model_sources import iter_robot_cases, resolve_robot_spec
-from RBDReference.equivalents.reference_backend import build_project_adapter
+from test.cuda_equivalents.model_codegen import project_from_source
 from RBDReference.equivalents import build_adapter, resolve_backend
 
 from test.cuda_equivalents.cuda_harness import (
@@ -146,7 +146,7 @@ def _resolve_models(robot_id, base_mode):
         resolved = resolve_robot_spec(spec)
     except RuntimeError as exc:
         pytest.skip(f"Could not resolve manifest {spec.robot_id}: {exc}")
-    project_model = build_project_adapter(spec, resolved, base_mode=base_mode)
+    project_model = project_from_source(spec, resolved, base_mode=base_mode)
     oracle_backend = resolve_backend(os.environ.get("GRID_REFERENCE_BACKEND", "pinocchio"))
     reference_model = (
         project_model
@@ -361,7 +361,7 @@ def test_frame_jacobian_thread_invariance(tmp_path, robot_id, base_mode, batch_s
         resolved = resolve_robot_spec(spec)
     except RuntimeError as exc:
         pytest.skip(f"Could not resolve manifest {spec.robot_id}: {exc}")
-    project_model = build_project_adapter(spec, resolved, base_mode=base_mode)
+    project_model = project_from_source(spec, resolved, base_mode=base_mode)
 
     build_dir = tmp_path / f"kin_fj_{robot_id}_{base_mode}_b{batch_size}"
     build_dir.mkdir()

@@ -2,8 +2,10 @@
 launch_cfg<ALGO> emission. H4 move from GRiDCodeGenerator.py (2026-08-27,
 verbatim). Module-level names are re-exported from GRiDCodeGenerator for
 the external importers (bindings, autotune_ffi, parity goldens)."""
-import os
+import hashlib
 import json
+import os
+import re
 
 from .algo_registry import build_launch_config_algo_to_symbol, launch_config_descriptors
 
@@ -41,6 +43,31 @@ def _launch_configs_dir():
     return str(resource_path('launch_configs'))
 
 
+def _model_profiles():
+    """Reviewed URDF snapshots. An edited asset must lose its automatic match."""
+    from .resources import resource_path
+    return json.loads((resource_path("launch_configs") / "sources.json").read_bytes())
+
+
+def _profile_id(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", value):
+        raise ValueError(f"expected a launch profile ID, got {value!r}")
+    return value
+
+
+def resolve_launch_robot(urdf_bytes, override=None, *, planar_base=False):
+    """Choose by exact source bytes or an explicit table ID. No planar tables ship."""
+    if override is not None:
+        return _profile_id(override)
+    if planar_base:
+        return None
+    return _model_profiles().get(hashlib.sha256(urdf_bytes).hexdigest())
+
+
+def _profile_path(robot_id, gpu):
+    return os.path.join(_launch_configs_dir(), _profile_id(robot_id), _profile_id(gpu) + ".json")
+
+
 _GPU_SELECT_WARNED = set()
 
 
@@ -52,12 +79,12 @@ def select_launch_config_gpu(robot_id, cuda_arch = None):
     is used and a one-time warning names the mismatch — a config tuned on one
     arch still compiles and runs on another, just not at its measured optimum.
     Returns the profile name (file stem) to hand to load_launch_config."""
-    import glob as _glob
+    from pathlib import Path
     import warnings as _warnings
     if robot_id is None:
         return LAUNCH_CONFIG_DEFAULT_GPU
-    stems = sorted(os.path.splitext(os.path.basename(f))[0]
-                   for f in _glob.glob(os.path.join(_launch_configs_dir(), str(robot_id), "*.json")))
+    folder = Path(_launch_configs_dir()) / _profile_id(robot_id)
+    stems = sorted(f.stem for f in folder.glob("*.json"))
     if cuda_arch:
         suffix = "_sm" + str(int(cuda_arch))
         exact = [st for st in stems if st.endswith(suffix)]
@@ -94,24 +121,7 @@ def load_launch_config(robot_id, floating_base, gpu = LAUNCH_CONFIG_DEFAULT_GPU,
         to `bases` when an algo has no FFI entry (partial FFI tuning is fine)."""
     if not robot_id:
         return {}
-    path = os.path.join(_launch_configs_dir(), str(robot_id), str(gpu) + ".json")
-    if not os.path.exists(path):
-        # The URDF <robot name=...> often differs from the canonical config dir
-        # ("KUKAiiwa14" vs iiwa14/, "indy" vs indy7/) — such a miss silently fell
-        # back to the conservative tier/threads for EVERY algo even though a
-        # tuned table exists (GATO FYI, 2026-08-09). Match case-insensitively:
-        # a config dir contained in the robot name, or one the name starts, and
-        # take the longest (most specific) hit. No hit -> untuned fallback.
-        try:
-            rid = str(robot_id).lower()
-            cands = [d for d in os.listdir(_launch_configs_dir())
-                     if os.path.isdir(os.path.join(_launch_configs_dir(), d))
-                     and (d.lower() in rid or d.lower().startswith(rid))]
-            if cands:
-                best = max(cands, key=len)
-                path = os.path.join(_launch_configs_dir(), best, str(gpu) + ".json")
-        except OSError:
-            pass
+    path = _profile_path(robot_id, gpu)
     try:
         with open(path) as f:
             doc = json.load(f)
@@ -149,8 +159,9 @@ def baked_launch_cfg(codegen):
     path, so the launch_cfg<> specializations and the kernel-attribute
     registrations (B2: divergent-tier opt-ins) can never disagree.
     Returns {symbol: {"tier": "TIER_*", "threads": n}}."""
-    robot_id = (codegen.launch_config_robot if codegen.launch_config_robot is not None
-                else codegen.robot.get_name())
+    if hasattr(codegen, "_planned_launch_config"):
+        return codegen._planned_launch_config
+    robot_id = codegen.launch_config_robot
     profile = getattr(codegen, "launch_config_profile", "host")
     gpu = getattr(codegen, "launch_config_gpu", None) or LAUNCH_CONFIG_DEFAULT_GPU
     return load_launch_config(robot_id, codegen.robot.floating_base, gpu=gpu, profile=profile)
@@ -171,7 +182,7 @@ def gen_add_launch_config_helpers(self):
     default their launch config, fixing the FFI thread-default pathology at
     the C++ root. Explicit caller-supplied threads still override."""
     cfg = baked_launch_cfg(self)
-    robot_id = self.launch_config_robot if self.launch_config_robot is not None else self.robot.get_name()
+    robot_id = self.launch_config_robot
     profile = getattr(self, "launch_config_profile", "host")
     # Stable, declaration-ordered list of every algo that COULD carry a config
     # (the canonical grid:: symbols). Emit one enumerator per algo so the

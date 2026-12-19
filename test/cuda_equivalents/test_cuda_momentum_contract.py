@@ -16,8 +16,7 @@ import subprocess
 import numpy as np
 import pytest
 
-from grid_codegen import GRiDCodeGenerator
-from RBDReference.equivalents.reference_backend import build_project_adapter
+from test.cuda_equivalents.model_codegen import generator_for, project_from_source
 from RBDReference.tests.model_sources import resolve_robot_spec
 from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch, _build_cuda_samples
@@ -50,9 +49,9 @@ def test_full_momentum_contract(tmp_path, robot, base, dtype, tier):
     if not nvcc:
         pytest.skip("nvcc is unavailable")
     spec = _robot_spec(robot, base)
-    model = build_project_adapter(spec, resolve_robot_spec(spec), base_mode=base)
+    model = project_from_source(spec, resolve_robot_spec(spec), base_mode=base)
     ref, nv = model.reference, model.nv
-    codegen = GRiDCodeGenerator(model.robot, DEBUG_MODE=False, NEED_PRINT_MAT=False, FILE_NAMESPACE="grid")
+    codegen = generator_for(model.robot, DEBUG_MODE=False, NEED_PRINT_MAT=False, FILE_NAMESPACE="grid")
     with open(os.devnull, "w") as devnull, contextlib.redirect_stdout(devnull):
         codegen.gen_all_code(output_path=str(tmp_path / "grid.cuh"), algorithm_list=["dccrba"])
     source = Path(__file__).with_name("cuda_momentum_contract_runner.cu")

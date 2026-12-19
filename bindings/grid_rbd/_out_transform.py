@@ -168,15 +168,16 @@ def resolve_dims(layout, tokens):
     raise ValueError(f"unknown out_layout {layout!r}")
 
 
-def shape_out_for(key, raw, *, nq, nv, nee, nb, mjx=False, eye=None):
-    """Convenience for the jax/torch surfaces (the numpy handle has its own
-    RobotHandle._shape_out): look up the spec's out_layout and apply it.
-    ``eye`` must be a framework-native (nv, nv) identity for the minv row
-    (jnp.eye / torch.eye — built by the caller so this module imports no
-    framework). Traceable under jit (pure reshape/transpose/concat ops)."""
+def shape_out_for(key, raw, *, nq, nv, nee, nb, mjx=False, make_eye=None):
+    """Interpret the ABI layout on any backend, preserving leading batch axes.
+
+    Only the upper-triangular inverse inertia needs a device-local identity.
+    Creating it for every operation adds an unnecessary allocation and kernel.
+    """
     from grid_codegen.abi_specs import ABI_SPECS, py_dim_tokens
-    spec = ABI_SPECS[key]
+    layout = ABI_SPECS[key].out_layout
+    kind = layout if isinstance(layout, str) else layout[0]
+    eye = make_eye() if kind == "minv" and not mjx else None
     return apply_out_layout(
-        raw, spec.out_layout,
-        resolve_dims(spec.out_layout, py_dim_tokens(nq, nv, nee, nb)),
+        raw, layout, resolve_dims(layout, py_dim_tokens(nq, nv, nee, nb)),
         nv=nv, mjx=mjx, eye=eye)

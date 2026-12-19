@@ -27,7 +27,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.model_codegen import generator_for, project_from_source
 from test.cuda_equivalents.cuda_harness import (
     _build_cuda_samples,
     _detect_cuda_arch,
@@ -45,7 +45,6 @@ from RBDReference.tests.model_sources import (
     iter_robot_cases,
     resolve_robot_spec,
 )
-from RBDReference.equivalents.reference_backend import build_project_adapter
 
 
 RUNNER_SOURCE = Path(__file__).with_name("cuda_integrator_smoke_runner.cu")
@@ -217,7 +216,7 @@ _FLOATING_FDGRAD_NORM_RTOL = {
 
 def _generate_header(project_model, build_dir: Path) -> Path:
     header = build_dir / "grid.cuh"
-    codegen = GRiDCodeGenerator(
+    codegen = generator_for(
         project_model.robot,
         DEBUG_MODE=False,
         NEED_PRINT_MAT=False,
@@ -335,7 +334,7 @@ def test_cuda_integrator_matches_python_reference(tmp_path, robot_id, base_mode,
             f"Could not resolve manifest {spec.robot_id}. Run ./install/developer_install.sh "
             f"before executing CUDA equivalence tests. Resolution error: {exc}"
         )
-    project_model = build_project_adapter(spec, resolved, base_mode=base_mode)
+    project_model = project_from_source(spec, resolved, base_mode=base_mode)
     floating_mimic = _robot_has_mimic(project_model) and base_mode == "floating"
     norm_rtol = None
     if floating_mimic:
@@ -452,7 +451,7 @@ def test_cuda_integrator_fext_matches_python_reference(tmp_path, monkeypatch):
         resolved = resolve_robot_spec(spec)
     except RuntimeError as exc:  # pragma: no cover - environment guard
         pytest.skip(f"Could not resolve manifest {spec.robot_id}: {exc}")
-    project_model = build_project_adapter(spec, resolved, base_mode=base_mode)
+    project_model = project_from_source(spec, resolved, base_mode=base_mode)
     nq, nv = project_model.nq, project_model.nv
     nb = _num_bodies(project_model)
 

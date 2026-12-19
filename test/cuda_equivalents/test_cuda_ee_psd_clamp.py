@@ -19,7 +19,6 @@ no timing (the GPU is shared). Override the robot set with GRID_CUDA_PSD_ROBOTS.
 from __future__ import annotations
 
 from grid_codegen.nvcc_flags import kernel_flags
-import contextlib
 import os
 import shutil
 import subprocess
@@ -27,12 +26,12 @@ from pathlib import Path
 
 import pytest
 
-from grid_codegen import GRiDCodeGenerator
 from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
+from test.cuda_equivalents.ee_cost_header import generate_ee_cost_header
 from RBDReference.tests.model_sources import resolve_robot_spec, iter_robot_cases
 from RBDReference.tests import MANIFEST_PATH
-from RBDReference.equivalents.reference_backend import build_project_adapter
+from test.cuda_equivalents.model_codegen import project_from_source
 
 
 RUNNER_SOURCE = Path(__file__).with_name("cuda_ee_psd_clamp_runner.cu")
@@ -50,16 +49,6 @@ def _robot_spec(robot_id, base_mode):
         if case["spec"].robot_id == robot_id:
             return case["spec"]
     pytest.skip(f"{robot_id}-{base_mode} not in manifest")
-
-
-def _generate_header(project_model, build_dir):
-    header = build_dir / "grid.cuh"
-    codegen = GRiDCodeGenerator(project_model.robot, FILE_NAMESPACE="grid")
-    with open(os.devnull, "w") as devnull, contextlib.redirect_stdout(devnull):
-        # SPLIT codegen: grid_plant's ee_pos_cost family gates on the ee pose/
-        # gradient/hessian keys — exactly the "kinematics-derivatives" profile.
-        codegen.gen_all_code(codegen_profile="kinematics-derivatives", output_path=str(header))
-    return header
 
 
 def _compile_runner(build_dir):
@@ -94,11 +83,11 @@ def test_ee_pos_cost_hessian_psd_clamp(tmp_path, robot_id, base_mode):
         resolved = resolve_robot_spec(spec)
     except RuntimeError as exc:
         pytest.skip(f"could not resolve manifest {spec.robot_id}: {exc}")
-    project_model = build_project_adapter(spec, resolved, base_mode=base_mode)
+    project_model = project_from_source(spec, resolved, base_mode=base_mode)
 
     build_dir = tmp_path / f"{robot_id}_{base_mode}_ee_psd"
     build_dir.mkdir()
-    _generate_header(project_model, build_dir)
+    generate_ee_cost_header(project_model, build_dir)
     executable = _compile_runner(build_dir)
 
     result = subprocess.run([str(executable)], capture_output=True, text=True)

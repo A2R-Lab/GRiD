@@ -1,6 +1,7 @@
 """Per-invocation cache counts from prewarm workers and inline test shards."""
 from collections import Counter
 from contextlib import contextmanager
+import logging
 import os
 from pathlib import Path
 import tempfile
@@ -10,10 +11,20 @@ FAMILIES = ("header", "runner", "executable", "command", "wrapper", "wrapper-obj
 
 
 def record_cache_event(family: str, outcome: str) -> None:
-    # Standalone CUDA harness users need the Python binding only for receipt diagnostics.
-    if os.environ.get("GRID_RECEIPT_CACHE_EVENTS"):
-        from grid_rbd._cache_events import record_cache_event as append_event
-        append_event(family, outcome)
+    """Append one lookup in the line format of ``grid_rbd._cache_events``.
+
+    The CUDA suite writes the line itself. Importing the bindings package for a
+    diagnostic would make it an input of every CUDA shard (test/shard_inputs.py).
+    test/test_command_cache.py holds the two writers to the same bytes."""
+    path = os.environ.get("GRID_RECEIPT_CACHE_EVENTS")
+    if not path:
+        return
+    phase = os.environ.get("GRID_RECEIPT_CACHE_PHASE", "prewarm")
+    try:
+        with open(path, "ab", buffering=0) as stream:
+            stream.write(f"{phase} {family} {outcome}\n".encode("ascii"))
+    except OSError as exc:
+        logging.getLogger(__name__).warning("Receipt cache counts may be incomplete: %s", exc)
 
 
 @contextmanager

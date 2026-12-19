@@ -16,9 +16,6 @@ DERIVATIVE_KEYS = ("end_effector_pose", "end_effector_pose_gradient", "end_effec
                    "inverse_dynamics_regressor", "inverse_dynamics_gradient", "forward_dynamics_gradient",
                    "idsva_so", "fdsva_so", "integrator", "integrator_gradient", "plant_step",
                    "plant_step_gradient")
-_FORCE_INPUTS = {"inverse_dynamics", "forward_dynamics", "aba", "integrator", "plant_step",
-                 "inverse_dynamics_gradient", "forward_dynamics_gradient", "idsva_so", "fdsva_so",
-                 "integrator_gradient", "plant_step_gradient"}
 
 
 def view_method(key, doc):
@@ -37,7 +34,7 @@ def view_method(key, doc):
         keywords.append(("integrator_type", 'integrator_type: str = "euler"'))
     if spec.takes_gravity:
         keywords.append(("gravity", "gravity: float = -9.81"))
-    if key in _FORCE_INPUTS:
+    if spec.f_ext_mode == "optional":
         keywords.append(("f_ext", "f_ext=None"))
         keywords.append(("wrench_convention", 'wrench_convention: str = "mujoco_world_com"'))
         keywords.append(("point", "point=None"))

@@ -10,18 +10,20 @@ also needs its Git submodules.
 Generate a header
 -----------------
 
-From the repository root (the sample URDFs under ``grid_assets/robots/`` are
-in the checkout, not the wheel; substitute your own URDF path):
+**Wheel-only · CPU.** Generate a header for the bundled iiwa14 from any
+directory. You can also supply your own URDF path.
 
 .. code-block:: shell
 
-   grid-generate grid_assets/robots/iiwa14.urdf --algorithm-list dynamics -o /tmp/iiwa_grid.cuh
+   urdf=$(python -c 'from grid_rbd import example_urdf; print(example_urdf("iiwa14"))')
+   grid-generate "$urdf" --algorithm-list dynamics -o /tmp/iiwa_grid.cuh
 
 ``--algorithm-list`` restricts the header to named algorithms or profiles.
 ``-f`` selects a floating base. ``--no-mujoco-kernels`` omits the
 MuJoCo-convention kernels. ``--dtype`` accepts ``float32`` (default) or
 ``float64`` and sizes the generated scratch for that type. Collision geometry
-is on :doc:`collisions`.
+is on :doc:`collisions`. See :ref:`baked-launch-profile` for automatic
+model matching and the ``--launch-config-robot`` override.
 
 Profiles
 --------
@@ -93,10 +95,11 @@ Generate from Python
 
 .. code-block:: python
 
+   from grid_rbd import example_urdf
    from URDFParser import URDFParser
    from grid_codegen import GRiDCodeGenerator
 
-   robot = URDFParser().parse("grid_assets/robots/iiwa14.urdf")
+   robot = URDFParser().parse(example_urdf("iiwa14"))
    generator = GRiDCodeGenerator(robot)
    generator.gen_all_code(
        algorithm_list=["dynamics"],

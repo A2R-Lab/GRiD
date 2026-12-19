@@ -46,11 +46,13 @@ void print_matrix_col_major(const std::string &name, int slot, const T *data, in
     std::cout << "END " << tag << "\n";
 }
 
-template <typename T>
+template <typename T, bool Profile>
 void run() {
     const dim3 block_dimms(1, 1, 1);
-    const int nthreads = grid::MAX_PERF_LEVEL_THREADS;
-    const dim3 thread_dimms(nthreads, 1, 1);
+    using Minv = grid::launch_cfg<grid::GRID_ALGO_MINV>;
+    using Crba = grid::launch_cfg<grid::GRID_ALGO_CRBA>;
+    const dim3 minv_threads(Profile ? Minv::THREADS : grid::MAX_PERF_LEVEL_THREADS, 1, 1);
+    const dim3 crba_threads(Profile ? Crba::THREADS : grid::MAX_PERF_LEVEL_THREADS, 1, 1);
     constexpr int NQ = grid::NUM_POS;
     constexpr int NV = grid::NUM_VEL;
     constexpr int B = GRID_BATCH;
@@ -74,13 +76,29 @@ void run() {
         for (int i = 0; i < NQ; ++i) hd_data->h_q[k * grid::NUM_JOINTS + i] = hd_data->h_q_qd_u[k * stride + i];
     }
 
-    grid::minv<T>(hd_data, d_robotModel, B, block_dimms, thread_dimms, streams);
+    if constexpr (Profile) {
+        grid::minv<T, false, grid::GRID_DATA_ALL,
+#ifdef GRID_TEST_FLOATING
+                   false,  // MUJOCO_OUTPUT is present only on the floating overload.
+#endif
+                   Minv::TIER>(hd_data, d_robotModel, B, block_dimms, minv_threads, streams);
+    } else {
+        grid::minv<T>(hd_data, d_robotModel, B, block_dimms, minv_threads, streams);
+    }
     gpuErrchk(cudaPeekAtLastError());
     for (int k = 0; k < B; ++k)
         print_matrix_col_major("MINV", k, &hd_data->h_Minv[k * NV * NV], NV, NV);
 
 #ifdef GRID_HAS_CRBA
-    grid::crba<T>(hd_data, d_robotModel, B, block_dimms, thread_dimms, streams);
+    if constexpr (Profile) {
+        grid::crba<T, false, grid::GRID_DATA_ALL,
+#ifdef GRID_TEST_FLOATING
+                   false,  // MUJOCO_OUTPUT is present only on the floating overload.
+#endif
+                   Crba::TIER>(hd_data, d_robotModel, B, block_dimms, crba_threads, streams);
+    } else {
+        grid::crba<T>(hd_data, d_robotModel, B, block_dimms, crba_threads, streams);
+    }
     gpuErrchk(cudaPeekAtLastError());
     for (int k = 0; k < B; ++k)
         print_matrix_col_major("M", k, &hd_data->h_M[k * NV * NV], NV, NV);
@@ -90,6 +108,11 @@ void run() {
 }
 
 int main() {
-    run<float>();
+    // Separate processes ensure a successful first launch cannot mask stale outputs.
+    const char *mode = std::getenv("GRID_TEST_HOST_CONFIG");
+    if (mode && std::string(mode) == "profile")
+        run<float, true>();
+    else
+        run<float, false>();
     return 0;
 }

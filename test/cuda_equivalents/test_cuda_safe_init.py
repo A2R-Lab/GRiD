@@ -26,8 +26,7 @@ from pathlib import Path
 
 import pytest
 
-from grid_codegen import GRiDCodeGenerator
-from URDFParser import URDFParser
+from test.cuda_equivalents.model_codegen import generator_for, parse_from_source
 from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 
@@ -43,12 +42,12 @@ CASES = [
 
 
 def _build(name, floating, options, build_dir):
-    robot = URDFParser().parse(str(ASSETS / f"{name}.urdf"), floating_base=floating)
+    robot = parse_from_source(str(ASSETS / f"{name}.urdf"), floating_base=floating)
     options = dict(options)
     # USE_JOINT_DYNAMICS is a generator-constructor knob (the damping/friction
     # bias); runtime_joint_dynamics (gen_all_code) makes its table mutable.
     use_jd = options.pop("use_joint_dynamics", False)
-    gen = GRiDCodeGenerator(robot, DEBUG_MODE=False, NEED_PRINT_MAT=False, FILE_NAMESPACE="grid",
+    gen = generator_for(robot, DEBUG_MODE=False, NEED_PRINT_MAT=False, FILE_NAMESPACE="grid",
                             USE_JOINT_DYNAMICS=use_jd)
     build_dir.mkdir(parents=True, exist_ok=True)
     gen.gen_all_code(algorithm_list=["inverse_dynamics"], output_path=str(build_dir / "grid.cuh"),

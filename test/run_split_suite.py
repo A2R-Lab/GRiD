@@ -85,7 +85,6 @@ from __future__ import annotations
 import argparse
 import ast
 import glob
-from importlib.util import resolve_name
 import json
 import math
 import re
@@ -107,8 +106,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # dies with ModuleNotFoundError at the very end. Insert once, here.
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
-WRAPPERS_DIR = REPO_ROOT / "test" / "python_wrappers"
-CUDA_DIR = REPO_ROOT / "test" / "cuda_equivalents"
+from test.shard_inputs import CUDA, WRAPPERS, resolve_inputs  # noqa: E402
+
+WRAPPERS_DIR = REPO_ROOT / WRAPPERS
+CUDA_DIR = REPO_ROOT / CUDA
 # The project venv when present (local convention: always .venv/bin/python);
 # otherwise the interpreter running this driver (CI installs into the runner's
 # python — the venv path does not exist there, and the cpu lane's live
@@ -415,68 +416,22 @@ def collect_cuda_node_ids(cuda_k: str | None) -> list[str]:
     return ids
 
 
-_LOCAL_CUDA_SOURCE = re.compile(r"""["']([A-Za-z0-9_]+\.(?:cu|cuh))["']""")
-# Both spellings a module uses for a sibling helper: `from test.cuda_equivalents.x
-# import f` and `from test.cuda_equivalents import x [as y]` (2026-11-03: the
-# second form carried revolute_mimic_mechanics.py and test_cuda_frame_jacobian.py
-# outside their importers' fingerprints).
-_LOCAL_HELPER_IMPORT = re.compile(
-    r"^from test\.cuda_equivalents(?:\.([A-Za-z0-9_]+) import|"
-    r" import ([A-Za-z0-9_]+)(?:\s+as\s+[A-Za-z0-9_]+)?\s*$)", re.MULTILINE)
-
-
-def _module_local_dependencies(mod: str, exclude: set[str]) -> list[str]:
-    """Runner sources a module names outside the same-stem convention (e.g.
-    cuda_integrator_smoke_runner.cu) and the local helper modules it imports
-    (e.g. executable_cache.py). cuda_harness is fingerprinted for every shard
-    below; everything else must follow its importers, or an edit to it would
-    leave their receipts carried against stale bytes."""
-    source_path = CUDA_DIR / f"{mod}.py"
-    if not source_path.exists():
-        return []
-    source = source_path.read_text(encoding="utf-8")
-    # This oracle constructs its fixture path with with_suffix(), not a literal
-    # runner path in the test. Include its data dependency explicitly.
-    found = (["test/cuda_equivalents/free_body_contract.urdf"]
-             if mod == "test_cuda_base_force" else [])
-    for name in _LOCAL_CUDA_SOURCE.findall(source):
-        if (CUDA_DIR / name).is_file():
-            found.append(f"test/cuda_equivalents/{name}")
-    for dotted, bare in _LOCAL_HELPER_IMPORT.findall(source):
-        helper = dotted or bare
-        if helper != "cuda_harness" and (CUDA_DIR / f"{helper}.py").is_file():
-            found.append(f"test/cuda_equivalents/{helper}.py")
-    return [path for path in dict.fromkeys(found) if path not in exclude]
-
-
 def _shard_fingerprint_paths(member_mods: set[str]) -> list[str]:
-    """Member module files + their same-stem runner .cu (test_cuda_X.py ↔
-    cuda_X_runner.cu convention) — finer than the whole-directory fingerprint
-    the monolithic shard used. Paths must stay comma-free (plugin flag is
-    comma-joined)."""
-    paths = ["external/RBDReference"]
-    for mod in sorted(member_mods):
-        paths.append(f"test/cuda_equivalents/{mod}.py")
-        runner = mod.removeprefix("test_") + "_runner.cu"
-        if (CUDA_DIR / runner).exists():
-            paths.append(f"test/cuda_equivalents/{runner}")
-        paths.extend(_module_local_dependencies(mod, exclude=set(paths)))
-    # Wave D harness split (2026-09-09): every cuda module imports the shared
-    # harness, so EVERY cuda shard fingerprints it — a harness edit stales the
-    # whole domain honestly, while a flagship-TEST edit stales only the
-    # flagship shards (pre-split, the fingerprint could not tell those apart).
-    if (CUDA_DIR / "cuda_harness.py").exists():
-        paths.append("test/cuda_equivalents/cuda_harness.py")
-    if member_mods & {_FLAGSHIP, _FLAGSHIP + "_fp64"}:
-        # The EE Hessian oracle differentiates exported kinematics. These
-        # inputs can change the reference even when generated CUDA is identical.
-        paths.extend(("bindings/grid_rbd", "grid_codegen/model_descriptor.py",
-                      "grid_codegen/model_origins.py", "grid_codegen/algorithms/_spherize.py",
-                      "external/URDFParser"))
-        for extra in ("cuda_equivalence_runner.cu", "grid_runner_select.cuh"):
-            if (CUDA_DIR / extra).exists():
-                paths.append(f"test/cuda_equivalents/{extra}")
-    return paths
+    modules = {f"{CUDA}/{mod}.py" for mod in member_mods}
+    return resolve_inputs(REPO_ROOT, modules, WRAPPER_HELPER_PATHS).paths
+
+
+def _current_inputs_covered(shard: dict) -> bool:
+    # Names are recycled during repartitioning. Always use the actual node IDs.
+    modules = {nid.split("::", 1)[0] for nid in shard.get("node_ids") or []}
+    if not modules or any(Path(m).parent.as_posix() not in {CUDA, WRAPPERS}
+                          or not m.endswith(".py") for m in modules):
+        return False
+    if any(m.startswith(f"{WRAPPERS}/") for m in modules):
+        if modules != {f"{WRAPPERS}/{shard['name']}.py"}:
+            return False  # One wrapper module per shard, keyed by its own stem.
+    inputs = resolve_inputs(REPO_ROOT, modules, WRAPPER_HELPER_PATHS)
+    return inputs.covered_by(shard.get("fingerprint") or {})
 
 
 def pack_cuda_shards(ids: list[str], durations: dict,
@@ -552,7 +507,7 @@ def plan_refresh(old_receipt: dict, cuda_ids_now: list[str],
     same ancestry, dirty-tree and narrow-fingerprint checks `merge --carry-from`
     enforces, so the base staleness decision can never drift from what the
     merge and the verifier recompute downstream. GRiD layers its own stricter
-    rules on top (oracle pin, recorded failures, wrapper fingerprint schema,
+    rules on top (oracle pin, recorded failures, current input coverage,
     cuda byte-neutrality) — those can only demote a carryable shard to stale.
 
     Safety shape: fresh cuda shards are packed from {current collection} minus
@@ -625,11 +580,8 @@ def plan_refresh(old_receipt: dict, cuda_ids_now: list[str],
         if _bad_ids.intersection(s.get("node_ids") or []):
             stale.append(s)
             continue
-        paths = (s.get("fingerprint") or {}).get("included_paths") or []
-        # The tool verified the paths recorded in the OLD receipt. A wrapper
-        # must run once whenever its current inputs grow, even if the old
-        # digest still matches. A recorded superset is safe to carry.
-        if _is_wrapper(s) and not set(wrapper_fingerprint_paths(s["name"])).issubset(paths):
+        # A matching old digest says nothing about newly discovered inputs.
+        if not _current_inputs_covered(s):
             stale.append(s)
             continue
         carried.append(s)
@@ -1064,6 +1016,15 @@ def shard_receipts_unsigned(paths: list[str]) -> bool | None:
     return flags.pop() if len(flags) == 1 else None
 
 
+def _uncovered_carries(carry_from: str, shards: list[str]) -> list[str]:
+    """Manual --receipts-carry-from and resumed runs can bypass plan_refresh."""
+    fresh = {s["name"] for path in shards
+             for s in json.loads(Path(path).read_text()).get("shards") or []}
+    old = json.loads(Path(carry_from).read_text())
+    return [s["name"] for s in old.get("shards") or []
+            if s["name"] not in fresh and not _current_inputs_covered(s)]
+
+
 def merge_command(shards: list[str], carry_from: str | None, unsigned: bool,
                   out: Path, repo: Path = REPO_ROOT) -> list[str]:
     """The ``gpu-proof merge`` invocation. Signed shards are authenticated
@@ -1206,37 +1167,12 @@ WRAPPER_HELPER_PATHS = {
 }
 
 
-def _wrapper_local_imports(mod: str) -> list[str]:
-    """Direct test/tool imports. WRAPPER_HELPER_PATHS adds data and indirect inputs."""
-    source = WRAPPERS_DIR / f"{mod}.py"
-    if not source.is_file():
-        return []
-    modules = set()
-    for node in ast.walk(ast.parse(source.read_bytes(), filename=str(source))):
-        if isinstance(node, ast.Import):
-            modules.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            base = resolve_name("." * node.level + (node.module or ""), "test.python_wrappers")
-            modules.add(base)
-            modules.update(f"{base}.{alias.name}" for alias in node.names)
-    paths = []
-    for module in sorted(modules):
-        if module.split(".", 1)[0] in {"test", "tools", "bindings"}:
-            path = module.replace(".", "/") + ".py"
-            if (REPO_ROOT / path).is_file():
-                paths.append(path)
-    return paths
-
-
-def wrapper_helper_paths(mod: str) -> list[str]:
-    own = f"test/python_wrappers/{mod}.py"
-    paths = [*WRAPPER_HELPER_PATHS.get(mod, []), *_wrapper_local_imports(mod)]
-    return [path for path in dict.fromkeys(paths) if path != own]
+def _wrapper_inputs(mod: str):
+    return resolve_inputs(REPO_ROOT, {f"{WRAPPERS}/{mod}.py"}, WRAPPER_HELPER_PATHS)
 
 
 def wrapper_fingerprint_paths(mod: str) -> list[str]:
-    return [f"test/python_wrappers/{mod}.py", "bindings/grid_rbd", "bindings/src",
-            "external/RBDReference", *wrapper_helper_paths(mod)]
+    return _wrapper_inputs(mod).paths
 
 
 def _nvcc_version() -> str:
@@ -1254,10 +1190,12 @@ def module_fingerprint(mod: str) -> str:
         package_version)
 
     h = hashlib.sha256()
-    h.update((WRAPPERS_DIR / f"{mod}.py").read_bytes())
-    h.update((REPO_ROOT / "test" / "conftest.py").read_bytes())
-    for helper in wrapper_helper_paths(mod):
-        h.update((REPO_ROOT / helper).read_bytes())
+    inputs = _wrapper_inputs(mod)
+    for helper in inputs.paths:
+        path = REPO_ROOT / helper
+        if not path.is_dir():
+            h.update(helper.encode())
+            h.update(path.read_bytes())
     for e in WARM_MANIFEST.get(mod, []):
         try:
             urdf = robot_urdf(e["robot"])
@@ -1332,9 +1270,10 @@ def module_warm(mod: str) -> list[dict]:
     is what keeps a module with computed options out of its own shard's compile
     time without a hand-kept list."""
     import build_ledger  # noqa: PLC0415
+    import grid_rbd  # noqa: PLC0415
     entries = list(WARM_MANIFEST.get(mod, []))
     seen = {_warm_desc(e) for e in entries}
-    for entry in build_ledger.entries(mod, WRAPPERS_DIR / f"{mod}.py"):
+    for entry in build_ledger.entries(mod, WRAPPERS_DIR / f"{mod}.py", warm_robot=grid_rbd.warm_robot):
         if _warm_desc(entry) not in seen:
             seen.add(_warm_desc(entry))
             entries.append(entry)
@@ -1782,11 +1721,10 @@ def shard_resource_key(spec, extra_args):
 
 
 def shard_class(spec) -> tuple[str, str, str, int]:
-    """Measured class of a whole shard: its test files and the build width,
-    not its bytes or its position in the partition."""
+    """Keep parameterized targets together with their robot and variant.
+    File-only groups let a small cell stand in for a large one."""
     import resource_history
-    files = sorted({target.split('::', 1)[0] for target in spec.targets})
-    return ('shard', '', resource_history.recipe_name(files),
+    return ('shard', '', resource_history.recipe_name(spec.targets),
             positive_int_env('GRID_RBD_BUILD_JOBS', 2))
 
 
@@ -2286,11 +2224,13 @@ def phase_run(shards: list[ShardSpec], out_dir: Path, receipts: bool,
                 predicted = int(SERIAL_PEAK_KB * SERIAL_MARGIN)
                 if resource_ledger is not None:
                     floor = resource_history.shard_floor_kb(spec.targets)
-                    predicted = max(int(floor * SERIAL_MARGIN), resource_ledger.predict_kb(
-                        resource_keys[spec.name], floor, SERIAL_MARGIN))
+                    key = resource_keys[spec.name]
                     if adaptive_profile():
-                        predicted = int(class_history().predict_kb(
-                            *shard_class(spec), floor) * SERIAL_MARGIN)
+                        predicted = resource_ledger.adaptive_kb(
+                            key, class_history(), shard_class(spec), floor, SERIAL_MARGIN)
+                    else:
+                        predicted = max(int(floor * SERIAL_MARGIN),
+                                        resource_ledger.predict_kb(key, floor, SERIAL_MARGIN))
                 if serial_resource_profile():
                     import compile_sched
                     available = compile_sched.mem_available_kb()
@@ -2665,7 +2605,7 @@ def _main(cleanup: ExitStack) -> int:
         for mod in modules:
             fingerprints[mod] = module_fingerprint(mod)
         skipped_unchanged = [m for m in modules
-                             if state.get(m) == fingerprints[m]]
+                             if state.get(m) == fingerprints[m] and not _wrapper_inputs(m).unresolved]
         modules = [m for m in modules if m not in skipped_unchanged]
         print(f"=== --changed-only: {len(skipped_unchanged)} unchanged module(s) "
               f"skipped, {len(modules)} to run ===")
@@ -2839,7 +2779,13 @@ def _main(cleanup: ExitStack) -> int:
         if shards:
             merged = out_dir / "gpu-proof.json"
             unsigned = shard_receipts_unsigned(shards)
-            if unsigned is None:
+            uncovered = (args.receipts_carry_from and
+                         _uncovered_carries(args.receipts_carry_from, shards))
+            if uncovered:
+                print(f"  receipts: refusing to carry shards missing current inputs: {uncovered}. "
+                      "Replan with --refresh-from.")
+                mrc = 1
+            elif unsigned is None:
                 print("  receipts: shard receipts disagree on signing (some "
                       "signed, some unsigned); refusing to merge")
                 mrc = 1

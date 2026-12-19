@@ -6,10 +6,9 @@ import subprocess
 import numpy as np
 from test.cuda_equivalents.hessian_checks import assert_scalar_step_hessian_rows
 import pytest
-from URDFParser import URDFParser
 from RBDReference import RBDReference
 from grid_assets import robot_urdf
-from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.model_codegen import generator_for, parse_from_source
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 from test.cuda_equivalents.executable_cache import cached_nvcc_executable
 
@@ -32,8 +31,8 @@ def workspace_case(request,tmp_path_factory):
         urdf=Path(__file__).resolve().parents[2]/'external/URDFParser/tests/fixtures/branching_skew_arm.urdf'
     else:
         urdf = Path(__file__).with_name('consumer_acrobot.urdf') if name=='acrobot' else robot_urdf(name)
-    robot=URDFParser().parse(str(urdf))
-    gen=GRiDCodeGenerator(robot,dtype=scalar)
+    robot=parse_from_source(str(urdf))
+    gen=generator_for(robot,dtype=scalar)
     gen.gen_all_code(algorithm_list=['integrator_hessian','integrator_gradient'],emit_plant=True,
                      enable_mujoco_kernels=False,fixed_target_name='iiwa_joint_ee' if name=='iiwa14' else '',
                      runtime_transform=runtime,output_path=str(path/'grid.cuh'))

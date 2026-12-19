@@ -5,10 +5,9 @@ returns. It bridges the pybind11 Runner (which dlopens the .so and calls
 its C ABI) to numpy/Python conventions, and adds shape validation +
 helpful error messages.
 
-All algorithm methods take and return 2D arrays where axis 0 is the
-batch dimension. Single-sample calls are supported too: ``_accept_1d``
-lets each method accept 1D (unbatched) inputs and return unbatched
-outputs (internally computed as batch=1 with negligible overhead).
+Axis 0 indexes the batch. Results may be vectors, matrices or higher
+derivatives per sample. Methods wrapped with ``_accept_1d`` also accept
+a single unbatched vector and return unbatched results.
 
 Gravity convention
 ------------------
@@ -30,6 +29,18 @@ import numpy as np
 
 from grid_codegen.armature import validated_armature
 from ._surface_common import ConventionMixin, MujocoDerivativeViewMixin, MujocoViewBase, _external_force_rows
+
+
+def _world_fd_qq(minv, id_qq, dM_dq, fd_dq):
+    """Configuration block of forward dynamics with a world-fixed load.
+
+    id_qq already includes the load Hessian. The two product-rule terms
+    exchange the q directions, but id_qq itself need not be symmetric.
+    Keep each caller's working precision until its own output conversion.
+    """
+    coupling = np.einsum("bilk,blj->bijk", dM_dq, fd_dq)
+    rhs = id_qq + coupling + coupling.transpose(0, 1, 3, 2)
+    return -np.einsum("bil,bljk->bijk", minv, rhs)
 
 
 def _unbatch(out):
@@ -419,14 +430,12 @@ class RobotHandle(ConventionMixin):
     # body count nb. The legacy names stay; these are read-only aliases.
     @property
     def nq(self) -> int:
-        """Configuration width: ``q`` is ``(B, nq)``. Floating base: 7 (pos + quat xyzw) + joints."""
+        """Configuration width of ``q``. Count seven entries for a floating root and four per spherical joint."""
         return self._runner.num_joints
 
     @property
     def nv(self) -> int:
-        """Tangent/velocity width: ``qd``/``qdd``/``u`` INPUTS, dynamics vector
-        OUTPUTS and every matrix/gradient axis are ``nv`` wide. Floating base:
-        6 + joints."""
+        """Tangent width of ``qd``, ``qdd`` and ``u``. Count six entries for a floating root and three per spherical joint."""
         return self._runner.num_vel
 
     @property
@@ -519,15 +528,6 @@ class RobotHandle(ConventionMixin):
             self._mujoco_view = view
         return view
 
-    def _mjx_active(self, convention=None) -> bool:
-        """True when the free-root transforms should run (mujoco AND a floating
-        base). ``convention`` is an optional per-call override (thread-safe; the
-        :py:attr:`mujoco` view passes it instead of mutating shared state).
-        The quaternion order of ball joints does not depend on this flag: the
-        public boundary converts it on fixed and floating bases alike
-        (``_surface_common._mujoco_boundary``)."""
-        return self._resolve_convention(convention) == "mujoco" and self.floating_base
-
     _MJX_TWINS_ADVICE = (
         "needs a floating-base robot built with the MuJoCo (mjx) kernel twins. "
         "This robot was built with enable_mujoco_kernels=False, or it has a "
@@ -540,18 +540,11 @@ class RobotHandle(ConventionMixin):
         implementation (bindings/grid_rbd/_out_transform.py) replacing the
         per-method hand reshape/transpose chains. ``raw`` may arrive in the
         _core allocation shape — it is flattened per batch item first."""
-        from grid_codegen.abi_specs import ABI_SPECS, py_dim_tokens
-        from ._out_transform import apply_out_layout, resolve_dims
-        spec = ABI_SPECS[key]
-        nv = self.num_vel
+        from ._out_transform import shape_out_for
         raw = np.asarray(raw)
-        raw = raw.reshape(raw.shape[0], -1)
-        toks = py_dim_tokens(self.num_joints, nv, self.num_ees,
-                             int(getattr(self._runner, "num_bodies", 0) or 0))
-        eye = np.eye(nv, dtype=raw.dtype)
-        return apply_out_layout(raw, spec.out_layout,
-                                resolve_dims(spec.out_layout, toks),
-                                nv=nv, mjx=mjx, eye=eye)
+        return shape_out_for(key, raw.reshape(raw.shape[0], -1), nq=self.nq, nv=self.nv,
+                             nee=self.num_ees, nb=int(getattr(self._runner, "num_bodies", 0) or 0),
+                             mjx=mjx, make_eye=lambda: np.eye(self.nv, dtype=raw.dtype))
 
     def _grad_out(self, key: str, raw, out):
         """First-order gradient result. Default: the shared grad_concat chain (a fresh
@@ -624,106 +617,55 @@ class RobotHandle(ConventionMixin):
         """What this .so can do, per python-surface method key:
         ``{key: {"built", "mjx", "out_shape", "tier", "threads", "max_threads"}}``.
 
-        - ``built``: the algorithm was in the build's post-dep-expansion emit
-          set (``None`` on a .so cached before ``generated_algorithms`` was
-          persisted — re-register with ``force_rebuild=True`` to populate).
-          Best-effort: a robot-CLASS-limited surface (centroidal family on a
-          mimic robot, ``fk_batched`` on floating/mimic) can still raise its
-          clean rc=3 error at call time even when requested at build time.
+        - ``built``: whether the generated header enables this wrapper body.
+          A method can still have model or coordinate restrictions at call time.
+          Older metadata without the gate record returns ``None``.
         - ``mjx``: the MuJoCo-convention twin symbol is REALLY present in the
           dlopen'd .so (ground truth), for methods that have a twin.
-        - ``out_shape``: trailing per-batch-item output dims (ints).
-        - ``tier``/``threads``: the tuned launch config baked for this robot/
-          GPU (``None`` without a grid_assets/launch_configs entry).
+        - ``out_shape``: per-item buffer dimensions before the Python method
+          reshapes or groups outputs. For example, ``world_wrench_jacobian``
+          returns a matrix from a flat buffer of ``nv * 6 * nb`` elements.
+        - ``tier``/``threads``: the build's tuned tier and requested width before
+          kernel limits and runtime overrides. Both are ``None`` for unbuilt or
+          untuned methods and for libraries without a recorded configuration.
         - ``max_threads``: the compiled kernel's real ``__launch_bounds__``
           ceiling via :py:meth:`kernel_max_threads` (``None`` where the probe
           does not apply).
         - ``batch_threshold``/``threads_small``: the ARMED E6 batch-switch state
           (see :py:meth:`apply_batch_overlay`) — calls with batch <=
-          ``batch_threshold`` launch at ``threads_small`` instead of
-          ``threads``. Both ``None`` when the switch is not armed for the algo.
+          ``batch_threshold`` use ``threads_small`` unless an explicit global
+          override takes priority. Both are ``None`` when the switch is
+          unarmed or its compiled index is unknown.
         """
         from grid_codegen.abi_specs import ABI_SPECS, expand_py_out_dims
-        gen = self._meta.get("generated_algorithms")
-        gen_set = set(gen) if gen is not None else None
-        # spec key -> the algorithm_list key whose membership gates it (default:
-        # the spec key itself).
-        algo_key_of = {
-            "idsva_so": "idsva_so_body_frame",
-            "fk_batched": "end_effector_pose",
-            # the plant surface builds as ONE algorithm_list entry
-            "plant_step": "plant",
-            "plant_step_gradient": "plant",
-            "plant_step_hessian": "plant",
-        }
+        built_surfaces = self._meta.get("built_surfaces", {})
         num_bodies = int(getattr(self._runner, "num_bodies", 0) or 0)
-        # tuned launch config (best-effort)
-        baked = {}
-        try:
-            from grid_codegen.GRiDCodeGenerator import load_launch_config, LAUNCH_CONFIG_DEFAULT_GPU
-            from grid_codegen.algo_registry import build_launch_config_algo_to_symbol
-            robot_key = self._meta.get("launch_config_robot")
-            if robot_key:
-                gpu = self._meta.get("launch_config_gpu", LAUNCH_CONFIG_DEFAULT_GPU)
-                by_sym = load_launch_config(robot_key, self.floating_base, gpu, profile="ffi") or {}
-                sym_of = build_launch_config_algo_to_symbol()
-                baked = {k: by_sym.get(s) for k, s in sym_of.items() if by_sym.get(s)}
-        except Exception:
-            baked = {}
+        baked = self._meta.get("baked_launch_config", {})
 
         def _shape(spec):
             return expand_py_out_dims(spec, self.num_joints, self.num_vel,
                                       self.num_ees, num_bodies)
 
-        try:
-            from grid_codegen.algo_registry import descriptor_for
-        except Exception:
-            descriptor_for = None
-
-        # armed E6 batch-switch state, keyed by SHORT autotune key (best-effort;
-        # same enum-index derivation as apply_batch_overlay).
-        switch = {}
-        try:
-            ctx = self._overlay_context()
-            if ctx is not None:
-                _, _, algo_to_symbol, algo_index, _, _ = ctx
-                for akey, sym in algo_to_symbol.items():
-                    idx = algo_index.get(sym)
-                    if idx is None:
-                        continue
-                    thr, n_small = self._runner.get_batch_switch(idx)
-                    if thr and thr > 0 and n_small and n_small > 0:
-                        switch[akey] = (int(thr), int(n_small))
-        except Exception:
-            switch = {}
-
+        from grid_codegen.algo_registry import build_launch_config_algo_to_symbol
+        short_keys = {sym: short for short, sym in build_launch_config_algo_to_symbol().items()}
+        indexes = self._launch_indices()
         out = {}
         for key, spec in ABI_SPECS.items():
             if not spec.py_out_dims:
                 continue
-            akey = algo_key_of.get(key, key)
-            built = (akey in gen_set) if gen_set is not None else None
-            if spec.surface_class == "plant" and gen_set is not None and akey not in gen_set:
-                built = None  # the plant layer isn't tracked in generated_algorithms
-            # the ceiling probe + launch-config tables key on the SHORT autotune
-            # key ("id", "fd", "idsva_so", ...), not the surface method name.
-            short = key
-            if descriptor_for is not None:
-                try:
-                    ak = descriptor_for(key).autotune_keys
-                    if ak:
-                        short = ak[0]
-                except Exception:
-                    pass
             try:
-                mt = self.kernel_max_threads(short)
+                mt = self.kernel_max_threads(short_keys.get(key, key))
                 max_threads = mt if mt and mt > 0 else None
             except Exception:
                 max_threads = None
-            cfg = baked.get(short) or {}
-            sw = switch.get(short)
+            cfg = {} if built_surfaces.get(key) is False else (baked.get(key) or {})
+            sw = None
+            if key in indexes:
+                threshold, width = self._runner.get_batch_switch(indexes[key])
+                if threshold > 0 and width > 0:
+                    sw = (threshold, width)
             out[key] = {
-                "built": built,
+                "built": built_surfaces.get(key),
                 # the has_*_mujoco bindings are pybind PROPERTIES, not methods
                 "mjx": (bool(getattr(self._runner, f"has_{key}_mujoco", False))
                         if spec.has_mjx_twin else None),
@@ -1270,44 +1212,38 @@ class RobotHandle(ConventionMixin):
             n += 1
         return n
 
+    def _launch_indices(self):
+        """Index runtime settings only when the compiled enum order is known."""
+        from grid_codegen.algo_registry import launch_config_descriptors
+
+        symbols = self._meta.get("launch_symbols")
+        if not symbols or symbols != [d.key for d in launch_config_descriptors()]:
+            return {}
+        if not hasattr(self._runner, "algo_count") or self._runner.algo_count() != len(symbols):
+            return {}
+        return {symbol: i for i, symbol in enumerate(symbols)}
+
     def _overlay_context(self):
-        """Shared prologue of the E6 overlay appliers (apply_profile_overlay /
-        apply_batch_overlay): the robot's launch-config JSON, the descriptor-table
-        GridAlgo enum index, and the deployed ffi bake. Returns
-        ``(doc, base, algo_to_symbol, algo_index, baked, tier_symbol)`` or None
-        when no overlay is applicable (no launch_config_robot key, no JSON, or a
-        codegen/binding enum-count drift — refuse to index rather than overlay
-        the wrong algo)."""
-        from grid_codegen.GRiDCodeGenerator import (
-            LAUNCH_CONFIG_TIER_SYMBOL,
-            LAUNCH_CONFIG_DEFAULT_GPU, load_launch_config, _launch_configs_dir)
+        """Read the requested overlay, checking it against the stored build."""
+        import json
         from grid_codegen.algo_registry import build_launch_config_algo_to_symbol
-        import json, os
+        from grid_codegen.launch_config import LAUNCH_CONFIG_TIER_SYMBOL, _profile_path
+
         robot_key = self._meta.get("launch_config_robot")
-        if not robot_key:
+        gpu = self._meta.get("launch_config_gpu")
+        baked = self._meta.get("baked_launch_config")
+        if not robot_key or not gpu or not baked:
             return None
-        gpu = self._meta.get("launch_config_gpu", LAUNCH_CONFIG_DEFAULT_GPU)
-        floating = self.floating_base
-        base = "floating" if floating else "fixed"
-        path = os.path.join(_launch_configs_dir(), str(robot_key), str(gpu) + ".json")
+        indexes = self._launch_indices()
+        if not indexes:
+            return None
         try:
-            with open(path) as f:
+            with open(_profile_path(robot_key, gpu)) as f:
                 doc = json.load(f)
         except (OSError, ValueError):
             return None
-        # {short json algo key -> grid symbol}, derived from the descriptor table;
-        # index of each grid symbol = its position in the GridAlgo enum, emitted
-        # from dict.fromkeys(algo_to_symbol.values()) — the SAME descriptor-table
-        # single source of truth the C-ABI uses. Check the count vs the .so
-        # before indexing.
-        algo_to_symbol = build_launch_config_algo_to_symbol()
-        enum_syms = list(dict.fromkeys(algo_to_symbol.values()))
-        algo_index = {sym: i for i, sym in enumerate(enum_syms)}
-        n_algo = self._runner.algo_count()
-        if n_algo and n_algo != len(enum_syms):
-            return None
-        baked = load_launch_config(robot_key, floating, gpu, profile="ffi")  # {sym:{tier,threads}}
-        return doc, base, algo_to_symbol, algo_index, baked, LAUNCH_CONFIG_TIER_SYMBOL
+        base = "floating" if self.floating_base else "fixed"
+        return doc, base, build_launch_config_algo_to_symbol(), indexes, baked, LAUNCH_CONFIG_TIER_SYMBOL
 
     def install_device_pool(self, alloc_fn) -> int:
         """Framework-allocator integration (2026-09-09): carve GRiD's entire
@@ -1967,9 +1903,9 @@ class RobotHandle(ConventionMixin):
             # blocks and the four second-order tensors
             grad = self._shape_out("inverse_dynamics_gradient",
                                    self._runner.inverse_dynamics_gradient(q, qd, acc, gravity, None, None))
-            blocks = [np.array(t, dtype=np.float64) for t in self._shape_out(
-                "idsva_so", self._runner.idsva_so(q, qd, acc, 4 * nv ** 3, gravity, None, None))]
-            blocks[0] -= H
+            raw = self._runner.idsva_so(q, qd, acc, 4 * nv ** 3, gravity, None, None)
+            blocks = SecondOrderID(*(np.array(t, dtype=np.float64) for t in self._shape_out("idsva_so", raw)))
+            blocks.d2tau_dqdq[...] -= H
             return grad[:, :, :nv] - C, grad[:, :, nv:], blocks
 
         if qfrc is None:
@@ -1989,10 +1925,9 @@ class RobotHandle(ConventionMixin):
             fd_dqd = self._shape_out("forward_dynamics_gradient",
                                      self._runner.forward_dynamics_gradient(q, qd, u, gravity, link, None))[:, :, nv:]
             # the velocity, mixed and input blocks do not depend on how the force is held
-            blocks = [np.array(t, dtype=np.float64) for t in self._shape_out(
-                "fdsva_so", self._runner.fdsva_so(q, qd, u, 4 * nv ** 3, gravity, link, None))]
-            coupling = np.einsum("bilk,blj->bijk", id_blocks[3], fd_dq)
-            blocks[0] = -np.einsum("bil,bljk->bijk", Minv, id_blocks[0] + coupling + coupling.transpose(0, 1, 3, 2))
+            raw = self._runner.fdsva_so(q, qd, u, 4 * nv ** 3, gravity, link, None)
+            blocks = SecondOrderFD(*(np.array(t, dtype=np.float64) for t in self._shape_out("fdsva_so", raw)))
+            blocks.d2qdd_dqdq[...] = _world_fd_qq(Minv, id_blocks.d2tau_dqdq, id_blocks.dM_dq, fd_dq)
             result = _mujoco.second_order_fd_pin_to_mjx(blocks, fd_dq, fd_dqd, Minv, qdd, qd_pin, u_pin, R)
         flat = np.stack(result, axis=1).reshape(batch, 4 * nv ** 3)
         if out is None:
@@ -2846,11 +2781,10 @@ class RobotHandle(ConventionMixin):
         if world:
             load = dict(gravity=gravity, f_ext=f_ext, wrench_convention="mujoco_world_com", _convention="mujoco")
             qdd = self.forward_dynamics(q, qd, u, **load)
-            id_qq, _, _, dM_dq = self.idsva_so(q, qd, qdd, **load)
+            inverse = self.idsva_so(q, qd, qdd, **load)
             fd_dq = self.forward_dynamics_gradient(q, qd, u, **load)[:, :, :NV]
-            coupling = np.einsum("bilk,blj->bijk", dM_dq, fd_dq)
-            rhs = id_qq + coupling + coupling.transpose(0, 1, 3, 2)
-            blocks[0][...] = -np.einsum("bil,bljk->bijk", self.minv(q, _convention="pinocchio"), rhs)
+            blocks.d2qdd_dqdq[...] = _world_fd_qq(
+                self.minv(q, _convention="pinocchio"), inverse.d2tau_dqdq, inverse.dM_dq, fd_dq)
         return blocks
 
     def integrator(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None):
@@ -3106,27 +3040,21 @@ class RobotHandle(ConventionMixin):
         return self._shape_out("plant_step_gradient", raw)
 
     def plant_step_hessian(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None):
-        """Second-order sensitivity of the integrator step x_{k+1} = [q; v].
+        """Differentiate the step gradient for Euler or semi-implicit Euler.
 
-        x is (B, NUM_POS + NUM_VEL); u is (B, NUM_VEL). Returns the s_d2AB
-        surface of shape (B, 2*NV, 3*NV, 3*NV):
+        For ``x`` of shape ``(B, nq + nv)`` and ``u`` of shape ``(B, nv)``,
+        return ``(B, 2*nv, 3*nv, 3*nv)``. In ``H[batch, o, a, c]``, vary
+        direction ``a`` and differentiate entry ``[o, c]`` of the step gradient.
+        Inputs follow ``[dq, dv, du]`` and outputs follow ``[dq_next, dv_next]``.
 
-            H[batch, o, a, c] = d G(perturb(z, epsilon*e_a))[o,c] / d epsilon
+        On scalar coordinates this is the component Hessian. On floating
+        bases and fixed bases with spherical joints, each gradient uses its
+        own input tangent basis and predicted output anchor. The result may
+        be asymmetric. Symmetrizing it cannot recover a fixed-chart Hessian
+        or the curvature of a shooting defect.
 
-        with z = [dq; dv; du] and output rows [position-tangent; velocity].
-        Each G uses its own input tangent basis and predicted-output anchor.
-        On manifold coordinates this moving-gradient sensitivity can be
-        asymmetric: it is NOT the fixed-chart Hessian or a shooting-defect
-        Hessian. Symmetrization does not supply the missing transport terms.
-        See the public integration-conventions reference for the precise maps.
-        Matches ``RBDReference.plant_step_hessian``. Pass-through to
-        grid::integrator_hessian_device (composes fdsva_so + dt-scaled assembly).
-
-        Scope: euler / semi_implicit_euler on fixed and floating bases (multi-stage
-        step Hessians are not generated; those codes return the rc=3 error).
-        Fixed-base spherical coordinates use their SO(3) retract as well.
-        Other integrators return rc=3; this NumPy method does not imply a
-        JAX/Torch second-derivative handle method or general manifold support.
+        JAX and PyTorch delegate to this method on concrete arrays.
+        Multi-stage integrators do not provide a step Hessian.
 
         On the MuJoCo interfaces ``f_ext`` follows ``wrench_convention`` (see
         :py:meth:`inverse_dynamics`). Under the default ``"mujoco_world_com"`` the

@@ -1,28 +1,48 @@
 grid_rbd (Python bindings)
 ==========================
 
-The ``grid-rbd`` package is the surface most users call: it turns a
-URDF into a cached per-robot ``.so`` and hands back a batched handle on the
-numpy, JAX, or PyTorch backend.
+New to GRiD? Run :doc:`../user_guide/getting_started/first_result` with the
+packaged models. If you already have a robot, jump to the operation you need.
 
-See :ref:`python-backend-interfaces` for a source-checked
-method inventory and :ref:`fixed-and-floating-input-packing` and
-:ref:`constructing-a-regressor-parameter-vector` for
-CPU-tested packing and inertial-parameter examples.
+.. _python-task-index:
 
-.. code:: python
+Find a Python operation
+-----------------------
 
-   from grid_rbd import register_robot
+.. list-table::
+   :widths: 30 70
 
-   h = register_robot("iiwa", "path/to/iiwa14.urdf")     # numpy handle
-   tau = h.inverse_dynamics(q, qd, qdd)                  # (batch, nv) float32
-
-   hj = register_robot("iiwa", "path/to/iiwa14.urdf", backend="jax")
-   ht = register_robot("iiwa", "path/to/iiwa14.urdf", backend="torch")
-
-See :doc:`../user_guide/python/robot_handle` for the guided tour and
-``docs/AGENT_INTEGRATION_GUIDE.md`` for the agent-facing
-lifecycle notes.
+   * - Build or reuse a robot
+     - :py:func:`~grid_rbd.load_robot` from a URDF,
+       :py:func:`~grid_rbd.register_robot` under a name, or
+       :py:func:`~grid_rbd.get_robot` by name.
+       :py:func:`~grid_rbd.build_plan` explains cache misses.
+   * - Pack a batch
+     - :py:attr:`~grid_rbd.RobotHandle.nq` for configurations,
+       :py:attr:`~grid_rbd.RobotHandle.nv` for velocities and
+       :py:attr:`~grid_rbd.RobotHandle.nb` for body loads.
+       See :ref:`fixed-and-floating-input-packing`.
+   * - Compute dynamics
+     - :py:meth:`~grid_rbd.RobotHandle.inverse_dynamics` for torques,
+       :py:meth:`~grid_rbd.RobotHandle.forward_dynamics` for accelerations,
+       :py:meth:`~grid_rbd.RobotHandle.crba` for the mass matrix.
+   * - Apply a force
+     - Choose :ref:`world-fixed-loads` or a link-frame wrench.
+       See :py:meth:`~grid_rbd.RobotHandle.xfrc_to_link_wrench` and
+       :py:meth:`~grid_rbd.RobotHandle.xfrc_gradient`.
+   * - Differentiate dynamics
+     - :py:meth:`~grid_rbd.RobotHandle.inverse_dynamics_gradient`,
+       :py:meth:`~grid_rbd.RobotHandle.forward_dynamics_gradient`,
+       :py:meth:`~grid_rbd.RobotHandle.idsva_so` and
+       :py:meth:`~grid_rbd.RobotHandle.fdsva_so`.
+   * - Step and optimize
+     - :py:meth:`~grid_rbd.RobotHandle.integrator`,
+       :py:meth:`~grid_rbd.RobotHandle.plant_step_gradient`,
+       :py:meth:`~grid_rbd.RobotHandle.plant_step_hessian` and
+       :py:meth:`~grid_rbd.RobotHandle.ee_pos_cost`.
+   * - Choose a backend
+     - :ref:`python-backend-interfaces` lists methods by backend.
+       :doc:`../user_guide/python/differentiation` lists differentiable inputs.
 
 Model inspection
 ----------------
@@ -50,6 +70,10 @@ of GRiD, Pinocchio and MuJoCo and the maps between them.
 .. autofunction:: grid_rbd.conventions.v_to_mujoco
 
 .. autofunction:: grid_rbd.conventions.v_from_mujoco
+
+.. autofunction:: grid_rbd.conventions.a_to_mujoco
+
+.. autofunction:: grid_rbd.conventions.a_from_mujoco
 
 Registration
 ------------
@@ -105,28 +129,10 @@ The numpy handle
 Step Hessian
 ~~~~~~~~~~~~
 
-.. py:method:: grid_rbd.RobotHandle.plant_step_hessian(x, u, dt, *, integrator_type="euler", gravity=-9.81, f_ext=None, wrench_convention=None, point=None)
+.. automethod:: grid_rbd.RobotHandle.plant_step_hessian
 
-   Return the second derivative of the step with shape
-   ``(B, 2*NV, 3*NV, 3*NV)`` for ``x`` of shape ``(B, NQ+NV)`` and ``u`` of
-   shape ``(B, NV)``. Input derivative axes are ``[dq; dqd; du]`` and output
-   rows are position tangent followed by velocity.
-
-   The value is the moving-gradient sensitivity defined in
-   :doc:`integration_conventions`: the derivative of the native step gradient
-   along each input tangent direction, where every evaluated gradient uses its
-   own input tangent basis and predicted-output anchor. On scalar coordinates
-   this is the ordinary component Hessian. On a floating base or a spherical
-   joint it is not the symmetric Hessian in one fixed chart and not the
-   curvature of a nonzero shooting defect, and it need not be symmetric.
-   Euler and semi-implicit Euler are supported on admitted fixed, floating
-   and fixed-spherical models; multi-stage schemes are unsupported. The JAX
-   and PyTorch handles run this method through the NumPy handle on concrete
-   arrays. ``f_ext`` is a link-frame wrench, or on the MuJoCo interfaces a
-   world-fixed ``xfrc_applied`` load acting at the body centres of mass or at
-   ``point`` (:ref:`world-fixed-loads`). The
-   generated artifact must include its ``fdsva_so`` dependency. See
-   :doc:`../user_guide/algorithms/integrators_and_plant`.
+See :doc:`integration_conventions` for the tangent bases and
+:doc:`../user_guide/algorithms/integrators_and_plant` for input layouts.
 
 JAX and torch handles
 ---------------------

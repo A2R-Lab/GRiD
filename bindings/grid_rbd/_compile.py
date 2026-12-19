@@ -48,37 +48,55 @@ _log = logging.getLogger("grid_rbd")
 _NVCC_WRAPPER_FLAGS = ["--compiler-options=-fPIC"]
 
 
-def _nvcc_default_flags() -> list[str]:
+def _nvcc_default_flags(kernel: list[str] | None = None) -> list[str]:
     """The shared kernel flags (grid_codegen/nvcc_flags.py, the list the native
     tests and the examples also compile with) followed by the wrapper-only
     flags. Read at build time so GRID_NVCC_FP_FLAGS applies to this build."""
     from grid_codegen.nvcc_flags import kernel_flags
-    return kernel_flags() + _NVCC_WRAPPER_FLAGS
+    return (kernel_flags() if kernel is None else kernel) + _NVCC_WRAPPER_FLAGS
 
 
-def _resolve_launch_config_robot(urdf_path: str) -> str:
-    """Map a URDF filename stem to its grid_assets/launch_configs/<robot> key.
+def _launch_config_options(urdf_bytes: bytes, floating_base: bool, cuda_arch: int,
+                           profile: str = "ffi", *, override=None, planar_base=False) -> dict[str, Any]:
+    """Resolve once for planning, baking, and the runtime overlay identity."""
+    from grid_codegen.launch_config import load_launch_config, resolve_launch_robot, select_launch_config_gpu
 
-    grid_assets/launch_configs/ is keyed by canonical robot id (iiwa14, go2, g1, h2_plus), but the
-    URDF filename stem is often longer (iiwa14_primitive_collision, g1_29dof). Without
-    this, the binding looked up grid_assets/launch_configs/iiwa14_primitive_collision/ (a MISS) and
-    fell back to the conservative (TIER_SHARED, MAX_PERF_LEVEL_THREADS) default for every
-    algo — i.e. it never applied the autotuned per-algo {tier, threads}. Match the stem
-    exactly first, else by the longest grid_assets/launch_configs/<name> the stem starts with. Returns
-    the bare stem when nothing matches (an un-tuned robot stays on the safe fallback)."""
-    stem = Path(urdf_path).stem
-    try:
-        from grid_codegen.GRiDCodeGenerator import _launch_configs_dir
-        lc = Path(_launch_configs_dir())
-        if (lc / stem).is_dir():
-            return stem
-        cands = [d.name for d in lc.iterdir()
-                 if d.is_dir() and (stem == d.name or stem.startswith(d.name))]
-        if cands:
-            return max(cands, key=len)  # longest = most specific match
-    except Exception:
-        pass
-    return stem
+    robot = resolve_launch_robot(urdf_bytes, override, planar_base=planar_base)
+    gpu = select_launch_config_gpu(robot, cuda_arch)
+    config = load_launch_config(robot, bool(floating_base), gpu=gpu, profile=profile)
+    if override is not None and not config:
+        raise ValueError(f"No launch config for {override!r} on {gpu} with floating_base={floating_base}")
+    options = {"launch_config_gpu": gpu, "launch_config_robot": robot}
+    if config:
+        options["launch_config"] = config
+    return options
+
+
+def _model_code_options(urdf_bytes, arguments, *, launch_profile):
+    """Common header inputs after each caller has resolved its own defaults.
+
+    Read only fields declared by BuildOptions and the explicit options below.
+    Indexing is intentional: a missing parameter must fail before a cache hit.
+    """
+    from dataclasses import fields
+    from grid_codegen.build_options import BuildOptions
+    from ._cache import has_quaternion_coordinates
+
+    model = BuildOptions(**{f.name: arguments[f.name] for f in fields(BuildOptions)})
+    opts = model.code_options()
+    opts["ee_joint_names"] = list(arguments["ee_joint_names"] or ())
+    if arguments["dtype"] == "float64":
+        opts["dtype"] = "float64"
+    if arguments["cost_frames"]:
+        opts["cost_frames"] = [str(n) for n in arguments["cost_frames"]]
+    if arguments["assume_unit_quaternions"] and has_quaternion_coordinates(urdf_bytes, model.floating_base):
+        opts["assume_unit_quaternions"] = True
+    if launch_profile is not None:
+        opts["launch_config_profile"] = str(launch_profile)
+    opts.update(_launch_config_options(
+        urdf_bytes, model.floating_base, arguments["cuda_arch"], opts.get("launch_config_profile", "ffi"),
+        override=arguments["launch_config_robot"], planar_base=model.planar_base))
+    return opts
 
 
 def find_nvcc() -> str:
@@ -118,6 +136,29 @@ def configuration_layout_from_robot(robot):
         blocks.append((kind, int(qi[0]), int(vi[0]), len(qi), len(vi)))
     return validate_configuration_layout(sorted(blocks, key=lambda b: b[1]),
                                          robot.get_num_pos(), robot.get_num_vel())
+
+
+def _built_surfaces(header: Path) -> dict[str, bool]:
+    """Evaluate the wrapper's ABI gates on the generator's literal feature flags.
+
+    Several surfaces share a parent algorithm, but only some models support
+    its derivative kernels. Use the same #if / #ifdef distinction as the wrapper.
+    """
+    from grid_codegen.abi_specs import ABI_SPECS
+
+    flags = dict(re.findall(
+        r"^[ \t]*#define[ \t]+(GRID_(?:PLANT_)?HAS_\w+)[ \t]+([01])\b",
+        header.read_text(), re.MULTILINE))
+    built = {}
+    for key, spec in ABI_SPECS.items():
+        if not spec.py_out_dims:
+            continue
+        gate = spec.gate_macro or "GRID_HAS_" + key.upper()
+        if spec.gate_requires or spec.gate_form == "ifdef":
+            built[key] = gate in flags and all(g in flags for g in spec.gate_requires)
+        else:
+            built[key] = flags.get(gate) == "1"
+    return built
 
 
 def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path) -> dict:
@@ -167,26 +208,15 @@ def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path) 
     # existing cache entry stays valid and the sign-model header is byte-identical.
     friction_model = str(options.get("friction_model", "sign"))
     friction_width = options.get("friction_width", 0.03)
-    # A1b launch-config bake: the grid_assets/launch_configs/<robot>/<gpu>.json dir is keyed
-    # by the CANONICAL robot id (e.g. "iiwa14", "go2", "g1"), which the URDF FILENAME
-    # stem often EXCEEDS (iiwa14_primitive_collision, g1_29dof). Resolve the stem to its
-    # launch_configs key (exact, else longest-prefix) so codegen bakes the autotuned
-    # per-algo {tier,threads}; without this it MISSED and fell back to conservative
-    # defaults. (No options override exists: warm_robot builds options from an
-    # allowlist — thread a kwarg through it first if custom ids ever need one.)
-    launch_config_robot = _resolve_launch_config_robot(urdf_path)
-    # The binding IS the jax/torch FFI launch path, whose per-algo thread optimum
-    # differs from the C++/host one (the SAME kernel: e.g. iiwa14 fd host-best=128 but
-    # FFI-best=768 for batch-to-land). Bake the "ffi" profile (ffi_bases, autotune_ffi.py)
-    # so adopters get the FFI-fast config by default; per-algo fallback to host `bases`
-    # keeps un-FFI-tuned algos on the safe pick. Override with launch_config_profile.
     launch_config_profile = options.get("launch_config_profile", "ffi")
-    # W15: the GPU profile is DEVICE-keyed (warm_robot resolves it from the
-    # detected/explicit cuda_arch and puts it in the cache key); fall back to
-    # the same selection here so a direct generate_grid_cuh call agrees.
-    from grid_codegen.launch_config import select_launch_config_gpu
-    launch_config_gpu = options.get("launch_config_gpu") or select_launch_config_gpu(
-        launch_config_robot, options.get("cuda_arch"))
+    launch = options
+    if "launch_config_gpu" not in options or "launch_config_robot" not in options:
+        launch = _launch_config_options(
+            Path(urdf_path).read_bytes(), robot.floating_base, options.get("cuda_arch"),
+            launch_config_profile, override=options.get("launch_config_robot"),
+            planar_base=options.get("planar_base", False))
+    launch_config_robot = launch["launch_config_robot"]
+    launch_config_gpu = launch["launch_config_gpu"]
     cg = GRiDCodeGenerator(robot, debug_mode, FILE_NAMESPACE=file_namespace,
                            dtype=codegen_dtype, USE_JOINT_DYNAMICS=use_joint_dynamics,
                            armature=options.get("armature"),
@@ -194,6 +224,9 @@ def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path) 
                            LAUNCH_CONFIG_ROBOT=launch_config_robot,
                            LAUNCH_CONFIG_PROFILE=launch_config_profile,
                            LAUNCH_CONFIG_GPU=launch_config_gpu)
+
+    # Do not reopen a retuned JSON between hashing the plan and emitting code.
+    cg._planned_launch_config = launch.get("launch_config", {})
 
     # D.4 / Phase 5: runtime-mutable inertia table. options["runtime_inertia"]
     # (default absent/False) gates the codegen `runtime_inertia` flag (emits the
@@ -352,6 +385,9 @@ def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path) 
         raise RuntimeError('bindings generation requires a quaternion model descriptor')
     (out_path.parent/'model_descriptor.json').write_text(
         json.dumps(descriptor, ensure_ascii=False, allow_nan=False, indent=2))
+    from grid_codegen.algo_registry import launch_config_descriptors
+    from grid_codegen.launch_config import baked_launch_cfg
+
     joints = descriptor['joints']
     meta = {
         "model_descriptor": descriptor,
@@ -367,10 +403,12 @@ def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path) 
         # Structural: true for the planar_base option and for a URDF that
         # declares the planar_base_joint planar joint at its root.
         "planar_base": planar_base_block(descriptor) is not None,
-        # Canonical launch-config robot key (URDF stem -> tuned-JSON dir). Lets the
-        # handle locate grid_assets/launch_configs/<key>/<gpu>.json for the E6 profile overlay.
+        # Only runtime overlays come from the installed JSON. Persist the
+        # exact generation inputs and the order of the compiled GridAlgo enum.
         "launch_config_robot": launch_config_robot,
-        "launch_config_gpu": launch_config_gpu,   # the profile actually baked (W15)
+        "launch_config_gpu": launch_config_gpu,
+        "baked_launch_config": {k: dict(v) for k, v in baked_launch_cfg(cg).items()},
+        "launch_symbols": [d.key for d in launch_config_descriptors()],
         "joint_names": [j['name'] for j in joints],
         "leaf_jids": [int(j) for j in robot.get_leaf_nodes()],
         "joint_pos_limits": [j['limits']['position'] for j in joints],
@@ -379,9 +417,10 @@ def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path) 
         # A2 (N2.2, 2026-09-08): what this .so actually contains. algorithm_list
         # is the REQUESTED build list (the _DEFAULT full profile when the caller
         # passed None); generated_algorithms is the POST-dep-expansion emit set
-        # the codegen actually produced — handle.capabilities() keys on it.
+        # the codegen actually produced. Surface availability is finer grained.
         "algorithm_list": list(algorithm_list),
         "generated_algorithms": sorted(cg.generated_algorithms),
+        "built_surfaces": _built_surfaces(out_path),
         "enable_mujoco_kernels": bool(enable_mujoco_kernels),
         "assume_unit_quaternions": bool(options.get("assume_unit_quaternions", False)),
     }
@@ -592,6 +631,33 @@ def _mjx_signature_flags(cuh_path: Path) -> list[str]:
     return flags
 
 
+def _wrapper_flags(kernel: list[str] | None = None) -> dict[str, list[str]]:
+    """Resolve the exact SDK and compiler flags shared by both keys and nvcc.
+
+    The staging directory and the core unit's content-derived Torch namespace
+    are added only after the content key is known.
+    """
+    base = _nvcc_default_flags(kernel)
+    sdk = []
+    jax = _jax_ffi_include_dir()
+    if jax and jax.exists():
+        sdk.extend(["-DGRID_RBD_WITH_JAX=1", f"-I{jax}", "--expt-relaxed-constexpr"])
+    torch = _torch_build_flags()
+    if torch is not None:
+        from grid_codegen.nvcc_flags import CXX_STANDARD_FLAG
+        std = _required_cxx_std(torch["includes"])
+        base = [f"-std={std}" if flag == CXX_STANDARD_FLAG else flag for flag in base]
+        sdk.append("-DGRID_RBD_WITH_TORCH=1")
+        sdk.extend(f"-I{inc}" for inc in torch["includes"])
+        for lib in torch["libdirs"]:
+            sdk.extend([f"-L{lib}", "-Xlinker", f"-rpath,{lib}"])
+        sdk.extend(["-ltorch", "-ltorch_cpu", "-ltorch_cuda", "-lc10", "-lc10_cuda"])
+        sdk.append(f"-D_GLIBCXX_USE_CXX11_ABI={torch['cxx11_abi']}")
+        if "--expt-relaxed-constexpr" not in base + sdk:
+            sdk.append("--expt-relaxed-constexpr")
+    return {"base": base, "sdk": sdk}
+
+
 def compile_so(
     wrapper_cu: Path,
     out_so: Path,
@@ -608,6 +674,7 @@ def compile_so(
     object_cache_dir: Path | None = None,
     reuse_objects: bool = True,
     cuda_archs: list[int] | None = None,
+    build_inputs: dict[str, Any] | None = None,
 ) -> None:
     """Invoke nvcc to build wrapper.cu → robot.so.
 
@@ -635,11 +702,16 @@ def compile_so(
     """
     nvcc = find_nvcc()
     from . import _cache
-    archs = _cache.effective_cuda_archs(cuda_arch, cuda_archs)
+    if build_inputs is None:
+        archs = _cache.effective_cuda_archs(cuda_arch, cuda_archs)
+        flags = _wrapper_flags()
+    else:
+        archs = build_inputs.get("cuda_archs")
+        flags = build_inputs["wrapper_flags"]
     gencode_archs = archs if archs is not None else [cuda_arch]
     arch = "+".join(f"sm_{a}" for a in gencode_archs)
     core_flags: list[str] = []   # flags only the core unit is compiled with
-    cmd = [nvcc] + _nvcc_default_flags() + [
+    cmd = [nvcc] + flags["base"] + [
         f"-gencode=arch=compute_{a},code=sm_{a}" for a in gencode_archs
     ] + [
         f"-DGRID_RBD_MAX_BATCH={max_batch}",
@@ -689,42 +761,10 @@ def compile_so(
     if runtime_armature:
         cmd.append("-DGRID_RBD_RUNTIME_ARMATURE")
 
-    # JAX FFI handlers: when jax is available, point nvcc at its FFI include
-    # dir and define GRID_RBD_WITH_JAX so the wrapper template emits its
-    # handler block.
-    jax_inc = _jax_ffi_include_dir()
-    if jax_inc and jax_inc.exists():
-        cmd.extend([
-            "-DGRID_RBD_WITH_JAX=1",
-            f"-I{jax_inc}",
-            "--expt-relaxed-constexpr",  # required by xla/ffi/api headers
-        ])
-
-    # PyTorch custom ops: when torch is available, point nvcc at its
-    # include/lib dirs, match its CXX11 ABI, and define GRID_RBD_WITH_TORCH so
-    # the wrapper emits its op block. The op-library name is keyed by the
-    # cache_key so two robots don't collide.
-    tflags = _torch_build_flags()
-    if tflags is not None:
-        cmd.append("-DGRID_RBD_WITH_TORCH=1")
-        std = _required_cxx_std(tflags["includes"])
-        from grid_codegen.nvcc_flags import CXX_STANDARD_FLAG
-        cmd[:] = [f"-std={std}" if f == CXX_STANDARD_FLAG else f for f in cmd]
-        for inc in tflags["includes"]:
-            cmd.append(f"-I{inc}")
-        for ld in tflags["libdirs"]:
-            # -rpath must go through the linker (nvcc rejects bare -Wl,...).
-            cmd.extend([f"-L{ld}", "-Xlinker", f"-rpath,{ld}"])
-        cmd.extend(["-ltorch", "-ltorch_cpu", "-ltorch_cuda", "-lc10", "-lc10_cuda"])
-        cmd.append(f"-D_GLIBCXX_USE_CXX11_ABI={tflags['cxx11_abi']}")
-        if "--expt-relaxed-constexpr" not in cmd:
-            cmd.append("--expt-relaxed-constexpr")
-        key = (torch_op_key or "default")
-        # op-namespace token must be a valid C identifier (hex prefix is). Only
-        # the core unit names the namespace (its TORCH_LIBRARY delegates to the
-        # families' grid_rbd_torch_def_/impl_ functions), so the key is a
-        # core-only flag: family objects stay identical across store entries.
-        core_flags.append(f"-DGRID_RBD_TORCH_KEY={key}")
+    cmd.extend(flags["sdk"])
+    if "-DGRID_RBD_WITH_TORCH=1" in flags["sdk"]:
+        # Only the core names the namespace. Family objects remain reusable.
+        core_flags.append(f"-DGRID_RBD_TORCH_KEY={torch_op_key or 'default'}")
 
     if extra_flags:
         cmd.extend(extra_flags)
@@ -800,7 +840,7 @@ def _unit_object_key(unit: Path, source_dir: Path, compile_cmd: list[str], *, ho
         host_tag = _cache._wrapper_host_tag(compile_cmd[1:])
     h.update(f"nvcc={_cache._nvcc_identity()};host_cxx={host_tag};"
              f"glass={_cache._glass_content_hash()};{_cache._torch_abi_tag()};"
-             f"{_cache._jax_ffi_tag()};key_schema={_cache._KEY_SCHEMA}".encode())
+             f"{_cache._jax_ffi_tag()};key_schema={_cache._KEY_SCHEMA};numerics={_cache._NUMERICS}".encode())
     return h.hexdigest()
 
 
@@ -995,6 +1035,7 @@ def compile_sources(
     torch_op_key: str | None = None,
     object_cache_dir: Path | None = None,
     reuse_objects: bool = True,
+    build_inputs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The nvcc half: compile target_dir's grid.cuh + wrapper units → robot.so
     and persist meta.json. Returns the completed meta dict. ``object_cache_dir``
@@ -1036,7 +1077,7 @@ def compile_sources(
                # Host-template signature flags, derived from the header just
                # generated (floating builds carry a MUJOCO_OUTPUT template param
                # on most host launchers even when enable_mujoco_kernels=False).
-               extra_flags=_mjx_signature_flags(cuh_path))
+               build_inputs=build_inputs, extra_flags=_mjx_signature_flags(cuh_path))
 
     # Persist meta.json
     meta["cuda_arch"] = cuda_arch
@@ -1046,7 +1087,7 @@ def compile_sources(
     # correct; performance may differ from an arch-native build). Absent from
     # a single-arch build's meta.
     from ._cache import effective_cuda_archs
-    archs = effective_cuda_archs(cuda_arch)
+    archs = effective_cuda_archs(cuda_arch) if build_inputs is None else build_inputs.get("cuda_archs")
     if archs is not None:
         meta["cuda_archs"] = archs
         meta["cuda_archs_tuning"] = (

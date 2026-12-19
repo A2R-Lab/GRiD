@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 
 from test.receipt_cache_counts import record_cache_event
+from test.cuda_equivalents.header_sources import header_sources, launch_robot
 from grid_codegen import GRiDCodeGenerator
 from grid_codegen.env_knobs import generation_env
 from grid_codegen.nvcc_flags import CXX_STANDARD_FLAG, kernel_flags
@@ -511,44 +512,9 @@ def _hash_file(path: Path) -> str:
     return _sha256_bytes(path.read_bytes())
 
 
-def _hash_tree(root: Path, suffixes: tuple[str, ...]) -> str:
-    digest = hashlib.sha256()
-    for path in sorted(root.rglob("*")):
-        if not path.is_file() or path.suffix not in suffixes:
-            continue
-        if "__pycache__" in path.parts:
-            continue
-        digest.update(path.relative_to(root).as_posix().encode("utf-8"))
-        digest.update(b"\0")
-        digest.update(path.read_bytes())
-        digest.update(b"\0")
-    return digest.hexdigest()
-
-
 def _stable_json_hash(payload: dict) -> str:
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return _sha256_bytes(encoded)
-
-
-def _glass_commit() -> str:
-    """HEAD commit of the vendored GLASS submodule.
-
-    GLASS is vendored into every generated grid.cuh at codegen time
-    (``grid_codegen/helpers/_lin_alg_helpers.py``), so its content is a
-    codegen INPUT every bit as much as the GRiDCodeGenerator .py tree. The
-    header cache key must fold it in, otherwise a GLASS bump leaves the cache
-    falsely hitting headers vendored from the OLD GLASS. Fall back to a hash of
-    the vendored base sources if git is unavailable (e.g. an exported tree)."""
-    glass_root = REPO_ROOT / "external" / "GLASS"
-    try:
-        return subprocess.check_output(
-            ["git", "-C", str(glass_root), "rev-parse", "HEAD"],
-            text=True,
-            stderr=subprocess.DEVNULL,
-        ).strip()
-    except Exception:
-        base = glass_root / "src" / "base"
-        return _hash_tree(base, (".cuh",)) if base.exists() else "unknown"
 
 
 from grid_codegen.cuda_env import detect_cuda_arch as _probe_cuda_arch  # noqa: E402
@@ -671,10 +637,7 @@ def _header_cache_key(
         "urdf_path": str(urdf_path),
         "urdf_hash": _hash_file(urdf_path) if urdf_path.exists() else "missing",
         "robot_description_revision": resolved_model.revision,
-        "codegen_hash": _hash_tree(REPO_ROOT / "grid_codegen", (".py",)),
-        # GLASS is vendored into the header at codegen time, so its commit is a
-        # codegen input — fold it in so a GLASS bump invalidates stale headers.
-        "glass_commit": _glass_commit(),
+        **header_sources(),
         "target_shared_mem_bytes": os.environ.get("GRID_CUDA_TARGET_SHARED_MEM_BYTES", "default"),
         "shared_mem_type_size_bytes": os.environ.get("GRID_CUDA_SHARED_MEM_TYPE_SIZE_BYTES", "default"),
         "codegen_profile": os.environ.get("GRID_CODEGEN_PROFILE", "all"),
@@ -766,6 +729,8 @@ def _generate_grid_header(
         dtype=dtype,
     )
     codegen_kwargs = {} if dtype == "float" else {"dtype": dtype}
+    if resolved_model is not None:
+        codegen_kwargs["LAUNCH_CONFIG_ROBOT"] = launch_robot(resolved_model.urdf_path)
     if not _cache_enabled():
         record_cache_event("header", "bypass")
         _progress(config, f"generating header for {project_model.spec.robot_id}-{project_model.base_mode}")
@@ -1123,16 +1088,9 @@ def _assert_order_independent(executable: Path, compile_cmd: list[str], stdins: 
 def _thread_counts() -> tuple[int, ...]:
     """Block thread counts to sweep each CUDA equivalence case over.
 
-    Defaults to a single warp (32), a non-multiple of 32 (96) to exercise partial
-    trailing warps, the sentinel 0 = the robot's MAX_PERF_LEVEL_THREADS (the count real
-    GRiD usage launches at, resolved DYNAMICALLY in the runner from the generated
-    header — never hardcoded, since it varies per robot: iiwa14=352, go2=288,
-    g1/h1_2=512), and one session-random multi-warp count. The runner clamps every
-    requested count to MAX_PERF_LEVEL_THREADS (the kernels' __launch_bounds__ cap);
-    at the sentinel it further clamps each launch to that kernel's real
-    maxThreadsPerBlock (cudaFuncGetAttributes), which is the production launch
-    (the host wrappers and bindings clamp the same way). Explicit counts are
-    launched as requested.
+    By default sweep 32, 96, 100 (a partial trailing warp), and 0.
+    Zero requests the runner's maximum, subject to kernel launch limits.
+    It does not select the per-algorithm settings used by bindings.
     Sweeping thread counts catches thread-count-dependent races (missing
     __syncthreads between a write phase and a read/accumulate phase that happens
     to be correct only within a single warp) that a fixed 32-thread launch hides.
@@ -1601,23 +1559,6 @@ def _parser_joint_origin_model(resolved, build_dir):
     return replace(resolved, urdf_path=str(path))
 
 
-def _built_ee_hessian_oracle(spec, resolved, base_mode, build_dir):
-    """Differentiate the geometry GRiD exports using independent Pinocchio FK."""
-    from bs4 import BeautifulSoup
-    from grid_rbd.conventions import built_geometry, kinematic_urdf
-
-    # Read the same XML tree as URDFParser. Some simulator extensions (e.g.
-    # Fetch's sensor:camera) have undeclared prefixes in the source asset.
-    source = build_dir / "oracle-source.urdf"
-    source.write_text(str(BeautifulSoup(Path(resolved.urdf_path).read_bytes(), "xml")))
-    built = build_dir / "oracle-kinematics.urdf"
-    built.write_text(kinematic_urdf(built_geometry(source)))
-    # The export is the tree below the root. The adapter adds the free flyer
-    # for floating cases; the caller keeps its inertial model for dynamics.
-    return build_adapter(spec, replace(resolved, urdf_path=str(built)),
-                         base_mode=base_mode, backend="pinocchio")
-
-
 def _expected_output(reference_model, project_model, sample, name: str):
     # reference_model is the oracle (default pinocchio) for every algorithm, d2ee
     # included. EE targets are enumerated from the model-under-test `robot` so the
@@ -1918,7 +1859,8 @@ def _flagship_selected_algorithms(base_mode) -> set:
     return set(FIXED_CUDA_ALGORITHMS)
 
 
-def _run_flagship_split_cell(spec, base_mode, cell, num_threads, tmp_path, request, dtype="float"):
+def _run_flagship_split_cell(spec, base_mode, cell, num_threads, tmp_path, request, dtype="float",
+                             ee_hessian_oracle=None):
     """Validate ONE flagship split cell: codegen its subset header + compile the runner
     gated to its RUN token(s), then compare only this cell's algorithm(s) vs the oracle.
     ``dtype`` "double" is the fp64_alpha lane (test_cuda_executable_equivalence_fp64):
@@ -1966,6 +1908,7 @@ def _run_flagship_split_cell(spec, base_mode, cell, num_threads, tmp_path, reque
         codegen_algorithm_list=codegen_list,
         run_tokens=cell.run_tokens,
         dtype=dtype,
+        ee_hessian_oracle=ee_hessian_oracle,
     )
 
 
@@ -1991,11 +1934,17 @@ def _run_cuda_equivalence_case(
     codegen_algorithm_list=None,
     run_tokens=None,
     dtype="float",
+    ee_hessian_oracle=None,
 ):
     """``dtype`` ("float" | "double") selects the scalar of the whole chain: the
     header's codegen dtype and cache key, the runner's cache key and GRID_EQUIV_T,
     the stdin precision, the input echo check and the tolerance class. "float" is
-    the receipt's path and leaves every call below exactly as it was."""
+    the receipt's path and leaves every call below exactly as it was.
+
+    ``ee_hessian_oracle`` is ``ee_hessian_oracle.built_ee_hessian_oracle``, passed
+    by the modules that compare the end-effector pose Hessian. It reads the
+    bindings package, so the harness does not import it: only those modules'
+    shards carry that input."""
     if dtype not in ("float", "double"):
         raise ValueError(f"dtype must be 'float' or 'double', got {dtype!r}")
     if sample_selection is None:
@@ -2066,7 +2015,10 @@ def _run_cuda_equivalence_case(
 
     hessian_reference = reference_model
     if "end_effector_pose_hessian" in algorithms and oracle_backend == "pinocchio":
-        hessian_reference = _built_ee_hessian_oracle(spec, resolved, base_mode, build_dir)
+        if ee_hessian_oracle is None:
+            raise ValueError("comparing end_effector_pose_hessian needs ee_hessian_oracle="
+                             "built_ee_hessian_oracle (test/cuda_equivalents/ee_hessian_oracle.py)")
+        hessian_reference = ee_hessian_oracle(spec, resolved, base_mode, build_dir)
     # The dtype kwarg is passed only for double: the float call keeps its exact
     # historical shape (test/cuda_equivalents/conftest.py wraps this function
     # for the receipt's header-key records with that signature).

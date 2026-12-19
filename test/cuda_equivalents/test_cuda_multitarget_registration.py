@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.model_codegen import generator_for
 from grid_codegen.nvcc_flags import kernel_flags
 from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.test_cuda_contact_frame_positions import _robot, _q_for, _retract
@@ -24,7 +24,7 @@ def build(directory, scalar, *, compile_only=False):
     robot = _robot('go2', True)
     targets = [dict(anchor_jid=int(j), offset=(0.03, -0.02, 0.05)) for j in robot.get_leaf_nodes()]
     with contextlib.redirect_stdout(io.StringIO()):
-        GRiDCodeGenerator(robot, FILE_NAMESPACE='grid').gen_all_code(
+        generator_for(robot, FILE_NAMESPACE='grid').gen_all_code(
             algorithm_list=['end_effector_pose'], multi_target_batch=targets,
             enable_mujoco_kernels=False, output_path=str(directory / 'grid.cuh'))
     exe = directory / 'registration'

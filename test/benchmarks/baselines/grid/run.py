@@ -40,6 +40,7 @@ from grid_codegen.env_knobs import generation_env
 from grid_codegen import GRiDCodeGenerator  # noqa: E402
 from grid_codegen.algo_registry import ALGO_REGISTRY  # noqa: E402
 from RBDReference.equivalents.reference_backend import strict_parse_robot  # noqa: E402
+from test.cuda_equivalents.header_sources import header_sources, launch_robot  # noqa: E402
 from test.benchmarks.timing_parser import (  # noqa: E402
     parse_grid_output, fill_nulls, build_metadata,
 )
@@ -135,22 +136,6 @@ def _hash_file(path: Path) -> str:
     return _hash_bytes(path.read_bytes())
 
 
-def _hash_tree(root: Path, suffixes: tuple[str, ...]) -> str:
-    digest = hashlib.sha256()
-    for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
-        if "__pycache__" in path.parts:
-            continue
-        if path.suffix in suffixes:
-            # Same semantics as test/cuda_equivalents/cuda_harness._hash_tree:
-            # the relative path is part of the key, so a rename invalidates.
-            digest.update(path.relative_to(root).as_posix().encode("utf-8"))
-            digest.update(b"\0")
-            digest.update(path.read_bytes())
-    return digest.hexdigest()
-
-
 CACHE_ROOT = REPO_ROOT / ".pytest_cache" / "grid_cuda"
 
 
@@ -171,7 +156,6 @@ def generate_header(
     floating_base = (base == "floating")
 
     urdf_hash = _hash_file(Path(urdf_path))
-    codegen_hash = _hash_tree(REPO_ROOT / "grid_codegen", (".py",))
     # GRID_NO_LICM_BARRIER suppresses the anti-LICM machinery in _single_timing
     # rep loops (volatile reload + __noinline__ barrier). When toggled, the
     # generated header changes — must bust the header cache.
@@ -180,6 +164,12 @@ def generate_header(
     # MUST be part of the cache key — otherwise a cached full-set binary is served
     # and the requested subset is silently ignored.
     bench_algo_list_env = os.environ.get("GRID_BENCH_ALGORITHM_LIST", "")
+    algorithms = (
+        [a.strip() for a in bench_algo_list_env.split(",") if a.strip()]
+        if bench_algo_list_env else
+        ["all", "frame_jacobian", "frame_jacobian_dot", "osc_inertia",
+         "frame_velocity", "frame_acceleration", "frame_velocity_gradient", "frame_acceleration_gradient"]
+    )
     # RUNTIME-PARAM VARIANTS (hardware co-design A/B). Each of these sources a class of model
     # parameters from a MUTABLE device table instead of baking it as a compile-time literal --
     # keeping the SPARSITY PATTERN baked either way, so the only cost is losing value-folding.
@@ -189,7 +179,7 @@ def generate_header(
     cache_key = _hash_bytes(
         json.dumps({
             "urdf_hash": urdf_hash,
-            "codegen_hash": codegen_hash,
+            **header_sources(),
             "robot": robot,
             "base": base,
             "runtime_inertia": runtime_inertia,
@@ -200,7 +190,7 @@ def generate_header(
             # MUST key the header cache (a gated exe compiled against an ungated
             # cached header would silently allocate everything again).
             "emit_alloc_gating": emit_alloc_gating,
-            "profile": bench_algo_list_env or "all+frame_jacobian",
+            "algorithm_list": algorithms,
             "homogenous": True,
             "no_licm_barrier": no_licm_barrier_env,
             # EVERY generation-time env knob (grid_codegen/env_knobs.py): a knob flipped for an
@@ -227,6 +217,7 @@ def generate_header(
         robot_obj, _ = strict_parse_robot(urdf_path, floating_base=floating_base)
     codegen = GRiDCodeGenerator(
         robot_obj,
+        LAUNCH_CONFIG_ROBOT=launch_robot(urdf_path),
         DEBUG_MODE=False,
         NEED_PRINT_MAT=True,
         FILE_NAMESPACE="grid",
@@ -269,13 +260,7 @@ def generate_header(
             # codegen_profile) so their kernels emit and the PER_ALGO_SPECS rows fire.
             # GRID_BENCH_ALGORITHM_LIST (comma-separated) overrides for SUBSET timing
             # (e.g. =crba to time a single algo without paying the SO/gradient compile).
-            algorithm_list=(
-                [a.strip() for a in os.environ["GRID_BENCH_ALGORITHM_LIST"].split(",") if a.strip()]
-                if os.environ.get("GRID_BENCH_ALGORITHM_LIST")
-                else ["all", "frame_jacobian", "frame_jacobian_dot", "osc_inertia",
-                      "frame_velocity", "frame_acceleration",
-                      "frame_velocity_gradient", "frame_acceleration_gradient"]
-            ),
+            algorithm_list=algorithms,
             enable_idsva_so_world_frame=True,
             enable_floating_second_order=True,
             emit_alloc_gating=emit_alloc_gating,

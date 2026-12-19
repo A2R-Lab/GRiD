@@ -26,7 +26,9 @@ The full documentation is the website, <https://a2r-lab.org/GRiD/>: installation
 This README points to it.
 
 Install the current [PyPI release](https://pypi.org/project/grid-rbd/). GRiD is alpha
-software. If you use `idsva_so`, switch positional unpacking to named fields when upgrading from
+software. [Upgrading from 0.7.6](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/installation.html#upgrading-from-0-7-6)
+requires rebuilding robots and updating standalone MuJoCo converter calls.
+If you use `idsva_so`, switch positional unpacking to named fields when upgrading from
 0.7.5. Two same-shaped derivative blocks changed places. See the
 [0.7.6 migration guide](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/migrating_to_0_7_6.html)
 and [changelog](https://github.com/A2R-Lab/GRiD/blob/main/CHANGELOG.md). The
@@ -41,7 +43,7 @@ repository; it does not describe the feature set or the performance of this rele
 Install the package in a fresh Python environment. The wheel includes two robots.
 
 ```sh
-python -m pip install 'grid-rbd==0.7.6'
+python -m pip install 'grid-rbd==0.7.7'
 ```
 
 Inspect the fixed-base go2 without compiling CUDA.
@@ -162,7 +164,6 @@ MIT; see [LICENSE](https://github.com/A2R-Lab/GRiD/blob/main/LICENSE).
     </tr>
     <tr>
       <td align="center" valign="top" width="20%"><a href="https://github.com/pruyontrarakk"><img src="https://avatars.githubusercontent.com/pruyontrarakk?size=100" width="100px" height="100px" alt="pruyontrarakk"/><br /><sub><b>pruyontrarakk</b></sub></a><br /></td>
-      <td align="center" valign="top" width="20%"><a href="https://github.com/A2R-Lab/GRiD/graphs/contributors"><img src="https://www.gravatar.com/avatar/b6a2a74133224e85e9714e282a1576df?d=identicon&s=100&size=100" width="100px" height="100px" alt="Kimiya Shahamat"/><br /><sub><b>Kimiya Shahamat</b></sub></a><br /></td>
       <td align="center" valign="top" width="20%"><a href="https://github.com/A2R-Lab/GRiD/graphs/contributors"><img src="https://www.gravatar.com/avatar/b6a2a74133224e85e9714e282a1576df?d=identicon&s=100&size=100" width="100px" height="100px" alt="Kimiya Shahamat"/><br /><sub><b>Kimiya Shahamat</b></sub></a><br /></td>
     </tr>
   </tbody>

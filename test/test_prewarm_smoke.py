@@ -41,7 +41,7 @@ def test_new_prewarm_families_use_test_builders(monkeypatch, nid, family):
     else:
         monkeypatch.setattr(mod, 'iter_robot_cases', lambda *a, **kw: [{'spec': spec}])
     monkeypatch.setattr(mod, 'resolve_robot_spec', lambda s: s)
-    monkeypatch.setattr(mod, 'build_project_adapter', lambda *a, **kw: 'model')
+    monkeypatch.setattr(mod, 'project_from_source', lambda *a, **kw: 'model')
     calls = []
     def build(*args, **kwargs):
         calls.append((args, kwargs))
@@ -62,7 +62,7 @@ def test_smoke_worker_uses_actual_builder_options(tmp_path, monkeypatch, nid, fd
     mod = integ if job['family'] == 'integrator' else so
     monkeypatch.setattr(mod, '_robot_spec', lambda robot, base: (robot, base))
     monkeypatch.setattr(mod, 'resolve_robot_spec', lambda spec: spec)
-    monkeypatch.setattr(mod, 'build_project_adapter', lambda *args, **kwargs: 'model')
+    monkeypatch.setattr(mod, 'project_from_source', lambda *args, **kwargs: 'model')
     if fdsva is None:
         monkeypatch.delenv('GRID_CUDA_FLOATING_SECOND_ORDER_ENABLE_FDSVA', raising=False)
     else:
@@ -121,3 +121,25 @@ def test_scheduler_shutdown_reaps_workers_and_blocks_new_admissions(tmp_path):
     assert not thread.is_alive() and not sched.running_pids()
     assert not sched._launch(job, 1, {}, set())
     assert sched.results['owned'].rc != 0
+
+
+@pytest.mark.parametrize("nid", [
+    INTEGRATOR, FEXT_THREE, FRAME.replace("gen3", "iiwa14"), SO.replace("h1_2", "go2"),
+])
+def test_stock_smoke_job_reaches_codegen_with_the_same_profile_as_the_test(monkeypatch, nid):
+    """Resolve the actual fixture. Stop at header generation, before any compiler."""
+    from test.cuda_equivalents import model_codegen
+
+    jobs, nodes = pw.smoke_jobs([nid])
+    job = jobs[nodes[nid]]
+
+    class HeaderRequested(Exception):
+        pass
+
+    def stopped(robot, *args, **kwargs):
+        assert kwargs["LAUNCH_CONFIG_ROBOT"] == job["robot"]
+        raise HeaderRequested
+
+    monkeypatch.setattr(model_codegen, "GRiDCodeGenerator", stopped)
+    with pytest.raises(HeaderRequested):
+        pw.run_smoke_job(job, inspect_only=True)

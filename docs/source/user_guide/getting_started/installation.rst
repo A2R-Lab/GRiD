@@ -186,9 +186,54 @@ the commit IDs and hashes with::
    from grid_codegen.resources import bundled_provenance
    print(bundled_provenance())
 
-Third-party licenses are under ``grid_codegen/_data/licenses``. User URDF files
-and the meshes they reference remain user-supplied. The checkout's example
-robots and the optional foam checkout are not bundled.
+Third-party licenses are under ``grid_codegen/_data/licenses``. The wheel
+includes iiwa14 and go2 through ``grid_rbd.example_urdf()``. The rest of
+the checkout's robot collection and the optional foam checkout are separate.
+For your own model, supply its URDF and the meshes it references.
+
+.. _upgrading-from-0-7-6:
+
+Upgrading from 0.7.6
+~~~~~~~~~~~~~~~~~~~~
+
+Rebuild every robot, including fixed arms, to pick up the small-rotation
+correction. Allow time for a full compile. Keep your original URDF and
+generation options.
+
+* For named robots, run ``grid_rbd.register_robot`` or ``grid_rbd.precompile``
+  again. Passing a source path to ``get_robot`` only builds a missing name.
+* Recreate prepared artifacts with ``build_artifact``. Regenerate standalone
+  CUDA headers and recompile the code that includes them.
+* For runtime-only hosts, build on a compatible machine, deploy the replacement
+  cache or artifacts, and restart processes that loaded the old libraries.
+
+Standalone MuJoCo conversions now require the model descriptor. Use the
+descriptor for the robot that produced each state. For example, replace
+the following 0.7.6 calls for a fixed arm and a floating robot::
+
+   from grid_rbd import conventions as c
+
+   arm_v_mj = c.v_to_mujoco(arm_q, arm_v, floating_base=False)
+   base_q_mj = c.q_to_mujoco(base_q, floating_base=True)
+   base_v_mj = c.v_to_mujoco(base_q, base_v)
+
+With 0.7.7, use the corresponding handles::
+
+   arm_v_mj = c.v_to_mujoco(arm_q, arm_v, descriptor=arm.model_descriptor)
+   d = floating.model_descriptor
+   base_q_mj = c.q_to_mujoco(base_q, descriptor=d)
+   base_v_mj = c.v_to_mujoco(base_q, base_v, descriptor=d)
+
+Both directions of configuration and velocity conversion use ``descriptor=``.
+The new acceleration converters take GRiD configuration and velocity in
+both directions, so they can account for rotation of the base::
+
+   a_mj = c.a_to_mujoco(base_q, base_v, base_a, descriptor=d)
+   base_a = c.a_from_mujoco(base_q, base_v, a_mj, descriptor=d)
+
+See :doc:`../python/coordinate_conventions` for the frame conventions. If you
+are upgrading from 0.7.5 or earlier, also check the
+:doc:`second-order field order <migrating_to_0_7_6>`.
 
 Source install for contributors
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

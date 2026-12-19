@@ -9,9 +9,7 @@ oracle, and assert the values are bit-identical to the previous count's.
 the bit-identity assertion, so a thread-count regression reads the same in
 every module.
 
-Imported as ``from test.cuda_equivalents.thread_invariance import thread_sweep``
-at column 0 so the split driver's helper-import rule fingerprints this file
-into every shard that uses it (test/run_split_suite.py, _LOCAL_HELPER_IMPORT).
+The split driver fingerprints this helper in every importing shard.
 """
 from __future__ import annotations
 

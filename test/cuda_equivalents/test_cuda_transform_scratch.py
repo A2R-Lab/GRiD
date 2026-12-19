@@ -11,10 +11,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from URDFParser import URDFParser
 from RBDReference import RBDReference
 from grid_assets import robot_urdf
-from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.model_codegen import generator_for, parse_from_source
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 from test.cuda_equivalents.executable_cache import cached_nvcc_executable
 
@@ -24,8 +23,8 @@ pytestmark = [pytest.mark.cuda_equivalence, pytest.mark.robot_smoke]
 @pytest.mark.parametrize('name,floating', [('iiwa14',False),('go2',True),('fr3',False)])
 @pytest.mark.parametrize('scalar', ['float',pytest.param('double',marks=pytest.mark.fp64_alpha)])
 def test_adjacent_transform_scratch(tmp_path,name,floating,scalar):
-    robot=URDFParser().parse(str(robot_urdf(name)),floating_base=floating)
-    gen=GRiDCodeGenerator(robot,dtype=scalar)
+    robot=parse_from_source(str(robot_urdf(name)),floating_base=floating)
+    gen=generator_for(robot,dtype=scalar)
     gen.gen_all_code(algorithm_list=['end_effector_pose_gradient','end_effector_pose_hessian',
                                     'frame_jacobian','potential_energy_regressor'],
                      enable_mujoco_kernels=False,output_path=str(tmp_path/'grid.cuh'))

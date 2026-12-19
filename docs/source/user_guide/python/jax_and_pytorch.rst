@@ -18,10 +18,10 @@ Install the ``jax`` extra and a CUDA build of jax
 
 .. code-block:: python
 
-   import grid_rbd.jax as grid_jax
+   import grid_rbd
    import jax
 
-   handle = grid_jax.register_robot(name="iiwa14", urdf_path="iiwa.urdf")
+   handle = grid_rbd.load_robot(grid_rbd.example_urdf("iiwa14"), backend="jax")
 
    @jax.jit
    def step(q, qd, u):
@@ -45,11 +45,11 @@ library when torch is present at registration.
 
    import grid_rbd, torch
 
-   h = grid_rbd.register_robot("iiwa14", urdf_path="iiwa.urdf", backend="torch")
+   h = grid_rbd.load_robot(grid_rbd.example_urdf("iiwa14"), backend="torch")
 
-   q  = torch.randn(64, h.num_joints, device="cuda", requires_grad=True)
-   qd = torch.randn(64, h.num_joints, device="cuda", requires_grad=True)
-   u  = torch.randn(64, h.num_joints, device="cuda", requires_grad=True)
+   q  = torch.randn(64, h.nq, device="cuda", requires_grad=True)
+   qd = torch.randn(64, h.nv, device="cuda", requires_grad=True)
+   u  = torch.randn(64, h.nv, device="cuda", requires_grad=True)
 
    qdd = h.forward_dynamics(q, qd, u)   # autograd-aware torch.Tensor
    qdd.sum().backward()                 # gradients flow to q, qd, u
@@ -121,7 +121,7 @@ dtype or contiguity is refused with an error.
 .. code-block:: python
 
    h = grid_rbd.get_robot("g1")
-   out = h.pinned_empty((B, 4 * h.num_vel ** 3))          # once
+   out = h.pinned_empty((B, 4 * h.nv ** 3))          # once
    for q, qd, qdd in trajectory:                           # many
        so = h.idsva_so(q, qd, qdd, out=out)                # so.d2tau_dqdq, so.dM_dq, ...
 
@@ -131,10 +131,10 @@ per item, and the returned ``(B, NV, 2NV)`` array is a view of it.
 
 .. code-block:: python
 
-   out = h.pinned_empty((B, 2 * h.num_vel ** 2))            # once
+   out = h.pinned_empty((B, 2 * h.nv ** 2))            # once
    for q, qd, qdd in trajectory:                             # many
        dtau = h.inverse_dynamics_gradient(q, qd, qdd, out=out)   # view of out
-       dtau_dq, dtau_dqd = dtau[..., :h.num_vel], dtau[..., h.num_vel:]
+       dtau_dq, dtau_dqd = dtau[..., :h.nv], dtau[..., h.nv:]
 
 The view is column-major per item and not C-contiguous; wrap it in
 ``np.ascontiguousarray`` if a consumer needs C order. Reusing ``out`` on the

@@ -18,8 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from grid_codegen import GRiDCodeGenerator
-from URDFParser import URDFParser
+from test.cuda_equivalents.model_codegen import generator_for, parse_from_source
 from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 
@@ -45,8 +44,8 @@ def _sanitizer():
 def test_go2_floating_composition_is_racecheck_clean(tmp_path):
     cs = _sanitizer()
     with contextlib.redirect_stdout(io.StringIO()):
-        robot = URDFParser().parse(str(REPO / "grid_assets" / "robots" / "go2.urdf"), floating_base=True)
-        gen = GRiDCodeGenerator(robot, DEBUG_MODE=False, NEED_PRINT_MAT=False, FILE_NAMESPACE="grid")
+        robot = parse_from_source(str(REPO / "grid_assets" / "robots" / "go2.urdf"), floating_base=True)
+        gen = generator_for(robot, DEBUG_MODE=False, NEED_PRINT_MAT=False, FILE_NAMESPACE="grid")
         gen.gen_all_code(algorithm_list=["forward_dynamics", "end_effector_pose", "integrator"],
                          output_path=str(tmp_path / "grid.cuh"), enable_mujoco_kernels=False)
     runner = tmp_path / RUNNER_SOURCE.name
