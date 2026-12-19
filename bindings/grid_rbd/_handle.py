@@ -617,12 +617,9 @@ class RobotHandle(ConventionMixin):
         """What this .so can do, per python-surface method key:
         ``{key: {"built", "mjx", "out_shape", "tier", "threads", "max_threads"}}``.
 
-        - ``built``: the algorithm was in the build's post-dep-expansion emit
-          set (``None`` on a .so cached before ``generated_algorithms`` was
-          persisted — re-register with ``force_rebuild=True`` to populate).
-          Best-effort: a robot-CLASS-limited surface (centroidal family on a
-          mimic robot, ``fk_batched`` on floating/mimic) can still raise its
-          clean rc=3 error at call time even when requested at build time.
+        - ``built``: whether the generated header enables this wrapper body.
+          A method can still have model or coordinate restrictions at call time.
+          Older metadata without the gate record returns ``None``.
         - ``mjx``: the MuJoCo-convention twin symbol is REALLY present in the
           dlopen'd .so (ground truth), for methods that have a twin.
         - ``out_shape``: trailing per-batch-item output dims (ints).
@@ -637,18 +634,7 @@ class RobotHandle(ConventionMixin):
           ``threads``. Both ``None`` when the switch is not armed for the algo.
         """
         from grid_codegen.abi_specs import ABI_SPECS, expand_py_out_dims
-        gen = self._meta.get("generated_algorithms")
-        gen_set = set(gen) if gen is not None else None
-        # spec key -> the algorithm_list key whose membership gates it (default:
-        # the spec key itself).
-        algo_key_of = {
-            "idsva_so": "idsva_so_body_frame",
-            "fk_batched": "end_effector_pose",
-            # the plant surface builds as ONE algorithm_list entry
-            "plant_step": "plant",
-            "plant_step_gradient": "plant",
-            "plant_step_hessian": "plant",
-        }
+        built_surfaces = self._meta.get("built_surfaces", {})
         num_bodies = int(getattr(self._runner, "num_bodies", 0) or 0)
         # tuned launch config (best-effort)
         baked = {}
@@ -694,10 +680,6 @@ class RobotHandle(ConventionMixin):
         for key, spec in ABI_SPECS.items():
             if not spec.py_out_dims:
                 continue
-            akey = algo_key_of.get(key, key)
-            built = (akey in gen_set) if gen_set is not None else None
-            if spec.surface_class == "plant" and gen_set is not None and akey not in gen_set:
-                built = None  # the plant layer isn't tracked in generated_algorithms
             # the ceiling probe + launch-config tables key on the SHORT autotune
             # key ("id", "fd", "idsva_so", ...), not the surface method name.
             short = key
@@ -716,7 +698,7 @@ class RobotHandle(ConventionMixin):
             cfg = baked.get(short) or {}
             sw = switch.get(short)
             out[key] = {
-                "built": built,
+                "built": built_surfaces.get(key),
                 # the has_*_mujoco bindings are pybind PROPERTIES, not methods
                 "mjx": (bool(getattr(self._runner, f"has_{key}_mujoco", False))
                         if spec.has_mjx_twin else None),

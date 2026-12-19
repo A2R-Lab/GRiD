@@ -138,6 +138,29 @@ def configuration_layout_from_robot(robot):
                                          robot.get_num_pos(), robot.get_num_vel())
 
 
+def _built_surfaces(header: Path) -> dict[str, bool]:
+    """Evaluate the wrapper's ABI gates on the generator's literal feature flags.
+
+    Several surfaces share a parent algorithm, but only some models support
+    its derivative kernels. Use the same #if / #ifdef distinction as the wrapper.
+    """
+    from grid_codegen.abi_specs import ABI_SPECS
+
+    flags = dict(re.findall(
+        r"^[ \t]*#define[ \t]+(GRID_(?:PLANT_)?HAS_\w+)[ \t]+([01])\b",
+        header.read_text(), re.MULTILINE))
+    built = {}
+    for key, spec in ABI_SPECS.items():
+        if not spec.py_out_dims:
+            continue
+        gate = spec.gate_macro or "GRID_HAS_" + key.upper()
+        if spec.gate_requires or spec.gate_form == "ifdef":
+            built[key] = gate in flags and all(g in flags for g in spec.gate_requires)
+        else:
+            built[key] = flags.get(gate) == "1"
+    return built
+
+
 def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path) -> dict:
     """Run URDFParser + GRiDCodeGenerator to produce grid.cuh at out_path.
 
@@ -389,9 +412,10 @@ def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path) 
         # A2 (N2.2, 2026-09-08): what this .so actually contains. algorithm_list
         # is the REQUESTED build list (the _DEFAULT full profile when the caller
         # passed None); generated_algorithms is the POST-dep-expansion emit set
-        # the codegen actually produced — handle.capabilities() keys on it.
+        # the codegen actually produced. Surface availability is finer grained.
         "algorithm_list": list(algorithm_list),
         "generated_algorithms": sorted(cg.generated_algorithms),
+        "built_surfaces": _built_surfaces(out_path),
         "enable_mujoco_kernels": bool(enable_mujoco_kernels),
         "assume_unit_quaternions": bool(options.get("assume_unit_quaternions", False)),
     }
