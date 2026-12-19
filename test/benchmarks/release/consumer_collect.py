@@ -38,12 +38,16 @@ def plan(args):
         raise ValueError('invalid consumer run counts')
     variants = [(b, t) for b in backends
                 for t in (sorted({1, args.cpu_threads}) if b == 'pinocchio_plain' else [None])]
+    # A registration reserves its maximum batch even for the smallest row.
+    # Isolate the high-memory pilot on every backend, with identical fixtures.
+    groups = [[b for b in batches if b < 16384], [b for b in batches if b == 16384]]
     # Preserve a balanced count while rotating which implementation runs first.
     return dict(schema=1, boundary_contract_version=1,
                 purpose='correctness' if args.correctness_only else 'consumer-measurement',
                 batches=batches, repeats=repeats,
                 cpu_thread_policy='report 1 and ceiling separately; no tuning',
-                jobs=[dict(robot=r, backend=b, operation=o, repeat=i, cpu_threads=t) for r in robots
+                jobs=[dict(robot=r, backend=b, operation=o, repeat=i, cpu_threads=t, batches=group)
+                      for group in groups if group for r in robots
                       for o in operations for i in range(repeats)
                       for offset in [i % len(variants)]
                       for b, t in variants[offset:] + variants[:offset]])
@@ -87,7 +91,8 @@ def summarize(captures, *, repeats):
                 row['native_layout'] = dict(contract=native[0]['contract'], comparison_eligible=True,
                     summary=summarize_repeats([n['samples_us'] for n in native], expected_repeats=repeats))
         if not row['comparison_eligible']:
-            row.update(status='ineligible', repeat_status=[c.get('status') for c in cells])
+            row.update(status='ineligible', repeat_status=[c.get('status') for c in cells],
+                       repeat_reasons=[c.get('reason') for c in cells])
         output.append(row)
     ratios = []
     for row in output:
@@ -112,30 +117,60 @@ def summarize(captures, *, repeats):
 
 
 def _complete_validation_failure(job, batches, capture):
-    """Keep a rejected optional frontend visible without suppressing its peer."""
-    if (job['backend'] not in FRONTENDS or not capture.get('worker_complete')
-            or capture.get('setup_error') or not capture.get('collector_sources')
-            or any(capture.get(k) != job[k] for k in ('robot', 'backend', 'operation'))):
+    """Only completed strict numerical rejections are ordinary failed cells."""
+    if (not capture.get('worker_complete') or capture.get('setup_error')
+            or not capture.get('collector_sources')
+            or any(capture.get(k) != job.get(k) for k in ('robot', 'backend', 'operation', 'cpu_threads'))):
         return False
     cells = capture.get('cells', [])
     if [c.get('contract', {}).get('batch') for c in cells] != batches:
         return False
     rejected = False
     for cell in cells:
-        c, v = cell['contract'], cell.get('validation', {})
-        if (not cell.get('adapter') or c.get('operation') != job['operation']
-                or not c.get('fixture_sha256') or c['fixture_sha256'] != v.get('fixture_sha256')
-                or v.get('validated_row_ids') != list(range(c['batch']))
-                or v.get('accuracy_policy') != 'strict'
-                or cell.get('status') != v.get('status')):
+        c = cell['contract']
+        if not cell.get('adapter') or c.get('operation') != job['operation'] or not c.get('fixture_sha256'):
             return False
-        if cell['status'] == 'validation_failed':
-            if v.get('comparison_eligible') is not False or cell.get('comparison_eligible') is not False:
+        results = [cell.get('validation', {})]
+        if 'native_layout' in cell:
+            results.append(cell['native_layout'].get('validation', {}))
+        for v in results:
+            if (c['fixture_sha256'] != v.get('fixture_sha256')
+                    or v.get('validated_row_ids') != list(range(c['batch']))
+                    or v.get('accuracy_policy') != 'strict' or v.get('reason')
+                    or v.get('status') not in ('validated', 'validation_failed')
+                    or v.get('comparison_eligible') is not (v['status'] == 'validated')):
+                return False
+        if any(v['status'] == 'validation_failed' for v in results):
+            if cell.get('status') != 'validation_failed' or cell.get('comparison_eligible') is not False:
                 return False
             rejected = True
-        elif cell['status'] != 'validated' or not v.get('comparison_eligible'):
+        elif cell.get('status') != 'validated':
             return False
     return rejected
+
+
+def _worker_result(job, path, rc, expired, sources):
+    """Map a failed worker back to its planned cells, even after a process abort."""
+    try:
+        capture = json.loads(path.read_text())
+        if (not capture.get('worker_complete') or capture.get('setup_error')
+                or capture.get('collector_sources') != sources
+                or any(capture.get(k) != job[k] for k in ('robot', 'operation', 'backend', 'cpu_threads'))):
+            raise ValueError(capture.get('setup_error') or 'incomplete or mismatched worker record')
+        if expired:
+            raise ValueError('worker timeout')
+        if rc == 1 and _complete_validation_failure(job, job['batches'], capture):
+            return capture, 'rejected'
+        cells = capture['cells']
+        if rc or [c['contract']['batch'] for c in cells] != job['batches'] or any(
+                c.get('status') != 'validated' for c in cells):
+            raise ValueError(next((c['reason'] for c in cells if c.get('reason')), 'incomplete worker result'))
+        return capture, 'ok'
+    except (OSError, ValueError, KeyError, AttributeError, TypeError) as error:
+        reason = 'worker timeout' if expired else f'worker exit {rc}: {error}'
+        # A partial worker cannot certify any of its rows. Keep its raw file.
+        return dict(**job, cells=[dict(batch=b, status='error', comparison_eligible=False,
+                    reason=f'{reason} (see {path.with_suffix(".log").name})') for b in job['batches']]), 'error'
 
 
 def collect(args):
@@ -151,24 +186,24 @@ def collect(args):
     failed, rejected, captures = False, False, []
     for job in payload['jobs']:
         name = '{robot}-{operation}-{backend}-t{cpu_threads}-r{repeat}'.format(**job)
+        if job['batches'] != payload['batches']:
+            name += f"-cap{max(job['batches'])}"
         path = args.output/(name+'.json')
         command = [sys.executable, '-m', 'test.benchmarks.release.consumer_worker',
                    '--robot', job['robot'], '--backend', job['backend'], '--operation', job['operation'],
-                   '--batches', *map(str, payload['batches']), '--output', str(path),
+                   '--batches', *map(str, job['batches']), '--output', str(path),
                    '--warmups', str(args.warmups), '--iterations', str(args.iterations),
                    '--warm-seconds', str(args.warm_seconds), '--cpu-threads', str(job['cpu_threads'] or 1)]
         if args.correctness_only:
             command.append('--correctness-only')
         rc, expired = run_job(command, args.output/(name+'.log'), args.timeout)
-        capture = json.loads(path.read_text()) if path.exists() else dict(**job, cells=[], error='missing output')
-        batches = [c.get('contract', {}).get('batch') for c in capture.get('cells', [])]
-        if rc == 1 and not expired and _complete_validation_failure(job, payload['batches'], capture):
-            rejected = True
-        elif rc or expired or batches != payload['batches'] or not capture.get('worker_complete'):
-            failed = True
-        capture['repeat'] = job['repeat']; captures.append(capture)
-        if failed:
-            break  # keep evidence, stop a broken campaign
+        capture, result = _worker_result(job, path, rc, expired, payload['provenance']['collector_sources'])
+        rejected |= result == 'rejected'
+        failed |= result == 'error'
+        capture['repeat'] = job['repeat']
+        captures.append(capture)
+        if expired:
+            break  # respect the wall-time ceiling, including a hung compiler
     report = summarize(captures, repeats=payload['repeats'])
     report.update(purpose=payload['purpose'], validation_rejected=rejected, campaign_complete=not failed and len(captures)==len(payload['jobs']))
     if failed:

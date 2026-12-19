@@ -113,7 +113,11 @@ def test_optional_frontends_are_isolated_and_large_batches_are_explicit():
                            iterations=2, warmups=1, warm_seconds=0, cpu_threads=2, timeout=30,
                            prepare_only=False, correctness_only=False, smoke=False, accuracy_policy='strict')
     p = plan(args)
-    assert len(p['jobs']) == 6 and all(j['cpu_threads'] is None for j in p['jobs'])
+    assert len(p['jobs']) == 12 and all(j['cpu_threads'] is None for j in p['jobs'])
+    for backend in args.backends:
+        for repeat in range(args.repeats):
+            groups = [j['batches'] for j in p['jobs'] if j['backend'] == backend and j['repeat'] == repeat]
+            assert groups == [[256, 1024, 4096], [16384]]
     for batch in args.batches:
         meta = contract('forward_dynamics', batch, 36, 35, 'b'*64)
         assert compatible(meta, meta)
@@ -145,9 +149,10 @@ def test_optional_driver_rejects_unpinned_or_modified_code(monkeypatch):
             front.check_source('.')
 
 
-def test_only_complete_optional_accuracy_failures_can_continue():
+@pytest.mark.parametrize('backend', ['grid_cuda', 'pinocchio_plain', 'cusadi2_jax', 'cusadi2_pin'])
+def test_complete_accuracy_failures_are_backend_independent(backend):
     from test.benchmarks.release.consumer_collect import _complete_validation_failure
-    job = dict(backend='cusadi2_pin', robot='g1', operation='forward_dynamics')
+    job = dict(backend=backend, robot='g1', operation='forward_dynamics')
     meta = contract(job['operation'], 4, 3, 3, 'a'*64)
     cell = run_cell(Adapter(), meta, np.ones((4, 3)), correctness_only=True,
                     warmups=1, iterations=2, warm_seconds=0)
@@ -160,8 +165,7 @@ def test_only_complete_optional_accuracy_failures_can_continue():
     for patch in (dict(validated_row_ids=[0]), dict(fixture_sha256='c'*64), dict(accuracy_policy='other')):
         altered = dict(cell, validation={**cell['validation'], **patch})
         assert not _complete_validation_failure(job, [4], dict(capture, cells=[altered]))
-    for backend in ('grid_cuda', 'pinocchio_plain'):
-        assert not _complete_validation_failure(dict(job, backend=backend), [4], dict(capture, backend=backend))
+    assert not _complete_validation_failure(job, [4], dict(capture, cpu_threads=8))
 
 
 def test_hessian_scope_and_rotating_frontend_order():
@@ -196,3 +200,57 @@ def test_pose_retraction_has_the_right_mixed_terms_and_quaternion_sign():
     result = retract_second_order(ca,q,d,True)
     np.testing.assert_allclose(result, [.8,2.,3.04,.2*s,.2*s,.98*s,.98*s,.9], atol=1e-14)
     np.testing.assert_allclose(retract_second_order(ca,q[-1:],d[-1:],False), [.9])
+
+
+@pytest.mark.parametrize('failure', ['accuracy', 'native', 'abort', 'setup', 'timeout'])
+def test_collector_preserves_failed_rows_and_independent_peers(tmp_path, monkeypatch, failure):
+    import json
+    from test.benchmarks.release import collect as runner
+    from test.benchmarks.release.consumer_collect import collect
+
+    args = SimpleNamespace(robots=['g1'], operations=['forward_dynamics'], batches=[4],
+                           backends=['grid_cuda', 'cusadi2_jax'], repeats=1, iterations=2,
+                           warmups=1, warm_seconds=0, cpu_threads=1, timeout=30, prepare_only=False,
+                           correctness_only=True, smoke=False, accuracy_policy='strict', execute=True,
+                           output=tmp_path/'probe')
+    sources = {'probe': 'a'*64}
+    monkeypatch.setattr(runner, 'provenance', lambda: dict(collector_sources=sources))
+
+    def run(cmd, log, timeout):
+        backend = cmd[cmd.index('--backend')+1]
+        first = backend == 'grid_cuda'
+        if first and failure in ('abort', 'timeout'):
+            return -6, failure == 'timeout'
+        adapter = Adapter()
+        if first and failure == 'native':
+            adapter.once = lambda b: np.full((4, 3), int(b == 'native_gpu'), dtype=np.float32)
+        adapter.supports_native = first
+        adapter.native_contract = {'boundary': 'gpu_native_layout'}
+        meta = contract('forward_dynamics', 4, 3, 3, 'b'*64)
+        expected = np.ones((4, 3)) if first and failure == 'accuracy' else np.zeros((4, 3))
+        cell = run_cell(adapter, meta, expected, correctness_only=True,
+                        warmups=1, iterations=1, warm_seconds=0)
+        capture = dict(backend=backend, robot='g1', operation='forward_dynamics',
+                       cpu_threads=None, collector_sources=sources, cells=[cell], worker_complete=True)
+        if first and failure == 'setup':
+            capture.update(cells=[], setup_error='out of memory')
+        log.with_suffix('.json').write_text(json.dumps(capture))
+        return int(first), False
+
+    monkeypatch.setattr(runner, 'run_job', run)
+    with pytest.raises(SystemExit) as result:
+        collect(args)
+    assert result.value.code == 1
+    report = json.loads((args.output/'consumer-report.json').read_text())
+    assert report['ratios'] == []
+    cells = {r['backend']: r for r in report['cells']}
+    assert report['campaign_complete'] == report['validation_rejected'] == (failure in ('accuracy', 'native'))
+    if failure != 'timeout':
+        assert cells['cusadi2_jax']['repeat_status'] == ['validated']
+    row = cells['grid_cuda']
+    assert row['batch'] == 4 and not row['comparison_eligible']
+    if failure in ('accuracy', 'native'):
+        assert row['repeat_status'] == ['validation_failed']
+    else:
+        assert row['repeat_status'] == ['error']
+        assert {'abort': 'exit -6', 'setup': 'out of memory', 'timeout': 'timeout'}[failure] in row['repeat_reasons'][0]
