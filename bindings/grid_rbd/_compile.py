@@ -385,6 +385,9 @@ def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path) 
         raise RuntimeError('bindings generation requires a quaternion model descriptor')
     (out_path.parent/'model_descriptor.json').write_text(
         json.dumps(descriptor, ensure_ascii=False, allow_nan=False, indent=2))
+    from grid_codegen.algo_registry import launch_config_descriptors
+    from grid_codegen.launch_config import baked_launch_cfg
+
     joints = descriptor['joints']
     meta = {
         "model_descriptor": descriptor,
@@ -400,10 +403,12 @@ def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path) 
         # Structural: true for the planar_base option and for a URDF that
         # declares the planar_base_joint planar joint at its root.
         "planar_base": planar_base_block(descriptor) is not None,
-        # Canonical launch-config robot key (URDF stem -> tuned-JSON dir). Lets the
-        # handle locate grid_assets/launch_configs/<key>/<gpu>.json for the E6 profile overlay.
+        # Only runtime overlays come from the installed JSON. Persist the
+        # exact generation inputs and the order of the compiled GridAlgo enum.
         "launch_config_robot": launch_config_robot,
-        "launch_config_gpu": launch_config_gpu,   # the profile actually baked (W15)
+        "launch_config_gpu": launch_config_gpu,
+        "baked_launch_config": {k: dict(v) for k, v in baked_launch_cfg(cg).items()},
+        "launch_symbols": [d.key for d in launch_config_descriptors()],
         "joint_names": [j['name'] for j in joints],
         "leaf_jids": [int(j) for j in robot.get_leaf_nodes()],
         "joint_pos_limits": [j['limits']['position'] for j in joints],

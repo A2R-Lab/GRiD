@@ -623,8 +623,9 @@ class RobotHandle(ConventionMixin):
         - ``mjx``: the MuJoCo-convention twin symbol is REALLY present in the
           dlopen'd .so (ground truth), for methods that have a twin.
         - ``out_shape``: trailing per-batch-item output dims (ints).
-        - ``tier``/``threads``: the tuned launch config baked for this robot/
-          GPU (``None`` without a grid_assets/launch_configs entry).
+        - ``tier``/``threads``: the build's tuned tier and requested width before
+          kernel limits and runtime overrides. Both are ``None`` when untuned
+          or when the library predates the recorded configuration.
         - ``max_threads``: the compiled kernel's real ``__launch_bounds__``
           ceiling via :py:meth:`kernel_max_threads` (``None`` where the probe
           does not apply).
@@ -636,67 +637,30 @@ class RobotHandle(ConventionMixin):
         from grid_codegen.abi_specs import ABI_SPECS, expand_py_out_dims
         built_surfaces = self._meta.get("built_surfaces", {})
         num_bodies = int(getattr(self._runner, "num_bodies", 0) or 0)
-        # tuned launch config (best-effort)
-        baked = {}
-        try:
-            from grid_codegen.GRiDCodeGenerator import load_launch_config, LAUNCH_CONFIG_DEFAULT_GPU
-            from grid_codegen.algo_registry import build_launch_config_algo_to_symbol
-            robot_key = self._meta.get("launch_config_robot")
-            if robot_key:
-                gpu = self._meta.get("launch_config_gpu", LAUNCH_CONFIG_DEFAULT_GPU)
-                by_sym = load_launch_config(robot_key, self.floating_base, gpu, profile="ffi") or {}
-                sym_of = build_launch_config_algo_to_symbol()
-                baked = {k: by_sym.get(s) for k, s in sym_of.items() if by_sym.get(s)}
-        except Exception:
-            baked = {}
+        baked = self._meta.get("baked_launch_config", {})
 
         def _shape(spec):
             return expand_py_out_dims(spec, self.num_joints, self.num_vel,
                                       self.num_ees, num_bodies)
 
-        try:
-            from grid_codegen.algo_registry import descriptor_for
-        except Exception:
-            descriptor_for = None
-
-        # armed E6 batch-switch state, keyed by SHORT autotune key (best-effort;
-        # same enum-index derivation as apply_batch_overlay).
-        switch = {}
-        try:
-            ctx = self._overlay_context()
-            if ctx is not None:
-                _, _, algo_to_symbol, algo_index, _, _ = ctx
-                for akey, sym in algo_to_symbol.items():
-                    idx = algo_index.get(sym)
-                    if idx is None:
-                        continue
-                    thr, n_small = self._runner.get_batch_switch(idx)
-                    if thr and thr > 0 and n_small and n_small > 0:
-                        switch[akey] = (int(thr), int(n_small))
-        except Exception:
-            switch = {}
-
+        from grid_codegen.algo_registry import build_launch_config_algo_to_symbol
+        short_keys = {sym: short for short, sym in build_launch_config_algo_to_symbol().items()}
+        indexes = self._launch_indices()
         out = {}
         for key, spec in ABI_SPECS.items():
             if not spec.py_out_dims:
                 continue
-            # the ceiling probe + launch-config tables key on the SHORT autotune
-            # key ("id", "fd", "idsva_so", ...), not the surface method name.
-            short = key
-            if descriptor_for is not None:
-                try:
-                    ak = descriptor_for(key).autotune_keys
-                    if ak:
-                        short = ak[0]
-                except Exception:
-                    pass
             try:
-                mt = self.kernel_max_threads(short)
+                mt = self.kernel_max_threads(short_keys.get(key, key))
                 max_threads = mt if mt and mt > 0 else None
             except Exception:
                 max_threads = None
-            cfg = baked.get(short) or {}
-            sw = switch.get(short)
+            cfg = baked.get(key) or {}
+            sw = None
+            if key in indexes:
+                threshold, width = self._runner.get_batch_switch(indexes[key])
+                if threshold > 0 and width > 0:
+                    sw = (threshold, width)
             out[key] = {
                 "built": built_surfaces.get(key),
                 # the has_*_mujoco bindings are pybind PROPERTIES, not methods
@@ -1245,45 +1209,38 @@ class RobotHandle(ConventionMixin):
             n += 1
         return n
 
+    def _launch_indices(self):
+        """Index runtime settings only when the compiled enum order is known."""
+        from grid_codegen.algo_registry import launch_config_descriptors
+
+        symbols = self._meta.get("launch_symbols")
+        if not symbols or symbols != [d.key for d in launch_config_descriptors()]:
+            return {}
+        if not hasattr(self._runner, "algo_count") or self._runner.algo_count() != len(symbols):
+            return {}
+        return {symbol: i for i, symbol in enumerate(symbols)}
+
     def _overlay_context(self):
-        """Shared prologue of the E6 overlay appliers (apply_profile_overlay /
-        apply_batch_overlay): the robot's launch-config JSON, the descriptor-table
-        GridAlgo enum index, and the deployed ffi bake. Returns
-        ``(doc, base, algo_to_symbol, algo_index, baked, tier_symbol)`` or None
-        when no overlay is applicable (no launch_config_robot key, no JSON, or a
-        codegen/binding enum-count drift — refuse to index rather than overlay
-        the wrong algo)."""
-        from grid_codegen.GRiDCodeGenerator import (
-            LAUNCH_CONFIG_TIER_SYMBOL,
-            LAUNCH_CONFIG_DEFAULT_GPU, load_launch_config)
-        from grid_codegen.algo_registry import build_launch_config_algo_to_symbol
+        """Read the requested overlay, checking it against the stored build."""
         import json
+        from grid_codegen.algo_registry import build_launch_config_algo_to_symbol
+        from grid_codegen.launch_config import LAUNCH_CONFIG_TIER_SYMBOL, _profile_path
+
         robot_key = self._meta.get("launch_config_robot")
-        if not robot_key:
+        gpu = self._meta.get("launch_config_gpu")
+        baked = self._meta.get("baked_launch_config")
+        if not robot_key or not gpu or not baked:
             return None
-        gpu = self._meta.get("launch_config_gpu", LAUNCH_CONFIG_DEFAULT_GPU)
-        floating = self.floating_base
-        base = "floating" if floating else "fixed"
-        from grid_codegen.launch_config import _profile_path
-        path = _profile_path(robot_key, gpu)
+        indexes = self._launch_indices()
+        if not indexes:
+            return None
         try:
-            with open(path) as f:
+            with open(_profile_path(robot_key, gpu)) as f:
                 doc = json.load(f)
         except (OSError, ValueError):
             return None
-        # {short json algo key -> grid symbol}, derived from the descriptor table;
-        # index of each grid symbol = its position in the GridAlgo enum, emitted
-        # from dict.fromkeys(algo_to_symbol.values()) — the SAME descriptor-table
-        # single source of truth the C-ABI uses. Check the count vs the .so
-        # before indexing.
-        algo_to_symbol = build_launch_config_algo_to_symbol()
-        enum_syms = list(dict.fromkeys(algo_to_symbol.values()))
-        algo_index = {sym: i for i, sym in enumerate(enum_syms)}
-        n_algo = self._runner.algo_count()
-        if n_algo and n_algo != len(enum_syms):
-            return None
-        baked = load_launch_config(robot_key, floating, gpu, profile="ffi")  # {sym:{tier,threads}}
-        return doc, base, algo_to_symbol, algo_index, baked, LAUNCH_CONFIG_TIER_SYMBOL
+        base = "floating" if self.floating_base else "fixed"
+        return doc, base, build_launch_config_algo_to_symbol(), indexes, baked, LAUNCH_CONFIG_TIER_SYMBOL
 
     def install_device_pool(self, alloc_fn) -> int:
         """Framework-allocator integration (2026-09-09): carve GRiD's entire

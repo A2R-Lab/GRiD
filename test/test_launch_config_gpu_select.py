@@ -197,3 +197,75 @@ def test_cuda_fixture_source_identity_across_both_parsers(tmp_path):
         strict = project_from_source(None, SimpleNamespace(urdf_path=path), "fixed").robot
         for robot in normal, strict:
             assert baked_launch_cfg(generator_for(robot)) == table
+
+
+def test_compiled_profile_survives_replacement_and_missing_tables(tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import grid_rbd
+    from grid_codegen import launch_config
+    from grid_codegen.algo_registry import launch_config_descriptors
+    from grid_rbd._compile import generate_grid_cuh
+
+    table = tmp_path / "custom" / "rtx5090_sm120.json"
+    table.parent.mkdir()
+    monkeypatch.setattr(launch_config, "_launch_configs_dir", lambda: str(tmp_path))
+
+    def write_table(tier):
+        row = {"fixed": {"minv": {"tier": tier, "threads": 64}}}
+        table.write_text(json.dumps({
+            "ffi_bases": {"fixed": {"minv": {"tier": tier, "threads": 128}}},
+            "pybind_bases": row, "ffi_bases_by_n": {"16": row}, "ffi_by_n_threshold": 24,
+        }))
+
+    write_table("lite")
+    header = tmp_path / "grid.cuh"
+    options = {"algorithm_list": ["minv"], "launch_config_robot": "custom", "cuda_arch": 120}
+    meta = generate_grid_cuh(Path(grid_rbd.example_urdf("iiwa14")), options, header)
+    assert "launch_cfg<GRID_ALGO_MINV> { static constexpr int TIER = TIER_LITE;" in header.read_text()
+    symbols = [d.key for d in launch_config_descriptors()]
+    index = symbols.index("minv")
+    handle = object.__new__(grid_rbd.RobotHandle)
+    handle._meta = json.loads(json.dumps(meta, sort_keys=True))
+    requests = []
+    switches = {}
+    handle._runner = SimpleNamespace(
+        num_joints=7, num_vel=7, num_ees=1, num_bodies=7, algo_count=lambda: len(symbols),
+        set_threads_for=lambda i, n: requests.append((i, n)),
+        set_threads_for_n=lambda i, t, n: switches.update({i: (t, n)}),
+        get_batch_switch=lambda i: switches.get(i, (0, 0)),
+    )
+
+    def report():
+        info = handle.capabilities()["minv"]
+        return info["tier"], info["threads"], info["batch_threshold"], info["threads_small"]
+
+    def refused():
+        requests.clear()
+        switches.clear()
+        assert handle.apply_profile_overlay("pybind") == 0
+        assert handle.apply_batch_overlay("ffi") == 0
+        assert not requests and not switches
+
+    write_table("shared")
+    assert report() == ("TIER_LITE", 128, None, None)
+    refused()
+    write_table("lite")
+    assert handle.apply_profile_overlay("pybind") == 1
+    assert handle.apply_batch_overlay("ffi") == 1
+    assert requests == [(index, 64)]
+    assert switches == {index: (24, 64)}
+    table.unlink()
+    assert report() == ("TIER_LITE", 128, 24, 64)
+    refused()
+
+    write_table("lite")
+    # A same-size enum permutation is not a compatible symbol order.
+    handle._meta["launch_symbols"].reverse()
+    refused()
+    handle._meta["launch_symbols"].reverse()
+    handle._meta.pop("baked_launch_config")
+    assert report() == (None, None, None, None)
+    refused()
