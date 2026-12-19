@@ -424,8 +424,20 @@ allocator) instead of ``cudaMalloc``. XLA's default 75% preallocation can stay
 on without starving GRiD's allocations. The numpy handle keeps ``cudaMalloc``
 and fits its arena to the free device memory.
 ``GRID_WORKSPACE_TIMESTEP_SLOTS`` is honoured in both modes.
-``handle.capabilities()`` reports the tuned launch state of each method,
-including ``batch_threshold`` and ``threads_small`` for the small-batch switch.
+
+Use :py:meth:`~grid_rbd.RobotHandle.capabilities` to inspect a build.
+For example, ``handle.capabilities()["world_wrench_jacobian"]["built"]``
+reports whether the generated header enabled this operation. It can be
+enabled by ``inverse_dynamics`` without appearing in the list of requested
+algorithms. Model and coordinate restrictions still apply at call time.
+
+``tier`` and ``threads`` describe the tuning choice recorded at build time.
+The actual block width can differ because of kernel limits, a runtime
+override or a small-batch switch. The latter reports its active threshold
+and width as ``batch_threshold`` and ``threads_small``. Installing a different
+tuning table leaves the build record unchanged. A runtime overlay can
+change the width only for a matching compiled tier. Missing build records
+give ``None`` for the corresponding fields and disable unverified overlays.
 
 See also
 --------

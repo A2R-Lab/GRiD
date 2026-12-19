@@ -28,6 +28,9 @@ repository. Everything below describes the packaged A2R-Lab releases.
   model keeps its settings. Edited models use conservative defaults unless
   you select a table with `launch_config_robot=` or `--launch-config-robot`.
   Pass `LAUNCH_CONFIG_ROBOT=` to tune a pre-parsed Robot.
+- `RobotHandle.capabilities()` now reports the generated feature gates,
+  including world-frame force operations. Launch settings come from the
+  compiled model's build record. Runtime overlays skip incompatible tiers.
 - Wrapper cache reuse now accounts for the ordered compilation units, effective
   C++ standard and resolved Torch and JAX compiler and linker flags.
 
