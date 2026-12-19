@@ -25,8 +25,14 @@ def _python_sources(package):
     return _digest(root, (path.relative_to(root) for path in root.rglob("*.py") if path.is_file()))
 
 
+def source_profile(path):
+    """Profile and replay digest must describe the same bytes."""
+    data = Path(path).read_bytes()
+    return resolve_launch_robot(data), hashlib.sha256(data).hexdigest()
+
+
 def launch_robot(path):
-    return resolve_launch_robot(Path(path).read_bytes())
+    return source_profile(path)[0]
 
 
 def header_sources():

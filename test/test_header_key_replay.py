@@ -249,3 +249,33 @@ def test_slider_rejects_missing_transformation(tmp_path, monkeypatch, switch, pa
     with pytest.raises(ValueError, match=switch):
         slider_fixture.parse_slider(output, name, **{switch: True})
     assert not output.exists()
+
+
+@pytest.mark.parametrize("model,floating", [("go2", True), ("iiwa14", False)])
+def test_stock_profile_replay_checks_source_and_table(tmp_path, monkeypatch, model, floating):
+    from grid_assets import robot_urdf
+    from test.cuda_equivalents import conftest, model_codegen
+
+    # The on-disk filename and internal XML name need not be the asset ID.
+    path = tmp_path / "renamed.urdf"
+    path.write_bytes(robot_urdf(model).read_bytes())
+    robot = model_codegen.parse_from_source(path, floating_base=floating)
+    rows = tmp_path / "headers.jsonl"
+    monkeypatch.setenv("GRID_HEADER_KEYS_OUT", str(rows))
+    with hkr._apply_env(_ENV), contextlib.contextmanager(conftest._record_header_content_keys.__wrapped__)():
+        model_codegen.generator_for(robot).gen_all_code(
+            algorithm_list=["inverse_dynamics"], output_path=str(tmp_path / "grid.cuh"))
+    record = json.loads(rows.read_text())
+    assert record["stock_profile"] == model
+    assert record["urdf_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    path.unlink()
+    cache = {}
+    assert hkr.replay_record(record, cache)[0] is True
+    for changes in ({"stock_profile": "g1"}, {"urdf_sha256": None},
+                    {"urdf_sha256": "0" * 64}, {"robot": "wrong_name"},
+                    {"codegen": dict(record["codegen"], launch_config_robot=False)},
+                    {"content_sha256": "0" * 64}):
+        assert hkr.replay_record({**record, **changes}, cache)[0] is False
+    # Earlier boolean-only evidence and unverified overrides stay opaque.
+    del record["stock_profile"]
+    assert hkr.replay_record(record, cache)[0] is None

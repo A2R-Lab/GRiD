@@ -122,13 +122,14 @@ def _record_header_content_keys():
                     opaque[k] = re.sub(r" at 0x[0-9a-f]+", "", repr(v))
             robot = getattr(self, "robot", None)
             name = getattr(robot, "name", None)
+            profile, digest = getattr(robot, "_test_source", (None, None))
+            stock = profile and profile == getattr(self, "launch_config_robot", None)
             emit({"kind": "direct",
                   "robot": name,
                   "floating": bool(getattr(robot, "floating_base", False)),
                   "kwargs": clean,
                   "opaque": opaque,
-                  # generator-ctor state that shapes output (replayed as ctor
-                  # kwargs; a truthy launch_config_robot is opaque -> no replay)
+                  # Explicit launch overrides stay opaque without a verified source.
                   "codegen": {
                       "DEBUG_MODE": bool(getattr(self, "DEBUG_MODE", False)),
                       "gen_print_mat": bool(getattr(self, "gen_print_mat", False)),
@@ -152,7 +153,8 @@ def _record_header_content_keys():
                       "t_bytes": int(getattr(self, "cuda_shared_mem_type_size_bytes", 4)),
                   },
                   "env": _env_snapshot(),
-                  "urdf_sha256": _urdf_sha(name),
+                  "urdf_sha256": digest or _urdf_sha(name),
+                  **({"stock_profile": profile} if stock else {}),
                   **({"slider_fixture": robot._slider_fixture}
                      if hasattr(robot, "_slider_fixture") else {}),
                   "content_sha256": _hash(out_path)})
