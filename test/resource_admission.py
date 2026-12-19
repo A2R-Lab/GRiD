@@ -34,6 +34,7 @@ class MemoryAdmission:
         self.log_path = Path(log_path) if log_path else None
         self._lock = threading.RLock()
         self._jobs = {}
+        self._pending = {}
         self.blocked = None
         self.refusal = None
         self.min_available_kb = None
@@ -93,6 +94,18 @@ class MemoryAdmission:
                 self.blocked = reason
                 self._event("halt", reason=reason)
 
+    def _record_refusal(self, token, cause, predicted, available, outstanding, held):
+        # Repeated polls are one delay, including while other jobs are running.
+        now = self.clock()
+        start, last, previous, count = self._pending.get(token, (now, now, None, 0))
+        if cause != previous or now - last >= 60:
+            self._event("refuse", token=token, cause=cause, available_kb=available,
+                        outstanding_kb=outstanding, held_kb=held, predicted_kb=predicted,
+                        floor_kb=self.floor_kb, cap_kb=self.cap_kb, active=len(self._jobs),
+                        wait_s=now-start, refusals=count+1)
+            last = now
+        self._pending[token] = start, last, cause, count+1
+
     def reserve(self, token, predicted_kb):
         if predicted_kb <= 0:
             raise ValueError("A job must have a positive memory allowance")
@@ -104,16 +117,22 @@ class MemoryAdmission:
                 self.refusal = self.blocked or (
                     f"{token}: available {available} KiB, unspent reservations {outstanding} KiB, "
                     f"new allowance {predicted_kb} KiB, reserve {self.floor_kb} KiB")
+                self._record_refusal(token, "blocked" if self.blocked else "reserve",
+                                     predicted_kb, available, outstanding, held)
                 return False
             if self.cap_kb is not None and held + predicted_kb > self.cap_kb:
                 self.refusal = (
                     f"{token}: held allowances {held} KiB, new allowance {predicted_kb} KiB, "
                     f"memory cap {self.cap_kb} KiB")
+                self._record_refusal(token, "cap", predicted_kb, available, outstanding, held)
                 return False
             self._idle_refused_since = None
+            pending = self._pending.pop(token, None)
             self._jobs[token] = dict(predicted_kb=predicted_kb, pid=None, peak_kb=0)
             self._event("admit", token=token, available_kb=available,
-                        outstanding_kb=outstanding, predicted_kb=predicted_kb)
+                        outstanding_kb=outstanding, predicted_kb=predicted_kb,
+                        wait_s=self.clock()-pending[0] if pending else 0,
+                        refusals=pending[3] if pending else 0)
             return True
 
     def attach(self, token, pid):
