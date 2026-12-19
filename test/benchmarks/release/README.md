@@ -71,12 +71,26 @@ includes upload, evaluation and download. The device call takes device buffers
 and waits for the result. Compare only like dense boundaries. Leave launch
 settings at the shipped defaults and label any separate tuning experiment.
 
-A fully evaluated optional front end that misses strict accuracy remains
-visible with its failed cells excluded. Other workers still run. The command
-returns a failure code even if the campaign finished. Check `validation_rejected`,
-`campaign_complete`, per-repeat status and the raw worker files. A timeout,
-setup failure or partial result stops collection and suppresses all ratios.
-Correctness runs collect no timing samples.
+Every backend follows the same strict accuracy gate. A complete numerical
+rejection excludes that cell, leaves the other cells available and returns
+a nonzero exit code. A failed setup, abort or partial result marks that
+worker's planned rows as errors and suppresses all ratios in the report.
+Independent workers still run unless a timeout stops the campaign. Check
+`campaign_complete`, `validation_rejected`, `repeat_status`, `repeat_reasons`
+and the raw worker files. Correctness runs collect no timing samples.
+
+| Implementation | Compiler and conversion notes for results tables |
+|---|---|
+| GRiD CUDA | Shipped flags from `kernel_bridge_flags`. The bridge reports actual threads for mirrored launches and requested threads for generated host calls. |
+| cuSADi2 | FP32 with `-O3` and no `--use_fast_math`. See `bridge_flags`, `bridge_compiler` and `bridge_toolchains` on each row. |
+
+Report both cuSADi2 counts. `dense_instructions` includes conversion to
+the common convention. `native_instructions` counts a companion CasADi
+graph with normalized inputs already in the backend's convention. Both
+keep the same output dimensions and derivative order. The count difference
+measures symbolic instructions only. A permutation can be free in this
+count while affecting memory access on the GPU. Neither count measures
+elapsed conversion time.
 
 
 Dry planning (no build, GPU use or timing):
@@ -95,12 +109,15 @@ no timing samples and is never comparison or release evidence:
 ```
 
 Timing needs separate approval and an isolated window. A new `--output` directory
-is required. `--repeats 3` is the default for both backends. Every native CUDA
-return is checked; errors abort the campaign without publishing ratios. Bridge
+is required. `--repeats 3` is the default across backends. Bridge
 identities include compiler-resolved header dependencies, flags and compiler.
 Runtime fixture hashes remain in the validation/contract metadata and do not
-invalidate compiled code. Every batch uses the largest requested GRiD capacity,
-so there is one compiled artifact per robot/operation and a constant arena size.
+invalidate compiled code. Batches through 4096 share the largest capacity
+requested in that range. Batch 16384 has its own worker group on every
+backend. Use each job's `batches` in the plan to identify its rows.
+GRiD registers the requested operation and reads the workspace size from
+the bridge arena. Reading the wrapper device profile here would allocate
+a second arena that the consumer never uses.
 The CUDA toolkit follows `find_nvcc()` and the host compiler honors `CXX`.
 The worker defaults to 100 iterations, matching the core stage. No receipt cache
 or correctness evidence is reused by this stage.
