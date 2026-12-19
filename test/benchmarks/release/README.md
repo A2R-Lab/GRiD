@@ -314,10 +314,10 @@ directory and choose which version to retain. Do not merge duplicate repeats.
   the NumPy wrapper's result before any timing is kept. No Python is in the loop.
   The bridge registers only the timed operation's kernels through the generated
   `init_grid_kernel_attr_<op>_checked` twin, never the header's aggregate
-  `init_grid`, so one cell compiles one kernel family. It covers every operation
-  except the end-effector pose Hessian, so the table figure carries a
-  kernel-level GRiD bar next to each competitor and the speedup heatmaps can
-  compare kernel launch against resident library calls.
+  `init_grid`, so one cell compiles one kernel family. The bridge also covers
+  the end-effector pose Hessian. The separate dense consumer path now
+  supports this operation for a single named target. A legacy host-call
+  result cannot stand in for a packed consumer measurement.
 - Full-call wall time includes host inputs, necessary H2D copies, evaluation,
   synchronization, and all selected outputs copied to host. Resident wall
   time includes ordinary API dispatch and synchronization. Input generation,
@@ -448,7 +448,6 @@ discrepancy is caused solely by rounding.
   like every other non-analytical Hessian: the transport would need the
   Hessian of the Euler-to-tangent map and the cell would no longer be
   like-for-like.
-- The GRiD CUDA host-call bridge lacks the end-effector pose Hessian.
 - Nonanalytical Hessian approaches are excluded from this study, not labeled
   unsupported. Collision data and protocols remain deferred.
 
