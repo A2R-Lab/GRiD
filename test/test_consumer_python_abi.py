@@ -18,7 +18,7 @@ def build_case(tmp_path, monkeypatch):
     state = SimpleNamespace(builds=0, abi={"soabi": "cpython-test-a"})
     monkeypatch.setattr(artifacts, "_python_abi_identity", lambda: dict(state.abi), raising=False)
     monkeypatch.setattr(artifacts, "artifact_identity", lambda arch: {
-        "key_schema": artifacts._KEY_SCHEMA, "artifact_schema": artifacts.ARTIFACT_SCHEMA,
+        "numerics": artifacts._cache._NUMERICS, "key_schema": artifacts._KEY_SCHEMA, "artifact_schema": artifacts.ARTIFACT_SCHEMA,
         "cuda_arch": arch})
     monkeypatch.setattr(artifacts, "_compile_command", lambda gen, *a: ["fake", f"-I{gen}"])
     monkeypatch.setattr(artifacts, "_toolchain_tag", lambda: "fake")

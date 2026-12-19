@@ -265,46 +265,11 @@ class JaxRobotHandle(BaseDelegateMixin):
             return call(*args, ctx_id=cid, **attrs)
         return _bound
 
-    # ─── metadata (delegated) ────────────────────────────────────────────
-    @property
-    def name(self) -> str:        return self._base.name
-    @property
-    def num_joints(self) -> int:  return self._base.num_joints
-    @property
-    def num_vel(self) -> int:     return self._base.num_vel
-    @property
-    def num_ees(self) -> int:     return self._base.num_ees
-    @property
-    def num_bodies(self) -> int:  return self._base.num_bodies
-    @property
-    def nq(self) -> int:          return self._base.num_joints
-    @property
-    def nv(self) -> int:          return self._base.num_vel
-    @property
-    def nb(self) -> int:          return self._base.num_bodies
-    @property
-    def floating_base(self) -> bool: return self._base.floating_base
-    @property
-    def planar_base(self) -> bool: return self._base.planar_base
-    @property
-    def max_batch(self) -> int:   return self._base.max_batch
-
-    # ─── output convention (mjx parity) ──────────────────────────────────
-    # output_convention property/setter + _mjx_active come from BaseDelegateMixin
-    # (numpy semantics: "mujoco" on a fixed base is a uniform-interface no-op).
-
     def _shape_out(self, key, raw, *, mjx: bool = False):
-        """Apply the spec's out_layout (A3 slice 4) via the shared transform
-        module — replaces the per-method reshape chains that were copied
-        verbatim from _handle.py. Traceable under jit; works on (B, N) and the
-        vmap per-sample (N,) shapes alike (last-axes ops only)."""
         import jax.numpy as jnp
         from .._out_transform import shape_out_for
-        nv = self.num_vel
-        return shape_out_for(key, raw, nq=self.num_joints, nv=nv,
-                             nee=self.num_ees,
-                             nb=int(self.num_bodies),
-                             mjx=mjx, eye=jnp.eye(nv, dtype=raw.dtype))
+        return shape_out_for(key, raw, nq=self.nq, nv=self.nv, nee=self.num_ees, nb=int(self.nb),
+                             mjx=mjx, make_eye=lambda: jnp.eye(self.nv, dtype=raw.dtype))
 
     def _mt(self, convention, method, symbol):
         """Register (and return) the FFI target for a DIRECT (non-custom_vjp) method,
@@ -1858,6 +1823,7 @@ def register_robot(
     runtime_transform: bool = False,
     enable_tool: bool = False,
     contact_frames: list[str] | tuple[str, ...] | None = None,
+    launch_config_robot: str | None = None,
     enable_mujoco_kernels: bool = True,
     assume_unit_quaternions: bool = False,
     dtype: str = "float32",
@@ -1892,34 +1858,13 @@ def register_robot(
                 "jax.config.update('jax_enable_x64', True) before register_robot "
                 "(without it jax silently downcasts float64 arrays to float32).")
     base = _grid_rbd.register_robot(
-        output_convention=output_convention,
-        name=name,
-        urdf_path=urdf_path,
-        urdf_string=urdf_string,
-        floating_base=floating_base,
-        planar_base=planar_base,
-        ee_joint_names=ee_joint_names,
-        max_batch_size=max_batch_size,
-        cache_dir=cache_dir,
-        force_rebuild=force_rebuild,
-        cuda_arch=cuda_arch,
-        collision=collision, collision_res=collision_res, exclude_always_overlapping=exclude_always_overlapping,
-        overlap_named_poses=overlap_named_poses, overlap_margin_m=overlap_margin_m,
-        algorithm_list=algorithm_list,
-        use_joint_dynamics=use_joint_dynamics,  # C5: baked into id/fd/aba/*_gradient kernels
-        friction_model=friction_model, friction_width=friction_width,  # smooth friction (tanh)
-        cost_frames=cost_frames,  # plant menu frame residuals
-        runtime_joint_dynamics=runtime_joint_dynamics,  # C5: mutable damping/friction table
-        runtime_armature=runtime_armature, armature=armature,
-        runtime_inertia=runtime_inertia,  # D.4: mutable inertia table (FFI reads the same device global)
-        runtime_transform=runtime_transform,  # mutable joint-origin table (shared device global)
-        enable_tool=enable_tool,  # tool welding: attach_tool/detach_tool/tool_fext surface
-        contact_frames=contact_frames,  # multi-contact f_ext frames (baked); forwarded, never dropped
-        assume_unit_quaternions=assume_unit_quaternions,
-        enable_mujoco_kernels=enable_mujoco_kernels,
-        dtype=dtype,  # pin-only builds (RAM/compile-time)
-        _profile_overlay=None,  # jax's baked default IS the ffi profile — no overlay
+        name=name, urdf_path=urdf_path, _profile_overlay=None,
+        **_grid_rbd._registration_options(locals()),
     )
+    return _from_base(base, output_convention)
+
+
+def _from_base(base, output_convention):
     # E6 batch-switch: arm the small-batch regime from ffi_bases_by_n (no-op
     # when the config has no by-n block or the .so predates the switch).
     base.apply_batch_overlay("ffi")
@@ -1944,18 +1889,10 @@ def get_robot(
     'mujoco') mirrors :py:func:`register_robot` and can also be set later
     via the handle's ``output_convention`` property."""
     _require_jax()  # fail early with install guidance if jax is missing
-    if register_opts and urdf_path is None:
-        raise TypeError(
-            f"get_robot() received build options {sorted(register_opts)} but no urdf_path=. "
-            f"A registered robot is looked up by name only; pass urdf_path= to build it "
-            f"on a miss, or drop the build options.")
-    _grid_rbd._register_on_miss(name, cache_dir, urdf_path, register_opts, output_convention=output_convention)   # just-in-time compile on a miss
-    base = _grid_rbd.get_robot(name, cache_dir=cache_dir, _profile_overlay=None)  # jax baked default = ffi
-    base.apply_batch_overlay("ffi")  # E6 batch-switch (no-op without a by-n block)
-    _install_xla_device_pool(base)  # arena carved from XLA's pool (see register_robot)
-    cache_key, so_path = _registered_artifact(base)
-    return JaxRobotHandle(base, cache_key, so_path,
-                          output_convention=output_convention)
+    base = _grid_rbd.get_robot(name, cache_dir=cache_dir, urdf_path=urdf_path,
+                               output_convention=output_convention, _profile_overlay=None,
+                               **register_opts)
+    return _from_base(base, output_convention)
 
 
 # Leaves at least this large take the pinned_host route in to_host(pinned="auto").

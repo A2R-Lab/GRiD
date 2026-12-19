@@ -24,8 +24,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from grid_codegen import GRiDCodeGenerator
-from URDFParser import URDFParser
+from test.cuda_equivalents.model_codegen import generator_for, parse_from_source
 from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 from test.cuda_equivalents.test_cuda_contact_frame_positions import _q_for
@@ -38,11 +37,11 @@ CELLS = [("iiwa14", False), ("go2", True)]
 
 def _robot(name, floating):
     with contextlib.redirect_stdout(io.StringIO()):
-        return URDFParser().parse(str(REPO / "grid_assets" / "robots" / f"{name}.urdf"), floating_base=floating)
+        return parse_from_source(str(REPO / "grid_assets" / "robots" / f"{name}.urdf"), floating_base=floating)
 
 
 def _build(robot, targets, build_dir):
-    gen = GRiDCodeGenerator(robot, DEBUG_MODE=False, NEED_PRINT_MAT=False, FILE_NAMESPACE="grid")
+    gen = generator_for(robot, DEBUG_MODE=False, NEED_PRINT_MAT=False, FILE_NAMESPACE="grid")
     with contextlib.redirect_stdout(io.StringIO()):
         gen.gen_all_code(algorithm_list=["end_effector_pose"], multi_target_batch=targets,
                          output_path=str(build_dir / "grid.cuh"), enable_mujoco_kernels=False)
@@ -70,7 +69,7 @@ def _checks(stdout):
 
 def test_header_without_a_multi_target_batch_emits_no_raw_evaluators(tmp_path):
     robot = _robot("iiwa14", False)
-    gen = GRiDCodeGenerator(robot, DEBUG_MODE=False, NEED_PRINT_MAT=False, FILE_NAMESPACE="grid")
+    gen = generator_for(robot, DEBUG_MODE=False, NEED_PRINT_MAT=False, FILE_NAMESPACE="grid")
     with contextlib.redirect_stdout(io.StringIO()):
         gen.gen_all_code(algorithm_list=["end_effector_pose"], output_path=str(tmp_path / "g.cuh"),
                          enable_mujoco_kernels=False)

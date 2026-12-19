@@ -141,3 +141,21 @@ def test_container_smoke_protocol(tmp_path, scenario):
         assert result.returncode != 0
         expected_runs = {'baked-failure': 2, 'reload-failure': 4}.get(scenario, 0)
         assert len(runs) == expected_runs
+
+
+def test_pages_tracks_generated_inputs_on_pull_requests_and_main():
+    from fnmatch import fnmatchcase
+
+    workflow = yaml.load((ROOT / ".github/workflows/gh-pages.yml").read_text(),
+                         Loader=yaml.BaseLoader)
+    for event in ("pull_request", "push"):
+        patterns = workflow["on"][event]["paths"]
+
+        def included(path):
+            return any(fnmatchcase(path, pattern) for pattern in patterns)
+
+        for path in ("gpu-proof.json", "grid_assets/robots/go2.urdf", "README.md",
+                     "pyproject.toml", "examples/python/go2_self_clearance.py"):
+            assert included(path), (event, path)
+        assert not included("test/compile_sched.py")
+    assert workflow["on"]["push"]["branches"] == ["main"]

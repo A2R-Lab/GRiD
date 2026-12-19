@@ -6,21 +6,21 @@ Two-tier user model:
   handle = grid_rbd.register_robot(name="iiwa14", urdf_path="iiwa.urdf")
 
   # Many times after, fast:
-  qdd = handle.forward_dynamics(q, qd, u)   # (B, NJ) → (B, NJ)
+  qdd = handle.forward_dynamics(q, qd, u)   # q has width nq; qd, u and qdd have width nv
 
 Registration parses the URDF, generates a per-robot grid.cuh via GRiDCodeGenerator,
 compiles a small .so wrapping the generated kernels, and caches the .so under
 ~/.cache/grid-rbd/. Subsequent registrations of the same robot reuse the cache.
 
-The handle is what you call algorithm methods on. All methods take and return
-2D arrays where axis 0 is the batch dimension; batch=1 is fine for single-call
-use.
+Use axis 0 for the batch, including a batch of one. Result dimensions
+depend on the operation.
 """
 from __future__ import annotations
 
 from ._cache_events import record_cache_event
 
 import hashlib
+import inspect
 import logging
 import os
 import time
@@ -31,13 +31,13 @@ from typing import Any, Iterable
 
 from . import _cache
 from ._cache import (
-    has_quaternion_coordinates,
     build_identity,
     compute_cache_key,
     compute_content_key,
     overlap_content_key,
     default_cache_dir,
     detect_cuda_arch,
+    has_quaternion_coordinates,  # retained import for existing callers
     _untracked_compiler_environment,
     keymap_lookup,
     keymap_record,
@@ -46,12 +46,11 @@ from ._cache import (
     manifest_lookup,
     manifest_register,
     _sweep_dead_staging_dirs,
-    read_build_inputs,
     stale_hit_reasons,
     store_dir,
     write_build_inputs,
 )
-from ._compile import compile_sources, generate_sources
+from ._compile import _model_code_options, compile_sources, generate_sources
 from ._store import entry_metadata, publish_entry, staging_dir
 from ._handle import RobotHandle, SecondOrderID, SecondOrderFD
 from ._model import describe_model
@@ -73,19 +72,26 @@ except Exception:  # pragma: no cover - only hit when not installed
 
 class StaleRobotError(RuntimeError):
     """Raised by get_robot() when the manifest names a build this grid_rbd
-    cannot soundly load (built from another wrapper / framework ABI / GPU
+    cannot soundly load (built with incompatible numerics / wrapper / framework ABI / GPU
     arch, or before the build-identity record existed). The fix is a
-    rebuild through register_robot / precompile — byte-identical sources
-    re-hit the content store without nvcc."""
+    rebuild through register_robot or precompile. A numerical correction
+    invalidates the compiled objects as well as the linked library."""
 
     def __init__(self, name: str, reasons: list[str]):
         self.reasons = list(reasons)
+        details = [
+            "numerics: this library predates a numerical correction and needs a full rebuild"
+            if reason.startswith("numerics: recorded None ") else
+            "numerics: incompatible numerical version, full rebuild required"
+            if reason.startswith("numerics:") else reason
+            for reason in reasons
+        ]
         super().__init__(
             f"The cached build of robot {name!r} was made by a different grid_rbd "
-            f"setup and cannot be loaded here: {'; '.join(reasons)}. Rebuild it with "
+            f"setup and cannot be loaded here: "
+            f"{'; '.join(details)}. Rebuild it with "
             f"grid_rbd.register_robot(name={name!r}, urdf_path=...) or "
-            f"grid_rbd.precompile(...); unchanged sources reuse the cached objects, "
-            f"so the rebuild is usually quick."
+            f"grid_rbd.precompile(...)."
         )
 
 
@@ -133,36 +139,16 @@ def _warn_fp64_alpha() -> None:
 
 
 def _warn_if_no_ffi_autotune(robot_ident: str, floating_base: bool) -> None:
-    """Emit a one-time-per-(robot,base) warning when a robot resolves to NO
-    FFI-autotuned launch_config and will fall back to a conservative bake.
-
-    The jax/torch FFI launch path is acutely sensitive to the per-block thread
-    count: without a baked per-algo ``ffi_bases`` entry the robot lands on the
-    conservative (TIER_SHARED, MAX_PERF_LEVEL_THREADS) default, which can be
-    100-150x off the fast regime ([[project_grid_jax_ffi_thread_pathology]]).
-    Mirrors the resolve in :py:func:`register_robot` (``profile="ffi"``); a no-op
-    (no warning) whenever an entry exists or the config can't be resolved at all
-    (no codegen package → nothing to warn about). Best-effort: never raises."""
+    """Warn for a resolved fallback without doing a second profile lookup."""
     key = (str(robot_ident), bool(floating_base))
     if key in _FFI_AUTOTUNE_WARNED:
         return
-    try:
-        from grid_codegen.GRiDCodeGenerator import load_launch_config
-    except Exception:
-        return  # no codegen package (sdist install) → can't assess; stay silent
-    try:
-        lc = load_launch_config(robot_ident, bool(floating_base), profile="ffi")
-    except Exception:
-        return
-    if lc:
-        return  # has an FFI-autotuned config → fast regime, nothing to warn about
     _FFI_AUTOTUNE_WARNED.add(key)
     warnings.warn(
         f"grid_rbd: no FFI-autotuned thread config for {robot_ident!r} "
         f"(floating_base={bool(floating_base)}); using a conservative thread "
         f"bake. The jax/torch FFI launch path may run far below peak throughput. "
-        f"Run `python test/benchmarks/autotune_ffi.py --robot {robot_ident} "
-        f"--base {'floating' if floating_base else 'fixed'}` to tune it, or set "
+        f"Set launch_config_robot= to an exact table ID or use "
         f"handle.set_threads_per_block(n) explicitly.",
         stacklevel=3,
     )
@@ -221,6 +207,7 @@ def register_robot(
     exclude_always_overlapping: bool = False,
     overlap_named_poses=None, overlap_margin_m: float | None = None,
     algorithm_list: list[str] | tuple[str, ...] | str | None = None,
+    launch_config_robot: str | None = None,
     enable_mujoco_kernels: bool = True,
     assume_unit_quaternions: bool = False,
     _profile_overlay: str | None = "pybind",
@@ -231,6 +218,9 @@ def register_robot(
     it under cache_dir (default ~/.cache/grid-rbd/). Idempotent: if a cache
     entry matching (urdf, options, grid_rbd version, cuda_arch) already
     exists, the existing .so is reused — no recompile.
+
+    ``launch_config_robot`` selects an exact tuning table ID. If omitted, only
+    exact matches to known URDF bytes select a table automatically.
 
     ``collision=True`` bakes the URDF's collision spheres at ``collision_res`` metres.
     ``exclude_always_overlapping=True`` also enables that cover and removes fine
@@ -474,76 +464,15 @@ def register_robot(
     _validate_build_options(output_convention, floating_base, planar_base, enable_mujoco_kernels, dtype)
     if dtype == "float64":
         _warn_fp64_alpha()   # alpha tier: one UserWarning per process
-    # Wave 2a: dtype="float64" is supported on ALL backends — the fp64 .so now
-    # carries fp64 jax (GRID_FFI_T) and torch (GRID_TORCH_DTYPE) surfaces.
-    # runtime_inertia / runtime_transform are supported on ALL backends: the jax
-    # FFI + torch custom-op kernels read the SAME device-resident mutable table the
-    # numpy runner pokes (a single dlopen'd .so → one d_inertia_params /
-    # d_transform_params __device__ global), exactly like runtime_joint_dynamics
-    # (test_runtime_joint_dynamics::test_poke_seen_across_surfaces). A poke through
-    # any surface is seen by all three.
-    # use_joint_dynamics is a BUILD-TIME codegen flag baked into the id/fd/aba/*_gradient
-    # kernels (not a per-algo GRID_HAS_* gate); the jax/torch FFI handlers call those same
-    # baked symbols. So all three backends support it — it just re-keys the cache. (C5.)
-    # FFI-autotune coverage warning (Friction 9). All three backends launch their
-    # fast (jax/torch) path through the FFI thread-config; a robot with no baked
-    # ffi_bases entry falls back to a conservative thread count that can be far off
-    # the fast regime. Warn once per (robot, base) BEFORE dispatch so it covers
-    # numpy / jax / torch uniformly. Best-effort + one-shot (never raises).
-    try:
-        from grid_rbd._compile import _resolve_launch_config_robot
-        _ident = _resolve_launch_config_robot(
-            urdf_path if urdf_path is not None else name)
-        _warn_if_no_ffi_autotune(_ident, floating_base)
-    except Exception:
-        pass
-
-    # Subset build (algorithm_list) is now supported on ALL backends: the jax/torch
-    # FFI handlers are per-CORE-algo gated (#if GRID_HAS_<ALGO>), so a reduced profile
-    # builds only the requested cores on those surfaces too, and the backend wrappers
-    # map a missing-symbol AttributeError to the same clean subset error numpy raises.
+    options = _registration_options(locals())
     if backend in ("jax", "torch"):
         if backend == "jax":
             from . import jax as framework
         else:
             from . import torch as framework
-        return framework.register_robot(
-            name, urdf_path, urdf_string=urdf_string, floating_base=floating_base,
-            planar_base=planar_base,
-            ee_joint_names=ee_joint_names, max_batch_size=max_batch_size,
-            cache_dir=cache_dir, force_rebuild=force_rebuild, cuda_arch=cuda_arch,
-            output_convention=output_convention, algorithm_list=algorithm_list,
-            collision=collision, collision_res=collision_res, exclude_always_overlapping=exclude_always_overlapping,
-            overlap_named_poses=overlap_named_poses, overlap_margin_m=overlap_margin_m,
-            use_joint_dynamics=use_joint_dynamics,
-            friction_model=friction_model, friction_width=friction_width,
-            cost_frames=cost_frames,
-            runtime_joint_dynamics=runtime_joint_dynamics,
-            runtime_armature=runtime_armature, armature=armature,
-            runtime_inertia=runtime_inertia,
-            runtime_transform=runtime_transform, enable_tool=enable_tool,
-            contact_frames=contact_frames,
-            enable_mujoco_kernels=enable_mujoco_kernels,
-            assume_unit_quaternions=assume_unit_quaternions, dtype=dtype)
+        return framework.register_robot(name, urdf_path, **options)
 
-    cache_key, so_path, meta = warm_robot(
-        name, urdf_path, urdf_string=urdf_string, floating_base=floating_base,
-        planar_base=planar_base,
-        ee_joint_names=ee_joint_names, max_batch_size=max_batch_size,
-        cache_dir=cache_dir, force_rebuild=force_rebuild, cuda_arch=cuda_arch,
-        dtype=dtype, runtime_inertia=runtime_inertia,
-        runtime_transform=runtime_transform,
-        runtime_joint_dynamics=runtime_joint_dynamics,
-        runtime_armature=runtime_armature, armature=armature,
-        output_convention=output_convention,
-        use_joint_dynamics=use_joint_dynamics, enable_tool=enable_tool,
-        friction_model=friction_model, friction_width=friction_width,
-        contact_frames=contact_frames, cost_frames=cost_frames,
-        algorithm_list=algorithm_list, enable_mujoco_kernels=enable_mujoco_kernels,
-        collision=collision, collision_res=collision_res, exclude_always_overlapping=exclude_always_overlapping,
-        overlap_named_poses=overlap_named_poses, overlap_margin_m=overlap_margin_m,
-        assume_unit_quaternions=assume_unit_quaternions,
-    )
+    cache_key, so_path, meta = warm_robot(name, urdf_path, **options)
     handle = RobotHandle(name, str(so_path), meta)
     # The convention has already selected the joint-dynamics build default. It
     # also selects the handle’s coordinate and wrench conventions at runtime.
@@ -627,6 +556,7 @@ def warm_robot(
     exclude_always_overlapping: bool = False,
     overlap_named_poses=None, overlap_margin_m: float | None = None,
     algorithm_list: list[str] | tuple[str, ...] | str | None = None,
+    launch_config_robot: str | None = None,
     enable_mujoco_kernels: bool = True,
     assume_unit_quaternions: bool = False,
     plan_only: bool = False,
@@ -685,11 +615,14 @@ def warm_robot(
         )
 
     # Only options that affect generated code go into the cache key.
-    code_options = {
-        "floating_base": bool(floating_base),
-        "max_batch": int(max_batch_size),
-        "ee_joint_names": list(ee_joint_names) if ee_joint_names else [],
-    }
+    if enable_tool:
+        runtime_inertia = True
+    code_options = _model_code_options(urdf_bytes, locals(), launch_profile="ffi")
+    code_options["max_batch"] = int(max_batch_size)
+    if enable_tool:
+        code_options["enable_contact_runtime"] = True
+    if contact_frames:
+        code_options["contact_frames"] = list(contact_frames)
     from grid_codegen.sphere_overlap_policy import overlap_input_identity, overlap_options
     sampling = overlap_options(exclude_always_overlapping, overlap_named_poses, overlap_margin_m)
     if collision or sampling:
@@ -702,52 +635,8 @@ def warm_robot(
         code_options["collision_meshes"] = _collision_mesh_identity(urdf_p) if urdf_p else []
         code_options["sphere_overlap_inputs"] = overlap_input_identity()
         code_options.update(sampling)
-    if enable_tool:
-        runtime_inertia = True
-        code_options["enable_contact_runtime"] = True
-    from grid_codegen.build_options import BuildOptions
-    model_options = BuildOptions(
-        floating_base=floating_base, planar_base=planar_base, algorithm_list=algorithm_list,
-        enable_mujoco_kernels=enable_mujoco_kernels, use_joint_dynamics=use_joint_dynamics,
-        friction_model=friction_model, friction_width=friction_width, runtime_inertia=runtime_inertia,
-        runtime_transform=runtime_transform, runtime_joint_dynamics=runtime_joint_dynamics,
-        runtime_armature=runtime_armature, armature=armature)
-    code_options.update(model_options.code_options())
-    if dtype == "float64":
-        code_options["dtype"] = "float64"
-    if contact_frames:
-        code_options["contact_frames"] = list(contact_frames)
-    if cost_frames:
-        code_options["cost_frames"] = [str(n) for n in cost_frames]
-    # Quaternions (the floating base, spherical joints) are normalised inside the generated
-    # code unless the caller states that every input is already unit. In the cache key only
-    # when True, and only for a model that carries a quaternion, where it changes the header.
-    if assume_unit_quaternions and has_quaternion_coordinates(urdf_bytes, floating_base):
-        code_options["assume_unit_quaternions"] = True
-    # Launch-config bake (A1b + FFI autotune): the binding launches via the jax/torch
-    # FFI path, so it bakes the "ffi" profile (ffi_bases) by default — see
-    # _compile.generate_grid_cuh + GRiDCodeGenerator.load_launch_config. The per-algo
-    # {tier,threads} that get baked are NOT derivable from urdf_bytes, so without these
-    # the cache would NOT invalidate when grid_assets/launch_configs/ changes (e.g. after re-running
-    # autotune_ffi.py) or when the profile differs. Fold BOTH the profile and the
-    # RESOLVED config values into the cache key so a re-autotune rebuilds the .so.
-    code_options["launch_config_profile"] = "ffi"
-    try:
-        from grid_codegen.GRiDCodeGenerator import load_launch_config
-        from grid_codegen.launch_config import select_launch_config_gpu
-        from grid_rbd._compile import _resolve_launch_config_robot
-        _lc_robot = _resolve_launch_config_robot(str(urdf_p) if urdf_path is not None else name)
-        # W15: the profile is keyed on the DEVICE this build targets (falls back
-        # to the default profile with a one-time warning); it rides the cache key
-        # so two GPUs on one cache dir never share a mis-tuned .so.
-        _lc_gpu = select_launch_config_gpu(_lc_robot, cuda_arch)
-        code_options["launch_config_gpu"] = _lc_gpu
-        _lc = load_launch_config(_lc_robot, bool(floating_base), gpu=_lc_gpu, profile="ffi")
-        if _lc:
-            # canonical, json-safe fingerprint of the baked per-algo {tier,threads}
-            code_options["launch_config"] = {k: dict(v) for k, v in sorted(_lc.items())}
-    except Exception:
-        pass  # un-resolvable config -> conservative fallback bakes; key stays urdf-derived
+    if not plan_only and not code_options.get("launch_config"):
+        _warn_if_no_ffi_autotune(name, floating_base)
     import shutil as _shutil
 
     # Two-stage content-addressed store (2026-08-19, see _cache.py): the input
@@ -757,7 +646,7 @@ def warm_robot(
     # present → no generation, no nvcc. Codegen edit: regenerate (cheap CPU),
     # then nvcc only if the generated bytes actually changed.
     identity = build_identity(cuda_arch)
-    input_key = compute_cache_key(urdf_bytes, code_options, cuda_arch)
+    input_key = compute_cache_key(urdf_bytes, code_options, cuda_arch, identity=identity)
     untracked_inputs = _untracked_compiler_environment()
     if plan_only:
         # W10: everything a build would use, and whether it is already there —
@@ -840,7 +729,7 @@ def warm_robot(
 
         check_build_inputs()
         content_key = compute_content_key(
-            gen_dir, code_options, cuda_arch, max_batch_size)
+            gen_dir, code_options, cuda_arch, max_batch_size, identity=identity)
         if sampling:
             content_key = overlap_content_key(content_key, meta["sphere_overlap"], exclude_always_overlapping)
         if untracked_inputs:
@@ -851,13 +740,15 @@ def warm_robot(
         entry_dir = store_dir(cache_dir, content_key)
         so_path = entry_dir / "robot.so"
         cached_meta = entry_metadata(entry_dir, "robot.so")
-        if cached_meta is not None and not (force_rebuild or untracked_inputs):
+        # A damaged or legacy record must never be relabelled as current.
+        replace = force_rebuild or bool(untracked_inputs)
+        if cached_meta is not None and load_incompat_reasons(entry_dir, identity):
+            replace = True
+        if cached_meta is not None and not replace:
             # Identical build already in the store (e.g. a codegen edit whose
             # emitted bytes are unchanged) — generation-only reuse, no nvcc.
             record_cache_event("wrapper", "hit")
             meta = cached_meta
-            if read_build_inputs(entry_dir) is None:
-                write_build_inputs(entry_dir, identity)  # entry predates W05
         else:
             # The op namespace must match the PUBLISHED dir name, not the
             # staging dir's — pass it explicitly.
@@ -870,7 +761,7 @@ def warm_robot(
             meta = compile_sources(
                 gen_dir, meta, code_options,
                 cuda_arch=cuda_arch, max_batch=max_batch_size,
-                torch_op_key="k" + content_key[:12],
+                build_inputs=identity, torch_op_key="k" + content_key[:12],
                 object_cache_dir=None if untracked_inputs else cache_dir / "objects",
                 reuse_objects=not (force_rebuild or untracked_inputs))
             if gen_urdf_path.read_bytes() != urdf_bytes:
@@ -878,7 +769,7 @@ def warm_robot(
             _build_notice_end(name, time.monotonic() - t_build, cache_dir, untracked_inputs)
             check_build_inputs()
             write_build_inputs(gen_dir, identity)  # published with the entry
-            meta = publish_entry(gen_dir, entry_dir, "robot.so", force=force_rebuild)
+            meta = publish_entry(gen_dir, entry_dir, "robot.so", force=replace)
     finally:
         _shutil.rmtree(gen_dir, ignore_errors=True)  # no-op when published
 
@@ -887,16 +778,17 @@ def warm_robot(
     return bind_registration(content_key, so_path, meta)
 
 
-def _register_on_miss(name: str, cache_dir, urdf_path: str | None, register_opts: dict,
-                      *, output_convention: str) -> None:
-    """get_robot's just-in-time path: a miss with a URDF registers it (the
-    build notice tells the user what is happening); a hit is untouched."""
-    if urdf_path is None:
-        return
-    cd = Path(cache_dir).expanduser() if cache_dir else default_cache_dir()
-    if manifest_lookup(cd, name) is None:
-        register_robot(name, urdf_path, cache_dir=cache_dir,
-                       output_convention=output_convention, **register_opts)
+# Keep explicit public signatures for help() and type checkers. Forward
+# only the build keywords, never backend controls or temporary locals.
+_BUILD_KEYWORDS = tuple(
+    p.name for p in inspect.signature(warm_robot).parameters.values()
+    if p.kind == inspect.Parameter.KEYWORD_ONLY and p.name != "plan_only"
+)
+
+
+def _registration_options(arguments):
+    """Leave omitted overrides as None until warm_robot resolves baked physics."""
+    return {name: arguments[name] for name in _BUILD_KEYWORDS}
 
 
 def get_robot(name: str, cache_dir: str | Path | None = None, *,
@@ -930,18 +822,23 @@ def get_robot(name: str, cache_dir: str | Path | None = None, *,
         from . import torch as _torch_backend
         return _torch_backend.get_robot(name, cache_dir, output_convention=output_convention,
                                         urdf_path=urdf_path, **register_opts)
-    if register_opts and urdf_path is None:
+    if urdf_path is None and register_opts:
         raise TypeError(
             f"get_robot() received build options {sorted(register_opts)} but no urdf_path=. "
-            f"A registered robot is looked up by name only; pass urdf_path= to build it "
-            f"on a miss, or drop the build options.")
-    _register_on_miss(name, cache_dir, urdf_path, register_opts, output_convention=output_convention)
-    cache_dir = Path(cache_dir).expanduser() if cache_dir else default_cache_dir()
-    entry = manifest_lookup(cache_dir, name)
+            "A registered robot is looked up by name only; pass urdf_path= to build it "
+            "on a miss, or drop the build options.")
+    root = Path(cache_dir).expanduser() if cache_dir else default_cache_dir()
+    entry = manifest_lookup(root, name)
     if entry is None:
-        raise RobotNotRegisteredError(name)
+        if urdf_path is None:
+            raise RobotNotRegisteredError(name)
+        # A second lookup could return a different registration of this name.
+        # Keep the exact handle we just built, including its backend overlay.
+        return register_robot(name, urdf_path, cache_dir=cache_dir,
+                              output_convention=output_convention,
+                              _profile_overlay=_profile_overlay, **register_opts)
     cache_key = entry["cache_key"]
-    so_path = store_dir(cache_dir, cache_key) / "robot.so"
+    so_path = store_dir(root, cache_key) / "robot.so"
     if not so_path.exists():
         raise RuntimeError(
             f"Robot {name!r} is registered but its compiled library is missing from "
@@ -953,7 +850,7 @@ def get_robot(name: str, cache_dir: str | Path | None = None, *,
     # binding with no validation of its own; before this check a pre-identity
     # entry loaded and died on an undefined symbol. No GPU detectable -> the
     # arch is taken from the entry (the runtime fails on its own terms then).
-    identity = build_identity(detect_cuda_arch() or int(entry.get("cuda_arch", 0)))
+    identity = _cache.load_identity(detect_cuda_arch() or int(entry.get("cuda_arch", 0)))
     reasons = load_incompat_reasons(so_path.parent, identity)
     if reasons:
         raise StaleRobotError(name, reasons)

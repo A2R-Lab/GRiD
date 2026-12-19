@@ -81,12 +81,12 @@ includes floating-base pose cells where MuJoCo Warp is faster; see
 Building and selecting targets
 ------------------------------
 
-Load a model with the operations you need::
+**Wheel-only · GPU.** Load the packaged arm with the operations you need::
 
    import grid_rbd
 
    h = grid_rbd.load_robot(
-       "grid_assets/robots/iiwa14.urdf",
+       grid_rbd.example_urdf("iiwa14"),
        algorithm_list=["end_effector_pose", "end_effector_pose_gradient",
                        "end_effector_pose_hessian"],
    )

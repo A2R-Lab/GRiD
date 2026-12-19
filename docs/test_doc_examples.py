@@ -4,6 +4,8 @@ import csv
 import importlib.util
 import os
 import re
+import shutil
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -307,7 +309,49 @@ def test_jax_ik_example_uses_only_jax_and_grid_rbd():
     assert {"jax", "grid_rbd"} <= imported
     assert imported <= {"jax", "grid_rbd", "argparse", "sys", "pathlib", "__future__"}, imported
     page = (ROOT / "docs/source/user_guide/python/jax_ik_gradient_descent.rst").read_text()
-    assert "examples/python/ik_gradient_descent.py" in page
+    assert ':download:`ik_gradient_descent.py <../../../../examples/python/ik_gradient_descent.py>`' in page
+    assert 'grid_rbd.load_robot(grid_rbd.example_urdf("iiwa14"), backend="jax")' in page
+    assert "grid_assets" not in page
+
+
+def test_jax_ik_download_selects_the_model_before_registration(tmp_path, monkeypatch):
+    import grid_rbd
+
+    script = tmp_path / "ik_gradient_descent.py"
+    shutil.copyfile(ROOT / "examples/python" / script.name, script)
+    monkeypatch.chdir(tmp_path)
+    example = _load_script(script)
+    # JAX is optional on the CPU lane. Stop at the first GPU operation.
+    monkeypatch.setitem(sys.modules, "jax", SimpleNamespace(numpy=np))
+    monkeypatch.setitem(sys.modules, "jax.numpy", np)
+    calls = []
+
+    class StopAtRegistration(Exception):
+        pass
+
+    def capture(urdf, *, backend):
+        calls.append((Path(urdf).resolve(), backend))
+        raise StopAtRegistration
+
+    monkeypatch.setattr(grid_rbd, "load_robot", capture)
+    packaged = Path(grid_rbd.example_urdf("iiwa14")).resolve()
+    monkeypatch.setattr(sys, "argv", [script.name])
+    with pytest.raises(StopAtRegistration):
+        example.main()
+    assert calls == [(packaged, "jax")]
+
+    custom = tmp_path / "my arm.urdf"
+    shutil.copyfile(packaged, custom)
+    monkeypatch.delattr(grid_rbd, "example_urdf")  # Explicit paths bypass the packaged model.
+    monkeypatch.setattr(sys, "argv", [script.name, "--urdf", custom.name])
+    with pytest.raises(StopAtRegistration):
+        example.main()
+    assert calls[-1] == (custom, "jax")
+
+    monkeypatch.setattr(sys, "argv", [script.name, "--urdf", "missing.urdf"])
+    with pytest.raises(SystemExit, match="URDF not found: missing.urdf"):
+        example.main()
+    assert len(calls) == 2
 
 
 def test_reference_integrator_constant_acceleration():
@@ -318,3 +362,29 @@ def test_reference_integrator_constant_acceleration():
         assert position_error(steps) < 1e-14
         assert position_error(steps, "constant_acceleration") < 1e-14
         assert position_error(steps, "trapezoidal") < 1e-14
+
+
+def test_upgrade_examples_use_the_installed_model_layout():
+    """Run the new standalone calls exactly as printed, without loading CUDA."""
+    from grid_rbd import conventions, describe_model, example_urdf
+
+    text = (ROOT / "docs/source/user_guide/getting_started/installation.rst").read_text()
+    section = text.split(".. _upgrading-from-0-7-6:", 1)[1].split("Source install for contributors", 1)[0]
+    blocks = re.findall(r"::\n\n((?:   [^\n]*\n)+)", section)
+    calls = [block for block in blocks if "descriptor=" in block]
+    assert len(calls) == 2
+    arm = describe_model(str(example_urdf("iiwa14")))
+    base = describe_model(str(example_urdf("go2")), floating_base=True)
+    rng = np.random.default_rng(7)
+    q = rng.normal(size=base["nq"])
+    q[3:7] /= np.linalg.norm(q[3:7])
+    a = rng.normal(size=base["nv"])
+    names = dict(c=conventions, arm=SimpleNamespace(model_descriptor=arm),
+                 floating=SimpleNamespace(model_descriptor=base),
+                 arm_q=np.zeros(arm["nq"]), arm_v=rng.normal(size=arm["nv"]),
+                 base_q=q, base_v=rng.normal(size=base["nv"]), base_a=a.copy())
+    import textwrap
+    for block in calls:
+        exec(textwrap.dedent(block), names)
+    np.testing.assert_array_equal(names["arm_v_mj"], names["arm_v"])
+    np.testing.assert_allclose(names["base_a"], a, rtol=1e-12, atol=1e-12)

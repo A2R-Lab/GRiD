@@ -26,11 +26,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.model_codegen import generator_for, project_from_source
 from RBDReference import RBDReference
 from RBDReference.tests import MANIFEST_PATH
 from RBDReference.tests.model_sources import iter_robot_cases, resolve_robot_spec
-from RBDReference.equivalents.reference_backend import build_project_adapter
 from test.cuda_equivalents.cuda_harness import (
     _build_cuda_samples,
     _compile_runner,
@@ -85,7 +84,7 @@ def test_floating_damped_cuda_matches_damped_oracle(tmp_path):
     except RuntimeError as exc:
         pytest.skip(f"could not resolve iiwa14 manifest: {exc}")
 
-    project_model = build_project_adapter(spec, resolved, base_mode="floating")
+    project_model = project_from_source(spec, resolved, base_mode="floating")
     if not project_model.robot.robot_has_joint_damping():
         pytest.fail("iiwa14 manifest URDF no longer declares joint damping — "
                     "pick a damped robot for this gate.")
@@ -96,7 +95,7 @@ def test_floating_damped_cuda_matches_damped_oracle(tmp_path):
 
     # damped codegen (USE_JOINT_DYNAMICS=True): id/fd/aba bias + id-gradient diag
     header = tmp_path / "grid.cuh"
-    codegen = GRiDCodeGenerator(
+    codegen = generator_for(
         project_model.robot, DEBUG_MODE=False, NEED_PRINT_MAT=True,
         FILE_NAMESPACE="grid", USE_JOINT_DYNAMICS=True,
     )
@@ -176,7 +175,7 @@ def test_floating_tanh_friction_cuda_matches_tanh_oracle(tmp_path):
     except RuntimeError as exc:
         pytest.skip(f"could not resolve fr3 manifest: {exc}")
 
-    project_model = build_project_adapter(spec, resolved, base_mode="floating")
+    project_model = project_from_source(spec, resolved, base_mode="floating")
     if not project_model.robot.robot_has_joint_friction():
         pytest.fail("fr3 manifest URDF no longer declares joint friction — "
                     "pick a robot with friction for this gate.")
@@ -191,7 +190,7 @@ def test_floating_tanh_friction_cuda_matches_tanh_oracle(tmp_path):
     )
 
     header = tmp_path / "grid.cuh"
-    codegen = GRiDCodeGenerator(
+    codegen = generator_for(
         project_model.robot, DEBUG_MODE=False, NEED_PRINT_MAT=True,
         FILE_NAMESPACE="grid", USE_JOINT_DYNAMICS=True,
         FRICTION_MODEL="tanh", FRICTION_WIDTH=_TANH_WIDTH,

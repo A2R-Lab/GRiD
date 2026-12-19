@@ -9,7 +9,7 @@ from pathlib import Path
 
 from build_site import (LEDGER_FILE, LEGACY_ROUTES, MOVES_FILE, assemble, ledger_markdown, load_moves,
                         load_retired)
-from check_site import INVENTORY_FILE, ArticleIds, check, follow, inbound_links
+from check_site import INVENTORY_FILE, ArticleIds, Links, check, follow, inbound_links
 
 DOCS = Path(__file__).resolve().parent
 
@@ -312,6 +312,22 @@ class PublishedSiteTests(unittest.TestCase):
         self.assertGreater(len(self.inventory["pages"]), 50)
         self.assertGreater(sum(map(len, self.inventory["pages"].values())), 700)
         check(self.site, moves=self.moves, inventory=self.inventory, retired=self.retired)
+
+    def test_python_task_links_reach_documented_operations(self):
+        # Without nitpicky mode, Sphinx can render a missing Python target
+        # as plain text. Link checking alone would never see the lost shortcut.
+        import re
+
+        page = Path("api_reference/grid_rbd")
+        source = (DOCS / "source" / page.with_suffix(".rst")).read_text()
+        index = source.split(".. _python-task-index:", 1)[1].split("Model inspection", 1)[0]
+        targets = set(re.findall(r":py:(?:func|meth|attr):`~([^`]+)`", index))
+        self.assertIn("grid_rbd.RobotHandle.plant_step_hessian", targets)
+        rendered = Links()
+        rendered.feed((self.site / "docs" / page.with_suffix(".html")).read_text())
+        for target in targets:
+            self.assertIn(target, rendered.ids)
+            self.assertIn("#" + target, rendered.links)
 
     def test_retired_anchors_are_published_ids_of_pages_still_built(self):
         self.assertTrue(self.retired)

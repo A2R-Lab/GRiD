@@ -672,44 +672,11 @@ class TorchRobotHandle(BaseDelegateMixin):
         return type(self)(self._base.context(workspace_slots=workspace_slots), self._cache_key,
                           str(self._so_path), output_convention=self.output_convention)
 
-    # ─── metadata (delegated) ────────────────────────────────────────────
-    @property
-    def name(self) -> str:        return self._base.name
-    @property
-    def num_joints(self) -> int:  return self._base.num_joints
-    @property
-    def num_vel(self) -> int:     return self._base.num_vel
-    @property
-    def num_ees(self) -> int:     return self._base.num_ees
-    @property
-    def num_bodies(self) -> int:  return self._base.num_bodies
-    @property
-    def nq(self) -> int:          return self._base.num_joints
-    @property
-    def nv(self) -> int:          return self._base.num_vel
-    @property
-    def nb(self) -> int:          return self._base.num_bodies
-    @property
-    def floating_base(self) -> bool: return self._base.floating_base
-    @property
-    def planar_base(self) -> bool: return self._base.planar_base
-    @property
-    def max_batch(self) -> int:   return self._base.max_batch
-
-    # ─── output convention (mjx parity) ──────────────────────────────────
-    # output_convention property/setter + _mjx_active come from BaseDelegateMixin
-    # (numpy semantics: "mujoco" on a fixed base is a uniform-interface no-op).
-
     def _shape_out(self, key, raw, *, mjx: bool = False):
-        """Apply the spec's out_layout (A3 slice 4) via the shared transform
-        module — replaces the reshape chains copied verbatim from _handle.py."""
         import torch
         from .._out_transform import shape_out_for
-        nv = self.num_vel
-        return shape_out_for(key, raw, nq=self.num_joints, nv=nv,
-                             nee=self.num_ees, nb=int(self.num_bodies),
-                             mjx=mjx,
-                             eye=torch.eye(nv, dtype=raw.dtype, device=raw.device))
+        return shape_out_for(key, raw, nq=self.nq, nv=self.nv, nee=self.num_ees, nb=int(self.nb),
+                             mjx=mjx, make_eye=lambda: torch.eye(self.nv, dtype=raw.dtype, device=raw.device))
 
     def _fns_for(self, convention):
         """Per-convention autograd Function registry (lazily built + cached).
@@ -1716,6 +1683,7 @@ def register_robot(
     runtime_transform: bool = False,
     enable_tool: bool = False,
     contact_frames: list[str] | tuple[str, ...] | None = None,
+    launch_config_robot: str | None = None,
     enable_mujoco_kernels: bool = True,
     assume_unit_quaternions: bool = False,
     dtype: str = "float32",
@@ -1736,27 +1704,13 @@ def register_robot(
     algorithm_list and rebuild" error. ``None`` ⇒ the full default profile."""
     _require_torch()  # fail early with install guidance if torch is missing
     base = _grid_rbd.register_robot(
-        output_convention=output_convention,
-        name=name, urdf_path=urdf_path, urdf_string=urdf_string,
-        floating_base=floating_base, planar_base=planar_base, ee_joint_names=ee_joint_names,
-        max_batch_size=max_batch_size, cache_dir=cache_dir,
-        force_rebuild=force_rebuild, cuda_arch=cuda_arch,
-        collision=collision, collision_res=collision_res, exclude_always_overlapping=exclude_always_overlapping,
-        overlap_named_poses=overlap_named_poses, overlap_margin_m=overlap_margin_m,
-        algorithm_list=algorithm_list, use_joint_dynamics=use_joint_dynamics,  # C5
-        friction_model=friction_model, friction_width=friction_width,  # smooth friction (tanh)
-        cost_frames=cost_frames,  # plant menu frame residuals
-        runtime_joint_dynamics=runtime_joint_dynamics,  # C5 mutable damping/friction table
-        runtime_armature=runtime_armature, armature=armature,
-        runtime_inertia=runtime_inertia,  # D.4: mutable inertia table (torch op reads same device global)
-        runtime_transform=runtime_transform,  # mutable joint-origin table (shared device global)
-        enable_tool=enable_tool,  # tool welding: attach_tool/detach_tool/tool_fext surface
-        contact_frames=contact_frames,  # multi-contact f_ext frames (baked); forwarded, never dropped
-        assume_unit_quaternions=assume_unit_quaternions,
-        enable_mujoco_kernels=enable_mujoco_kernels,  # pin-only builds (RAM/compile-time)
-        dtype=dtype,  # Wave 2a: fp64 .so carries an fp64 torch surface
-        _profile_overlay="torch",  # E6 torch threads overlay
+        name=name, urdf_path=urdf_path, _profile_overlay="torch",
+        **_grid_rbd._registration_options(locals()),
     )
+    return _from_base(base, output_convention)
+
+
+def _from_base(base, output_convention):
     _install_torch_device_pool(base)  # arena carved from torch's caching allocator
     cache_key, so_path = _registered_artifact(base)
     return TorchRobotHandle(base, cache_key, so_path,
@@ -1785,17 +1739,10 @@ def get_robot(name: str, cache_dir: str | Path | None = None, *,
     ``output_convention`` ('pinocchio' or 'mujoco') mirrors register_robot and
     can also be set later via the handle's ``output_convention`` property."""
     _require_torch()  # fail early with install guidance if torch is missing
-    if register_opts and urdf_path is None:
-        raise TypeError(
-            f"get_robot() received build options {sorted(register_opts)} but no urdf_path=. "
-            f"A registered robot is looked up by name only; pass urdf_path= to build it "
-            f"on a miss, or drop the build options.")
-    _grid_rbd._register_on_miss(name, cache_dir, urdf_path, register_opts, output_convention=output_convention)   # just-in-time compile on a miss
-    base = _grid_rbd.get_robot(name, cache_dir=cache_dir, _profile_overlay="torch")  # E6
-    _install_torch_device_pool(base)
-    cache_key, so_path = _registered_artifact(base)
-    return TorchRobotHandle(base, cache_key, so_path,
-                            output_convention=output_convention)
+    base = _grid_rbd.get_robot(name, cache_dir=cache_dir, urdf_path=urdf_path,
+                               output_convention=output_convention, _profile_overlay="torch",
+                               **register_opts)
+    return _from_base(base, output_convention)
 
 
 __all__ = ["TorchRobotHandle", "GraphCallable", "register_robot", "get_robot",

@@ -104,4 +104,15 @@ jobs:
           pip install "pin<4" cmeel-eigen "cmeel-urdfdom<5" "cmeel-tinyxml2<11"
 
       - name: Run CPU-only lane
+        env:
+          GRID_CPU_JUNIT: ${{ runner.temp }}/cpu.xml
         run: make test-cpu PY=python
+
+      - name: Save CPU test results
+        if: success() || failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cpu-results-${{ matrix.python }}
+          path: ${{ runner.temp }}/cpu.xml
+          retention-days: 7
+          if-no-files-found: error

@@ -109,13 +109,23 @@ def _direct_content(record: dict) -> tuple[str | None, str]:
     if not name:
         return None, "record carries no robot identity"
     ctor = record.get("codegen") or {}
-    if ctor.get("launch_config_robot"):
-        return None, "launch_config_robot is opaque"
+    stock = record.get("stock_profile")
     if str(REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(REPO_ROOT))
     try:
+        if "stock_profile" in record:
+            from grid_codegen.launch_config import _model_profiles
+            digest = record.get("urdf_sha256")
+            if (ctor.get("launch_config_robot") is not True or "slider_fixture" in record
+                    or not isinstance(digest, str) or not isinstance(stock, str)
+                    or _model_profiles().get(digest) != stock):
+                return "__urdf_rotated__", "stock profile does not match source"
+        elif ctor.get("launch_config_robot"):
+            return None, "launch_config_robot is opaque"
         from grid_assets import robot_urdf
-        urdf = Path(robot_urdf(name))
+        urdf = Path(robot_urdf(stock or name))
+        if stock and not urdf.is_file():
+            return "__urdf_rotated__", "missing stock asset"
         if not urdf.exists():
             return None, f"no URDF for robot {name!r}"
         if record.get("urdf_sha256") and _sha(urdf) != record["urdf_sha256"]:
@@ -130,10 +140,20 @@ def _direct_content(record: dict) -> tuple[str | None, str]:
         with open(os.devnull, "w") as devnull, \
                 contextlib.redirect_stdout(devnull), \
                 contextlib.redirect_stderr(devnull):
-            robot = URDFParser().parse(
-                str(urdf), floating_base=bool(record.get("floating")))
+            if "slider_fixture" in record:
+                from test.cuda_equivalents.slider_fixture import replay_slider
+                try:
+                    robot = replay_slider(record)
+                except Exception as exc:
+                    # Invalid evidence must not enter the generic fallback.
+                    return "__urdf_rotated__", f"cannot reconstruct slider fixture: {exc!r}"
+            else:
+                robot = URDFParser().parse(
+                    str(urdf), floating_base=bool(record.get("floating")))
+            if stock and robot.name != name:
+                return "__urdf_rotated__", "stock model name differs from record"
             gen = GRiDCodeGenerator(
-                robot,
+                robot, LAUNCH_CONFIG_ROBOT=stock,
                 DEBUG_MODE=ctor.get("DEBUG_MODE", False),
                 NEED_PRINT_MAT=ctor.get("gen_print_mat", False),
                 FILE_NAMESPACE=ctor.get("file_namespace", "grid"),
@@ -156,6 +176,8 @@ def _direct_content(record: dict) -> tuple[str | None, str]:
                 gen.gen_all_code(output_path=str(out), **kwargs)
                 return _sha(out), "direct regenerated"
     except Exception as exc:
+        if "stock_profile" in record:
+            return "__urdf_rotated__", f"cannot reconstruct stock profile: {exc!r}"
         return None, f"direct replay failed: {exc!r}"
 
 

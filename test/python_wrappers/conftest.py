@@ -36,7 +36,8 @@ def pytest_configure(config):
         import sys
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         import build_ledger
-        build_ledger.install_recorder(record)
+        import grid_rbd
+        build_ledger.install_recorder(record, grid_rbd)
 
 
 @pytest.fixture(autouse=True, scope="module")

@@ -113,7 +113,7 @@ def run_smoke_job(job, *, inspect_only=False):
         spec = mod._robot_spec(job['robot'], job['base'])
     resolved = mod.resolve_robot_spec(spec)
     with open(os.devnull, 'w') as dn, contextlib.redirect_stdout(dn):
-        model = mod.build_project_adapter(spec, resolved, base_mode=job['base'])
+        model = mod.project_from_source(spec, resolved, base_mode=job['base'])
     with tempfile.TemporaryDirectory(prefix='grid-prewarm-') as temp:
         if job['family'] == 'integrator':
             return mod._build_case(model, Path(temp), 'build', tier=job['tier'],

@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.model_codegen import generator_for, project_from_source
 from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import (
     _build_cuda_samples,
@@ -37,7 +37,6 @@ from test.cuda_equivalents.cuda_harness import (
 )
 from RBDReference.tests import MANIFEST_PATH
 from RBDReference.tests.model_sources import iter_robot_cases, resolve_robot_spec
-from RBDReference.equivalents.reference_backend import build_project_adapter
 from RBDReference.tests.tolerances import get_tolerance
 
 
@@ -96,7 +95,7 @@ def _project_pi(robot):
 
 def _generate_header(project_model, build_dir: Path) -> Path:
     header_path = build_dir / "grid.cuh"
-    codegen = GRiDCodeGenerator(
+    codegen = generator_for(
         project_model.robot, DEBUG_MODE=False, NEED_PRINT_MAT=False, FILE_NAMESPACE="grid"
     )
     with open(os.devnull, "w") as devnull, contextlib.redirect_stdout(devnull):
@@ -151,7 +150,7 @@ def test_cuda_regressor_matches_reference(robot_id, base_mode, tmp_path):
             f"Could not resolve manifest {spec.robot_id}. Run ./install/developer_install.sh "
             f"before executing CUDA equivalence tests. Resolution error: {exc}"
         )
-    project_model = build_project_adapter(spec, resolved, base_mode=base_mode)
+    project_model = project_from_source(spec, resolved, base_mode=base_mode)
     robot = project_model.robot
     reference = project_model.reference
     nv = robot.get_num_vel()

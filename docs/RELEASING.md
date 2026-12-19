@@ -428,9 +428,13 @@ machine. It recorded the 0.7.5 release receipt at `e9e5065d` with
   units. The class does not include the source bytes, so the history survives
   a code change. A job is charged its class peak times the 1.3 margin. A width
   never measured is charged one driver plus that many compilers of the largest
-  recorded size, and never more than the class floor. A class never built is
-  charged the largest measured class of its kind and robot, or the class floor
-  for a new robot. A cache hit is not a measurement.
+  recorded size, and never more than the class floor for that estimate.
+  A new recipe keeps its cold allowance even if a smaller job ran on the
+  same robot. A shard's class includes its ordered test IDs and parameters.
+  The exact job's largest recorded peak sets a lower bound on either
+  estimate before the margin. A wrapper can report a build when it only
+  relinked cached objects. Wrapper samples below 2 GiB cannot establish a
+  cold allowance, even when a log says the build succeeded.
   `python test/resource_history.py --import-run <run>/shards/compile` seeds the
   history from a finished serial or bounded-overlap run.
   A write merges the stored peaks under a file lock, so two writers keep the

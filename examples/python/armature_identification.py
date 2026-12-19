@@ -43,18 +43,18 @@ def run(urdf, *, floating_base=False, samples=32):
         slots = list(zero.armature_slots)
         if not slots:
             raise ValueError("model has no supported scalar armature parameters")
-        known = np.zeros(zero.num_vel, dtype=np.float32)
+        known = np.zeros(zero.nv, dtype=np.float32)
         known[slots] = np.linspace(.2, .5, len(slots))
         truth = grid_rbd.register_robot("sysid_synthetic", urdf, armature=known,
                                         runtime_armature=True, **options)
         rng = np.random.default_rng(704)
-        q = rng.uniform(-.4, .4, (samples, zero.num_joints)).astype(np.float32)
+        q = rng.uniform(-.4, .4, (samples, zero.nq)).astype(np.float32)
         # Use configuration metadata so spherical joints and floating roots are valid.
         for kind, qi, vi, nq, nv in zero.configuration_layout:
             if kind in ("spherical", "floating"):
                 start = qi + (3 if kind == "floating" else 0)
                 q[:, start:start+4] /= np.linalg.norm(q[:, start:start+4], axis=1, keepdims=True)
-        v, acc = [rng.uniform(-1, 1, (samples, zero.num_vel)).astype(np.float32) for _ in range(2)]
+        v, acc = [rng.uniform(-1, 1, (samples, zero.nv)).astype(np.float32) for _ in range(2)]
         measured = truth.inverse_dynamics(q, v, acc)
         # This known offset includes any baked friction; add known external loads
         # to BOTH calls when adapting the example to a loaded experiment.

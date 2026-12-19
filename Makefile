@@ -54,6 +54,7 @@ CPU_TESTS = \
 	bindings/tests/test_mujoco_transforms.py \
 	bindings/tests/test_register_forwarding.py \
 	docs/test_doc_examples.py \
+	test/cuda_equivalents/test_cuda_codegen_layout.py::test_codegen_does_not_select_algorithms_by_fixture_name_or_filename \
 	test/cuda_equivalents/test_cuda_collision_native.py::test_parse_native_rows \
 	test/cuda_equivalents/test_cuda_collision_native.py::test_broad_tier_covering_property \
 	test/cuda_equivalents/test_cuda_multi_target_raw_evaluators.py::test_header_without_a_multi_target_batch_emits_no_raw_evaluators \
@@ -61,7 +62,7 @@ CPU_TESTS = \
 	test/cuda_equivalents/test_cuda_vendor_glass_alias.py::test_supplied_revision_matching_git_is_byte_identical_and_wrong_one_is_refused
 
 test-cpu:
-	$(PY) -m pytest -q $(CPU_TESTS)
+	$(PY) -m pytest -q $(CPU_TESTS) $(if $(GRID_CPU_JUNIT),--junitxml="$(GRID_CPU_JUNIT)" --durations=25)
 
 # The example lanes (GPU): every script in a fresh process, then every notebook in a fresh kernel.
 test-examples:

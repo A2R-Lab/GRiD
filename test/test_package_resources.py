@@ -33,6 +33,9 @@ def test_exported_bundle_does_not_require_git(tmp_path, monkeypatch):
     assert resources.checkout_root() is None
     assert resources.bundled_provenance()['peers']['GLASS']['commit'] == info['peers']['GLASS']['commit']
     assert resources.resource_path('GLASS').is_dir()
+    from grid_codegen.launch_config import resolve_launch_robot
+    stock = (build.ROOT / "grid_assets/robots/iiwa14.urdf").read_bytes()
+    assert resolve_launch_robot(stock) == "iiwa14"
     source = next(iter(actual['python_sources']))
     (root / 'external' / source).write_text('tampered\n')
     with pytest.raises(RuntimeError, match='peer source hash mismatch'):

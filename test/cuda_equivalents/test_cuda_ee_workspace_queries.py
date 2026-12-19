@@ -8,10 +8,9 @@ import shutil
 import subprocess
 import numpy as np
 import pytest
-from URDFParser import URDFParser
 from RBDReference import RBDReference
 from grid_assets import robot_urdf
-from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.model_codegen import generator_for, parse_from_source
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 from test.cuda_equivalents.executable_cache import cached_nvcc_executable
 
@@ -85,8 +84,8 @@ int main(int argc,char**argv){
 @pytest.mark.parametrize('name,target',[('iiwa14','iiwa_joint_ee'),('go2','FR_foot_joint'),('go2','')])
 @pytest.mark.parametrize('scalar',['float',pytest.param('double', marks=pytest.mark.fp64_alpha)])
 def test_exact_target_scratch(tmp_path,name,target,scalar):
-    robot=URDFParser().parse(str(robot_urdf(name)),floating_base=name=='go2')
-    gen=GRiDCodeGenerator(robot,dtype=scalar)
+    robot=parse_from_source(str(robot_urdf(name)),floating_base=name=='go2')
+    gen=generator_for(robot,dtype=scalar)
     gen.gen_all_code(algorithm_list=['end_effector_pose','end_effector_pose_gradient'],
                      fixed_target_name=target,include_homogenous_transforms=True,
                      enable_mujoco_kernels=False,output_path=str(tmp_path/'grid.cuh'))

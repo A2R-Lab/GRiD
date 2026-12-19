@@ -30,7 +30,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.model_codegen import generator_for, project_from_source
 from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import (
     _build_cuda_samples,
@@ -40,7 +40,6 @@ from test.cuda_equivalents.cuda_harness import (
 )
 from RBDReference.tests import MANIFEST_PATH
 from RBDReference.tests.model_sources import iter_robot_cases, resolve_robot_spec
-from RBDReference.equivalents.reference_backend import build_project_adapter
 
 RUNNER_SOURCE = Path(__file__).with_name("cuda_centroidal_host_spill_runner.cu")
 _BATCH = 2
@@ -78,7 +77,7 @@ def _generate_header(project_model, build_dir):
     prev = os.environ.get("GRID_CUDA_TARGET_SHARED_MEM_BYTES")
     os.environ["GRID_CUDA_TARGET_SHARED_MEM_BYTES"] = _FORCE_TARGET
     try:
-        codegen = GRiDCodeGenerator(project_model.robot, FILE_NAMESPACE="grid")
+        codegen = generator_for(project_model.robot, FILE_NAMESPACE="grid")
         with open(os.devnull, "w") as devnull, contextlib.redirect_stdout(devnull):
             codegen.gen_all_code(algorithm_list=_ALGO_KEYS, output_path=str(header))
     finally:
@@ -133,7 +132,7 @@ def test_cuda_centroidal_host_spill_matches_reference(tmp_path, robot_id, base_m
         resolved = resolve_robot_spec(spec)
     except RuntimeError as exc:
         pytest.skip(f"Could not resolve manifest {spec.robot_id}: {exc}")
-    project_model = build_project_adapter(spec, resolved, base_mode=base_mode)
+    project_model = project_from_source(spec, resolved, base_mode=base_mode)
     build_dir = tmp_path / f"{robot_id}_{base_mode}_centroidal_spill"
     build_dir.mkdir()
     header = _generate_header(project_model, build_dir)

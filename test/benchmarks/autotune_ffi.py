@@ -218,12 +218,12 @@ def _host_tier_for(doc, base, key):
 
 
 def autotune_base(robot, base, n, iters, warmup, want_algos, build_algos=None,
-                  surface="jax"):
+                  surface="jax", launch_config_robot=None):
     import grid_rbd
 
     floating = base == "floating"
     urdf = get_urdf_path(robot)
-    name = f"autotune_ffi_{robot}_{base}"
+    name = f"autotune_ffi_{launch_config_robot or robot}_{base}"
     # RAM-safe subset build: big robots (g1 nv=35, h2_plus nv=75/81) blow a SINGLE
     # nvcc process to 24-36GB when the SO kernels (idsva_so/fdsva_so) are in the
     # .so. Pass --build-algos to compile ONLY a chosen set (deps pulled in by the
@@ -236,6 +236,8 @@ def autotune_base(robot, base, n, iters, warmup, want_algos, build_algos=None,
         # footprint. Methods outside the subset simply won't exist on the handle and are
         # skipped by the sweep loop below.
         precompile_kw["tiers"] = [{"algorithm_list": list(build_algos)}]
+    if launch_config_robot is not None:
+        precompile_kw.setdefault("tiers", [{}])[0]["launch_config_robot"] = launch_config_robot
     grid_rbd.precompile(name, urdf, floating_base=floating,
                         max_batch_size=max(256, n), backends=(surface,), **precompile_kw)
     if surface == "jax":

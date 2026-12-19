@@ -10,6 +10,32 @@ Rigid Body Dynamics with Analytical Gradients*. That implementation is preserved
 in the archival [robot-acceleration/GRiD](https://github.com/robot-acceleration/GRiD)
 repository. Everything below describes the packaged A2R-Lab releases.
 
+## Unreleased
+
+## [0.7.7] — 2026-12-19
+
+- Updated GLASS to `c846896` for more accurate small rotations in floating-base
+  and spherical-joint integration and their Jacobians. Regenerate standalone
+  headers. Rebuild all older named robots with `register_robot` or `precompile`
+  and prepared consumer artifacts with `build_artifact`. Loads now reject
+  binaries without the current numerical compatibility version, even on
+  models unaffected by the fix.
+
+- Breaking change for standalone MuJoCo converters. Replace the implicit
+  free base or boolean flag with `descriptor=handle.model_descriptor` for
+  configuration and velocity conversion. The new `a_to_mujoco` and
+  `a_from_mujoco` take GRiD configuration and velocity in both directions
+  and include the acceleration of the rotating frame.
+- Launch settings now follow the exact URDF contents. A renamed stock
+  model keeps its settings. Edited models use conservative defaults unless
+  you select a table with `launch_config_robot=` or `--launch-config-robot`.
+  Pass `LAUNCH_CONFIG_ROBOT=` to tune a pre-parsed Robot.
+- `RobotHandle.capabilities()` now reports the generated feature gates,
+  including world-frame force operations. Launch settings come from the
+  compiled model's build record. Runtime overlays skip incompatible tiers.
+- Wrapper cache reuse now accounts for the ordered compilation units, effective
+  C++ standard and resolved Torch and JAX compiler and linker flags.
+
 ## [0.7.6] — 2026-12-10
 
 Public interfaces are uniform across the generated header, the NumPy, PyTorch
@@ -1120,6 +1146,7 @@ update on top of that, organised here by theme:
 - Closed kinematic loops are unsupported.
 - No Windows, macOS, Jetson or precompiled-robot wheels.
 
+[0.7.7]: https://github.com/A2R-Lab/GRiD/compare/v0.7.6...v0.7.7
 [0.7.6]: https://github.com/A2R-Lab/GRiD/compare/v0.7.5...v0.7.6
 [0.7.5]: https://github.com/A2R-Lab/GRiD/compare/v0.7.4...v0.7.5
 [0.7.4]: https://github.com/A2R-Lab/GRiD/compare/v0.7.3...v0.7.4

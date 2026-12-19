@@ -27,7 +27,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.model_codegen import generator_for, project_from_source
+from test.cuda_equivalents.header_sources import launch_robot
 from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import (
     _build_cuda_samples,
@@ -38,7 +39,6 @@ from test.cuda_equivalents.cuda_harness import (
 )
 from RBDReference.tests import MANIFEST_PATH
 from RBDReference.tests.model_sources import iter_robot_cases, resolve_robot_spec
-from RBDReference.equivalents.reference_backend import build_project_adapter
 
 RUNNER_SOURCE = Path(__file__).with_name("cuda_batched_host_runner.cu")
 _BATCH = 3
@@ -66,7 +66,7 @@ def _robot_spec(robot_id, base_mode):
 
 def _generate_header(project_model, build_dir):
     header = build_dir / "grid.cuh"
-    codegen = GRiDCodeGenerator(project_model.robot, FILE_NAMESPACE="grid")
+    codegen = generator_for(project_model.robot, FILE_NAMESPACE="grid")
     with open(os.devnull, "w") as devnull, contextlib.redirect_stdout(devnull):
         codegen.gen_all_code(algorithm_list=_ALGO_KEYS, output_path=str(header))
     return header
@@ -112,23 +112,37 @@ def test_cuda_batched_host_wrapper_matches_reference(tmp_path, robot_id, base_mo
         resolved = resolve_robot_spec(spec)
     except RuntimeError as exc:
         pytest.skip(f"Could not resolve manifest {spec.robot_id}: {exc}")
-    project_model = build_project_adapter(spec, resolved, base_mode=base_mode)
+    project_model = project_from_source(spec, resolved, base_mode=base_mode)
     build_dir = tmp_path / f"{robot_id}_{base_mode}_batched_host"
     build_dir.mkdir()
     header = _generate_header(project_model, build_dir)
     header_txt = header.read_text()
-    defines = []
+    # The numerical oracle alone cannot tell if the table silently disappeared.
+    profile = launch_robot(resolved.urdf_path)
+    if (robot_id, base_mode) in {("iiwa14", "fixed"), ("go2", "floating")}:
+        assert profile == robot_id
+        for symbol in ("MINV", "CRBA"):
+            assert f"struct launch_cfg<GRID_ALGO_{symbol}>" in header_txt
+    defines = ["GRID_TEST_FLOATING"] if base_mode == "floating" else []
     if "GRID_HAS_CRBA" in header_txt or "crba(" in header_txt:
         defines.append("GRID_HAS_CRBA")
     executable, cmd = _compile_runner(build_dir, defines)
 
-    nv = project_model.nv
     # exactly GRID_BATCH DISTINCT states so a per-slot stride bug cannot hide
     samples = _build_cuda_samples(project_model, random_count=_BATCH, include_corner_samples=False)
     samples = samples[:_BATCH]
     assert len(samples) == _BATCH, "need GRID_BATCH distinct samples"
 
-    out = _parse_runner_output(_run_runner(executable, _stdin(samples), cmd))
+    # Keep the maximum-width stress run. Also execute the stock host table,
+    # including its resource tier, on the same three distinct states.
+    for mode in ("maximum", "profile"):
+        stdout = _run_runner(executable, _stdin(samples), cmd, env=dict(os.environ, GRID_TEST_HOST_CONFIG=mode))
+        _check_outputs(project_model, samples, _parse_runner_output(stdout),
+                       f"{robot_id}-{base_mode} {mode}", "GRID_HAS_CRBA" in defines)
+
+
+def _check_outputs(project_model, samples, out, label, has_crba):
+    nv = project_model.nv
 
     def close(actual, expected, msg):
         expected = np.asarray(expected, dtype=np.float64)
@@ -138,9 +152,9 @@ def test_cuda_batched_host_wrapper_matches_reference(tmp_path, robot_id, base_mo
 
     for k, sample in enumerate(samples):
         q = np.asarray(sample.q, np.float64)
-        tag = f"{robot_id}-{base_mode} slot {k} @ {sample.name}"
+        tag = f"{label} slot {k} @ {sample.name}"
         minv_ref = np.asarray(project_model.minv(q), dtype=np.float64)
         close(_normalize_cuda_minv(out[f"MINV{k}"]), minv_ref, f"Minv {tag} (batched host)")
-        if f"M{k}" in out:
+        if has_crba:
             m_ref = np.asarray(project_model.crba(q), dtype=np.float64)
             close(_normalize_cuda_minv(out[f"M{k}"]), m_ref, f"M {tag} (batched host)")

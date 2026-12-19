@@ -9,8 +9,7 @@ import subprocess
 
 import pytest
 from grid_assets import robot_urdf
-from grid_codegen import GRiDCodeGenerator
-from URDFParser import URDFParser
+from test.cuda_equivalents.model_codegen import generator_for, parse_from_source
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 from test.cuda_equivalents.executable_cache import cached_nvcc_executable
 
@@ -18,8 +17,8 @@ pytestmark = [pytest.mark.cuda_equivalence, pytest.mark.robot_smoke]
 
 
 def test_device_pool_alignment_and_capacity(tmp_path):
-    robot = URDFParser().parse(str(robot_urdf('iiwa14')))
-    GRiDCodeGenerator(robot).gen_all_code(
+    robot = parse_from_source(str(robot_urdf('iiwa14')))
+    generator_for(robot).gen_all_code(
         algorithm_list=['forward_dynamics'], enable_mujoco_kernels=False,
         output_path=str(tmp_path / 'grid.cuh'))
     source = tmp_path / 'pool.cu'

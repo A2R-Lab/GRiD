@@ -244,15 +244,8 @@ class GRiDCodeGenerator:
         # different thread optimum under the FFI launch path; see autotune_ffi.py
         # + load_launch_config). Falls back per-algo to host when ffi is absent.
         self.launch_config_profile = LAUNCH_CONFIG_PROFILE
-        # A1b launch-config bake: the robot id used to locate the autotuned
-        # grid_assets/launch_configs/<robot>/<DEFAULT_GPU>.json (per-algo {tier,threads}).
-        # The launch_configs dir is keyed by the URDF FILENAME stem (e.g.
-        # "iiwa14", "go2", "g1"), which does NOT always equal the URDF
-        # <robot name=...> (e.g. go2_description, g1_29dof). Callers that know
-        # the canonical robot id (the bindings + the bench/test harness) pass it
-        # explicitly; otherwise we fall back to robotObj.name. None / no match
-        # falls back to the conservative MAX_PERF_LEVEL_THREADS default so
-        # un-tuned robots keep compiling exactly as before (additive, Gate-A safe).
+        # A parsed Robot carries no source bytes. Source-aware callers resolve
+        # the profile before construction. An unbound Robot gets safe defaults.
         self.launch_config_robot = LAUNCH_CONFIG_ROBOT
         # W15 (2026-09-22): which grid_assets/launch_configs/<robot>/<gpu>.json to bake.
         # None = LAUNCH_CONFIG_DEFAULT_GPU (byte-identical to before); the bindings

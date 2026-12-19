@@ -28,13 +28,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.model_codegen import generator_for, project_from_source
 from RBDReference import RBDReference
 from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 from RBDReference.tests.model_sources import resolve_robot_spec, iter_robot_cases
 from RBDReference.tests import MANIFEST_PATH
-from RBDReference.equivalents.reference_backend import build_project_adapter
 
 
 RUNNER_SOURCE = Path(__file__).with_name("cuda_multi_target_position_gradient_runner.cu")
@@ -64,7 +63,7 @@ def _build_batch(robot):
 
 def _generate_header(robot, targets, build_dir):
     header = build_dir / "grid.cuh"
-    codegen = GRiDCodeGenerator(robot, FILE_NAMESPACE="grid")
+    codegen = generator_for(robot, FILE_NAMESPACE="grid")
     with open(os.devnull, "w") as devnull, contextlib.redirect_stdout(devnull):
         # SPLIT codegen: multi_target emission is driven by multi_target_batch; the
         # runner calls end_effector_pose_gradient_device + the mt gradient device,
@@ -122,7 +121,7 @@ def test_multi_target_position_gradient(tmp_path, robot_id, base_mode):
         resolved = resolve_robot_spec(spec)
     except RuntimeError as exc:
         pytest.skip(f"could not resolve manifest {spec.robot_id}: {exc}")
-    project_model = build_project_adapter(spec, resolved, base_mode=base_mode)
+    project_model = project_from_source(spec, resolved, base_mode=base_mode)
     robot = project_model.robot
 
     targets, n_leaves = _build_batch(robot)

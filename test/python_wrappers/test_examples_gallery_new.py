@@ -100,15 +100,17 @@ def test_mujoco_comparison_fails_without_the_wrench_conversion():
     qpos[3:7] = [0.8, 0.2, -0.4, 0.4]
     qpos[7:] = rng.uniform(-0.5, 0.5, robot.nq - 7)
     qvel, qfrc = rng.uniform(-1.0, 1.0, (2, robot.nv))
-    q = conventions.q_from_mujoco(qpos)
-    v, u = conventions.v_from_mujoco(q, qvel), conventions.v_from_mujoco(q, qfrc)
+    descriptor = robot.model_descriptor
+    q = conventions.q_from_mujoco(qpos, descriptor=descriptor)
+    v = conventions.v_from_mujoco(q, qvel, descriptor=descriptor)
+    u = conventions.v_from_mujoco(q, qfrc, descriptor=descriptor)
     xfrc = np.zeros((1, robot.nb, 6))
     xfrc[0, robot.project_body_names().index("FR_calf"), :3] = [10.0, -5.0, 20.0]
 
     def to_mujoco(qdd):
         a = np.array(qdd[0], dtype=np.float64)
         a[:3] += np.cross(v[3:6], v[:3])
-        return conventions.v_to_mujoco(q, a)
+        return conventions.v_to_mujoco(q, a, descriptor=descriptor)
 
     qacc = robot.mujoco.forward_dynamics(qpos[None], qvel[None], qfrc[None], f_ext=xfrc)[0]
     free = robot.mujoco.forward_dynamics(qpos[None], qvel[None], qfrc[None])[0]

@@ -4,9 +4,8 @@ from pathlib import Path
 import subprocess
 import numpy as np
 import pytest
-from URDFParser import URDFParser
 from grid_assets import robot_urdf
-from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.model_codegen import generator_for, parse_from_source
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 from test.cuda_equivalents.executable_cache import cached_nvcc_executable
 from test.cuda_equivalents.thread_invariance import thread_sweep
@@ -21,8 +20,8 @@ def menu_case(request,tmp_path_factory):
     name,floating,scalar=request.param
     path=tmp_path_factory.mktemp('menu_workspace_'+name+'_'+scalar)
     urdf=Path(__file__).with_name('consumer_indy7.urdf') if name=='indy7' else robot_urdf(name)
-    robot=URDFParser().parse(str(urdf),floating_base=floating)
-    gen=GRiDCodeGenerator(robot,dtype=scalar)
+    robot=parse_from_source(str(urdf),floating_base=floating)
+    gen=generator_for(robot,dtype=scalar)
     gen.gen_all_code(algorithm_list=['integrator','frame_jacobian'],emit_plant=True,
                      enable_mujoco_kernels=False,output_path=str(path/'grid.cuh'))
     exe,_=cached_nvcc_executable([Path(__file__).with_name('cuda_menu_workspace_runner.cu')],

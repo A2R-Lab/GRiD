@@ -23,7 +23,7 @@ precision, the precision of the signed receipt:
 
 Oracles are double precision. MuJoCo itself (``mj_forward``, ``mj_inverse``,
 ``mj_step``, ``mj_applyFT``) is the first one wherever MuJoCo can hold the
-robot: directly for the first two classes, through ``test_mujoco_direct.Direct``,
+robot: directly for the first two classes, through ``mujoco_oracles.Direct``,
 and for the coupled chains on the full spanning tree (the same URDF without its
 ``<mimic>`` elements) projected by hand onto the independent coordinates,
 ``tau = Gamma^T ID_full(gamma(q), Gamma v, Gamma a + dGamma/dq v v)``, with the
@@ -32,7 +32,7 @@ coupling polynomial read from the parsed joints. ``RBDReference`` and its
 second order of the coupled chain's remaining blocks and for its steps. No
 expectation is a difference of single-precision values.
 
-Tolerance: ``TOL`` of ``test_mujoco_world_wrench_fp32.py`` relative to the scale
+Tolerance: ``TOL`` of ``wrench_fp32.py`` relative to the scale
 of the quantity. The largest error measured on these robots is 2.3e-6 of the
 scale (the configuration block of ``idsva_so`` on the rail).
 
@@ -51,16 +51,18 @@ import pytest
 
 from test.cuda_equivalents.polynomial_coupling_model import polynomial_chain_urdf
 
-from .test_mujoco_direct import (DT, STENCIL, EPS, EPS2, Direct, _close, _first_differences, check_first_order,
-                                 check_force_configuration_block, check_second_order)
-from .test_mujoco_world_wrench import ALGORITHMS, GRAVITY
-from .test_mujoco_world_wrench_fp32 import (OFFSETS, TOL, SingleCase, _first_order_oracle, _load, _mj, _quiet, _single,
-                                            _stack, _surfaces, check_adapters, check_cotangents, check_derivatives,
-                                            check_force_gradients, check_omitted_acceleration, check_steps,
-                                            check_thread_counts, check_translated_base, check_values, check_world_form)
-from .test_mujoco_world_wrench_frameworks import _host
-from .test_polynomial_coupling_handle import _SUPPORTED as POLYNOMIAL_ALGORITHMS
-from .test_root_translation_offset_invariance import _SKEW_RAIL
+from .mujoco_oracles import (
+    DT, STENCIL, EPS, EPS2, Direct, _close, _first_differences, check_first_order,
+    check_force_configuration_block, check_second_order,
+)
+from .wrapper_models import POLYNOMIAL_ALGORITHMS, _SKEW_RAIL
+from .wrench_case import ALGORITHMS, GRAVITY, _host
+from .wrench_fp32 import (
+    OFFSETS, TOL, SingleCase, _first_order_oracle, _load, _mj, _quiet, _single, _stack,
+    _surfaces, check_adapters, check_cotangents, check_derivatives, check_force_gradients,
+    check_omitted_acceleration, check_steps, check_thread_counts, check_translated_base,
+    check_values, check_world_form,
+)
 
 pytestmark = pytest.mark.python_wrappers
 

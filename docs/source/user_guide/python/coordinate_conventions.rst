@@ -21,19 +21,19 @@ Every handle exposes three read-only widths.
      - Meaning
    * - ``nq``
      - ``num_joints``
-     - Configuration width: ``q`` is ``(B, nq)``. Fixed base: the joint
-       count. Floating base: ``7 + joints``, ``[p(3), quat xyzw(4), joints]``.
+     - Configuration width of ``q``, shape ``(B, nq)``. A floating root
+       adds seven entries (position and quaternion). A spherical joint
+       contributes four. The alias counts coordinates, not physical joints.
    * - ``nv``
      - ``num_vel``
-     - Tangent width: ``qd``, ``qdd`` and ``u`` are ``(B, nv)``, and matrix
-       and gradient outputs are ``nv`` wide (``minv`` is ``(B, nv, nv)``,
-       ``*_gradient`` blocks have ``nv`` columns). Floating base:
-       ``6 + joints``, ``[v_lin(3), omega(3), joints]``, both base parts in
-       the body frame.
+     - Tangent width of ``qd``, ``qdd`` and ``u``, shape ``(B, nv)``.
+       A floating root adds six entries (linear then angular velocity).
+       A spherical joint contributes three.
    * - ``nb``
      - ``num_bodies``
      - Body count, base included on a floating base: ``f_ext`` is
-       ``(B, nb, 6)`` or ``(B, 6*nb)``, one wrench per body in the link frame.
+       ``(B, nb, 6)`` or ``(B, 6*nb)``. See :doc:`external_forces` for the
+       frame and row order on each interface.
 
 The rules are the same on the NumPy, JAX and PyTorch handles.
 
@@ -42,12 +42,14 @@ The rules are the same on the NumPy, JAX and PyTorch handles.
   ``nv``, as in Pinocchio and MuJoCo. ``inverse_dynamics``,
   ``forward_dynamics``, ``aba``, ``nonlinear_effects`` and
   ``generalized_gravity`` return ``(B, nv)``.
-* On a fixed base with scalar joints ``nq == nv``. A floating base has
-  ``nq == nv + 1``, and each spherical joint adds one more.
+* On a fixed base with scalar joints ``nq == nv``. Each quaternion
+  (floating root or spherical joint) adds one to ``nq - nv``.
 * An ``nq``-wide array passed for a velocity on such a robot raises a
   ``ValueError`` that names the tangent width. Nothing is padded or sliced.
-* A quaternion is ``[x, y, z, w]``; the identity is ``[0, 0, 0, 1]``.
-* The base velocity is ordered ``[linear; angular]``.
+* GRiD's standard convention uses ``[x, y, z, w]`` (identity
+  ``[0, 0, 0, 1]``) and body-frame base velocities. The MuJoCo interface
+  uses ``[w, x, y, z]`` and world-frame linear velocity. Both order the
+  base velocity as ``[linear; angular]``.
 
 :doc:`../../api_reference/operand_validation` lists what each handle coerces
 and refuses. The padded buffer that the generated kernels read is internal to
@@ -59,7 +61,7 @@ the compiled library; only a direct CUDA caller packs it
 Packing inputs
 ~~~~~~~~~~~~~~
 
-The example below builds valid inputs for fixed-base iiwa14 (``nq = nv = 7``)
+**Checkout-only · CPU.** The example below builds valid inputs for fixed-base iiwa14 (``nq = nv = 7``)
 and floating-base Go2 (``nq = 19``, ``nv = 18``) in the standard convention.
 It sets an identity base quaternion. It is not general to spherical joints or
 to the MuJoCo convention, and the zero joint angles are not guaranteed to be
@@ -233,12 +235,25 @@ velocity matrix ``P(q)`` with ``v_pin = P v``, and the Jacobian of the
 configuration map. A handle's ``model_descriptor`` property works in place of
 ``describe_model``.
 
-For MuJoCo, ``q_to_mujoco``, ``q_from_mujoco``, ``v_to_mujoco`` and
-``v_from_mujoco`` convert the floating base block of one state. Pass
-``descriptor=`` to either configuration helper to reorder the quaternions of
-spherical joints as well; without it every entry after the free base is
-preserved. Both models must have the same independent joints in the same
-order. To get GRiD's outputs in MuJoCo's coordinates, use the MuJoCo
+Starting in 0.7.7, all six MuJoCo converters require ``descriptor=``.
+Replace the old ``floating_base`` argument or implicit free base with
+``handle.model_descriptor`` or the result of ``describe_model``. Both models
+must have the same independent joints in the same order.
+
+.. code-block:: python
+
+   from grid_rbd import conventions
+
+   d = handle.model_descriptor
+   q = conventions.q_from_mujoco(qpos, descriptor=d)
+   v = conventions.v_from_mujoco(q, qvel, descriptor=d)
+   a = conventions.a_from_mujoco(q, v, qacc, descriptor=d)
+
+Use GRiD ``q`` and ``v`` in both directions, including when calling
+``v_to_mujoco`` and ``a_to_mujoco``. The configuration helpers reorder free
+and ball quaternions. The acceleration helpers include the change in
+world velocity caused by rotation of the base.
+To get GRiD's outputs in MuJoCo's coordinates, use the MuJoCo
 interfaces instead (:doc:`mjx_convention`).
 
 Two cases are outside these functions. A mimic follower owns no GRiD

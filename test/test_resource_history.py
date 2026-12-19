@@ -125,16 +125,67 @@ def test_class_history_charges_the_measurement_and_bounds_other_widths(tmp_path)
     assert h.predict_kb('native', 'go2', 'small', 1, floor) == GIB   # never under 1 GiB
 
 
-def test_unseen_class_uses_the_largest_peer_then_the_floor(tmp_path):
+def test_unseen_recipe_keeps_its_cold_allowance_after_smaller_builds(tmp_path):
     h = resource_history.ClassHistory(tmp_path / 'class.json')
     h.record('wrapper', 'go2', 'a', 4, 7 * GIB)
     h.record('wrapper', 'go2', 'b', 4, 9 * GIB)
-    assert h.predict_kb('wrapper', 'go2', 'new', 4, 16 * GIB) == 9 * GIB
+    assert h.predict_kb('wrapper', 'go2', 'new', 4, 16 * GIB) == 16 * GIB
+    h.record('native', 'h1_2', 'small', 1, 2 * GIB)
+    assert h.predict_kb('native', 'h1_2', 'force', 1, 6 * GIB) == 6 * GIB
     assert h.predict_kb('wrapper', 'h1_2', 'new', 4, 16 * GIB) == 16 * GIB
     assert h.predict_kb('native', 'go2', 'new', 4, 16 * GIB) == 16 * GIB
     # A peer with no bound at this width leaves the floor in place.
     h.record('wrapper', 'go2', 'c', 2, 3 * GIB)   # no process size recorded
     assert h.predict_kb('wrapper', 'go2', 'new', 4, 16 * GIB) == 16 * GIB
+
+
+@pytest.mark.parametrize("peak", [800_000, GIB, 2 * GIB - 1])
+def test_wrapper_relink_does_not_predict_a_cold_compile(tmp_path, peak):
+    history = resource_history.ClassHistory(tmp_path / 'classes.json')
+    # A link-only wrapper can print BUILT even when every object was cached.
+    history.record('wrapper', 'arm', 'a', 2, peak, proc_kb=peak)
+    assert history.predict_kb('wrapper', 'arm', 'a', 2, 8 * GIB) == 8 * GIB
+    assert history.largest_kb(2, 8 * GIB) == 8 * GIB
+    assert history.predict_kb('wrapper', 'arm', 'a', 1, 8 * GIB) == 8 * GIB
+    history.record('wrapper', 'arm', 'a', 2, 2 * GIB, proc_kb=GIB)
+    assert history.predict_kb('wrapper', 'arm', 'a', 2, 8 * GIB) == 2 * GIB
+    history.record('wrapper', 'arm', 'a', 2, 4 * GIB, proc_kb=2 * GIB)
+    assert history.predict_kb('wrapper', 'arm', 'a', 2, 8 * GIB) == 4 * GIB
+
+
+def test_shard_measurements_follow_parameterized_targets(tmp_path):
+    from types import SimpleNamespace
+    import run_split_suite as driver
+
+    def shard(robot):
+        return SimpleNamespace(targets=[f'test_spill.py::test_spill[{robot}-fixed]'])
+
+    history = resource_history.ClassHistory(tmp_path / 'classes.json')
+    small, large = shard('g1'), shard('h1_2')
+    history.record(*driver.shard_class(small), GIB // 2)
+    floor = resource_history.shard_floor_kb(large.targets)
+    assert history.predict_kb(*driver.shard_class(large), floor) == 16 * GIB
+    assert history.predict_kb(*driver.shard_class(small), floor) == GIB
+
+
+@pytest.mark.parametrize("kind", ["native", "wrapper", "shard"])
+def test_adaptive_charge_keeps_the_larger_exact_or_class_peak(tmp_path, kind):
+    history = resource_history.ClassHistory(tmp_path / 'classes.json')
+    ledger = compile_sched.Ledger(tmp_path / 'peak.json')
+    klass = (kind, 'go2', 'compile', 1)
+    key = 'resource-v1:job'
+
+    def charge():
+        return ledger.adaptive_kb(key, history, klass, 6 * GIB, 1.3)
+
+    assert charge() == int(6 * GIB * 1.3)
+    ledger.record(key, 9 * GIB)
+    history.record(*klass, 2 * GIB)
+    assert charge() == int(9 * GIB * 1.3)
+    ledger.record(key, GIB)
+    assert charge() == int(9 * GIB * 1.3)
+    history.record(*klass, 10 * GIB)
+    assert charge() == int(10 * GIB * 1.3)
 
 
 def test_only_real_builds_count_as_measurements():

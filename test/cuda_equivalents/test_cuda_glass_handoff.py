@@ -7,8 +7,7 @@ import numpy as np
 import pytest
 
 from grid_assets import robot_urdf
-from grid_codegen import GRiDCodeGenerator
-from URDFParser import URDFParser
+from test.cuda_equivalents.model_codegen import generator_for, parse_from_source
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 from test.cuda_equivalents.executable_cache import cached_nvcc_executable
 from test.cuda_equivalents.thread_invariance import thread_sweep
@@ -17,8 +16,8 @@ from test.cuda_equivalents.thread_invariance import thread_sweep
 @pytest.mark.cuda_equivalence
 @pytest.mark.parametrize("scalar,atol,rtol", [("float", 3e-5, 3e-5), pytest.param("double", 2e-11, 2e-11, marks=pytest.mark.fp64_alpha)])
 def test_embedded_glass_restricted_handoffs(tmp_path, scalar, atol, rtol):
-    robot = URDFParser().parse(str(robot_urdf("iiwa14")))
-    GRiDCodeGenerator(robot, FILE_NAMESPACE="grid").gen_all_code(
+    robot = parse_from_source(str(robot_urdf("iiwa14")))
+    generator_for(robot, FILE_NAMESPACE="grid").gen_all_code(
         codegen_profile="kinematics", output_path=str(tmp_path / "grid.cuh"))
     exe, _ = cached_nvcc_executable([Path(__file__).with_name("cuda_glass_handoff_runner.cu")],
                                     [*kernel_flags(), "-Xptxas=-v", f"-DTEST_SCALAR={scalar}",

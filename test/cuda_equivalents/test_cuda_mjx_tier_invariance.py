@@ -53,15 +53,14 @@ def _has_cuda() -> bool:
 
 
 def _gen_header(build_dir: Path) -> None:
-    from grid_codegen import GRiDCodeGenerator
+    from test.cuda_equivalents.model_codegen import generator_for, project_from_source
     from RBDReference.tests import MANIFEST_PATH
     from RBDReference.tests.model_sources import iter_robot_cases, resolve_robot_spec
-    from RBDReference.equivalents.reference_backend import build_project_adapter
 
     spec = [c["spec"] for c in iter_robot_cases(MANIFEST_PATH, base_mode="floating")
             if c["spec"].robot_id == "go2"][0]
-    pm = build_project_adapter(spec, resolve_robot_spec(spec), base_mode="floating")
-    cg = GRiDCodeGenerator(pm.robot, DEBUG_MODE=False, NEED_PRINT_MAT=True, FILE_NAMESPACE="grid")
+    pm = project_from_source(spec, resolve_robot_spec(spec), base_mode="floating")
+    cg = generator_for(pm.robot, DEBUG_MODE=False, NEED_PRINT_MAT=True, FILE_NAMESPACE="grid")
     with open(os.devnull, "w") as dn, contextlib.redirect_stdout(dn):
         cg.gen_all_code(include_homogenous_transforms=True, output_path=str(build_dir / "grid.cuh"),
                         algorithm_list=_ALGOS, enable_floating_second_order=True,

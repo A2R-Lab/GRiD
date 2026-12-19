@@ -12,16 +12,17 @@ It is not the batched GPU handle.
 Quick start
 -----------
 
-After the :ref:`source installation <source-install-for-contributors>`,
-run from the GRiD repository root:
+**Wheel-only · CPU.** The base package includes the reference and the
+iiwa14 model. Run this calculation from any directory.
 
 .. code-block:: python
 
    import numpy as np
+   from grid_rbd import example_urdf
    from URDFParser import URDFParser
    from RBDReference import RBDReference
 
-   robot = URDFParser().parse("grid_assets/robots/iiwa14.urdf")
+   robot = URDFParser().parse(example_urdf("iiwa14"))
    rbd = RBDReference(robot)
    q = np.zeros(robot.get_num_pos())  # this example is fixed-base
    qd = np.zeros(robot.get_num_vel())

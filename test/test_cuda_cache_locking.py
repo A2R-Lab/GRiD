@@ -73,3 +73,68 @@ def test_cache_key_lock_is_exclusive(tmp_path, monkeypatch):
     a, b = threading.Thread(target=holder), threading.Thread(target=waiter)
     a.start(); b.start(); a.join(); b.join()
     assert order == ["a-in", "a-out", "b-in"]
+
+
+def test_both_header_caches_follow_resolved_sources(tmp_path, monkeypatch):
+    """Exercise actual lookups, without compiling or timing a benchmark."""
+    import sys
+
+    # The standalone benchmark prepends checkout paths on import.
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    from test.cuda_equivalents import header_sources as sources
+    from test.benchmarks.baselines.grid import run
+
+    monkeypatch.setattr(run, "CACHE_ROOT", tmp_path / "cache")
+    monkeypatch.setenv("GRID_BENCH_RECOMPILE", "0")
+    monkeypatch.delenv("GRID_BENCH_ALGORITHM_LIST", raising=False)
+    urdf = tmp_path / "arm.urdf"
+    urdf.write_text('<robot name="arm"/>')
+    resolved = SimpleNamespace(urdf_path=urdf, revision="same")
+    model = SimpleNamespace(spec=SimpleNamespace(robot_id="arm"), base_mode="fixed",
+                            nq=1, nv=1, robot=SimpleNamespace(joints=[]))
+    parser = tmp_path / "parser"
+    parser.mkdir()
+    codegen = tmp_path / "codegen"
+    codegen.mkdir()
+    monkeypatch.setattr(sources.resources, "package_dir",
+                        lambda name: {"URDFParser": parser, "grid_codegen": codegen}[name])
+    adapter = tmp_path / "reference_backend.py"
+    monkeypatch.setattr(sources.reference_backend, "__file__", str(adapter))
+    monkeypatch.setattr(sources.glass, "_glass_root", lambda: tmp_path)
+    monkeypatch.setattr(sources.glass, "_GLASS_BASE_FILES", ["vendored.cuh"])
+    monkeypatch.setattr(sources.glass, "_glass_commit", lambda: "rev1")
+    tables = tmp_path / "tables" / "probe"
+    tables.mkdir(parents=True)
+    monkeypatch.setattr(sources, "_launch_configs_dir", lambda: tables.parent)
+    files = (codegen / "emit.py", parser / "links.py", adapter, tmp_path / "vendored.cuh",
+             tables / "device.json", tables.parent / "sources.json")
+    for path in files:
+        path.write_text("original")
+    generated = []
+
+    def generate(**options):
+        generated.append(options["algorithm_list"])
+        Path(options["output_path"]).write_text(str(len(generated)))
+
+    monkeypatch.setattr(run, "strict_parse_robot", lambda *a, **k: (object(), ""))
+    monkeypatch.setattr(run, "GRiDCodeGenerator", lambda *a, **k: SimpleNamespace(gen_all_code=generate))
+
+    def lookup():
+        header = run.generate_header(str(urdf), "arm", "fixed", "tip", tmp_path)
+        return cuda_harness._header_cache_key(model, resolved, True), header.read_text()
+
+    original = lookup()
+    assert lookup() == original and len(generated) == 1
+    for path in files:
+        path.write_text("modified")
+        key, body = lookup()
+        assert key != original[0] and body != original[1]
+        path.write_text("original")
+        assert lookup() == original
+    monkeypatch.setattr(sources.glass, "_glass_commit", lambda: "rev2")
+    key, body = lookup()
+    assert key != original[0] and body != original[1]
+    assert len(generated) == len(files) + 2
+    monkeypatch.setenv("GRID_BENCH_ALGORITHM_LIST", "inverse_dynamics")
+    assert lookup()[1] != body
+    assert generated[-1] == ["inverse_dynamics"]

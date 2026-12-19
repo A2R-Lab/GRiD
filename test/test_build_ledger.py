@@ -36,7 +36,7 @@ def recorded(tmp_path, monkeypatch):
 
     monkeypatch.setattr(grid_rbd, "warm_robot", warm_robot)
     record = tmp_path / "builds" / "module.jsonl"
-    build_ledger.install_recorder(record)
+    build_ledger.install_recorder(record, grid_rbd)
     return record, calls
 
 
@@ -69,7 +69,7 @@ def test_a_request_that_raises_is_not_recorded(tmp_path, monkeypatch):
 
     monkeypatch.setattr(grid_rbd, "warm_robot", failing)
     record = tmp_path / "module.jsonl"
-    build_ledger.install_recorder(record)
+    build_ledger.install_recorder(record, grid_rbd)
     with pytest.raises(RuntimeError):
         grid_rbd.warm_robot("a", urdf_string=_MODEL)
     assert not record.exists()
@@ -102,7 +102,7 @@ def test_stored_requests_become_pool_entries_until_the_module_changes(module):
         {"urdf": _MODEL, "options": {"floating_base": True, "max_batch_size": 256,
                                      "algorithm_list": ["aba"], "enable_mujoco_kernels": False}, "key": "k2"},
     ])
-    packaged, written = build_ledger.entries(module.stem, module)
+    packaged, written = build_ledger.entries(module.stem, module, warm_robot=grid_rbd.warm_robot)
     # Options equal to the defaults are dropped, so a packaged robot's entry has
     # the description of the same entry listed by hand.
     assert packaged == {"robot": "iiwa14", "max_batch_size": 8}
@@ -112,7 +112,7 @@ def test_stored_requests_become_pool_entries_until_the_module_changes(module):
         "floating_base": True, "algorithm_list": ["aba"], "enable_mujoco_kernels": False}
     assert "urdf_string" not in rss._warm_desc(written) and _MODEL not in rss._warm_desc(written)
     module.write_text("# version 2\n")
-    assert build_ledger.entries(module.stem, module) == []
+    assert build_ledger.entries(module.stem, module, warm_robot=grid_rbd.warm_robot) == []
 
 
 def test_the_driver_warms_recorded_requests_and_stops_reporting_the_module(module):
@@ -158,7 +158,7 @@ def test_a_clean_wrapper_shard_stores_its_requests_under_the_module_file(module,
     record.parent.mkdir()
     record.write_text(json.dumps({"urdf": _MODEL, "options": {"max_batch_size": 4}, "key": "k"}) + "\n")
     rss._store_build_requests(spec, tmp_path)
-    assert len(build_ledger.entries(module.stem, module)) == 1
+    assert len(build_ledger.entries(module.stem, module, warm_robot=grid_rbd.warm_robot)) == 1
     # A native shard has no module record.
     rss._store_build_requests(rss.ShardSpec(name="cuda_00", domain="cuda", targets=["a::b"],
                                             fingerprint_paths=[]), tmp_path)

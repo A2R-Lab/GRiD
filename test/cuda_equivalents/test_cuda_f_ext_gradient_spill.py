@@ -44,11 +44,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from grid_codegen import GRiDCodeGenerator
-from URDFParser import URDFParser
+from test.cuda_equivalents.model_codegen import generator_for, parse_from_source, project_from_source
 from RBDReference.tests import MANIFEST_PATH
 from RBDReference.tests.model_sources import iter_robot_cases, resolve_robot_spec
-from RBDReference.equivalents.reference_backend import build_project_adapter
 from RBDReference.tests.state_sampling import build_dynamics_samples
 from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
@@ -91,7 +89,7 @@ def _gen(robot, build_dir, target):
     prev = os.environ.get("GRID_CUDA_TARGET_SHARED_MEM_BYTES")
     os.environ["GRID_CUDA_TARGET_SHARED_MEM_BYTES"] = str(target)
     try:
-        cg = GRiDCodeGenerator(robot, DEBUG_MODE=False, NEED_PRINT_MAT=True, FILE_NAMESPACE="grid")
+        cg = generator_for(robot, DEBUG_MODE=False, NEED_PRINT_MAT=True, FILE_NAMESPACE="grid")
         with open(os.devnull, "w") as devnull, contextlib.redirect_stdout(devnull):
             cg.gen_all_code(algorithm_list=_SUBSET, output_path=str(build_dir / "grid.cuh"))
     finally:
@@ -141,7 +139,7 @@ def test_cuda_f_ext_gradient_spill_matches_full(tmp_path, robot_id, base_mode):
         resolved = resolve_robot_spec(spec)
     except RuntimeError as exc:
         pytest.skip(f"Could not resolve manifest {spec.robot_id}: {exc}")
-    pm = build_project_adapter(spec, resolved, base_mode=base_mode)
+    pm = project_from_source(spec, resolved, base_mode=base_mode)
     robot = pm.robot
     floating = base_mode == "floating"
     arch = _detect_cuda_arch()
@@ -211,7 +209,7 @@ def _h2plus_robot():
     if not urdf.exists():
         pytest.skip("h2_plus.urdf not vendored")
     with open(os.devnull, "w") as devnull, contextlib.redirect_stdout(devnull):
-        return URDFParser().parse(str(urdf), floating_base=True)
+        return parse_from_source(str(urdf), floating_base=True)
 
 
 @pytest.mark.cuda_equivalence

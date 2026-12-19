@@ -24,12 +24,11 @@ import pytest
 
 from RBDReference.tests import MANIFEST_PATH
 from RBDReference.tests.model_sources import iter_robot_cases, resolve_robot_spec
-from RBDReference.equivalents.reference_backend import build_project_adapter
 from RBDReference.equivalents.pinocchio_backend import build_pinocchio_adapter
 from RBDReference.tests.state_sampling import build_dynamics_samples
 from RBDReference.tests.tolerances import get_tolerance
 
-from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.model_codegen import generator_for, project_from_source
 from test.cuda_equivalents.executable_cache import cached_nvcc_executable
 
 from test.cuda_equivalents.cuda_harness import (
@@ -67,7 +66,7 @@ def _build_adapters(robot_id, base_mode):
         if case["spec"].robot_id == robot_id:
             spec = case["spec"]
             resolved = resolve_robot_spec(spec)
-            proj = build_project_adapter(spec, resolved, base_mode=base_mode)
+            proj = project_from_source(spec, resolved, base_mode=base_mode)
             pin = build_pinocchio_adapter(spec, resolved, base_mode=base_mode)
             return spec, proj, pin
     pytest.skip(f"case {robot_id}/{base_mode} not in manifest")
@@ -75,7 +74,7 @@ def _build_adapters(robot_id, base_mode):
 
 def _gen_and_compile(proj, build_dir, floating_base, *, inspect_only=False):
     header = build_dir / "grid.cuh"
-    codegen = GRiDCodeGenerator(
+    codegen = generator_for(
         proj.robot, DEBUG_MODE=False, NEED_PRINT_MAT=True, FILE_NAMESPACE="grid"
     )
     import contextlib

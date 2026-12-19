@@ -216,10 +216,15 @@ class ClassHistory:
         return min(bounds) if bounds else None
 
     @classmethod
-    def _charge(cls, row: dict, units: int, floor_kb: int):
+    def _charge(cls, kind: str, row: dict, units: int, floor_kb: int):
         """What admission charges a recorded class before margin, or None when
         nothing bounds it. A measurement at this width is charged in full; a
         bound from another width never exceeds the floor it replaces."""
+        # A wrapper can report BUILT for a relink of cached objects.
+        # A sample below 2 GiB alone cannot qualify a cold wrapper at any width.
+        if kind == 'wrapper':
+            row = {width: sample for width, sample in row.items()
+                   if sample['tree_kb'] >= 2 * GIB_KB}
         peak = cls._at(row, units)
         if peak is None:
             return None
@@ -227,25 +232,19 @@ class ClassHistory:
         return max(GIB_KB, peak if str(units) in row else min(peak, floor_kb))
 
     def predict_kb(self, kind, robot, name, units, floor_kb: int) -> int:
-        """Charge before margin. The class itself when it was measured, else the
-        largest measured class of the same kind and robot, else the class floor."""
+        """Use the measured recipe or its cold allowance, never a different
+        recipe's smaller peak. A robot can have both tiny and large builds."""
         with self._lock:
             row = self.rows.get(self.key(kind, robot, name))
-            if row:
-                charge = self._charge(row, units, floor_kb)
-                if charge is not None:
-                    return charge
-            prefix = f'{kind}|{robot}|'
-            peers = [self._at(r, units) for k, r in self.rows.items() if k.startswith(prefix)]
-            if peers and all(p is not None for p in peers):
-                return max(GIB_KB, min(max(peers), floor_kb))
-            return floor_kb
+            charge = self._charge(kind, row, units, floor_kb) if row else None
+            return floor_kb if charge is None else charge
 
     def largest_kb(self, units: int, floor_kb: int) -> int:
         """Largest single charge at this width over every recorded class, by
         the rule predict_kb applies: a class with no bound is charged the floor."""
         with self._lock:
-            charges = [self._charge(row, units, floor_kb) for row in self.rows.values()]
+            charges = [self._charge(key.partition('|')[0], row, units, floor_kb)
+                       for key, row in self.rows.items()]
         if not charges:
             return floor_kb
         return max(floor_kb if c is None else c for c in charges)

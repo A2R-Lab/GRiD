@@ -4,8 +4,8 @@ First result
 Check the installation on CPU
 -----------------------------
 
-After :doc:`installation`, run this in Python from any directory. GRiD 0.7.6
-ships two robots with the package. This checks the fixed-base go2 model
+After :doc:`installation`, run this in Python from any directory. The wheel
+includes two robots. This checks the fixed-base go2 model
 without compiling CUDA or downloading files.
 
 .. literalinclude:: ../../../../examples/preview_go2.py
@@ -15,7 +15,7 @@ Expect ``12 12 52`` for the position width, velocity width and number of
 preview spheres. The supplied model has massless frames, so you may also see
 a warning. This preview checks geometry only.
 
-For the following dynamics checks, use an NVIDIA GPU with a compatible CUDA
+For both dynamics checks, use an NVIDIA GPU with a compatible CUDA
 toolkit, ``nvcc`` on your path and a C++17 host compiler.
 
 A fixed-base arm
@@ -27,7 +27,7 @@ Run :download:`first_result_iiwa14.py <../../../../examples/first_result_iiwa14.
    :language: python
 
 The first run generates the CUDA code for the KUKA iiwa14 and compiles it,
-which takes one to three minutes and prints a notice saying so. Later runs
+which can take several minutes. Watch the build notice for progress. Later runs
 reuse the cached build when the inputs match. :doc:`building_and_caching` covers
 where the cache lives and what invalidates it.
 
@@ -75,5 +75,5 @@ the first call, and reuses a compatible cached build afterwards. Pass
 ``backend="torch"`` for a framework handle; the extras those need are listed
 in :doc:`installation`. Any ``register_robot`` keyword passes through.
 
-Next: :doc:`../python/robot_handle` for the full method list, or the
-notebooks under ``examples/notebooks`` in the repository.
+See :doc:`../python/robot_handle` for the method list or
+:doc:`building_and_caching` to preview a build and diagnose a failure.

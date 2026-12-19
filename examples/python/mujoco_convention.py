@@ -17,17 +17,16 @@ qvel = rng.uniform(-1.0, 1.0, robot.nv)            # base linear velocity in the
 qfrc = rng.uniform(-5.0, 5.0, robot.nv)            # generalized force, base force in the world frame
 
 # The same state in GRiD's layout: quaternion [x, y, z, w], base linear velocity and force in the body frame.
-q = conventions.q_from_mujoco(qpos)
-v = conventions.v_from_mujoco(q, qvel)
-u = conventions.v_from_mujoco(q, qfrc)             # a force rotates like a velocity: the map is orthogonal
+descriptor = robot.model_descriptor
+q = conventions.q_from_mujoco(qpos, descriptor=descriptor)
+v = conventions.v_from_mujoco(q, qvel, descriptor=descriptor)
+u = conventions.v_from_mujoco(q, qfrc, descriptor=descriptor)             # a force rotates like a velocity: the map is orthogonal
 print("qpos[3:7] =", qpos[3:7], " q[3:7] =", q[3:7])
 
 
 def qacc_from_standard(qdd):
-    """A standard acceleration in MuJoCo coordinates: qacc[:3] = R (a + omega x v), with v, omega in the body frame."""
-    a = np.array(qdd[0], dtype=np.float64)
-    a[:3] += np.cross(v[3:6], v[:3])
-    return conventions.v_to_mujoco(q, a)
+    # The converter includes the acceleration from the rotating base frame.
+    return conventions.a_to_mujoco(q, v, qdd[0], descriptor=descriptor)
 
 
 qacc = mj.forward_dynamics(qpos[None], qvel[None], qfrc[None])

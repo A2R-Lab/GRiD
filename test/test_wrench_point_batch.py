@@ -57,3 +57,26 @@ def test_world_force_columns_use_their_own_sample_point(capacity):
         np.testing.assert_array_equal(got["dqdd_dxfrc_dq"][:, 0, :, 0], mixed)
     with pytest.raises(ValueError, match="point has 12 tables for a batch of 2"):
         gradient(q, point=np.zeros((12, 1, 3)))
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_world_fd_qq_keeps_configuration_axes_and_precision(dtype):
+    """Check both ordered derivatives with asymmetric data and explicit sums."""
+    from grid_rbd._handle import _world_fd_qq
+
+    rng = np.random.default_rng(304)
+    # Small integers make the products exactly representable in either dtype.
+    def values(rank):
+        return rng.integers(-4, 5, size=(2,) + (3,) * rank).astype(dtype)
+
+    inv, id_qq, dm, fd_q = values(2), values(3), values(3), values(2)
+    got = _world_fd_qq(inv, id_qq, dm, fd_q)
+    assert got.dtype == dtype
+    expected = np.empty_like(id_qq)
+    for b, i, j, k in np.ndindex(expected.shape):
+        rhs = id_qq[b, :, j, k].copy()
+        for l in range(3):
+            rhs += dm[b, :, l, k] * fd_q[b, l, j] + dm[b, :, l, j] * fd_q[b, l, k]
+        expected[b, i, j, k] = -inv[b, i] @ rhs
+    assert not np.array_equal(expected, expected.swapaxes(-1, -2))
+    np.testing.assert_array_equal(got, expected)

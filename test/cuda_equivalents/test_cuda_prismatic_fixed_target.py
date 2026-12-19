@@ -12,6 +12,7 @@ from grid_codegen import GRiDCodeGenerator
 from URDFParser import URDFParser
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 from test.cuda_equivalents.executable_cache import cached_nvcc_executable
+from test.cuda_equivalents.slider_fixture import parse_slider
 from test.cuda_equivalents.thread_invariance import thread_sweep
 
 pytestmark = [pytest.mark.cuda_equivalence, pytest.mark.robot_smoke]
@@ -65,13 +66,9 @@ def test_prismatic_dynamics_against_independent_mechanics(tmp_path, mimic, axis,
     from RBDReference import RBDReference
     from test.cuda_equivalents.cuda_harness import _compile_runner, _parse_runner_output, _run_runner
 
-    source = robot_urdf("slider_mimic_fixed_tool" if mimic else "slider_fixed_tool")
-    urdf = tmp_path / "slider.urdf"
-    urdf.write_text(source.read_text().replace("0.6 0 0.8", "0 0 1")
-                    if axis == "cardinal" else source.read_text())
-    if mimic == "constant":
-        urdf.write_text(urdf.read_text().replace('mimic joint="slide"', 'mimic joint="tool"'))
-    robot = URDFParser().parse(str(urdf))
+    name = "slider_mimic_fixed_tool" if mimic else "slider_fixed_tool"
+    robot = parse_slider(tmp_path / "slider.urdf", name,
+                         cardinal=axis == "cardinal", constant=mimic == "constant")
     algos = ["inverse_dynamics", "forward_dynamics", "aba", "crba", "minv"]
     if axis == "cardinal":
         algos += ["inverse_dynamics_gradient", "forward_dynamics_gradient"]

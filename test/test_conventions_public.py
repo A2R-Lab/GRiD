@@ -154,27 +154,49 @@ def test_models_of_different_robots_are_refused(tmp_path_factory):
 
 
 def test_mujoco_floating_base_maps():
+    descriptor = _describe(robot_urdf("go2"), floating_base=True)
     rng = np.random.default_rng(5)
-    q = rng.uniform(-1.0, 1.0, 10)
+    q = rng.uniform(-1.0, 1.0, descriptor["nq"])
     q[3:7] /= np.linalg.norm(q[3:7])
-    v = rng.uniform(-1.0, 1.0, 9)
-    q_mj = conventions.q_to_mujoco(q)
+    v = rng.uniform(-1.0, 1.0, descriptor["nv"])
+    q_mj = conventions.q_to_mujoco(q, descriptor=descriptor)
     assert q_mj[3] == q[6] and np.array_equal(q_mj[4:7], q[3:6]) and np.array_equal(q_mj[7:], q[7:])
-    np.testing.assert_array_equal(conventions.q_from_mujoco(q_mj), q)
-    v_mj = conventions.v_to_mujoco(q, v)
+    np.testing.assert_array_equal(conventions.q_from_mujoco(q_mj, descriptor=descriptor), q)
+    v_mj = conventions.v_to_mujoco(q, v, descriptor=descriptor)
     rotation = pin.Quaternion(q[6], q[3], q[4], q[5]).toRotationMatrix()
     np.testing.assert_allclose(v_mj[:3], rotation @ v[:3], atol=1e-12)
     np.testing.assert_array_equal(v_mj[3:], v[3:])
-    np.testing.assert_allclose(conventions.v_from_mujoco(q, v_mj), v, atol=1e-12)
+    np.testing.assert_allclose(conventions.v_from_mujoco(q, v_mj, descriptor=descriptor), v, atol=1e-12)
     # World-frame linear velocity is the time derivative of the position.
     model = pin.Model()
     model.addJoint(0, pin.JointModelFreeFlyer(), pin.SE3.Identity(), "root")
     dt = 1e-6
     moved = pin.integrate(model, q[:7], v[:6] * dt)
     np.testing.assert_allclose((moved[:3] - q[:3]) / dt, v_mj[:3], atol=1e-5)
-    # A fixed base needs no conversion.
-    np.testing.assert_array_equal(conventions.q_to_mujoco(q, floating_base=False), q)
-    np.testing.assert_array_equal(conventions.v_to_mujoco(q, v, floating_base=False), v)
+
+
+@pytest.mark.parametrize("direction", ["to", "from"])
+@pytest.mark.parametrize("kind", ["q", "v", "a"])
+def test_mujoco_fixed_arm_requires_an_explicit_model(kind, direction):
+    descriptor = _describe(robot_urdf("iiwa14"), floating_base=False)
+    # Valid scalar coordinates that look like a free joint to the old default.
+    q = np.array([0., 0., 0., 0., 0., 1., 0.])
+    v = np.arange(1., 8.)
+    args = {"q": (q,), "v": (q, v), "a": (q, v, -v)}[kind]
+    convert = getattr(conventions, f"{kind}_{direction}_mujoco")
+    np.testing.assert_array_equal(convert(*args, descriptor=descriptor), args[-1])
+    with pytest.raises(TypeError, match="descriptor"):
+        convert(*args)
+    with pytest.raises(TypeError):
+        convert(*args, False)
+    with pytest.raises(TypeError):
+        convert(*args, floating_base=False)
+    with pytest.raises(ValueError):
+        convert(*args, descriptor=dict(descriptor, nv=6))
+    for i, arg in enumerate(args):
+        for bad in (arg[:-1], arg[None, :]):
+            with pytest.raises(ValueError, match="shape"):
+                convert(*args[:i], bad, *args[i+1:], descriptor=descriptor)
 
 
 @pytest.mark.parametrize("floating", [False, True])
@@ -191,7 +213,7 @@ def test_mujoco_mixed_ball_joint_layout(tmp_path, floating):
     expected = mj_base + [0.2, 0.8, 0.6, 0, 0]
     np.testing.assert_array_equal(conventions.q_to_mujoco(q, descriptor=descriptor), expected)
     np.testing.assert_array_equal(conventions.q_from_mujoco(expected, descriptor=descriptor), q)
-    with pytest.raises(ValueError, match="disagrees"):
+    with pytest.raises(TypeError):
         conventions.q_to_mujoco(q, not floating, descriptor=descriptor)
     with pytest.raises(ValueError, match="shape"):
         conventions.q_to_mujoco(q[:-1], descriptor=descriptor)
@@ -228,8 +250,58 @@ def test_mujoco_integrates_both_ball_quaternions_in_their_local_frames(tmp_path,
         # rotation lets the two integrators agree at finite dt on every entry.
         v[:3] = 0
     q_mj = conventions.q_to_mujoco(q, descriptor=descriptor)
-    v_mj = conventions.v_to_mujoco(q, v, floating_base=floating)
+    v_mj = conventions.v_to_mujoco(q, v, descriptor=descriptor)
     mujoco.mj_integratePos(model, q_mj, v_mj, .04)
     expected = ref.integrate(q, .04*v)
     np.testing.assert_allclose(conventions.q_from_mujoco(q_mj, descriptor=descriptor),
                                expected, atol=2e-14, rtol=0)
+
+
+def test_mujoco_acceleration_includes_motion_of_the_frame():
+    descriptor = _describe(robot_urdf("go2"), floating_base=True)
+    q, v, a = _state(descriptor, 31)
+    q[3:7] = [0, 0, 0, 1]
+    v[:6] = [1, 0, 0, 0, 0, 2]
+    a[:3] = 0
+    # Even at identity orientation a pure rotation of a would give zero.
+    expected = a.copy()
+    expected[:3] = [0, 2, 0]
+    np.testing.assert_array_equal(conventions.a_to_mujoco(q, v, a, descriptor=descriptor), expected)
+    np.testing.assert_array_equal(conventions.a_from_mujoco(q, v, expected, descriptor=descriptor), a)
+
+
+@pytest.mark.parametrize("floating", [False, True])
+def test_mujoco_acceleration_with_a_ball_joint(tmp_path, floating):
+    path = tmp_path / "ball.urdf"
+    path.write_text('<robot name="test"><link name="a"/><link name="b"/>'
+                    '<joint name="shoulder" type="spherical"><parent link="a"/>'
+                    '<child link="b"/></joint></robot>')
+    descriptor = _describe(path, floating_base=floating)
+    q, v, a = _state(descriptor, 26)
+    inputs = q.copy(), v.copy(), a.copy()
+    expected = a.copy()
+    if floating:
+        # Differentiate world linear velocity along the body twist, independently
+        # of both GRiD's acceleration transform and its quaternion implementation.
+        model = pin.Model()
+        model.addJoint(0, pin.JointModelFreeFlyer(), pin.SE3.Identity(), "root")
+
+        def velocity(t):
+            x = pin.integrate(model, q[:7], v[:6] * t)
+            return pin.Quaternion(x[6], *x[3:6]).toRotationMatrix() @ (v[:3] + t * a[:3])
+
+        h = 1e-6
+        expected[:3] = (velocity(h) - velocity(-h)) / (2 * h)
+
+    converted = conventions.a_to_mujoco(q, v, a, descriptor=descriptor)
+    np.testing.assert_allclose(converted, expected, rtol=0, atol=1e-9)
+    np.testing.assert_array_equal(converted[-3:], a[-3:])
+    np.testing.assert_allclose(conventions.a_from_mujoco(q, v, converted, descriptor=descriptor),
+                               a, rtol=0, atol=1e-12)
+    for before, after in zip(inputs, (q, v, a)):
+        np.testing.assert_array_equal(after, before)
+    for index in range(3):
+        invalid = list(inputs)
+        invalid[index] = invalid[index][:-1]
+        with pytest.raises(ValueError, match="shape"):
+            conventions.a_to_mujoco(*invalid, descriptor=descriptor)

@@ -52,6 +52,7 @@ def _argument_parser(NO_ARG_OPTION):
     parser.add_argument("-t", "--fixed-target-names", "--ee-joint-names", default="", type=str,
                         help="Fixed joint kinematic target names")
     parser.add_argument("--dtype", choices=("float32", "float64"), default="float32")
+    parser.add_argument("--launch-config-robot", help="Explicit launch table ID for a custom model")
     parser.add_argument("--use-joint-dynamics", action="store_true")
     parser.add_argument("--friction-model", choices=("sign", "tanh"), default="sign")
     parser.add_argument("--friction-width", type=_scalar_or_vector)
@@ -282,10 +283,14 @@ def main():
               "--spherized-urdf with a sphere model you already have.")
         sys.exit(1)
 
+    from grid_codegen.launch_config import resolve_launch_robot
+    launch_robot = resolve_launch_robot(pathlib.Path(args.urdf_path).read_bytes(),
+                                       args.launch_config_robot, planar_base=args.planar_base)
     codegen = GRiDCodeGenerator(
         robot, args.debug, True, FILE_NAMESPACE=args.namespace, dtype=args.dtype,
         USE_JOINT_DYNAMICS=args.use_joint_dynamics, FRICTION_MODEL=args.friction_model,
         FRICTION_WIDTH=0.03 if args.friction_width is None else args.friction_width,
+        LAUNCH_CONFIG_ROBOT=launch_robot,
         armature=args.armature, runtime_joint_dynamics=args.runtime_joint_dynamics,
         runtime_armature=args.runtime_armature,
     )

@@ -31,7 +31,7 @@ from pathlib import Path
 
 import pytest
 
-from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.model_codegen import generator_for, parse_from_source
 from grid_codegen.algorithms._f_ext_contact import contact_frames_from_urdf
 from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
@@ -46,12 +46,11 @@ GO2_FEET = ["FR_foot_joint", "FL_foot_joint", "RR_foot_joint", "RL_foot_joint"]
 @pytest.mark.cuda_equivalence
 @pytest.mark.developer_only
 def test_f_ext_contact_frame_map_fd(tmp_path):
-    from URDFParser import URDFParser
     urdf = robot_urdf("go2")
     if not urdf.exists():
         pytest.skip("go2.urdf not found")
     with open(os.devnull, "w") as devnull, contextlib.redirect_stdout(devnull):
-        robot = URDFParser().parse(str(urdf), floating_base=True)
+        robot = parse_from_source(str(urdf), floating_base=True)
         if robot is None:
             pytest.skip("go2 URDF parse failed")
         frames = contact_frames_from_urdf(robot, GO2_FEET)
@@ -62,7 +61,7 @@ def test_f_ext_contact_frame_map_fd(tmp_path):
         # kinematics region (needs one ee key); the runner also calls
         # f_ext_gradient_device and grid_integrate_floating_q ("integrator" pulls
         # the SE(3) lie helpers on this floating base).
-        GRiDCodeGenerator(robot, FILE_NAMESPACE="grid").gen_all_code(
+        generator_for(robot, FILE_NAMESPACE="grid").gen_all_code(
             algorithm_list=["f_ext_gradient", "end_effector_pose", "integrator"],
             output_path=str(header), contact_frames=frames)
 

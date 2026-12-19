@@ -6,9 +6,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from URDFParser import URDFParser
 from grid_assets import robot_urdf
-from grid_codegen import GRiDCodeGenerator
+from test.cuda_equivalents.model_codegen import generator_for, parse_from_source
 from grid_codegen.algorithms._plant import _plant_step_gradient_extra_t_buffers
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 from test.cuda_equivalents.executable_cache import cached_nvcc_executable
@@ -19,8 +18,8 @@ pytestmark = [pytest.mark.cuda_equivalence, pytest.mark.robot_smoke]
 @pytest.mark.parametrize('name,floating', [('go2', True), ('fr3', False)])
 def test_exact_gradient_with_topology(tmp_path, name, floating):
     from RBDReference import RBDReference
-    robot = URDFParser().parse(str(robot_urdf(name)), floating_base=floating)
-    GRiDCodeGenerator(robot).gen_all_code(
+    robot = parse_from_source(str(robot_urdf(name)), floating_base=floating)
+    generator_for(robot).gen_all_code(
         algorithm_list=['integrator_gradient'], emit_plant=True,
         enable_mujoco_kernels=False, output_path=str(tmp_path / 'grid.cuh'))
     exe, _ = cached_nvcc_executable(
@@ -61,8 +60,8 @@ def test_exact_gradient_with_topology(tmp_path, name, floating):
     ('g1', False, 'float', False),
 ])
 def test_full_shared_plant_gradient_bounds(tmp_path, name, floating, dtype, runtime):
-    robot = URDFParser().parse(str(robot_urdf(name)), floating_base=floating)
-    gen = GRiDCodeGenerator(robot, dtype=dtype)
+    robot = parse_from_source(str(robot_urdf(name)), floating_base=floating)
+    gen = generator_for(robot, dtype=dtype)
     gen.gen_all_code(algorithm_list=['integrator_gradient'], emit_plant=True,
                      enable_mujoco_kernels=False, runtime_transform=runtime,
                      output_path=str(tmp_path / 'grid.cuh'))

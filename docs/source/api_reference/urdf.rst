@@ -43,11 +43,14 @@ joints]``, on the parser, RBDReference and the generated code.
 Inspecting a model
 ~~~~~~~~~~~~~~~~~~
 
+**Wheel-only · CPU.** Inspect the packaged iiwa14 from any directory.
+
 .. code:: python
 
+   from grid_rbd import example_urdf
    from URDFParser import URDFParser
 
-   robot = URDFParser().parse("grid_assets/robots/iiwa14.urdf", floating_base=False)
+   robot = URDFParser().parse(example_urdf("iiwa14"), floating_base=False)
 
    robot.get_num_pos(), robot.get_num_vel(), robot.get_num_bodies()
    [j.get_name() for j in robot.get_joints_ordered_by_id()]   # the input-vector order
