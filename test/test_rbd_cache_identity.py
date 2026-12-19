@@ -748,3 +748,25 @@ def test_changed_numerics_invalidates_wrapper_without_a_toolchain_on_load(stubs,
     assert not _warm(stubs, plan_only=True)["cached"]
     assert _warm(stubs)[0] != key
     assert so.exists() and stubs.compile_calls == 2
+
+
+def test_force_plan_distinguishes_available_artifact_from_requested_rebuild(stubs):
+    key, _, _ = _warm(stubs)
+    plan = _warm(stubs, plan_only=True, force_rebuild=True)
+    assert plan["cached"] and plan["content_key"] == key
+    assert plan["would"] == "generate+compile (force_rebuild=True)"
+    assert (stubs.generate_calls, stubs.compile_calls) == (1, 1)
+    _warm(stubs, force_rebuild=True)
+    assert (stubs.generate_calls, stubs.compile_calls) == (2, 2)
+
+
+@pytest.mark.parametrize("missing", ["robot.so", "meta.json"])
+def test_plan_and_warm_agree_on_incomplete_pointer(stubs, missing):
+    _, so, _ = _warm(stubs)
+    (so.parent / missing).unlink()
+    plan = _warm(stubs, plan_only=True)
+    assert not plan["cached"] and "entry incomplete" in plan["stale_reasons"][0]
+    assert stubs.generate_calls == 1
+    _warm(stubs)
+    assert stubs.generate_calls == 2
+    assert _warm(stubs, plan_only=True)["cached"]

@@ -50,7 +50,7 @@ from ._cache import (
     store_dir,
     write_build_inputs,
 )
-from ._compile import _model_code_options, compile_sources, generate_sources
+from ._compile import _model_code_options, _model_inputs, compile_sources, generate_sources
 from ._store import entry_metadata, publish_entry, staging_dir
 from ._handle import RobotHandle, SecondOrderID, SecondOrderFD
 from ._model import describe_model
@@ -617,7 +617,7 @@ def warm_robot(
     # Only options that affect generated code go into the cache key.
     if enable_tool:
         runtime_inertia = True
-    code_options = _model_code_options(urdf_bytes, locals(), launch_profile="ffi")
+    code_options = _model_code_options(urdf_bytes, launch_profile="ffi", **_model_inputs(locals()))
     code_options["max_batch"] = int(max_batch_size)
     if enable_tool:
         code_options["enable_contact_runtime"] = True
@@ -648,21 +648,25 @@ def warm_robot(
     identity = build_identity(cuda_arch)
     input_key = compute_cache_key(urdf_bytes, code_options, cuda_arch, identity=identity)
     untracked_inputs = _untracked_compiler_environment()
-    if plan_only:
-        # W10: everything a build would use, and whether it is already there —
-        # without generating, compiling, dlopen-ing or touching the device.
-        mapped = None if untracked_inputs else keymap_lookup(cache_dir, input_key)
-        entry_dir = store_dir(cache_dir, mapped) if mapped else None
-        stale = ([f"untracked compiler environment: {', '.join(untracked_inputs)}"]
-                 if untracked_inputs else None)
-        if entry_dir is not None:
-            stale = ([] if entry_metadata(entry_dir, "robot.so") is not None
+    # Plans and registration must reach the same decision on an incomplete
+    # entry or a toolchain change. Neither path can trust the pointer alone.
+    mapped = entry_dir = mapped_meta = stale = None
+    if untracked_inputs:
+        stale = [f"untracked compiler environment: {', '.join(untracked_inputs)}"]
+    elif not force_rebuild or plan_only:
+        mapped = keymap_lookup(cache_dir, input_key)
+        if mapped:
+            entry_dir = store_dir(cache_dir, mapped)
+            mapped_meta = entry_metadata(entry_dir, "robot.so")
+            stale = (stale_hit_reasons(entry_dir, identity) if mapped_meta is not None
                      else ["entry incomplete (robot.so or meta.json missing)"])
-            stale = stale or stale_hit_reasons(entry_dir, identity)
-        cached = bool(mapped) and stale == []
+    cached = mapped_meta is not None and not stale
+    if plan_only:
         would = "load" if cached else "generate+compile (content key decides whether nvcc runs)"
         if untracked_inputs:
             would = "generate+compile (untracked compiler environment)"
+        elif force_rebuild:
+            would = "generate+compile (force_rebuild=True)"
         return {
             "name": name,
             "cache_dir": str(cache_dir),
@@ -686,23 +690,12 @@ def warm_robot(
         manifest_register(cache_dir, name, key, meta)
         return key, so_path, meta
 
-    if not (force_rebuild or untracked_inputs):
-        mapped = keymap_lookup(cache_dir, input_key)
-        if mapped:
-            entry_dir = store_dir(cache_dir, mapped)
-            so_path = entry_dir / "robot.so"
-            # Audit W05: a pointer is honoured only when the entry is whole AND
-            # its recorded build identity equals ours — never hand back a .so
-            # built by another toolchain / GLASS content / key schema.
-            meta = entry_metadata(entry_dir, "robot.so")
-            stale = ([] if meta is not None
-                     else ["entry incomplete (robot.so or meta.json missing)"])
-            stale = stale or stale_hit_reasons(entry_dir, identity)
-            if not stale:
-                record_cache_event("wrapper", "hit")
-                return bind_registration(mapped, so_path, meta)
-            _log.info("grid_rbd: cache pointer for %s rejected (%s); regenerating",
-                      name, "; ".join(stale))
+    if cached:
+        record_cache_event("wrapper", "hit")
+        return bind_registration(mapped, entry_dir / "robot.so", mapped_meta)
+    if mapped:
+        _log.info("grid_rbd: cache pointer for %s rejected (%s); regenerating",
+                  name, "; ".join(stale))
 
     # Generate sources into a private staging dir, then content-address them.
     _sweep_dead_staging_dirs(cache_dir / "store")

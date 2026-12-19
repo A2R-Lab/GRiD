@@ -49,7 +49,7 @@ from ._cache import (_KEY_SCHEMA, _arch_loadable, _sweep_dead_staging_dirs, cano
                      default_cache_dir, detect_cuda_arch, effective_cuda_archs, keymap_lookup,
                      keymap_record, package_version, read_build_inputs, stale_hit_reasons,
                      write_build_inputs)
-from ._compile import _model_code_options, _nvcc_default_flags, _build_jobs, find_nvcc, generate_grid_cuh
+from ._compile import _model_code_options, _model_inputs, _nvcc_default_flags, _build_jobs, find_nvcc, generate_grid_cuh
 from ._store import entry_metadata, publish_entry, publish_object, staging_dir
 from ._consumer_toolchain import resolve_consumer_toolchain
 from ._consumer_dependencies import discover_dependencies
@@ -238,7 +238,8 @@ def _code_options(urdf_path: Path, cuda_arch: int, *, floating_base, ee_joint_na
                   assume_unit_quaternions: bool = False, planar_base: bool = False) -> dict[str, Any]:
     if dtype not in ("float32", "float64"):
         raise ValueError(f"dtype must be 'float32' or 'float64', got {dtype!r}")
-    opts = _model_code_options(Path(urdf_path).read_bytes(), locals(), launch_profile=launch_config_profile)
+    opts = _model_code_options(Path(urdf_path).read_bytes(), launch_profile=launch_config_profile,
+                               **_model_inputs(locals()))
     opts["cuda_arch"] = int(cuda_arch)
     if contact_frames:
         opts["contact_frames"] = [str(n) for n in contact_frames]

@@ -72,30 +72,35 @@ def _launch_config_options(urdf_bytes: bytes, floating_base: bool, cuda_arch: in
     return options
 
 
-def _model_code_options(urdf_bytes, arguments, *, launch_profile):
-    """Common header inputs after each caller has resolved its own defaults.
-
-    Read only fields declared by BuildOptions and the explicit options below.
-    Indexing is intentional: a missing parameter must fail before a cache hit.
-    """
+def _model_inputs(arguments):
+    """Project public parameters once. Exclude user names, paths and runtime state."""
     from dataclasses import fields
     from grid_codegen.build_options import BuildOptions
-    from ._cache import has_quaternion_coordinates
 
     model = BuildOptions(**{f.name: arguments[f.name] for f in fields(BuildOptions)})
+    return dict(model=model, **{k: arguments[k] for k in (
+        "ee_joint_names", "dtype", "cost_frames", "assume_unit_quaternions",
+        "cuda_arch", "launch_config_robot")})
+
+
+def _model_code_options(urdf_bytes, *, model, ee_joint_names, dtype, cost_frames,
+                        assume_unit_quaternions, cuda_arch, launch_config_robot, launch_profile):
+    """Common header inputs after each caller has resolved its own defaults."""
+    from ._cache import has_quaternion_coordinates
+
     opts = model.code_options()
-    opts["ee_joint_names"] = list(arguments["ee_joint_names"] or ())
-    if arguments["dtype"] == "float64":
+    opts["ee_joint_names"] = list(ee_joint_names or ())
+    if dtype == "float64":
         opts["dtype"] = "float64"
-    if arguments["cost_frames"]:
-        opts["cost_frames"] = [str(n) for n in arguments["cost_frames"]]
-    if arguments["assume_unit_quaternions"] and has_quaternion_coordinates(urdf_bytes, model.floating_base):
+    if cost_frames:
+        opts["cost_frames"] = [str(n) for n in cost_frames]
+    if assume_unit_quaternions and has_quaternion_coordinates(urdf_bytes, model.floating_base):
         opts["assume_unit_quaternions"] = True
     if launch_profile is not None:
         opts["launch_config_profile"] = str(launch_profile)
     opts.update(_launch_config_options(
-        urdf_bytes, model.floating_base, arguments["cuda_arch"], opts.get("launch_config_profile", "ffi"),
-        override=arguments["launch_config_robot"], planar_base=model.planar_base))
+        urdf_bytes, model.floating_base, cuda_arch, opts.get("launch_config_profile", "ffi"),
+        override=launch_config_robot, planar_base=model.planar_base))
     return opts
 
 
