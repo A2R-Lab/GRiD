@@ -116,7 +116,9 @@ _SERIES5 = """__device__ __forceinline__ T series5(T x, double c0, double c1, do
     return static_cast<T>(c0) + x*(static_cast<T>(c1) + x*(static_cast<T>(c2)
         + x*(static_cast<T>(c3) + x*static_cast<T>(c4))));
 }"""
-_COEFFICIENT = rf"{_NUM}(?:\s*/\s*{_NUM})?"
+# Integer division (e.g. -1/6) would silently zero a series coefficient.
+_DECIMAL = r"-?\d+\.\d+"
+_COEFFICIENT = rf"{_DECIMAL}(?:\s*/\s*{_DECIMAL})?"
 _SERIES_CALL = re.compile(rf"\bseries5<T>\((?:x|theta\*theta)(?:,\s*{_COEFFICIENT}){{5}}\)")
 
 
@@ -124,6 +126,7 @@ def _check_series(source):
     if "series5<T>(" not in source:
         return source
     code = "\n".join(map(code_of, source.splitlines()))
+    assert len(re.findall(r"\bseries5\s*\(", code)) == 1, "unexpected GLASS series5 definition"
     assert " ".join(_SERIES5.split()) in " ".join(code.split()), "review GLASS series5 arithmetic"
     assert len(_SERIES_CALL.findall(code)) == code.count("series5<T>("), "review GLASS series5 arguments"
     # Keep line numbers and any computations before or after the call visible.
@@ -248,7 +251,9 @@ def test_series_coefficients_require_constants_and_casts_before_arithmetic():
     assert not impure_lines(source)
     with pytest.raises(AssertionError, match="series5 arithmetic"):
         impure_lines(source.replace("static_cast<T>(c2)", "c2"))
-    for bad in (call.replace("theta*theta", "2.0*theta"), call.replace("-1.0/720.0", "x/720.0"),
+    with pytest.raises(AssertionError, match="series5 definition"):
+        impure_lines(source + "\n" + _SERIES5.replace("static_cast<T>(c2)", "c2"))
+    for bad in (call.replace("1.0/2.0", "1/2"), call.replace("theta*theta", "2.0*theta"), call.replace("-1.0/720.0", "x/720.0"),
                 "series5<T>(x, 1, 2, 3, 4, x)"):
         with pytest.raises(AssertionError, match="series5 arguments"):
             impure_lines(source.replace(call, bad))
