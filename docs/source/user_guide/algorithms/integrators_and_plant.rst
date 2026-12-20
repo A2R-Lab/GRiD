@@ -171,6 +171,18 @@ with Jacobian ``J``: value ``sum_i a(r_i)``, gradient ``J^T a'(r)`` and
 Gauss-Newton Hessian ``J^T diag(a''(r)) J``. The activation functions are
 ``activation_value``, ``activation_slope`` and ``activation_curvature``.
 
+Both triangles of a weighted Jacobian product read operands in the same
+order. For finite results, the generated ``quadratic_state_cost_tangent_hessian``
+returns bitwise symmetric Gauss–Newton and full Newton matrices.
+``ACCUMULATE=true`` adds the same increment to each paired entry, preserving
+any difference in the incoming entries subject to rounding. This guarantee
+excludes moving-frame derivatives, separate output conversions and projections.
+
+Check ``grid_plant::tangent_state_hessian_symmetry == 1`` in a regenerated
+header or ``artifact.meta["model_association"].get("tangent_state_hessian_symmetry") == 1``
+on a validated consumer artifact. If the marker is absent, keep any downstream
+symmetry check. Installing a newer wheel leaves existing binaries unchanged.
+
 .. list-table:: Activations (``GRID_PLANT_ACTIVATION_*``)
    :header-rows: 1
    :widths: 26 74

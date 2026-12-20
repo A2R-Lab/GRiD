@@ -35,6 +35,7 @@ by the caller). An `isfinite` guard skips any side whose bound is +/-inf, so an
 unbounded joint contributes EXACTLY zero to value/gradient/hessian.
 """
 
+from ._cost_hessian import GRAM_INDICES
 from grid_codegen.helpers._code_generation_helpers import _gen_mjx_build_R_lines, gen_workspace_repoint_line
 from grid_codegen.algorithms._centroidal import (
     _gen_centroidal_call, _centroidal_inner_temp_mem_size, _centroidal_device_extra,
@@ -791,16 +792,9 @@ def gen_quadratic_state_cost_tangent(self):
     self.gen_add_code_line("void quadratic_state_cost_tangent_hessian(T *s_hess, const T *s_x, const T *s_x_des, const T *s_Q, T *s_scratch) {", True)
     self.gen_add_code_line("quadratic_state_cost_tangent_setup<T>(s_x, s_x_des, s_scratch);")
     self.gen_add_code_line("const T *s_eq = s_scratch; const T *s_Ji = &s_scratch[" + NV + " + 36];")
-    self.gen_add_parallel_loop("ind", str(tn * tn))
-    self.gen_add_code_line("int row = ind % " + TN + ";")
-    self.gen_add_code_line("int col = ind / " + TN + ";")
-    self.gen_add_code_line("T h = static_cast<T>(0);")
-    self.gen_add_code_line("if (row < 6 && col < 6) {")
-    self.gen_add_code_line("    for (int b = 0; b < 6; ++b) h += s_Ji[6*b + row] * s_Q[b] * s_Ji[6*b + col]; }")
-    self.gen_add_code_line("else if (row == col) { h = s_Q[row]; }")
-    self.gen_add_code_line("if (ACCUMULATE) { s_hess[ind] += h; } else { s_hess[ind] = h; }")
-    self.gen_add_end_control_flow()
-    self.gen_add_sync()
+    # The two ordered Lie terms are symmetric only in combination. Contract
+    # one triangle into the dead J6 slots before adding to any caller data.
+    self.gen_add_code_line("T *s_curvature = &s_scratch[" + NV + "];")
     self.gen_add_code_line("if constexpr (!GAUSS_NEWTON) {", True)
     self.gen_add_serial_ops()
     self.gen_add_code_lines([
@@ -810,22 +804,35 @@ def gen_quadratic_state_cost_tangent(self):
         "    for (int r = 0; r < 6; ++r) acc += s_Ji[6*r + b] * s_Q[r] * s_eq[r]; s_g6[b] = acc; }",
         "// term 1: -J (dM) J through e — d2Integrate at (q_des, eq), contracted with grad_q.",
         "grid::grid_d2Integrate_block<T, false>(s_eq, s_T2);",
-        "for (int i = 0; i < 6; ++i) { for (int k = 0; k < 6; ++k) {",
+        "for (int i = 0; i < 6; ++i) { for (int k = 0; k <= i; ++k) {",
         "    T acc = static_cast<T>(0);",
         "    for (int b = 0; b < 6; ++b) for (int c = 0; c < 6; ++c) for (int m = 0; m < 6; ++m)",
         "        acc += s_g6[b] * s_T2[36*b + 6*c + m] * s_Ji[6*c + i] * s_Ji[6*m + k];",
-        "    s_hess[k*" + TN + " + i] -= acc; } }",
+        "    s_curvature[6*i + k] = -acc; } }",
         "// term 2 (guide §7.z2 chart slope): + grad_q . d2Integrate(q, 0) — N(0)=I but dN(0)!=0.",
         "T zero6[6] = {static_cast<T>(0), static_cast<T>(0), static_cast<T>(0), static_cast<T>(0), static_cast<T>(0), static_cast<T>(0)};",
         "grid::grid_d2Integrate_block<T, false>(zero6, s_T2);",
-        "for (int i = 0; i < 6; ++i) { for (int k = 0; k < 6; ++k) {",
+        "for (int i = 0; i < 6; ++i) { for (int k = 0; k <= i; ++k) {",
         "    T acc = static_cast<T>(0);",
         "    for (int b = 0; b < 6; ++b) acc += s_g6[b] * s_T2[36*b + 6*i + k];",
-        "    s_hess[k*" + TN + " + i] += acc; } }",
+        "    s_curvature[6*i + k] += acc; } }",
     ])
     self.gen_add_end_control_flow()
     self.gen_add_sync()
     self.gen_add_end_control_flow()
+    self.gen_add_parallel_loop("ind", str(tn * tn))
+    self.gen_add_code_line("int row = ind % " + TN + ";")
+    self.gen_add_code_line("int col = ind / " + TN + ";")
+    self.gen_add_code_line(GRAM_INDICES)
+    self.gen_add_code_line("T h = static_cast<T>(0);")
+    self.gen_add_code_line("if (row < 6 && col < 6) {")
+    self.gen_add_code_line("    for (int b = 0; b < 6; ++b) h += s_Ji[6*b + gram_i] * s_Q[b] * s_Ji[6*b + gram_j];")
+    self.gen_add_code_line("    if constexpr (!GAUSS_NEWTON) h += s_curvature[6*gram_i + gram_j];")
+    self.gen_add_code_line("}")
+    self.gen_add_code_line("else if (row == col) { h = s_Q[row]; }")
+    self.gen_add_code_line("if (ACCUMULATE) { s_hess[ind] += h; } else { s_hess[ind] = h; }")
+    self.gen_add_end_control_flow()
+    self.gen_add_sync()
     self.gen_add_end_function()
 
     # ---- fused ----
@@ -1241,17 +1248,18 @@ def gen_ee_pos_cost(self, with_d2ee = False):
     self.gen_add_parallel_loop("ind", str(nx * nx))
     self.gen_add_code_line("int row = ind % " + str(nx) + ";")
     self.gen_add_code_line("int col = ind / " + str(nx) + ";")
+    self.gen_add_code_line(GRAM_INDICES)
     self.gen_add_code_line("T h = static_cast<T>(0);")
     self.gen_add_code_line("if (row < " + str(nv) + " && col < " + str(nv) + ") {")
     self.gen_add_code_line("    #pragma unroll")
     self.gen_add_code_line("    for (int r = 0; r < 3; ++r) {")
-    self.gen_add_code_line("        T Jri = s_end_effector_pose_gradient[6*" + str(nv) + "*EE + 6*row + r];")
-    self.gen_add_code_line("        T Jrj = s_end_effector_pose_gradient[6*" + str(nv) + "*EE + 6*col + r];")
+    self.gen_add_code_line("        T Jri = s_end_effector_pose_gradient[6*" + str(nv) + "*EE + 6*gram_i + r];")
+    self.gen_add_code_line("        T Jrj = s_end_effector_pose_gradient[6*" + str(nv) + "*EE + 6*gram_j + r];")
     self.gen_add_code_line("        h += Jri * s_W[r] * Jrj;")
     if with_d2ee:
         self.gen_add_code_line("        if constexpr (!GAUSS_NEWTON) {")
         self.gen_add_code_line("            T e   = s_end_effector_pose[6*EE + r] - s_p_des[r];")
-        self.gen_add_code_line("            T Hij = s_end_effector_pose_hessian[6*" + str(nv * nv) + "*EE + r*" + str(nv * nv) + " + row*" + str(nv) + " + col];")
+        self.gen_add_code_line("            T Hij = s_end_effector_pose_hessian[6*" + str(nv * nv) + "*EE + r*" + str(nv * nv) + " + gram_i*" + str(nv) + " + gram_j];")
         self.gen_add_code_line("            h += s_W[r] * e * Hij;")
         self.gen_add_code_line("        }")
     self.gen_add_code_line("    }")
@@ -1388,10 +1396,11 @@ def gen_com_cost(self):
     self.gen_add_code_line("T inv_m = static_cast<T>(1) / s_extra[0];")
     self.gen_add_parallel_loop("ind", str(nx * nx))
     self.gen_add_code_line("int row = ind % " + str(nx) + "; int col = ind / " + str(nx) + ";")
+    self.gen_add_code_line(GRAM_INDICES)
     self.gen_add_code_line("T h = static_cast<T>(0);")
     self.gen_add_code_line("if (row < " + str(nv) + " && col < " + str(nv) + ") {")
     self.gen_add_code_line("    #pragma unroll")
-    self.gen_add_code_line("    for (int r = 0; r < 3; ++r) { T Jri = s_A[r + 6*row] * inv_m; T Jrj = s_A[r + 6*col] * inv_m; h += Jri * s_W[r] * Jrj; }")
+    self.gen_add_code_line("    for (int r = 0; r < 3; ++r) { T Jri = s_A[r + 6*gram_i] * inv_m; T Jrj = s_A[r + 6*gram_j] * inv_m; h += Jri * s_W[r] * Jrj; }")
     self.gen_add_code_line("}")
     self.gen_add_code_line("if (ACCUMULATE) { s_hess[ind] += h; } else { s_hess[ind] = h; }")
     self.gen_add_end_control_flow()
@@ -1457,8 +1466,9 @@ def gen_momentum_cost(self):
     self.gen_add_code_line("if (s_hess) {", True)
     self.gen_add_parallel_loop("ind", str(nx*nx))
     self.gen_add_code_line(f"int row = ind % {nx}; int col = ind / {nx};")
+    self.gen_add_code_line(GRAM_INDICES)
     self.gen_add_code_line("T h = static_cast<T>(0);")
-    self.gen_add_code_line("for (int r = 0; r < 6; ++r) h += s_Jh[r + 6*row] * s_W[r] * s_Jh[r + 6*col];")
+    self.gen_add_code_line("for (int r = 0; r < 6; ++r) h += s_Jh[r + 6*gram_i] * s_W[r] * s_Jh[r + 6*gram_j];")
     self.gen_add_code_line("if (ACCUMULATE) s_hess[ind] += h; else s_hess[ind] = h;")
     self.gen_add_end_control_flow()
     self.gen_add_end_control_flow()
@@ -2794,6 +2804,7 @@ def gen_grid_plant(self, algorithms):
     if self.robot.floating_base:
         if getattr(self, "_lie_helpers_emitted", False) and not self.robot.robot_has_spherical():
             gen_quadratic_state_cost_tangent(self)
+            self.gen_add_code_line("inline constexpr int tangent_state_hessian_symmetry = 1;")
             self.gen_add_code_line("#define GRID_PLANT_HAS_TANGENT_STATE_COST 1")
             self._tangent_state_cost_emitted = True
         elif self.robot.robot_has_spherical():

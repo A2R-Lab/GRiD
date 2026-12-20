@@ -53,6 +53,10 @@ def _association_snapshot(entry, artifact_name):
     association=dict(schema=1,descriptor_id=descriptor['descriptor_id'],
                      header_sha256=hashlib.sha256(header_bytes).hexdigest(),
                      artifact_sha256=file_digest(entry/artifact_name))
+    # This capability belongs to the generated plant and its paired binary.
+    # Leave old associations unchanged when the function or marker is absent.
+    if re.search(r"^[ \t]*inline constexpr int tangent_state_hessian_symmetry = 1;[ \t]*$", header, re.MULTILINE):
+        association["tangent_state_hessian_symmetry"] = 1
     return descriptor, association
 
 

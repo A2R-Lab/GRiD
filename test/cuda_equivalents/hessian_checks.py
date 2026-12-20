@@ -24,3 +24,11 @@ def assert_velocity_hessian_symmetric(block):
     vv = np.asarray(block)
     assert np.isfinite(vv).all()
     np.testing.assert_allclose(vv, vv.swapaxes(-2, -1), rtol=2e-4, atol=2e-4)
+
+
+def assert_bitwise_symmetric(matrix, label):
+    """Check both triangles, including the sign of zero. Reject nonfinite pairs."""
+    a = np.asarray(matrix)
+    assert a.ndim == 2 and a.shape[0] == a.shape[1], label
+    assert np.isfinite(a).all(), label
+    assert a.tobytes() == a.T.tobytes(), f"{label}: max skew {np.max(np.abs(a - a.T))}"

@@ -25,6 +25,7 @@ terms sit on grid::frame_jacobian_inner through a caller-scratch evaluator.
 `cost_menu_params<T>`; a term whose activation entry is GRID_PLANT_ACTIVATION_NONE
 is skipped.
 """
+from ._cost_hessian import GRAM_INDICES
 import numpy as np
 
 
@@ -339,8 +340,9 @@ def gen_linear_feature_cost(self):
     self.gen_add_parallel_loop("ind", "N * N")
     self.gen_add_code_line("int row = ind % N;")
     self.gen_add_code_line("int col = ind / N;")
+    self.gen_add_code_line(GRAM_INDICES)
     self.gen_add_code_line("T h = static_cast<T>(0);")
-    self.gen_add_code_line("for (int m = 0; m < M; ++m) h += s_A[m + M * row] * s_scratch[m] * s_A[m + M * col];")
+    self.gen_add_code_line("for (int m = 0; m < M; ++m) h += s_A[m + M * gram_i] * s_scratch[m] * s_A[m + M * gram_j];")
     self.gen_add_code_line("if (ACCUMULATE) { s_hess[row + LD * col] += h; } else { s_hess[row + LD * col] = h; }")
     self.gen_add_end_control_flow()
     self.gen_add_end_function()
@@ -497,8 +499,9 @@ def gen_frame_position_cost(self):
         self.gen_add_code_line(l)
     self.gen_add_parallel_loop("ind", str(nx * nx))
     self.gen_add_code_line("int row = ind % " + NX + "; int col = ind / " + NX + ";")
+    self.gen_add_code_line(GRAM_INDICES)
     self.gen_add_code_line("T h = static_cast<T>(0);")
-    self.gen_add_code_line("if (row < " + NV + " && col < " + NV + ") { for (int r = 0; r < 3; ++r) { " + _bound_reads("r") + " T p = s_X[12 + r]; h += s_J[6 * row + r] * activation_curvature<T>(activation, s_W[r], p - s_p_des[r], eps, p, lo, hi) * s_J[6 * col + r]; } }")
+    self.gen_add_code_line("if (row < " + NV + " && col < " + NV + ") { for (int r = 0; r < 3; ++r) { " + _bound_reads("r") + " T p = s_X[12 + r]; h += s_J[6 * gram_i + r] * activation_curvature<T>(activation, s_W[r], p - s_p_des[r], eps, p, lo, hi) * s_J[6 * gram_j + r]; } }")
     self.gen_add_code_line("if (ACCUMULATE) { s_hess[ind] += h; } else { s_hess[ind] = h; }")
     self.gen_add_end_control_flow()
     self.gen_add_end_function()
@@ -581,8 +584,9 @@ def gen_frame_orientation_cost(self):
         else:
             self.gen_add_parallel_loop("ind", str(nx * nx))
             self.gen_add_code_line("int row = ind % " + NX + "; int col = ind / " + NX + ";")
+            self.gen_add_code_line(GRAM_INDICES)
             self.gen_add_code_line("T h = static_cast<T>(0);")
-            self.gen_add_code_line("if (row < " + NV + " && col < " + NV + ") { for (int r = 0; r < 3; ++r) h += s_J[6 * row + 3 + r] * activation_curvature<T>(activation, s_W[r], s_X[r], eps) * s_J[6 * col + 3 + r]; }")
+            self.gen_add_code_line("if (row < " + NV + " && col < " + NV + ") { for (int r = 0; r < 3; ++r) h += s_J[6 * gram_i + 3 + r] * activation_curvature<T>(activation, s_W[r], s_X[r], eps) * s_J[6 * gram_j + 3 + r]; }")
             self.gen_add_code_line("if (ACCUMULATE) { s_hess[ind] += h; } else { s_hess[ind] = h; }")
             self.gen_add_end_control_flow()
         self.gen_add_end_function()
@@ -713,8 +717,9 @@ def gen_frame_velocity_cost(self):
         self.gen_add_code_line(l)
     self.gen_add_parallel_loop("ind", str(nx * nx))
     self.gen_add_code_line("int row = ind % " + NX + "; int col = ind / " + NX + ";")
+    self.gen_add_code_line(GRAM_INDICES)
     self.gen_add_code_line("T h = static_cast<T>(0);")
-    self.gen_add_code_line("for (int r = 0; r < 6; ++r) { " + _bound_reads("r") + " T cu = activation_curvature<T>(activation, s_W[r], s_v[r] - s_v_des[r], eps, s_v[r], lo, hi); int c = row; T jr = " + jx + "; c = col; T jc = " + jx + "; h += jr * cu * jc; }")
+    self.gen_add_code_line("for (int r = 0; r < 6; ++r) { " + _bound_reads("r") + " T cu = activation_curvature<T>(activation, s_W[r], s_v[r] - s_v_des[r], eps, s_v[r], lo, hi); int c = gram_i; T jr = " + jx + "; c = gram_j; T jc = " + jx + "; h += jr * cu * jc; }")
     self.gen_add_code_line("if (ACCUMULATE) { s_hess[ind] += h; } else { s_hess[ind] = h; }")
     self.gen_add_end_control_flow()
     self.gen_add_end_function()
@@ -795,8 +800,9 @@ def gen_state_cost_tangent(self):
     per_entry("curvature")
     self.gen_add_parallel_loop("ind", str(tn * tn))
     self.gen_add_code_line("int row = ind % " + TN + "; int col = ind / " + TN + ";")
+    self.gen_add_code_line(GRAM_INDICES)
     self.gen_add_code_line("T h = static_cast<T>(0);")
-    self.gen_add_code_line("if (row < 6 && col < 6) { for (int b = 0; b < 6; ++b) h += s_Ji[6 * b + row] * s_a[b] * s_Ji[6 * b + col]; } else if (row == col) { h = s_a[row]; }")
+    self.gen_add_code_line("if (row < 6 && col < 6) { for (int b = 0; b < 6; ++b) h += s_Ji[6 * b + gram_i] * s_a[b] * s_Ji[6 * b + gram_j]; } else if (row == col) { h = s_a[row]; }")
     self.gen_add_code_line("if (ACCUMULATE) { s_hess[ind] += h; } else { s_hess[ind] = h; }")
     self.gen_add_end_control_flow()
     self.gen_add_sync()

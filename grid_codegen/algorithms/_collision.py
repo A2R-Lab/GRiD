@@ -22,6 +22,7 @@ from pathlib import Path
 
 import warnings
 
+from ._cost_hessian import GRAM_INDICES
 import numpy as np
 
 
@@ -1222,9 +1223,10 @@ def gen_collision_namespace(self, tiers):
     self.gen_add_code_line("collision_distance_gradient<T, RESOURCE_TIER>(s_dist, s_ddist, s_q, d_robotModel, env, s_sphere_pos, s_sphere_r, s_normal, s_pos_grad, d_workspace);")
     self.gen_add_parallel_loop("ind", str(nv * nv))
     self.gen_add_code_line("int row = ind % " + str(nv) + "; int col = ind / " + str(nv) + ";")
+    self.gen_add_code_line(GRAM_INDICES)
     self.gen_add_code_line("T h = static_cast<T>(0);")
     self.gen_add_code_line("for (int i = 0; i < NUM_COLLISION_SPHERES; ++i) {", True)
-    self.gen_add_code_line("if ((margin - s_dist[i]) > static_cast<T>(0)) h += weight * s_ddist[i*" + str(nv) + " + row] * s_ddist[i*" + str(nv) + " + col];")
+    self.gen_add_code_line("if ((margin - s_dist[i]) > static_cast<T>(0)) h += weight * s_ddist[i*" + str(nv) + " + gram_i] * s_ddist[i*" + str(nv) + " + gram_j];")
     self.gen_add_end_control_flow()
     self.gen_add_code_line("if (ACCUMULATE) { s_hess[ind] += h; } else { s_hess[ind] = h; }")
     self.gen_add_end_control_flow()
@@ -1729,9 +1731,10 @@ def _gen_collision_namespace_capsule(self, tiers):
     self.gen_add_code_line("collision_distance_gradient<T, RESOURCE_TIER>(s_dist, s_ddist, s_q, d_robotModel, env, s_seg_pos, s_row_r, s_normal, s_t, s_pos_grad, d_workspace);")
     self.gen_add_parallel_loop("ind", str(nv * nv))
     self.gen_add_code_line("int row = ind % " + str(nv) + "; int col = ind / " + str(nv) + ";")
+    self.gen_add_code_line(GRAM_INDICES)
     self.gen_add_code_line("T h = static_cast<T>(0);")
     self.gen_add_code_line("for (int i = 0; i < NUM_COLLISION_ROWS; ++i) {", True)
-    self.gen_add_code_line("if ((margin - s_dist[i]) > static_cast<T>(0)) h += weight * s_ddist[i*" + str(nv) + " + row] * s_ddist[i*" + str(nv) + " + col];")
+    self.gen_add_code_line("if ((margin - s_dist[i]) > static_cast<T>(0)) h += weight * s_ddist[i*" + str(nv) + " + gram_i] * s_ddist[i*" + str(nv) + " + gram_j];")
     self.gen_add_end_control_flow()
     self.gen_add_code_line("if (ACCUMULATE) { s_hess[ind] += h; } else { s_hess[ind] = h; }")
     self.gen_add_end_control_flow()

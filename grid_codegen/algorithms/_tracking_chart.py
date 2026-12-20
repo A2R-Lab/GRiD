@@ -35,9 +35,15 @@ __device__ inline void tracking_chart_terms(
                     out[vi] += J[i*n+r] * weight[vs+r] * error[r];
                 out[nv+vi] += weight[nv+vi] * velocity_error;
             } else {
-                for (int j = 0; j < n; ++j)
+                // One owner per chart block. Add the same increment to each
+                // destination independently, including when out already has costs.
+                for (int j = 0; j <= i; ++j) {
+                    T h = T(0);
                     for (int r = 0; r < n; ++r)
-                        out[(vs+j)*nx+vi] += J[i*n+r] * weight[vs+r] * J[j*n+r];
+                        h += J[i*n+r] * weight[vs+r] * J[j*n+r];
+                    out[(vs+j)*nx+vi] += h;
+                    if (i != j) out[vi*nx+vs+j] += h;
+                }
                 out[(nv+vi)*(nx+1)] += weight[nv+vi];
             }
         }
@@ -72,8 +78,11 @@ __device__ inline void tracking_chart_terms(
                 } else {
                     const T curvature = grid_plant_log_barrier_hess<T>(q[a], lo, hi, mu);
                     for (int j = 0; j < n; ++j)
-                        for (int i = 0; i < n; ++i)
-                            out[(vs+j)*nx+vs+i] += curvature*lift[i]*lift[j];
+                        for (int i = j; i < n; ++i) {
+                            const T h = curvature*lift[i]*lift[j];
+                            out[(vs+j)*nx+vs+i] += h;
+                            if (i != j) out[(vs+i)*nx+vs+j] += h;
+                        }
                     if (n == 6 && a < 3) {
                         for (int j = 0; j < 3; ++j) {
                             const int u = (j+1)%3, v = (j+2)%3;

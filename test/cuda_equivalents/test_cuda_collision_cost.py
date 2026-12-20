@@ -35,6 +35,11 @@ RUNNER_SOURCE = Path(__file__).with_name("cuda_collision_cost_runner.cu")
 @pytest.mark.developer_only
 @pytest.mark.robot_smoke
 def test_collision_cost_fd(tmp_path):
+    for geometry in ("sphere", "capsule"):
+        _check_collision_cost(tmp_path, geometry)
+
+
+def _check_collision_cost(tmp_path, geometry):
     urdf = robot_urdf("iiwa14")
     if not urdf.exists():
         pytest.skip("iiwa14.urdf not found")
@@ -42,8 +47,12 @@ def test_collision_cost_fd(tmp_path):
         robot = parse_from_source(str(urdf), floating_base=False)
         if robot is None:
             pytest.skip("iiwa14 URDF parse failed")
-        spec = collision_spec_from_urdf(robot, str(urdf), resolution=0.06)
-        build_dir = tmp_path / "collision_cost"
+        if geometry == "capsule":
+            from test.cuda_equivalents.test_cuda_collision_native import _two_row_spec
+            spec = _two_row_spec(robot, 3, 6, radius=0.1)
+        else:
+            spec = collision_spec_from_urdf(robot, str(urdf), resolution=0.06)
+        build_dir = tmp_path / geometry
         build_dir.mkdir()
         header = build_dir / "grid.cuh"
         # SPLIT codegen: collision emission is collision_spec-driven; the list only
@@ -60,6 +69,8 @@ def test_collision_cost_fd(tmp_path):
     exe = build_dir / "cuda_collision_cost_runner.exe"
     cmd = [nvcc, *kernel_flags(), "-gencode", f"arch=compute_{arch},code=sm_{arch}",
            "-I", str(build_dir), "-I", str(COLLISION_INCLUDE), "-o", str(exe), str(runner_copy)]
+    if geometry == "capsule":
+        cmd.insert(1, "-DTEST_CAPSULE")
     result = cached_nvcc_run(cmd, cwd=build_dir, capture_output=True, text=True)
     if result.returncode != 0:
         pytest.fail(f"cost runner compile FAILED.\ncmd: {' '.join(cmd)}\nstderr:\n{result.stderr}")

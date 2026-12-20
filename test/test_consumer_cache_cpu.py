@@ -444,3 +444,27 @@ def test_numerics_changes_consumer_pointer_content_and_object(consumer, monkeypa
     second = consumer.build()
     assert first.content_key != second.content_key
     assert second.compiled and unit_key() != previous
+
+
+def test_tangent_symmetry_is_tied_to_the_generated_plant(consumer, monkeypatch):
+    from grid_assets import robot_urdf
+    from grid_rbd._compile import generate_grid_cuh
+
+    marker = "tangent_state_hessian_symmetry"
+    assert marker not in consumer.build().meta["model_association"]
+    monkeypatch.setattr(artifacts, "generate_grid_cuh", generate_grid_cuh)
+    consumer.urdf.write_text(robot_urdf("go2").read_text())
+    options = dict(floating_base=True, algorithm_list=["integrator"], enable_mujoco_kernels=False)
+    built = consumer.build(**options)
+    assert built.meta["model_association"][marker] == 1
+    assert not consumer.build(**options).compiled
+    loaded = artifacts.load_artifact("cpu-probe", "robot", cache_dir=consumer.urdf.parent/"cache",
+                                     cuda_arch=120)
+    assert loaded.meta["model_association"][marker] == 1
+    path = built.store_dir / "meta.json"
+    meta = json.loads(path.read_text())
+    del meta["model_association"][marker]
+    path.write_text(json.dumps(meta))
+    with pytest.raises(artifacts.ArtifactIncompatibleError, match="association"):
+        artifacts.load_artifact("cpu-probe", "robot", cache_dir=consumer.urdf.parent/"cache",
+                                cuda_arch=120)

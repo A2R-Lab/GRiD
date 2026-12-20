@@ -16,6 +16,7 @@ import subprocess
 import numpy as np
 import pytest
 
+from test.cuda_equivalents.hessian_checks import assert_bitwise_symmetric
 from test.cuda_equivalents.model_codegen import generator_for, project_from_source
 from RBDReference.tests.model_sources import resolve_robot_spec
 from test.cuda_equivalents.command_cache import cached_nvcc_run
@@ -100,4 +101,4 @@ def test_full_momentum_contract(tmp_path, robot, base, dtype, tier):
                                                atol=tol * max(1., np.max(np.abs(expected))),
                                                err_msg=tag)
                 actual_h = out[1+2*nv:].reshape((2*nv, 2*nv), order="F")
-                np.testing.assert_allclose(actual_h, actual_h.T, rtol=tol, atol=tol)
+                assert_bitwise_symmetric(actual_h, tag)

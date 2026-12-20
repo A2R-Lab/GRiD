@@ -12,6 +12,12 @@ repository. Everything below describes the packaged A2R-Lab releases.
 
 ## Unreleased
 
+- Generated cost Hessians evaluate both triangles of weighted Jacobian
+  products in the same order. This removes roundoff skew that could reject
+  a valid floating-base state cost. Regenerate headers and rebuild cached
+  artifacts to pick up the change. Expect last-bit differences on fixed arms
+  too. Check the generated tangent-state marker before relying on symmetry.
+
 - Updated the bundled GLASS headers to `5313b4b` for the opt-in
   `glass::pcg_checked` solver. Generated plant code now compiles when a
   consumer includes the top-level `glass.cuh` before a vendored `grid.cuh`.
