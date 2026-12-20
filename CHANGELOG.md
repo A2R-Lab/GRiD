@@ -12,6 +12,12 @@ repository. Everything below describes the packaged A2R-Lab releases.
 
 ## Unreleased
 
+- Fixed direct C++ cost accumulation with MuJoCo output. Raw state,
+  end-effector position and center-of-mass costs now rotate only the new
+  derivatives. Previously even zero weights could rotate earlier terms.
+  The optional end-effector eigenvalue floor now applies to the new term
+  alone in both conventions. Regenerate headers and rebuild to pick up the fix.
+
 - Generated cost Hessians evaluate both triangles of weighted Jacobian
   products in the same order. This removes roundoff skew that could reject
   a valid floating-base state cost. Regenerate headers and rebuild cached

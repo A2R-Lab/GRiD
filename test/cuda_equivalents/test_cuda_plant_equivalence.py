@@ -273,6 +273,66 @@ def _check_tracking_chart(out, project_model, q, v, u, target=None):
                                    atol=2e-4, rtol=2e-4, err_msg=key)
 
 
+def _check_cost_accumulation(build_dir, nq, nv):
+    """Check independent stored-coordinate and tangent blocks after two additions."""
+    arch = _detect_cuda_arch()
+    exe, _ = cached_nvcc_executable(
+        [Path(__file__).with_name("cuda_cost_accumulation_runner.cu"), build_dir / "grid.cuh"],
+        [*kernel_flags(), f"-arch=sm_{arch}"], exe_name="cuda_cost_accumulation_runner.exe",
+        fallback_dir=build_dir, what="CUDA cost accumulation",
+    )
+    data = subprocess.check_output([str(exe)], timeout=300)
+    # xyzw = (1,2,3,4)/sqrt(30). The rotation axis must not coincide with the seed.
+    rotation = np.array([[4, -20, 22], [28, 10, 4], [-10, 20, 20]]) / 30
+    names = ("raw", "com", "ee_gn", "ee_newton", "ee_projected")
+    width = nq + nv
+    stride = width + width**2
+    offset = 0
+    for dtype in (np.float32, np.float64):
+        shape = (2, 4, len(names), stride)
+        values = np.frombuffer(data, dtype, np.prod(shape), offset).reshape(shape)
+        offset += values.nbytes
+        seed = ((np.arange(len(names)*stride) % 17 - 8) / 16).astype(dtype).reshape(len(names), stride)
+        assert np.isfinite(values).all()
+        for k, name in enumerate(names):
+            n = width if k == 0 else 2*nv
+            start = nq if k == 0 else 0
+            G = np.eye(n)
+            G[start:start+3, start:start+3] = rotation
+            for weight_index, (pin, mj, once, twice) in enumerate(values[:, :, k]):
+                zero = weight_index == 0
+                label = f"{name} {dtype} zero={zero}"
+                for section, frame in ((slice(0, n), lambda a: G @ a),
+                                       (slice(width, width+n*n), lambda a: G @ a @ G.T)):
+                    def view(row):
+                        block = row[section]
+                        return block if block.size == n else block.reshape(n, n, order="F")
+                    local, converted = view(pin), view(mj)
+                    if converted.ndim == 2:
+                        assert_bitwise_symmetric(converted, label)
+                    # Only the optional projection can add a positive floor at zero weight.
+                    if zero and (name != "ee_projected" or converted.ndim == 1):
+                        np.testing.assert_array_equal(converted, 0, err_msg=label)
+                        np.testing.assert_array_equal(view(once), view(seed[k]), err_msg=label)
+                        np.testing.assert_array_equal(view(twice), view(seed[k]), err_msg=label)
+                    # Floating-point dot products and additions may contract differently.
+                    tol = 32 * np.finfo(dtype).eps
+                    np.testing.assert_allclose(converted, frame(local), rtol=tol, atol=tol, err_msg=label)
+                    if name == "ee_projected" and converted.ndim == 2:
+                        # Project in the output frame independently. The rotation is
+                        # orthogonal, so this must commute with flooring the q-block.
+                        newton = view(values[weight_index, 1, names.index("ee_newton")])
+                        eig, basis = np.linalg.eigh(newton[:nv, :nv].astype(np.float64))
+                        if not zero:
+                            assert eig.min() < 0, label
+                        expected = np.zeros((n, n))
+                        expected[:nv, :nv] = (basis * np.maximum(eig, 0.01)) @ basis.T
+                        np.testing.assert_allclose(converted, expected, rtol=tol, atol=tol, err_msg=label)
+                    np.testing.assert_allclose(view(once), view(seed[k])+converted, rtol=tol, atol=tol, err_msg=label)
+                    np.testing.assert_allclose(view(twice), view(once)+converted, rtol=tol, atol=tol, err_msg=label)
+    assert offset == len(data)
+
+
 @pytest.mark.cuda_equivalence
 @pytest.mark.developer_only
 @pytest.mark.robot_smoke
@@ -290,6 +350,8 @@ def test_cuda_plant_matches_reference(tmp_path, robot_id, base_mode):
     build_dir = tmp_path / f"{robot_id}_{base_mode}_plant"
     build_dir.mkdir()
     _generate_header(project_model, build_dir)
+    if (robot_id, base_mode) == ("go2", "floating"):
+        _check_cost_accumulation(build_dir, project_model.nq, project_model.nv)
     executable, cmd = _compile_runner(build_dir, base_mode)
 
     nq, nv = project_model.nq, project_model.nv
