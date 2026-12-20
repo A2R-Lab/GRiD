@@ -35,9 +35,9 @@ RUNNER = Path(__file__).with_name("cuda_safe_init_runner.cu")
 URDF = REPO / "grid_assets" / "robots" / "iiwa14.urdf"
 
 
-def _gen(out, *, algorithm_list=None, **kw):
+def _gen(out, *, algorithm_list=None, namespace="grid", **kw):
     robot = parse_from_source(str(URDF), floating_base=False)
-    gen = generator_for(robot, DEBUG_MODE=False, NEED_PRINT_MAT=False, FILE_NAMESPACE="grid")
+    gen = generator_for(robot, DEBUG_MODE=False, NEED_PRINT_MAT=False, FILE_NAMESPACE=namespace)
     gen.gen_all_code(algorithm_list=algorithm_list or ["inverse_dynamics", "forward_dynamics"], output_path=str(out),
                      enable_mujoco_kernels=False, **kw)
     return gen, out.read_text()
@@ -97,10 +97,22 @@ def test_vendor_glass_false_compiles_against_top_level_glass_and_runs(tmp_path):
     (build / "coexist.cu").write_text(
         '#include "glass.cuh"\n#include "plant.cuh"\n'
         'int main() { return 0; }\n')
+    # A global alias could shadow a second robot in the same translation unit.
+    # Both sibling namespaces must find their own model, even with ::grid present.
+    from test.cuda_equivalents.test_cuda_collision_native import _two_row_spec
+    robot = parse_from_source(str(URDF), floating_base=False)
+    _gen(build / "named.cuh", namespace="arm", emit_plant=True,
+         collision_spec=_two_row_spec(robot, 0, 3, 0.1),
+         algorithm_list=["inverse_dynamics", "end_effector_pose", "end_effector_pose_gradient"])
+    (build / "named.cu").write_text(
+        'namespace grid {}\n#include "named.cuh"\n'
+        'static_assert(GRID_RBD_NUM_EES == arm::NUM_EES);\n'
+        'int main() { return 0; }\n')
     arch = _detect_cuda_arch()
-    for src, exe in (("coexist.cu", "coexist.exe"), (RUNNER.name, "runner.exe"), ("sizers.cu", "sizers.exe")):
+    for src, exe in (("named.cu", "named.exe"), ("coexist.cu", "coexist.exe"), (RUNNER.name, "runner.exe"), ("sizers.cu", "sizers.exe")):
         r = cached_nvcc_run(["nvcc", *kernel_flags(), f"-arch=sm_{arch}", "-I", str(build),
-                            "-I", str(GLASS_ROOT), f"-DGRID_TEST_XI_SIZE={xi.group(1)}",
+                            "-I", str(GLASS_ROOT), "-I", str(REPO / "grid_codegen" / "collision"),
+                            f"-DGRID_TEST_XI_SIZE={xi.group(1)}",
                             f"-DGRID_TEST_JL_SIZE={jl.group(1)}", "-o", str(build / exe), str(build / src)],
                            capture_output=True, text=True)
         assert r.returncode == 0, f"{src} failed to compile against the top-level GLASS:\n{r.stderr[-4000:]}"

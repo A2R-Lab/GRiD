@@ -947,7 +947,7 @@ class GRiDCodeGenerator:
             _ee_sfx = ident_suffix(fixed_target_name) if _ee_named else ""
             self.gen_add_code_lines([
                 "// ---- grid_rbd EE binding entry-point aliases (single named target routes here) ----",
-                "#define GRID_RBD_NUM_EES " + ("1" if _ee_named else "grid::NUM_EES"),
+                "#define GRID_RBD_NUM_EES " + ("1" if _ee_named else self.file_namespace + "::NUM_EES"),
                 "#define GRID_RBD_EE_POSE_FN end_effector_pose" + _ee_sfx,
                 "#define GRID_RBD_EE_POSE_GRADIENT_FN end_effector_pose_gradient" + _ee_sfx,
                 "#define GRID_RBD_EE_POSE_HESSIAN_FN end_effector_pose_hessian" + _ee_sfx,
