@@ -8,9 +8,11 @@ fit, and the outputs do not show it. A fixed offset is only right in a kernel
 that runs as one block.
 
 :func:`check_workspace_addressing` reads the finished header and raises if a
-kernel breaks the rule. It follows the arena pointer through local names, so a
-slice taken from an already offset pointer is accepted and an unslotted copy of
-the base is not.
+kernel breaks the rule. The rule is strict so that it needs no knowledge of
+control flow: in a kernel that loops over states, every single use of an arena
+pointer (an ``unsigned char *`` or ``*workspace*`` parameter) is
+``d_workspace[<slot>*<stride> ...]`` or the same sum, with the arena's own stride and no other mention of the state index. Copying the
+base pointer, or passing it on whole, is refused.
 """
 from __future__ import annotations
 
@@ -18,12 +20,14 @@ import re
 
 _COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
 _KERNEL = re.compile(r"__global__\s+(?:__\w+__\s*\((?:[^()]|\([^()]*\))*\)\s+)*void\s+(\w+)\s*\(")
-_STATE_LOOP = re.compile(r"\+=\s*gridDim\.x\s*\*\s*gridDim\.y")
-_ASSIGN = re.compile(r"^\s*(?:[\w:]+(?:<[^<>]*>)?\s*\*\s*(?:const\s+|__restrict__\s+)*)?(\w+)\s*=(?!=)\s*(.*)$", re.S)
-_SLOT = "grid_workspace_slot()"
-# One capacity-sized buffer has the arena's parameter name and is allocated per
-# state by the bindings (grid_plant_step_hessian).
-_PER_STATE_STRIDE = re.compile(r"^k\s*\*\s*PLANT_HESSIAN_WORKSPACE_BYTES_PER_TIMESTEP<T>\(\)")
+_ARENA_PARAMETER = re.compile(r"unsigned\s+char\s*\*\s*(?:__restrict__\s*)?(\w+)|\*\s*(?:__restrict__\s*)?(\w*workspace\w*)")
+_STATE_LOOP = re.compile(r"\bfor\s*\(\s*(?:const\s+)?\w+\s+(\w+)\s*=\s*(?:\(\w+\)\s*)?blockIdx\.x\b")
+_NS = r"(?:\w+::)*"
+_SLICE = re.compile(rf"\s*[\[+]\s*{_NS}grid_workspace_slot\(\)\s*\*\s*{_NS}GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>\(\)\s*(?=[\]+:;)])")
+# One capacity-sized buffer is allocated per state by the bindings
+# (grid_plant_step_hessian), for one kernel.
+_PER_STATE_KERNEL = "plant_step_hessian_kernel"
+_PER_STATE_SLICE = re.compile(rf"\s*\[\s*k\s*\*\s*{_NS}PLANT_HESSIAN_WORKSPACE_BYTES_PER_TIMESTEP<T>\(\)\s*\]")
 
 
 def _close(text, start, pair="{}"):
@@ -37,37 +41,34 @@ def _close(text, start, pair="{}"):
 
 
 def _problems(name, params, body):
-    if not re.search(r"\bd_workspace\b", params):
+    arenas = [a or b for a, b in _ARENA_PARAMETER.findall(params)]
+    if not arenas:
         return
-    loops = bool(_STATE_LOOP.search(body))
-    if not loops:
+    states = set(_STATE_LOOP.findall(body))
+    if not states:
         if not name.endswith("_single_timing"):
             yield f"{name}: takes the workspace but neither strides over states nor is a single-state kernel"
         return
-    unslotted = {"d_workspace"}
-    for statement in re.split(r"[;{}]", body):
-        used = [n for n in unslotted if re.search(rf"\b{n}\b", statement)]
-        assign = _ASSIGN.match(statement)
-        target, value = assign.groups() if assign else (None, statement)
-        if not used or re.fullmatch(r"\s*(?:\(void\)\s*\w+\s*)+", statement):
-            if target in unslotted and target != "d_workspace":
-                unslotted.discard(target)
+    for use in re.finditer(rf"\b(?:{'|'.join(arenas)})\b", body):
+        after = body[use.end():]
+        if re.search(r"\(void\)\s*$", body[:use.start()]) and re.match(r"\s*;", after):
             continue
-        if _SLOT in value:
-            unslotted.discard(target)
+        if re.match(r"\s*\?", after):
+            continue  # a null test
+        if name == _PER_STATE_KERNEL and _PER_STATE_SLICE.match(after):
             continue
-        index = re.search(r"\bd_workspace\s*\[(.*)\]", value, re.S)
-        if index and _PER_STATE_STRIDE.match(index[1].strip()):
-            continue
-        if assign and re.fullmatch(r"[\w\s*<>(),]*", value) and not index:
-            unslotted.add(target)  # a plain copy of the base: judged where it is used
-            continue
-        yield f"{name}: workspace addressed without the block slot: {' '.join(statement.split())[:160]}"
+        if _SLICE.match(after):
+            rest = re.split(r"[;,:]", after[_SLICE.match(after).end():], maxsplit=1)[0]
+            if not any(re.search(rf"\b{re.escape(k)}\b", rest) for k in states | {"blockIdx"}):
+                continue
+        start = max(body.rfind(c, 0, use.start()) for c in ";{}") + 1
+        statement = " ".join(body[start:use.end() + 100].split(";")[0].split())
+        yield f"{name}: workspace addressed without the block slot: {statement[:160]}"
 
 
-def workspace_problems(header):
-    """Descriptions of every kernel that addresses the arena wrongly."""
-    code = _COMMENT.sub(" ", header)
+def workspace_problems(code):
+    """Descriptions of every kernel in ``code`` that addresses the arena wrongly."""
+    code = _COMMENT.sub(" ", code)
     kernels = list(_KERNEL.finditer(code))
     found = []
     if len(kernels) != len(re.findall(r"\b__global__\b", code)):
