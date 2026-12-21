@@ -16,7 +16,7 @@ diff harness before the swap (see auto_dispatch_design_2026-08-28.md).
 
 Emitter rules worth knowing:
 - out_size_expr is ALWAYS emitted parenthesized — additive expressions are
-  precedence-load-bearing inside `batch * <expr> * sizeof(T)` (a stripped
+  precedence-load-bearing inside `(size_t)batch * <expr> * sizeof(T)` (a stripped
   paren here was the bug class the offline harness caught).
 - Three generated regions (REGIONS): the C-ABI bodies, the kernel_max_threads
   branch table (incr-4a), and the mjx twin bodies (incr-4b — 30 twins from the
@@ -1361,7 +1361,6 @@ def emit_torch_body(key: str) -> str:
           f"grid_clamp_threads_for({_clamp_target(key, ksym, targs)}, grid_rbd_launch_threads_n<grid::{algo}>(g_ctx, batch)), {smem_bytes_call(spec)}, stream>>>(",
           f"        {kargs});",
           f'    grid_torch_check_launch("{ksym}");']
-    batch_sz = "(size_t)batch" if spec.hoist_out_size else "batch"
     out_arg = kernel_launch_args(spec, "torch")[0]
     if spec.out_pitch_expr:
         pitch = _surface_size(spec.__class__(**{**spec.__dict__, "out_size_expr": spec.out_pitch_expr}))[1]
@@ -1369,7 +1368,7 @@ def emit_torch_body(key: str) -> str:
                  f"{pitch} * sizeof(T), {copy_size} * sizeof(T), batch, cudaMemcpyDeviceToDevice, stream);")
     else:
         L.append(f"    cudaMemcpyAsync(out.data_ptr<T>(), {out_arg}, "
-                 f"{batch_sz} * {copy_size} * sizeof(T), cudaMemcpyDeviceToDevice, stream);")
+                 f"(size_t)batch * {copy_size} * sizeof(T), cudaMemcpyDeviceToDevice, stream);")
     L.extend(_reset_force(spec, "torch"))
     if role == "fwd":
         L.append("    grid_torch_stamp_write(g_ctx, stream, stamp_out);")
@@ -1497,14 +1496,14 @@ def emit_jax_handler(key: str) -> str:
     if spec.hoist_out_size:
         L.append(f"    const int out_size = {spec.out_size_expr};")
         L.append(f"    cudaMemcpyAsync(out->typed_data(), {out_arg}, "
-                 f"batch * out_size * sizeof(T), cudaMemcpyDeviceToDevice, stream);")
+                 f"(size_t)batch * out_size * sizeof(T), cudaMemcpyDeviceToDevice, stream);")
     elif spec.out_pitch_expr:
         pitch = _surface_size(spec.__class__(**{**spec.__dict__, "out_size_expr": spec.out_pitch_expr}))[1]
         L.append(f"    cudaMemcpy2DAsync(out->typed_data(), {copy_size} * sizeof(T), {out_arg}, "
                  f"{pitch} * sizeof(T), {copy_size} * sizeof(T), batch, cudaMemcpyDeviceToDevice, stream);")
     else:
         L.append(f"    cudaMemcpyAsync(out->typed_data(), {out_arg}, "
-                 f"batch * {copy_size} * sizeof(T), cudaMemcpyDeviceToDevice, stream);")
+                 f"(size_t)batch * {copy_size} * sizeof(T), cudaMemcpyDeviceToDevice, stream);")
     L.extend(_reset_force(spec, "jax"))
     L.append("    return ffi::Error::Success();")
     L.append("}")

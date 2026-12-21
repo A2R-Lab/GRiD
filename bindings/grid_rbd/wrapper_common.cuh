@@ -361,12 +361,12 @@ static inline void pack_q_qd_u(GridCtx *ctx, const T* q, const T* qd, const T* u
     const int stride = 3 * num_joints;
     const int pad = num_joints - num_vel;
     for (int t = 0; t < batch; ++t) {
-        T* row = &g_data->h_q_qd_u[t * stride];
-        std::memcpy(&row[0], &q[t * num_joints], num_joints * sizeof(T));
-        std::memcpy(&row[num_joints], &qd[t * num_vel], num_vel * sizeof(T));
+        T* row = &g_data->h_q_qd_u[(size_t)t * stride];
+        std::memcpy(&row[0], &q[(size_t)t * num_joints], num_joints * sizeof(T));
+        std::memcpy(&row[num_joints], &qd[(size_t)t * num_vel], num_vel * sizeof(T));
         if (pad > 0) std::memset(&row[num_joints + num_vel], 0, pad * sizeof(T));
         if (u) {
-            std::memcpy(&row[2 * num_joints], &u[t * num_vel], num_vel * sizeof(T));
+            std::memcpy(&row[2 * num_joints], &u[(size_t)t * num_vel], num_vel * sizeof(T));
             if (pad > 0) std::memset(&row[2 * num_joints + num_vel], 0, pad * sizeof(T));
         }
     }
@@ -379,8 +379,8 @@ static inline void pack_qdd(GridCtx *ctx, const T* qdd, int batch)
     GRID_RBD_CTX_LOCALS(ctx);
     const int nj = grid::NUM_JOINTS, nv = grid::NUM_VEL;
     for (int t = 0; t < batch; ++t) {
-        std::memcpy(&g_data->h_qdd[t * nj], &qdd[t * nv], nv * sizeof(T));
-        if (nj > nv) std::memset(&g_data->h_qdd[t * nj + nv], 0, (nj - nv) * sizeof(T));
+        std::memcpy(&g_data->h_qdd[(size_t)t * nj], &qdd[(size_t)t * nv], nv * sizeof(T));
+        if (nj > nv) std::memset(&g_data->h_qdd[(size_t)t * nj + nv], 0, (nj - nv) * sizeof(T));
     }
 }
 
@@ -389,7 +389,7 @@ static inline void pack_qdd(GridCtx *ctx, const T* qdd, int batch)
 static inline void unpack_rows(T* dst, const T* src, int batch, int width, int pitch)
 {
     for (int t = 0; t < batch; ++t)
-        std::memcpy(&dst[t * width], &src[t * pitch], width * sizeof(T));
+        std::memcpy(&dst[(size_t)t * width], &src[(size_t)t * pitch], width * sizeof(T));
 }
 
 // ─── external-force helper ───────────────────────────────────────────────────
