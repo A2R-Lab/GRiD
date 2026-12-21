@@ -1301,6 +1301,13 @@ def gen_add_shared_memory_helpers(self):
         "    return cudaSuccess;",
         "}",
         "",
+        "// The requested grid, or `limit` blocks in a row where it has more than that. The product is formed",
+        "// in 64 bits: 65536 x 32768 blocks is negative as an int.",
+        "__host__ inline dim3 grid_fit_blocks(dim3 blocks, int limit) {",
+        "    const unsigned long long most = limit > 0 ? limit : 0;",
+        "    return static_cast<unsigned long long>(blocks.x)*blocks.y > most ? dim3(static_cast<unsigned>(most),1,1) : blocks;",
+        "}",
+        "",
         "__host__ inline cudaError_t grid_begin_l2_persisting(cudaStream_t stream, void *ptr, size_t bytes) {",
         "#if GRID_CUDA_ENABLE_L2_PERSISTING && CUDART_VERSION >= 11000",
         "    if (ptr == nullptr || bytes == 0) { return cudaSuccess; }",
@@ -1371,24 +1378,27 @@ def gen_add_workspace_slot_count(self, count_var = "num_timesteps"):
         "hd_data->workspace_timestep_slots < " + count_var + ") ? "
         "hd_data->workspace_timestep_slots : " + count_var + ";")
 
+def _gen_add_fitted_launch(self, launch_lines, grid_name, limit):
+    """Emit kernel-launch line(s) on `block_dimms` capped to `limit` blocks. Each
+    `<<<block_dimms,` becomes `<<<grid_name,`; other lines (sync, timing) pass through."""
+    subbed = [line.replace("<<<block_dimms,", "<<<" + grid_name + ",") for line in launch_lines]
+    if subbed == list(launch_lines):
+        raise RuntimeError("fitted launch: no `<<<block_dimms,` launch found in launch_lines")
+    self.gen_add_code_line(f"dim3 {grid_name} = grid_fit_blocks(block_dimms, {limit});")
+    self.gen_add_code_lines(subbed)
+
 def gen_add_workspace_clamped_launch(self, launch_lines, emit_count = True, count_var = "num_timesteps"):
     """Emit batch kernel-launch line(s) with the grid clamped to the workspace
     slot count. Kernels index the workspace arena per-BLOCK (grid_workspace_slot),
     so correctness requires gridDim <= workspace_timestep_slots; the grid-stride
     loop then covers all num_timesteps with fewer concurrent blocks. In the
     memory-comfortable default (slots == num_timesteps) the clamp is a no-op and
-    the launch shape is exactly the caller's block_dimms. Every launch line's
-    `<<<block_dimms,` is rewritten to `<<<_ws_grid,`; non-launch lines (sync,
-    timing) pass through verbatim. emit_count=False when the caller already
-    emitted _grid_ws_n via gen_add_workspace_slot_count (e.g. for an L2 pin)."""
+    the launch shape is exactly the caller's block_dimms. emit_count=False when the
+    caller already emitted _grid_ws_n via gen_add_workspace_slot_count (e.g. for an
+    L2 pin)."""
     if emit_count:
         self.gen_add_workspace_slot_count(count_var)
-    subbed = [line.replace("<<<block_dimms,", "<<<_ws_grid,") for line in launch_lines]
-    if subbed == list(launch_lines):
-        raise RuntimeError("gen_add_workspace_clamped_launch: no `<<<block_dimms,` launch found in launch_lines")
-    self.gen_add_code_line("dim3 _ws_grid = block_dimms;")
-    self.gen_add_code_line("if ((int)(_ws_grid.x*_ws_grid.y*_ws_grid.z) > _grid_ws_n) { _ws_grid = dim3(_grid_ws_n,1,1); }")
-    self.gen_add_code_lines(subbed)
+    _gen_add_fitted_launch(self, launch_lines, "_ws_grid", "_grid_ws_n")
 
 class ArenaLayout(NamedTuple):
     """The FINAL resolved inputs a shared-arena emission receives.

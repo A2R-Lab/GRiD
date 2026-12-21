@@ -4,9 +4,9 @@ Only requested identification builds emit these helpers. The FD inner retains
 its symmetric-upper inverse in the first nv*nv entries of its scratch arena.
 The sensitivity consumes that inverse after a block barrier, before reuse.
 """
-from grid_codegen.kernel_sigs import kernel_definition
+from grid_codegen.kernel_sigs import HostSpec, kernel_definition
 from grid_codegen.armature import supported_slots
-from grid_codegen.helpers._code_generation_helpers import gen_workspace_repoint_line
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper, gen_workspace_repoint_line
 
 
 def gen_armature_identification(self):
@@ -88,14 +88,15 @@ def gen_armature_identification(self):
         self.gen_add_end_control_flow()
         self.gen_add_end_control_flow()
     self.gen_add_end_function()
+    gen_host_wrapper(self, HostSpec("forward_dynamics_armature_gradient"), False, False,
+                     compressed=False, mujoco=False)
     self.gen_add_code_lines([
-        "template <typename T, gridDataKind KIND = GRID_DATA_ALL, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>",
-        "__host__ void forward_dynamics_armature_gradient(gridData<T, KIND> *hd_data, const robotModel<T> *d_robotModel, T *d_f_ext, T gravity, int num_timesteps, dim3 block_dimms, dim3 thread_dimms, cudaStream_t *streams) {",
-        "    gpuErrchk(cudaMemcpyAsync(hd_data->d_q_qd_u, hd_data->h_q_qd_u, size_t(3)*NUM_JOINTS*num_timesteps*sizeof(T), cudaMemcpyHostToDevice, streams[0]));",
-        "    gpuErrchk(cudaStreamSynchronize(streams[0]));",
-        "    block_dimms.x = min(block_dimms.x, static_cast<unsigned>(hd_data->workspace_timestep_slots));",
-        "    forward_dynamics_armature_gradient_kernel<T, RESOURCE_TIER><<<block_dimms, thread_dimms, FORWARD_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_dqdd_da, hd_data->d_workspace, hd_data->d_q_qd_u, 3*NUM_JOINTS, d_robotModel, d_f_ext, gravity, num_timesteps);",
-        "    gpuErrchkKernel();",
-        "    gpuErrchk(cudaMemcpy(hd_data->h_dqdd_da, hd_data->d_dqdd_da, size_t(NUM_VEL)*NUM_ARMATURE_PARAMS*num_timesteps*sizeof(T), cudaMemcpyDeviceToHost));",
-        "}",
+        "gpuErrchk(cudaMemcpyAsync(hd_data->d_q_qd_u, hd_data->h_q_qd_u, size_t(3)*NUM_JOINTS*num_timesteps*sizeof(T), cudaMemcpyHostToDevice, streams[0]));",
+        "gpuErrchk(cudaStreamSynchronize(streams[0]));",
     ])
+    self.gen_add_workspace_clamped_launch([
+        "forward_dynamics_armature_gradient_kernel<T, RESOURCE_TIER><<<block_dimms, thread_dimms, FORWARD_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_dqdd_da, hd_data->d_workspace, hd_data->d_q_qd_u, 3*NUM_JOINTS, d_robotModel, d_f_ext, gravity, num_timesteps);",
+        "gpuErrchkKernel();",
+    ])
+    self.gen_add_code_line("gpuErrchk(cudaMemcpy(hd_data->h_dqdd_da, hd_data->d_dqdd_da, size_t(NUM_VEL)*NUM_ARMATURE_PARAMS*num_timesteps*sizeof(T), cudaMemcpyDeviceToHost));")
+    self.gen_add_end_function()
