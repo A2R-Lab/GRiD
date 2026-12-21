@@ -235,7 +235,7 @@ def gen_kinetic_energy_regressor_host(self, mode=0):
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code, kernel_errcheck=True)
     self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"kinetic_energy_regressor\", KINETIC_ENERGY_REGRESSOR_DYNAMIC_SHARED_MEM_BYTES<T>()));")
-    self.gen_add_code_lines(func_call_code)
+    self.gen_add_host_launch(func_call_code, single_call_timing)
     if not compute_only:
         self.gen_add_code_lines([
             "// finally transfer the result back into the gridData host buffer (hd_data->d_ke_regressor -> hd_data->h_ke_regressor)",
@@ -437,7 +437,7 @@ def gen_potential_energy_regressor_host(self, mode=0):
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code, kernel_errcheck=True)
     self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"potential_energy_regressor\", POTENTIAL_ENERGY_REGRESSOR_DYNAMIC_SHARED_MEM_BYTES<T>()));")
-    self.gen_add_code_lines(func_call_code)
+    self.gen_add_host_launch(func_call_code, single_call_timing)
     if not compute_only:
         self.gen_add_code_lines([
             "// finally transfer the result back into the gridData host buffer (hd_data->d_pe_regressor -> hd_data->h_pe_regressor)",

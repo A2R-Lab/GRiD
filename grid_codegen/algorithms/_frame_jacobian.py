@@ -468,7 +468,7 @@ def gen_frame_jacobian_host(self, mode=0):
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
     self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"frame_jacobian\", FRAME_JACOBIAN_DYNAMIC_SHARED_MEM_BYTES<T>()));")
-    self.gen_add_code_lines(func_call_code)
+    self.gen_add_host_launch(func_call_code, single_call_timing)
     if not compute_only:
         gen_emit_host_result_transfer(self, "h_frame_jacobian", "d_frame_jacobian", "6*NUM_VEL*", single_call_timing)
     if single_call_timing:
@@ -827,7 +827,7 @@ def gen_frame_jacobian_dot_host(self, mode=0):
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
     self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"frame_jacobian_dot\", FRAME_JACOBIAN_DOT_DYNAMIC_SHARED_MEM_BYTES<T>()));")
-    self.gen_add_code_lines(func_call_code)
+    self.gen_add_host_launch(func_call_code, single_call_timing)
     if not compute_only:
         gen_emit_host_result_transfer(self, "h_frame_jacobian_dot", "d_frame_jacobian_dot", "6*NUM_VEL*", single_call_timing)
     if single_call_timing:
@@ -1027,7 +1027,7 @@ def _gen_frame_kin_host(self, name, mode, bytes_macro, out_expr="6*"):
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
     self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"" + name + "\", " + bytes_macro + "<T>()));")
-    self.gen_add_code_lines(func_call_code)
+    self.gen_add_host_launch(func_call_code, single_call_timing)
     if not compute_only:
         gen_emit_host_result_transfer(self, "h_" + name, "d_" + name, out_expr, single_call_timing)
     if single_call_timing:

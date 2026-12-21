@@ -361,7 +361,7 @@ def gen_end_effector_pose_host(self, mode = 0, fixed_target_name = ""):
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
     self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"end_effector_pose\", END_EFFECTOR_POSE_DYNAMIC_SHARED_MEM_BYTES<T>()));")
-    self.gen_add_code_lines(func_call_code)
+    self.gen_add_host_launch(func_call_code, single_call_timing)
     if not compute_only:
         # then transfer memory back
         gen_emit_host_result_transfer(self, "h_end_effector_pose", "d_end_effector_pose", "6*NUM_EES*", single_call_timing)

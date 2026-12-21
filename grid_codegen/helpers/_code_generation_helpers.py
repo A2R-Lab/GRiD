@@ -1400,6 +1400,15 @@ def gen_add_workspace_clamped_launch(self, launch_lines, emit_count = True, coun
         self.gen_add_workspace_slot_count(count_var)
     _gen_add_fitted_launch(self, launch_lines, "_ws_grid", "_grid_ws_n")
 
+def gen_add_host_launch(self, launch_lines, single_call_timing):
+    """Emit the launch line(s) of a kernel that uses no workspace. A batch launch is
+    capped to one block per timestep: further blocks have no work, and a stride above
+    INT_MAX would wrap the kernel's int timestep counter."""
+    if single_call_timing:
+        self.gen_add_code_lines(launch_lines)
+    else:
+        _gen_add_fitted_launch(self, launch_lines, "_batch_grid", "num_timesteps")
+
 class ArenaLayout(NamedTuple):
     """The FINAL resolved inputs a shared-arena emission receives.
 
