@@ -4,6 +4,9 @@ robotModel/gridData structs) and gen_init_gridData. H4 move from
 GRiDCodeGenerator.py (2026-08-27, verbatim — the ~80-attribute self-state
 contract with the algorithm emitters is unchanged; see the audit before
 restructuring internals)."""
+from contextlib import contextmanager
+from dataclasses import dataclass
+
 import numpy as np
 
 from .helpers._gpu_err import legacy_wrapper_lines
@@ -1654,182 +1657,160 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
                              + (["    T *d_dqdd_da;", "    T *h_dqdd_da;"] if armature_identification else [])
                              + ["};"])
 
-def _derive_device_bytes_lines(code_lines):
-    """Derive the body of gridData_device_bytes from THE SAME init_gridData
-    line list, so the byte count and the carve can never drift: identical
-    #if GRID_HAS_* / if (needs_*) structure, one grid_pool_align(size) add per
-    cudaMalloc, and the workspace block mirrored on the ws_slots parameter
-    (env/auto-fit lines dropped — the CALLER of the bytes fn decides slots;
-    the pool-mode init branch consumes the same declared count). Any
-    unclassified cudaMalloc raises at codegen time; the runtime referee is
-    pool.used == gridData_device_bytes(slots) after a pool-mode init
-    (asserted by the bindings' install path)."""
-    import re as _re
-    alloc = _re.compile(r"^(\s*)gpuErrchk\(cudaMalloc\(\(void\*\*\)&hd_data->\w+, (.+)\)\);$")
-    ws_i = next(i for i, l in enumerate(code_lines) if "workspace arena LAST" in l)
-    out = ["size_t _total = 0;"]
-    for line in code_lines[:ws_i]:
-        s = line.strip()
-        m = alloc.match(line)
-        if m:
-            out.append(m.group(1) + "_total += grid_pool_align(" + m.group(2) + ");")
-        elif (s.startswith("#if") or s.startswith("#endif")
-              or s.startswith("const bool needs_") or s.startswith("if (needs_")
-              or s == "}"):
-            out.append(line)
-        elif s.startswith("const int ") or s.startswith("const size_t "):
-            # Function-local decls feeding a later cudaMalloc size (the
-            # multi-target MT_*_SLOTS pair is the only site today) must ride
-            # into the bytes body too — dropping them leaves the transcribed
-            # size exprs referencing undefined identifiers (grid.cuh failed
-            # to COMPILE on MT robots, 2026-09-10 full pass, cuda_04).
-            out.append(line)
-        elif "cudaMalloc" in line:
-            raise RuntimeError("unclassified cudaMalloc in init_gridData: " + line)
-    ws_tail = code_lines[ws_i:]
-    cond = next(l for l in ws_tail if l.strip().startswith("if (needs_dynamics ||"))
-    gate_open = [l for l in ws_tail if l.strip().startswith("#if")]
-    gate_close = [l for l in ws_tail if l.strip().startswith("#endif")]
-    out += gate_open + [
-        cond,
-        "        const size_t _ws_per_ts = GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()*GRID_WORKSPACE_SLOTS;",
-        "        int _ws_slots = ws_slots < 1 ? 1 : (ws_slots < NUM_TIMESTEPS ? ws_slots : NUM_TIMESTEPS);",
-        "        _total += grid_pool_align(_ws_per_ts*(size_t)_ws_slots);",
-        "    }"] + gate_close + ["return _total;"]
-    return out
+
+@dataclass(frozen=True)
+class _Buffer:
+    """One gridData member, in allocation order. Sizes are C++ bytes except zeroed host arrays (counts)."""
+    name: str
+    size: str
+    storage: str       # 'device' (256-aligned slab or cudaMalloc), 'host', or 'zero'
+    guards: tuple      # enclosing preprocessor and KIND conditions
+    indent: int
 
 
-# ─── library-safe arena (HJCD ask part 2, 2026-09-22) ───────────────────────
-# Both derived from the ONE init_gridData line list, so the checked
-# constructor, its rollback and close_grid_checked release exactly what was
-# allocated (the legacy close_grid kept a hand-written free list).
-import re as _re_ck
-_CK_ALLOC = _re_ck.compile(r"^(\s*)gpuErrchk\((grid_device_alloc\((?:_pool, )?\(void\*\*\)&hd_data->(\w+),.*)\);(\s*\}?\s*(?://.*)?)$")
-_CK_GPU = _re_ck.compile(r"^(\s*)gpuErrchk\((.*)\);(\s*\}?\s*(?://.*)?)$")
-_CK_HOST = _re_ck.compile(r"^(\s*)hd_data->(h_\w+) = (grid_host_alloc<T>\(.*\)|\(T \*\)calloc\(.*\));(\s*\}?\s*(?://.*)?)$")
+class _Arena:
+    """Emit one allocation plan as a checked constructor, byte query and release.
 
+    Host allocations never enter the slab. The caller owns the slab and rewinds
+    its cursor. C++ guards are shared across all three projections, including
+    the workspace. No C++ line has to be parsed to recover its meaning.
+    """
+    def __init__(self):
+        self.members = {}
+        self.guards = ()
+        self.init = [
+            "grid_device_pool_t *_pool = (pool != nullptr) ? pool : &grid_device_pool();",
+            "*out = nullptr;",
+            "gridData<T, KIND> *hd_data = (gridData<T, KIND> *)GRID_HOST_ALLOC(calloc(1, sizeof(gridData<T, KIND>)));",
+            'if (hd_data == nullptr) { return grid_fail(failed_op, "calloc(gridData)", cudaErrorMemoryAllocation); }',
+            "hd_data->pool = _pool;",
+        ]
+        self.size = ["size_t _total = 0;"]
+        self.release = ["cudaError_t first = cudaSuccess;", "if (hd_data == nullptr) { return first; }"]
 
-def _ck_op_name(expr):
-    callee = expr.split("(", 1)[0].strip()
-    m = _re_ck.search(r"hd_data->(\w+)", expr)
-    return callee + "(" + (m.group(1) if m else "") + ")"
+    def common(self, line):
+        self.init.append(line)
+        self.release.append(line)
+        self.size.append(line)
 
+    def comment(self, line):
+        self.init.append(line)
+        self.release.append(line)
 
-def _checked_init_lines(code_lines):
-    """init_gridData's body with every allocation/copy guarded: on the first
-    failure everything this attempt acquired is released and the failed op is
-    named; `*out` is published on success only."""
-    out = []
-    for line in code_lines:
-        st = line.strip()
-        if st.startswith("gridData<T, KIND> *hd_data = (gridData<T, KIND> *)calloc("):
-            out.append("*out = nullptr;")
-            out.append("gridData<T, KIND> *hd_data = (gridData<T, KIND> *)GRID_HOST_ALLOC(calloc(1, sizeof(gridData<T, KIND>)));")
-            out.append("if (hd_data == nullptr) { return grid_fail(failed_op, \"calloc(gridData)\", cudaErrorMemoryAllocation); }")
-            out.append("hd_data->pool = _pool;")
-            continue
-        m = _CK_ALLOC.match(line) or _CK_GPU.match(line)
-        if m:
-            indent, expr, suffix = m.group(1), m.group(2), m.group(m.lastindex)
-            out.append(indent + "{ cudaError_t _e = GRID_CUDA_CALL(" + expr + "); if (_e != cudaSuccess) { "
-                       "release_gridData_members<T, KIND>(hd_data); free(hd_data); "
-                       "return grid_fail(failed_op, \"" + _ck_op_name(expr) + "\", _e); } }" + suffix)
-            continue
-        m = _CK_HOST.match(line)
-        if m:
-            indent, member, expr, suffix = m.group(1), m.group(2), m.group(3), m.group(4)
-            out.append(indent + "hd_data->" + member + " = (T *)GRID_HOST_ALLOC(" + expr + "); "
-                       "if (hd_data->" + member + " == nullptr) { release_gridData_members<T, KIND>(hd_data); free(hd_data); "
-                       "return grid_fail(failed_op, \"host_alloc(" + member + ")\", cudaErrorMemoryAllocation); }" + suffix)
-            continue
-        if st == "return hd_data;":
-            out.append("*out = hd_data;")
-            out.append("return cudaSuccess;")
-            continue
-        assert "gpuErrchk(" not in line and "grid_host_alloc<T>(" not in line, (
-            "init_gridData line not covered by the checked transform: " + line)
-        out.append(line)
-    return out
+    def dimension(self, line):
+        self.init.append(line)
+        self.size.append(line)
 
+    @contextmanager
+    def guard(self, condition, *, cpp=False, indent=0):
+        if not condition:
+            yield
+            return
+        prefix = " " * indent
+        self.common(prefix + ("#if " + condition if cpp else "if (" + condition + ") {"))
+        self.guards += ((cpp, condition),)
+        try:
+            yield
+        finally:
+            self.guards = self.guards[:-1]
+            self.common(prefix + ("#endif" if cpp else "}"))
 
-def _release_lines(code_lines):
-    """release_gridData_members body: every device buffer through
-    grid_device_free (pool-aware), every host buffer through grid_host_free,
-    same #if / needs_ structure as the allocation; null members skipped; the
-    first cleanup error is recorded, never thrown or exited."""
-    out = ["cudaError_t first = cudaSuccess;", "if (hd_data == nullptr) { return first; }"]
-    skip_depth = 0  # inside a dropped block (e.g. the workspace auto-fit `else if {...}`)
-    for line in code_lines:
-        st = line.strip()
-        if skip_depth > 0:
-            skip_depth += st.count("{") - st.count("}")
-            assert not _CK_ALLOC.match(line) and not _CK_HOST.match(line), (
-                "allocation inside a block the release transform skips: " + line)
-            continue
-        if st.startswith("gridData<T, KIND> *hd_data =") or st == "return hd_data;":
-            continue
-        m = _CK_ALLOC.match(line)
-        if m:
-            indent, member, suffix = m.group(1), m.group(3), m.group(4)
-            out.append(indent + "grid_cleanup_device_free(hd_data->pool, hd_data->" + member + ", \"grid_device_free(" + member + ")\", &first, cleanup_op); hd_data->" + member + " = nullptr;" + suffix)
-            continue
-        m = _CK_GPU.match(line)
-        if m:
-            # memsets/copies/probes/L2 window: nothing to release; keep a trailing brace
-            if "}" in m.group(3):
-                out.append(m.group(1) + "}")
-            continue
-        m = _CK_HOST.match(line)
-        if m:
-            indent, member, suffix = m.group(1), m.group(2), m.group(4)
-            out.append(indent + "grid_host_free(hd_data->" + member + "); hd_data->" + member + " = nullptr;" + suffix)
-            continue
-        # Structural lines carry over (same #if / needs_ / brace shape as the
-        # allocation); everything else (size decls, env parsing, slot fits —
-        # they reference the constructor's NUM_TIMESTEPS) is dropped, and a
-        # dropped line that opens a block drops the block.
-        structural = (st.startswith("#if") or st.startswith("#endif") or st.startswith("#else")
-                      or st.startswith("const bool needs_") or st.startswith("if (needs_")
-                      or st in ("}", "{") or st.startswith("//") or st == "")
-        if structural:
-            out.append(line)
+    def call(self, op, args, member="", indent=4, suffix=""):
+        self.init.append(
+            " " * indent + "{ cudaError_t _e = GRID_CUDA_CALL(" + op + "(" + args + ")); if (_e != cudaSuccess) { "
+            "release_gridData_members<T, KIND>(hd_data); free(hd_data); "
+            'return grid_fail(failed_op, "' + op + "(" + member + ')", _e); } }' + suffix)
+
+    def buffer(self, name, size, storage, indent=4):
+        if name in self.members or "d_workspace" in self.members:
+            raise ValueError("duplicate buffer or buffer after workspace auto-fit: " + name)
+        record = _Buffer(name, size, storage, self.guards, indent)
+        self.members[name] = record
+        prefix = " " * record.indent
+        ptr = "hd_data->" + record.name
+        if record.storage == "device":
+            self.call("grid_device_alloc", "_pool, (void**)&" + ptr + ", " + record.size, record.name, record.indent)
+            self.size.append(prefix + "_total += grid_pool_align(" + record.size + ");")
+            self.release.append(prefix + "grid_cleanup_device_free(hd_data->pool, " + ptr +
+                                ', "grid_device_free(' + record.name + ')", &first, cleanup_op); ' + ptr + " = nullptr;")
+        elif record.storage in ("host", "zero"):
+            alloc = ("grid_host_alloc<T>(" + record.size + ")" if record.storage == "host" else
+                     "(T *)calloc(" + record.size + ", sizeof(T))")
+            self.init.append(prefix + ptr + " = (T *)GRID_HOST_ALLOC(" + alloc + "); if (" + ptr +
+                             " == nullptr) { release_gridData_members<T, KIND>(hd_data); free(hd_data); "
+                             'return grid_fail(failed_op, "host_alloc(' + record.name + ')", cudaErrorMemoryAllocation); }')
+            self.release.append(prefix + "grid_host_free(" + ptr + "); " + ptr + " = nullptr;")
         else:
-            skip_depth += st.count("{") - st.count("}")
-            assert skip_depth >= 0, "release transform: unbalanced drop at " + line
-    out.append("return first;")
-    return out
+            raise ValueError(record.storage)
+
+    def device(self, stem, size, indent=4):
+        self.buffer("d_" + stem, size, "device", indent)
+
+    def mirror(self, *stems):
+        for stem in stems:
+            self.buffer("h_" + stem, self.members["d_" + stem].size, "host")
+
+    def pair(self, stem, size, indent=4):
+        self.device(stem, size, indent)
+        self.buffer("h_" + stem, size, "host", indent)
+
+    def finish(self):
+        self.call("cudaStreamSynchronize", "0", indent=0)
+        self.init.extend(["*out = hd_data;", "return cudaSuccess;"])
+        self.size.append("return _total;")
+        self.release.append("return first;")
 
 
-def gen_init_gridData(self):
-    # 2a (h2_plus OOM): opt-in per-algo ALLOC GATING for the bench's solo exes.
-    # When gen_all_code(emit_alloc_gating=True), every LARGE per-algo output
-    # buffer's alloc gains an extra preprocessor guard
-    #     (!defined(GRID_ALLOC_GATE) || GRID_ALLOC_<ALGO> || ...)
-    # so a consumer compiled WITHOUT -DGRID_ALLOC_GATE still allocates
-    # everything (behavior-identical to the ungated header), while a solo
-    # bench exe passes -DGRID_ALLOC_GATE=1 plus -DGRID_ALLOC_<its algo>=1 and
-    # allocates ONLY the buffers its algo's host wrappers actually touch
-    # (h2_plus nv=81 x 1024 timesteps: d_f_ext_gradient_dq 12.2 GB + the two
-    # SO tensors 8.7 GB each + the 26.6 MB/timestep workspace arena sum past
-    # the card, killing EVERY solo exe at init_gridData). Guard key = the
-    # per_algo_bench PER_ALGO_SPECS key, uppercased, prefixed GRID_ALLOC_.
-    # Small shared buffers (inputs, d_c/d_qdd/d_Minv/d_M, kinematics /
-    # centroidal vectors) stay unconditional: the warmup path runs
-    # inverse_dynamics in every solo exe and cross-wrapper reads touch them.
-    # Default emit_alloc_gating=False emits the header BYTE-IDENTICAL.
+def _workspace(a, gating, condition, keys):
+    """Auto-fit last. A positive pool cap wins over the environment and auto-fit."""
+    a.comment("// workspace arena LAST: auto-fit slots to remaining device memory (see struct field).")
+    with a.guard(_ag_alloc_expr(keys) if gating else "", cpp=True, indent=4), a.guard(condition, indent=4):
+        a.dimension("        const size_t _ws_per_ts = GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()*GRID_WORKSPACE_SLOTS;")
+        a.size.append("        int _ws_slots = ws_slots < 1 ? 1 : (ws_slots < NUM_TIMESTEPS ? ws_slots : NUM_TIMESTEPS);")
+        a.init.extend([
+            "        int _ws_slots = NUM_TIMESTEPS;",
+            "        const char *_ws_env = getenv(\"GRID_WORKSPACE_TIMESTEP_SLOTS\");",
+            "        if (_pool->ws_slots > 0) { _ws_slots = _pool->ws_slots < NUM_TIMESTEPS ? _pool->ws_slots : NUM_TIMESTEPS; }",
+            "        else if (_ws_env != nullptr && atoi(_ws_env) > 0) { _ws_slots = atoi(_ws_env) < NUM_TIMESTEPS ? atoi(_ws_env) : NUM_TIMESTEPS; }",
+            "        else if (_ws_per_ts > 0) {",
+            "            size_t _ws_free = 0, _ws_total = 0;",
+        ])
+        a.call("cudaMemGetInfo", "&_ws_free, &_ws_total", indent=12)
+        if gating:
+            a.init.extend([
+                "            size_t _ws_reserve = 0; { const char *_r = getenv(\"GRID_WORKSPACE_RESERVE_MB\"); if (_r != nullptr && atoll(_r) > 0) { _ws_reserve = (size_t)atoll(_r) * 1048576ULL; } }",
+                "            const size_t _ws_budget = (_ws_free > _ws_free/10 + _ws_reserve) ? (_ws_free - _ws_free/10 - _ws_reserve) : 0;  // 10% + absolute reserve headroom",
+            ])
+        else:
+            a.init.append("            const size_t _ws_budget = _ws_free - _ws_free/10;  // 10% headroom")
+        a.init.extend([
+            "            if (_ws_per_ts*(size_t)NUM_TIMESTEPS > _ws_budget) {",
+            "                _ws_slots = (int)(_ws_budget/_ws_per_ts);",
+            "                if (_ws_slots < 1) { _ws_slots = 1; }  // one slot must fit; else the malloc below fails loudly",
+            "            }",
+            "        }",
+            "        hd_data->workspace_timestep_slots = _ws_slots;",
+        ])
+        size = "_ws_per_ts*(size_t)_ws_slots"
+        a.device("workspace", size, indent=8)
+        a.comment("        // L2-pin d_workspace for its lifetime. Spilled buffers")
+        a.comment("        // (Minv-F, FD's Minv-F, ABA's inner scratch, FDSVA_SO's df_du/Minv) are")
+        a.comment("        // recursion-hot — L2 pinning narrows the smem→HBM gap to smem→L2.")
+        a.call("grid_begin_l2_persisting", "0, hd_data->d_workspace, " + size, "d_workspace", indent=8)
+
+
+def _arena_plan(self):
+    a = _Arena()
     gating = getattr(self, "emit_alloc_gating", False)
-    _ag_expr = _ag_alloc_expr
 
-    def ag(*keys):
-        # appended to an existing "#if GRID_HAS_X" alloc guard
-        return (" && (" + _ag_expr(keys) + ")") if gating else ""
+    def feature(key, *aliases, gated=True):
+        cond = "GRID_HAS_" + key.upper()
+        if gating and gated:
+            cond += " && (" + _ag_alloc_expr((key,) + aliases) + ")"
+        return a.guard(cond, cpp=True, indent=4)
 
-    def ag_open(*keys):
-        # wraps a currently-unconditional alloc in its own #if block
-        return ["    #if " + _ag_expr(keys)] if gating else []
-
-    def ag_close():
-        return ["    #endif"] if gating else []
+    def solo(*keys):
+        return a.guard(_ag_alloc_expr(keys) if gating else "", cpp=True, indent=4)
 
     # Algos whose HOST WRAPPERS pass hd_data->d_workspace to a kernel (scan of
     # the generated wrappers, 2026-08-01). Everything NOT here (inverse_dynamics,
@@ -1857,251 +1838,140 @@ def gen_init_gridData(self):
     # These host calls accept KIND=KINEMATICS with USE_COMPRESSED_MEM.
     compressed = {"ccrba", "energy", "cmm_time_variation"}.intersection(self.generated_algorithms)
     q_qd_guard = "needs_dynamics || needs_kinematics" if compressed else "needs_dynamics"
-    code_lines = (["gridData<T, KIND> *hd_data = (gridData<T, KIND> *)calloc(1, sizeof(gridData<T, KIND>));",
-                  "const bool needs_dynamics = KIND == GRID_DATA_ALL || KIND == GRID_DATA_DYNAMICS;",
-                  "const bool needs_kinematics = KIND == GRID_DATA_ALL || KIND == GRID_DATA_KINEMATICS;",
-                  "// input variables used by dynamics and/or kinematics",
-                  "if (needs_dynamics || needs_kinematics) {", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_q_qd_u, 3*NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_q, NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    hd_data->h_q_qd_u = grid_host_alloc<T>(3*NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  "    hd_data->h_q = grid_host_alloc<T>(NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  "    // external forces (body-major 6*NUM_BODIES local-frame); zeroed so the", \
-                  "    // default (no-fext) path subtracts nothing. Users overwrite h_f_ext and", \
-                  "    // copy to d_f_ext to apply external forces.", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_f_ext, 6*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    gpuErrchk(cudaMemset(hd_data->d_f_ext, 0, 6*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    hd_data->h_f_ext = (T *)calloc(6*NUM_BODIES*size_t(NUM_TIMESTEPS), sizeof(T));", \
-                  "}", \
-                  "if (" + q_qd_guard + ") {", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_q_qd, 2*NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    hd_data->h_q_qd = grid_host_alloc<T>(2*NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  "}", \
-                  "// dynamics outputs and fallback workspace", \
-                  "if (needs_dynamics) {", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_c, NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_Minv, NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_qdd, NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_M, NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    #if GRID_HAS_INVERSE_DYNAMICS_GRADIENT" + ag("inverse_dynamics_gradient", "inverse_dynamics_gradient_mjx"), \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_dc_du, 2*NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    #endif", \
-                  "    #if GRID_HAS_FORWARD_DYNAMICS_GRADIENT" + ag("forward_dynamics_gradient", "forward_dynamics_gradient_mjx"), \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_df_du, 2*NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    #endif", \
-                  "    // f_ext gradient column (section A): dtau/dfext, dqdd/dfext are each nv x (6*NB)", \
-                  "    #if GRID_HAS_F_EXT_GRADIENT" + ag("f_ext_gradient"), \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_dtau_dfext, NUM_VEL*6*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_dqdd_dfext, NUM_VEL*6*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    #endif"]
-                  + ag_open("f_ext_gradient") + [
-                  "    hd_data->h_dtau_dfext = grid_host_alloc<T>(NUM_VEL*6*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T));",
-                  "    hd_data->h_dqdd_dfext = grid_host_alloc<T>(NUM_VEL*6*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T));"]
-                  + ag_close() + [
-                  "    // f_ext A.3: -dJ^T/dq = d(inverse_dynamics_gradient)/dfext, nv*6NB*nv (fixed base only; the largest per-timestep buffer)",
-                  "    // sizeof(T) leads so the byte count is size_t throughout: the element count",
-                  "    // alone overflows int on big robots (h2_plus nv=81 @N=1024: 3.06e9 > INT_MAX)",
-                  "    #if GRID_HAS_F_EXT_GRADIENT_DQ" + ag("f_ext_gradient_dq"),
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_f_ext_gradient_dq, sizeof(T)*NUM_VEL*6*NUM_BODIES*NUM_VEL*NUM_TIMESTEPS));",
-                  "    hd_data->h_f_ext_gradient_dq = grid_host_alloc<T>(sizeof(T)*NUM_VEL*6*NUM_BODIES*NUM_VEL*NUM_TIMESTEPS);",
-                  "    #endif",
-                  "    // R2: regressor Y and FD param-gradient dqdd/dpi (each nv x 10*NUM_BODIES)",
-                  "    #if GRID_HAS_INVERSE_DYNAMICS_REGRESSOR" + ag("inverse_dynamics_regressor"),
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_Y, NUM_VEL*10*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T)));",
-                  "    hd_data->h_Y = grid_host_alloc<T>(NUM_VEL*10*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T));",
-                  "    #endif",
-                  "    #if GRID_HAS_FORWARD_DYNAMICS_PARAMETER_GRADIENT" + ag("forward_dynamics_parameter_gradient"),
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_dqdd_dpi, NUM_VEL*10*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T)));",
-                  "    hd_data->h_dqdd_dpi = grid_host_alloc<T>(NUM_VEL*10*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T));",
-                  "    #endif",
-                  "    // B.0: dY/dx (dq | dqd halves, each direction an nv x 10NB row-major block).",
-                  "    // sizeof(T) leads: 2*nv*nv*10NB*NUM_TIMESTEPS alone overflows int on big robots.",
-                  "    #if GRID_HAS_INVERSE_DYNAMICS_REGRESSOR_GRADIENT" + ag("inverse_dynamics_regressor_gradient"),
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_dY_dx, sizeof(T)*2*NUM_VEL*NUM_VEL*10*NUM_BODIES*NUM_TIMESTEPS));",
-                  "    hd_data->h_dY_dx = grid_host_alloc<T>(sizeof(T)*2*NUM_VEL*NUM_VEL*10*NUM_BODIES*NUM_TIMESTEPS);",
-                  "    #endif"]
-                  + [
-                  # d_idsva_so is ALSO a kernel input of fdsva_so (the fdsva_so kernel takes
-                  # hd_data->d_idsva_so), so the fdsva keys must keep it allocated too.
-                  # sizeof(T) leads: SECOND_ORDER_TENSOR_SIZE*NUM_TIMESTEPS alone overflows
-                  # int on big robots (h2_plus 2,125,764*1024 = 2.18e9 > INT_MAX).
-                  "    #if GRID_HAS_IDSVA_SO" + ag("idsva_so", "idsva_so_body_frame", "idsva_so_world_frame", "idsva_so_world_frame_mjx", "fdsva_so", "fdsva_so_mjx"), \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_idsva_so, sizeof(T)*SECOND_ORDER_TENSOR_SIZE*NUM_TIMESTEPS));", \
-                  "    #endif", \
-                  "    #if GRID_HAS_FDSVA_SO" + ag("fdsva_so", "fdsva_so_mjx"), \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_df2, sizeof(T)*SECOND_ORDER_TENSOR_SIZE*NUM_TIMESTEPS));", \
-                  "    #endif"]
-                  + [
-                  "    hd_data->h_c = grid_host_alloc<T>(NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  "    hd_data->h_Minv = grid_host_alloc<T>(NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  "    hd_data->h_M = grid_host_alloc<T>(NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  "    hd_data->h_qdd = grid_host_alloc<T>(NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  "    #if GRID_HAS_INVERSE_DYNAMICS_GRADIENT" + ag("inverse_dynamics_gradient", "inverse_dynamics_gradient_mjx"), \
-                  "    hd_data->h_dc_du = grid_host_alloc<T>(2*NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  "    #endif", \
-                  "    #if GRID_HAS_FORWARD_DYNAMICS_GRADIENT" + ag("forward_dynamics_gradient", "forward_dynamics_gradient_mjx"), \
-                  "    hd_data->h_df_du = grid_host_alloc<T>(2*NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  "    #endif", \
-                  "    #if GRID_HAS_IDSVA_SO" + ag("idsva_so", "idsva_so_body_frame", "idsva_so_world_frame", "idsva_so_world_frame_mjx"), \
-                  "    hd_data->h_idsva_so = grid_host_alloc<T>(sizeof(T)*SECOND_ORDER_TENSOR_SIZE*NUM_TIMESTEPS);", \
-                  "    #endif", \
-                  "    #if GRID_HAS_FDSVA_SO" + ag("fdsva_so", "fdsva_so_mjx"), \
-                  "    hd_data->h_df2 = grid_host_alloc<T>(sizeof(T)*SECOND_ORDER_TENSOR_SIZE*NUM_TIMESTEPS);", \
-                  "    #endif", \
-                  "    #if GRID_HAS_INTEGRATOR", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_x_kp1, 2*NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    hd_data->h_x_kp1 = grid_host_alloc<T>(2*NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  "    #endif", \
-                  "    #if GRID_HAS_INTEGRATOR_GRADIENT" + ag("integrator_gradient", "integrator_with_gradient"), \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_dAB, 2*NUM_JOINTS*3*NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    hd_data->h_dAB = grid_host_alloc<T>(2*NUM_JOINTS*3*NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  "    #endif", \
-                  "}", \
-                  "// kinematics outputs", \
-                  "if (needs_kinematics) {", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_end_effector_pose, 6*NUM_EES*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_end_effector_pose_gradient, 6*NUM_EES*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));"]
-                  + ag_open("end_effector_pose_hessian") + [
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_end_effector_pose_hessian, 6*NUM_EES*NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));"]
-                  + ag_close() + [
-                  "    hd_data->h_end_effector_pose = grid_host_alloc<T>(6*NUM_EES*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  "    hd_data->h_end_effector_pose_gradient = grid_host_alloc<T>(6*NUM_EES*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));"]
-                  + ag_open("end_effector_pose_hessian") + [
-                  "    hd_data->h_end_effector_pose_hessian = grid_host_alloc<T>(6*NUM_EES*NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));"]
-                  + ag_close() + [
-                  # E2/S1: general-frame Jacobian outputs (J / Jdot: 6*NV each ; Lambda: 36)
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_frame_jacobian, 6*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_frame_jacobian_dot, 6*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_frame_velocity, 6*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_frame_acceleration, 6*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_frame_velocity_gradient, 12*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_frame_acceleration_gradient, 18*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_osc_inertia, 36*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    hd_data->h_frame_jacobian = grid_host_alloc<T>(6*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  "    hd_data->h_frame_jacobian_dot = grid_host_alloc<T>(6*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  "    hd_data->h_frame_velocity = grid_host_alloc<T>(6*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  "    hd_data->h_frame_acceleration = grid_host_alloc<T>(6*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  "    hd_data->h_frame_velocity_gradient = grid_host_alloc<T>(12*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  "    hd_data->h_frame_acceleration_gradient = grid_host_alloc<T>(18*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  "    hd_data->h_osc_inertia = grid_host_alloc<T>(36*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  # runtime-target pose / pose-gradient (additive, opt-in). The runtime
-                  # 3-vector offset is a single device buffer init to {0,0,0} (frame origin);
-                  # a binding overwrites it before the call to request a nonzero tool transform.
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_eePose, 6*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_eePoseGrad, 6*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_eepose_runtime_offset, 16*sizeof(T)));", \
-                  "    { T h_Xtool_identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};", \
-                  "      gpuErrchk(cudaMemcpy(hd_data->d_eepose_runtime_offset, h_Xtool_identity, 16*sizeof(T), cudaMemcpyHostToDevice)); }", \
-                  "    hd_data->h_eePose = grid_host_alloc<T>(6*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  "    hd_data->h_eePoseGrad = grid_host_alloc<T>(6*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));"] \
-                  # W1b.3 batched multi-target. Emitted ONLY for an MT robot (Python-conditional,
-                  # not a #if) so a non-MT header is byte-identical AND never references
-                  # NUM_MULTI_TARGETS, which only exists when the batch is emitted.
-                  #
-                  # The DEVICE buffers carry a 1024-element FLOOR. The single_timing kernels'
-                  # anti-LICM feedback indexes d_<out>[(rep + 0x3FF) & 0x3FF] -> up to slot 1023,
-                  # so gen_anti_licm_{input_reload,output_write} REQUIRE >= 1024 output slots.
-                  # Every other algo meets that naturally (ee_pose: 6*NUM_EES*256 = 1536), but
-                  # multi_target scales with the BATCH: a small batch under-allocates (a 1-target
-                  # batch is only 3*1*256 = 768 < 1024) and the timing kernel reads OOB (caught by
-                  # compute-sanitizer memcheck). The floor costs a few KB and makes it unbreakable;
-                  # the D2H copy still moves only the natural 3*NUM_MULTI_TARGETS*n elements.
-                  + ([
-                  "    const size_t MT_POS_SLOTS  = size_t(3)*NUM_MULTI_TARGETS*NUM_TIMESTEPS;",
-                  "    const size_t MT_GRAD_SLOTS = size_t(3)*NUM_VEL*NUM_MULTI_TARGETS*NUM_TIMESTEPS;",
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_multi_target_position, (MT_POS_SLOTS > 1024 ? MT_POS_SLOTS : 1024)*sizeof(T)));",
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_multi_target_position_gradient, (MT_GRAD_SLOTS > 1024 ? MT_GRAD_SLOTS : 1024)*sizeof(T)));",
-                  "    hd_data->h_multi_target_position = grid_host_alloc<T>(MT_POS_SLOTS*sizeof(T));",
-                  "    hd_data->h_multi_target_position_gradient = grid_host_alloc<T>(MT_GRAD_SLOTS*sizeof(T));",
-                  ] if getattr(self, "_has_multi_target_position", False) else []) \
-                  + [
-                  "}", \
-                  "// G2 centroidal quick-wins outputs (com: 3+3*NV ; ccrba: 6*NV+6 ; energy: 3)", \
-                  "if (needs_dynamics || needs_kinematics) {", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_com, (3+3*NUM_VEL)*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_ccrba, (6*NUM_VEL+6)*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_energy, 3*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    hd_data->h_com = grid_host_alloc<T>((3+3*NUM_VEL)*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  "    hd_data->h_ccrba = grid_host_alloc<T>((6*NUM_VEL+6)*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  "    hd_data->h_energy = grid_host_alloc<T>(3*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  "    // PS5 energy regressors (each 10*NUM_BODIES): KE (dynamics) + PE (kinematics)", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_ke_regressor, 10*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_pe_regressor, 10*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    hd_data->h_ke_regressor = grid_host_alloc<T>(10*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  "    hd_data->h_pe_regressor = grid_host_alloc<T>(10*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  "    // PS5 Coriolis matrix C(q,qd) (nv x nv)", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_coriolis, NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
-                  "    hd_data->h_coriolis = grid_host_alloc<T>(NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  "    // PS5 dCCRBA: dccrba tensor (6*nv*nv) + cmm_time_variation Adot (6*nv)"]
-                  + ag_open("dccrba") + [
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_dccrba, 6*NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));"]
-                  + ag_close() + [
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_cmm_time_variation, 6*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));"]
-                  + ag_open("dccrba") + [
-                  "    hd_data->h_dccrba = grid_host_alloc<T>(6*NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));"]
-                  + ag_close() + [
-                  "    hd_data->h_cmm_time_variation = grid_host_alloc<T>(6*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));", \
-                  "}"]
-                  # Identification is a capacity-sized output. It must precede
-                  # workspace auto-fit and be counted in the device slab.
-                  + ([
-                  "#if !defined(GRID_ALLOC_GATE) || GRID_ALLOC_FORWARD_DYNAMICS_ARMATURE_GRADIENT",
-                  "gpuErrchk(cudaMalloc((void**)&hd_data->d_dqdd_da, sizeof(T)*(NUM_ARMATURE_PARAMS ? size_t(NUM_VEL)*NUM_ARMATURE_PARAMS*NUM_TIMESTEPS : 1)));",
-                  "hd_data->h_dqdd_da = grid_host_alloc<T>(sizeof(T)*(NUM_ARMATURE_PARAMS ? size_t(NUM_VEL)*NUM_ARMATURE_PARAMS*NUM_TIMESTEPS : 1));",
-                  "#endif",
-                  ] if "forward_dynamics_armature_gradient" in getattr(self, "generated_algorithms", ()) else [])
-                  + [
-                  # Workspace arena LAST (after every other device alloc, so cudaMemGetInfo sees
-                  # true remaining memory): auto-fit the slot count. The per-timestep workspace is
-                  # the large-batch RAM hog on big robots (h2_plus nv=81 @N=1024: 27.3 GB); when
-                  # the full-N arena does not fit, allocate fewer slots — kernels index the arena
-                  # per-BLOCK (grid_workspace_slot) and host wrappers clamp their launch grid to
-                  # the slot count, so any slot count >= 1 is correct (just fewer concurrent
-                  # blocks). Outputs stay full-N. GRID_WORKSPACE_TIMESTEP_SLOTS (env) forces a
-                  # slot count (tests + bench A/B comparability).
-                  "// workspace arena LAST: auto-fit slots to remaining device memory (see struct field)."]
-                  + ag_open(*_ws_keys) + [
-                  # multi_target robots: any kinematics gridData may launch the MT
-                  # kernels at a spill tier (FK scratch -> SO band), so it needs the
-                  # arena too (W2b Component B; Python-conditional so non-MT robots
-                  # emit this line unchanged).
-                  "    if (needs_dynamics || (needs_kinematics && (GRID_END_EFFECTOR_POSE_HESSIAN_USES_WORKSPACE_TEMP || GRID_END_EFFECTOR_POSE_GRADIENT_USES_WORKSPACE_TEMP || GRID_DCCRBA_USES_WORKSPACE_TEMP || GRID_OSC_INERTIA_USES_WORKSPACE"
-                  + (" || 1 /* reachable kinematics spill tier */" if self._kinematics_spill else "")
-                  + (" || 1 /* multi_target spill tiers */" if getattr(self, "_has_multi_target_position", False) else "")
-                  + "))) {", \
-                  "        const size_t _ws_per_ts = GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()*GRID_WORKSPACE_SLOTS;", \
-                  "        int _ws_slots = NUM_TIMESTEPS;", \
-                  "        const char *_ws_env = getenv(\"GRID_WORKSPACE_TIMESTEP_SLOTS\");", \
-                  "        if (_ws_env != nullptr && atoi(_ws_env) > 0) { _ws_slots = atoi(_ws_env) < NUM_TIMESTEPS ? atoi(_ws_env) : NUM_TIMESTEPS; }", \
-                  "        else if (_ws_per_ts > 0) {", \
-                  "            size_t _ws_free = 0, _ws_total = 0;", \
-                  "            gpuErrchk(cudaMemGetInfo(&_ws_free, &_ws_total));"] + (
-                  # GRID_WORKSPACE_RESERVE_MB (gated emission only): an ABSOLUTE
-                  # device-memory reserve on top of the 10% — near-capacity
-                  # allocation is what tickles the open-kmod nvidia_uvm chunk
-                  # crashes (guide §7.x), so bench runs can keep e.g. 2-4 GB free.
-                  # Default/unset = 0 -> identical arithmetic; ungated emission
-                  # keeps the original line byte-identically.
-                  ["            size_t _ws_reserve = 0; { const char *_r = getenv(\"GRID_WORKSPACE_RESERVE_MB\"); if (_r != nullptr && atoll(_r) > 0) { _ws_reserve = (size_t)atoll(_r) * 1048576ULL; } }",
-                   "            const size_t _ws_budget = (_ws_free > _ws_free/10 + _ws_reserve) ? (_ws_free - _ws_free/10 - _ws_reserve) : 0;  // 10% + absolute reserve headroom"]
-                  if gating else
-                  ["            const size_t _ws_budget = _ws_free - _ws_free/10;  // 10% headroom"]) + [ \
-                  "            if (_ws_per_ts*(size_t)NUM_TIMESTEPS > _ws_budget) {", \
-                  "                _ws_slots = (int)(_ws_budget/_ws_per_ts);", \
-                  "                if (_ws_slots < 1) { _ws_slots = 1; }  // one slot must fit; else the malloc below fails loudly", \
-                  "            }", \
-                  "        }", \
-                  "        hd_data->workspace_timestep_slots = _ws_slots;", \
-                  "        gpuErrchk(cudaMalloc((void**)&hd_data->d_workspace, _ws_per_ts*(size_t)_ws_slots));", \
-                  "        // L2-pin d_workspace for its lifetime. Spilled buffers", \
-                  "        // (Minv-F, FD's Minv-F, ABA's inner scratch, FDSVA_SO's df_du/Minv) are", \
-                  "        // recursion-hot — L2 pinning narrows the smem→HBM gap to smem→L2.", \
-                  "        gpuErrchk(grid_begin_l2_persisting(0, hd_data->d_workspace, _ws_per_ts*(size_t)_ws_slots));", \
-                  "    }"]
-                  + ag_close() + [
-                  "return hd_data;"])
-    # Complete every initialization write before making the arena available on another stream.
-    code_lines.insert(-1, "gpuErrchk(cudaStreamSynchronize(0));")
+    a.common("const bool needs_dynamics = KIND == GRID_DATA_ALL || KIND == GRID_DATA_DYNAMICS;")
+    a.common("const bool needs_kinematics = KIND == GRID_DATA_ALL || KIND == GRID_DATA_KINEMATICS;")
+    a.comment("// input variables used by dynamics and/or kinematics")
+    both = "needs_dynamics || needs_kinematics"
+    with a.guard(both):
+        a.device("q_qd_u", "3*NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T)")
+        a.device("q", "NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T)")
+        a.mirror("q_qd_u", "q")
+        a.comment("    // external forces (body-major 6*NUM_BODIES local-frame); zeroed so the")
+        a.comment("    // default (no-fext) path subtracts nothing. Users overwrite h_f_ext and")
+        a.comment("    // copy to d_f_ext to apply external forces.")
+        a.device("f_ext", "6*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T)")
+        a.call("cudaMemset", "hd_data->d_f_ext, 0, 6*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T)", "d_f_ext")
+        a.buffer("h_f_ext", "6*NUM_BODIES*size_t(NUM_TIMESTEPS)", "zero")
+    with a.guard(q_qd_guard):
+        a.pair("q_qd", "2*NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T)")
+
+    a.comment("// dynamics outputs and fallback workspace")
+    with a.guard("needs_dynamics"):
+        a.device("c", "NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T)")
+        a.device("Minv", "NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)")
+        a.device("qdd", "NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T)")
+        a.device("M", "NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)")
+        gradients = (("inverse_dynamics_gradient", "dc_du"), ("forward_dynamics_gradient", "df_du"))
+        for key, stem in gradients:
+            with feature(key, key + "_mjx"):
+                a.device(stem, "2*NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)")
+        a.comment("    // f_ext gradient column (section A): dtau/dfext, dqdd/dfext are each nv x (6*NB)")
+        with feature("f_ext_gradient"):
+            a.device("dtau_dfext", "NUM_VEL*6*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T)")
+            a.device("dqdd_dfext", "NUM_VEL*6*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T)")
+        with solo("f_ext_gradient"):
+            a.mirror("dtau_dfext", "dqdd_dfext")
+        a.comment("    // f_ext A.3: -dJ^T/dq = d(inverse_dynamics_gradient)/dfext, nv*6NB*nv (fixed base only; the largest per-timestep buffer)")
+        a.comment("    // sizeof(T) leads so the byte count is size_t throughout: the element count")
+        a.comment("    // alone overflows int on big robots (h2_plus nv=81 @N=1024: 3.06e9 > INT_MAX)")
+        with feature("f_ext_gradient_dq"):
+            a.pair("f_ext_gradient_dq", "sizeof(T)*NUM_VEL*6*NUM_BODIES*NUM_VEL*NUM_TIMESTEPS")
+        a.comment("    // R2: regressor Y and FD param-gradient dqdd/dpi (each nv x 10*NUM_BODIES)")
+        with feature("inverse_dynamics_regressor"):
+            a.pair("Y", "NUM_VEL*10*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T)")
+        with feature("forward_dynamics_parameter_gradient"):
+            a.pair("dqdd_dpi", "NUM_VEL*10*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T)")
+        a.comment("    // B.0: dY/dx (dq | dqd halves, each direction an nv x 10NB row-major block).")
+        a.comment("    // sizeof(T) leads: 2*nv*nv*10NB*NUM_TIMESTEPS alone overflows int on big robots.")
+        with feature("inverse_dynamics_regressor_gradient"):
+            a.pair("dY_dx", "sizeof(T)*2*NUM_VEL*NUM_VEL*10*NUM_BODIES*NUM_TIMESTEPS")
+        # FD reads ID's device tensor, but does not need its host mirror.
+        ids = ("idsva_so", "idsva_so_body_frame", "idsva_so_world_frame", "idsva_so_world_frame_mjx")
+        fds = ("fdsva_so", "fdsva_so_mjx")
+        with feature(*ids, *fds):
+            a.device("idsva_so", "sizeof(T)*SECOND_ORDER_TENSOR_SIZE*NUM_TIMESTEPS")
+        with feature(*fds):
+            a.device("df2", "sizeof(T)*SECOND_ORDER_TENSOR_SIZE*NUM_TIMESTEPS")
+        a.mirror("c", "Minv", "M", "qdd")
+        for key, stem in gradients:
+            with feature(key, key + "_mjx"):
+                a.mirror(stem)
+        with feature(*ids):
+            a.mirror("idsva_so")
+        with feature(*fds):
+            a.mirror("df2")
+        with feature("integrator", gated=False):
+            a.pair("x_kp1", "2*NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T)")
+        with feature("integrator_gradient", "integrator_with_gradient"):
+            a.pair("dAB", "2*NUM_JOINTS*3*NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T)")
+
+    a.comment("// kinematics outputs")
+    with a.guard("needs_kinematics"):
+        a.device("end_effector_pose", "6*NUM_EES*size_t(NUM_TIMESTEPS)*sizeof(T)")
+        a.device("end_effector_pose_gradient", "6*NUM_EES*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)")
+        with solo("end_effector_pose_hessian"):
+            a.device("end_effector_pose_hessian", "6*NUM_EES*NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)")
+        a.mirror("end_effector_pose", "end_effector_pose_gradient")
+        with solo("end_effector_pose_hessian"):
+            a.mirror("end_effector_pose_hessian")
+        frames = {
+            "frame_jacobian": "6*NUM_VEL", "frame_jacobian_dot": "6*NUM_VEL",
+            "frame_velocity": "6", "frame_acceleration": "6",
+            "frame_velocity_gradient": "12*NUM_VEL", "frame_acceleration_gradient": "18*NUM_VEL",
+            "osc_inertia": "36",
+        }
+        for stem, count in frames.items():
+            a.device(stem, count + "*size_t(NUM_TIMESTEPS)*sizeof(T)")
+        a.mirror(*frames)
+        a.device("eePose", "6*size_t(NUM_TIMESTEPS)*sizeof(T)")
+        a.device("eePoseGrad", "6*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)")
+        a.device("eepose_runtime_offset", "16*sizeof(T)")
+        a.init.append("    { T h_Xtool_identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};")
+        a.call("cudaMemcpy", "hd_data->d_eepose_runtime_offset, h_Xtool_identity, 16*sizeof(T), cudaMemcpyHostToDevice",
+               "d_eepose_runtime_offset", indent=6, suffix=" }")
+        a.mirror("eePose", "eePoseGrad")
+        if getattr(self, "_has_multi_target_position", False):
+            # The anti-LICM feedback reads up to output slot 1023 on the device.
+            a.dimension("    const size_t MT_POS_SLOTS  = size_t(3)*NUM_MULTI_TARGETS*NUM_TIMESTEPS;")
+            a.dimension("    const size_t MT_GRAD_SLOTS = size_t(3)*NUM_VEL*NUM_MULTI_TARGETS*NUM_TIMESTEPS;")
+            for stem, n in (("multi_target_position", "MT_POS_SLOTS"), ("multi_target_position_gradient", "MT_GRAD_SLOTS")):
+                a.device(stem, f"({n} > 1024 ? {n} : 1024)*sizeof(T)")
+            a.buffer("h_multi_target_position", "MT_POS_SLOTS*sizeof(T)", "host")
+            a.buffer("h_multi_target_position_gradient", "MT_GRAD_SLOTS*sizeof(T)", "host")
+
+    a.comment("// G2 centroidal quick-wins outputs (com: 3+3*NV ; ccrba: 6*NV+6 ; energy: 3)")
+    with a.guard(both):
+        a.device("com", "(3+3*NUM_VEL)*size_t(NUM_TIMESTEPS)*sizeof(T)")
+        a.device("ccrba", "(6*NUM_VEL+6)*size_t(NUM_TIMESTEPS)*sizeof(T)")
+        a.device("energy", "3*size_t(NUM_TIMESTEPS)*sizeof(T)")
+        a.mirror("com", "ccrba", "energy")
+        a.comment("    // PS5 energy regressors (each 10*NUM_BODIES): KE (dynamics) + PE (kinematics)")
+        a.device("ke_regressor", "10*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T)")
+        a.device("pe_regressor", "10*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T)")
+        a.mirror("ke_regressor", "pe_regressor")
+        a.comment("    // PS5 Coriolis matrix C(q,qd) (nv x nv)")
+        a.pair("coriolis", "NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)")
+        a.comment("    // PS5 dCCRBA: dccrba tensor (6*nv*nv) + cmm_time_variation Adot (6*nv)")
+        with solo("dccrba"):
+            a.device("dccrba", "6*NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)")
+        a.device("cmm_time_variation", "6*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)")
+        with solo("dccrba"):
+            a.mirror("dccrba")
+        a.mirror("cmm_time_variation")
+    if "forward_dynamics_armature_gradient" in getattr(self, "generated_algorithms", ()):
+        with a.guard(_ag_alloc_expr(("forward_dynamics_armature_gradient",)), cpp=True):
+            a.pair("dqdd_da", "sizeof(T)*(NUM_ARMATURE_PARAMS ? size_t(NUM_VEL)*NUM_ARMATURE_PARAMS*NUM_TIMESTEPS : 1)", indent=0)
+    condition = ("needs_dynamics || (needs_kinematics && (GRID_END_EFFECTOR_POSE_HESSIAN_USES_WORKSPACE_TEMP || GRID_END_EFFECTOR_POSE_GRADIENT_USES_WORKSPACE_TEMP || GRID_DCCRBA_USES_WORKSPACE_TEMP || GRID_OSC_INERTIA_USES_WORKSPACE"
+                 + (" || 1 /* reachable kinematics spill tier */" if self._kinematics_spill else "")
+                 + (" || 1 /* multi_target spill tiers */" if getattr(self, "_has_multi_target_position", False) else "")
+                 + "))")
+    _workspace(a, gating, condition, _ws_keys)
+    a.finish()
+    return a
+
+
+def gen_init_gridData(self):
+    arena = _arena_plan(self)
     # Pinned host staging: page-locked pages let the DMA engine run at full
     # PCIe rate (measured 13.3 GB/s pageable vs ~50 GB/s pinned on gen5) and
     # are a prerequisite for async D2H overlap. cudaMallocHost can exhaust the
@@ -2182,25 +2052,7 @@ def gen_init_gridData(self):
         "template <typename T>",
         "__host__ inline cudaError_t grid_device_free(T *p) { return grid_device_free(&grid_device_pool(), p); }",
         ""])
-    # Device-pool mode (2026-09-09): (a) the workspace slot count honors an
-    # installed pool's declared ws_slots (env override still wins; the
-    # cudaMemGetInfo auto-fit stays the cudaMalloc-path fallback); (b) every
-    # gridData cudaMalloc goes through grid_device_alloc (carve-or-malloc);
-    # (c) gridData_device_bytes is DERIVED from the same lines so the slab
-    # size and the carve can never drift.
-    # codex R2 (2026-09-24): precedence = explicit pool cap (any context, slab or
-    # cudaMalloc path) > GRID_WORKSPACE_TIMESTEP_SLOTS env > cudaMemGetInfo auto-fit.
-    # 0 in the pool means "auto" (never silently forced to max_batch).
-    _ws_env_i = next(i for i, l in enumerate(code_lines) if "_ws_env != nullptr" in l)
-    assert code_lines[_ws_env_i].lstrip().startswith("if (")
-    code_lines[_ws_env_i] = code_lines[_ws_env_i].replace("        if (", "        else if (", 1)
-    code_lines.insert(_ws_env_i,
-        "        if (_pool->ws_slots > 0) "
-        "{ _ws_slots = _pool->ws_slots < NUM_TIMESTEPS ? _pool->ws_slots : NUM_TIMESTEPS; }")
-    bytes_lines = _derive_device_bytes_lines(code_lines)
-    code_lines = [l.replace("gpuErrchk(cudaMalloc((void**)&hd_data->",
-                            "gpuErrchk(grid_device_alloc(_pool, (void**)&hd_data->")
-                  for l in code_lines]
+    bytes_lines = arena.size
     # ─── library-safe arena (HJCD ask part 2) ───────────────────────────
     self.gen_add_code_lines([
         "template <typename T>",
@@ -2222,10 +2074,9 @@ def gen_init_gridData(self):
     self.gen_add_code_line("template <typename T, gridDataKind KIND = GRID_DATA_ALL>")
     self.gen_add_code_line("__host__")
     self.gen_add_code_line("cudaError_t release_gridData_members(gridData<T, KIND> *hd_data, const char **cleanup_op = nullptr) {", True)
-    self.gen_add_code_lines(_release_lines(code_lines))
+    self.gen_add_code_lines(arena.release)
     self.gen_add_end_function()
-    checked_lines = (["grid_device_pool_t *_pool = (pool != nullptr) ? pool : &grid_device_pool();"]
-                     + _checked_init_lines(code_lines))
+    checked_lines = arena.init
     self.gen_add_func_doc("Library-safe allocation of the device and host memory for all computations: stops at the first failed allocation/copy, releases everything this attempt acquired, names the failed operation and publishes *out on complete success only (never exit/abort/cudaDeviceReset)",
                           [], ["out receives the gridData pointer (nullptr on failure)", "failed_op (optional) receives a static string naming the failed operation"], "cudaSuccess or the first error")
     self.gen_add_code_line("template <typename T, int NUM_TIMESTEPS, gridDataKind KIND = GRID_DATA_ALL>")
