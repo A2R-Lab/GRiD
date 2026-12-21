@@ -43,6 +43,15 @@ repository. Everything below describes the packaged A2R-Lab releases.
 
   Most generated headers change, so cached builds are rebuilt.
 
+- Direct C++ host wrappers launch at most as many blocks as the workspace has
+  slots, for any grid in x and y. Previously
+  `forward_dynamics_armature_gradient` capped x only, so a grid with y above 1
+  on a workspace fitted to few slots could write past its scratch, and very
+  large shapes wrapped the block count in every wrapper. A grid with z above 1,
+  or a `_single_timing` call with more than one block, now fails with
+  `cudaErrorInvalidConfiguration` before any launch. Python calls are
+  unaffected. Regenerate standalone headers to pick up the fix.
+
 ## [0.7.7] — 2026-12-19
 
 - Updated GLASS to `c846896` for more accurate small rotations in floating-base
