@@ -24,7 +24,7 @@ from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
 from grid_codegen.kernel_sigs import HostSpec, kernel_definition
 
 from ._integrator import _integrator_type_token, _max_stages_in_use
-from grid_codegen.helpers._code_generation_helpers import _gen_mjx_build_R_lines, gen_workspace_cast_expr, gen_workspace_repoint_line, wrap_host_single_call_timing
+from grid_codegen.helpers._code_generation_helpers import _WORKSPACE_SLOT_EXPR, _gen_mjx_build_R_lines, gen_workspace_cast_expr, gen_workspace_repoint_line, wrap_host_single_call_timing
 
 
 # Per-integrator Butcher coefficients used by the multi-stage gradient.
@@ -1450,8 +1450,10 @@ def gen_integrator_gradient_kernel(self, compute_x_kp1=False, single_call_timing
             self.gen_kernel_load_inputs("q_qd_u",str(input_count),stride="stride_q_qd_u")
             _emit_mjx_input_convert()
             self.gen_add_code_line("// compute — the orchestration inner owns its FD-grad s_temp pool placement")
-            _emit_spill_pointers("k * GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()")
-            _emit_device_call("k * GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()", "d_f_ext_k")
+            # The arena holds one slice per block, not per state: the host caps the
+            # grid at the fitted slot count and each block strides over its states.
+            _emit_spill_pointers(_WORKSPACE_SLOT_EXPR)
+            _emit_device_call(_WORKSPACE_SLOT_EXPR, "d_f_ext_k")
             self.gen_add_sync()
             self.gen_kernel_save_result("dAB",str(2 * n * 3 * n),stride=str(2 * n * 3 * n), sync=not compute_x_kp1)
             if compute_x_kp1:
