@@ -37,6 +37,16 @@ repository. Everything below describes the packaged A2R-Lab releases.
   robots. The generator now rejects a kernel that addresses the workspace by
   state.
 
+- Fixed wrong forces from `contact_fext` and `tool_fext` when the workspace has
+  fewer slots than the batch has states. Only the first states were computed
+  and the others kept old values, at every resource tier. Slots are fewer when
+  the workspace does not fit in device memory or when a context asks for
+  fewer. Versions 0.5.0 to 0.7.7 are affected. Rebuild registered robots.
+
+- A build that allocates for `fdsva_so` alone (`emit_alloc_gating`) now
+  reserves the scratch of the `idsva_so` it runs inside. Small fixed-base arms
+  were short at the minimal tier.
+
 - Batch positions and counts are 64 bits wide before they multiply a per-state
   size. On g1 the plant step Hessian, the regressor gradient, the force
   gradient and the second derivatives used a wrong address from 2,783, 2,922,
