@@ -143,3 +143,12 @@ def test_kernels_use_the_block_number_and_stride_this_test_simulates(header):
     assert len(loops) > 50
     assert set(loops) == {("blockIdx.x + blockIdx.y*gridDim.x", "gridDim.x*gridDim.y")}
     assert "    return blockIdx.x + blockIdx.y*gridDim.x;" in header
+
+
+def test_a_call_with_no_states_still_launches_a_valid_grid(header, tmp_path):
+    fit = re.search(r"^( *)__host__ inline dim3 grid_fit_blocks\(.*?^\1}$", header, re.S | re.M).group(0)
+    path, exe = tmp_path / "empty.cpp", tmp_path / "empty"
+    path.write_text(STUB + fit + "\nint main() { dim3 g = grid_fit_blocks(dim3(4, 2, 1), 0); "
+                    'std::printf("%u %u %u", g.x, g.y, g.z); }')
+    subprocess.run(["c++", "-std=c++17", str(path), "-o", str(exe)], check=True, capture_output=True, text=True)
+    assert subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout == "1 1 1"
