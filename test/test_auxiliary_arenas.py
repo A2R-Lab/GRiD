@@ -81,5 +81,5 @@ def test_kinematics_only_allocations(tmp_path, floating_robot, algorithm):
     # A compressed q/qd copy requires both sides of the transfer and pool space.
     compressed = algorithm in {"ccrba", "energy", "cmm_time_variation"}
     assert ("hd_data->d_q_qd,hd_data->h_q_qd," in header) == compressed
-    inputs = re.findall(r"if \((needs_dynamics[^\n]*)\) \{\n[^\n]*(?:hd_data->d_q_qd\b|grid_pool_align\(2\*NUM_JOINTS\*NUM_TIMESTEPS\*)", header)
+    inputs = re.findall(r"if \((needs_dynamics[^\n]*)\) \{\n[^\n]*(?:hd_data->d_q_qd\b|grid_pool_align\(2\*NUM_JOINTS\*size_t\(NUM_TIMESTEPS\)\*)", header)
     assert inputs == ["needs_dynamics || needs_kinematics" if compressed else "needs_dynamics"] * 4

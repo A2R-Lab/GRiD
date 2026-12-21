@@ -67,6 +67,15 @@ def test_scan_follows_cxx_evaluation_order(line, narrow):
     assert bool(narrow_products(text, ("batch",))) is narrow
 
 
+@pytest.mark.parametrize("robot", ROBOTS)
+def test_generated_allocation_lengths_are_wide(header, robot):
+    text = header(robot, "default")
+    lengths = batch_expressions(text, ("NUM_TIMESTEPS",))
+    assert len(lengths) > 100, "the scan did not find the arena allocations"
+    sites = narrow_products(text, ("NUM_TIMESTEPS",), state_index=False)
+    assert not sites, f"{len(sites)} allocation lengths multiply the capacity in 32 bits, first {sites[:3]}"
+
+
 @pytest.mark.parametrize("selection", SELECTIONS)
 @pytest.mark.parametrize("robot", ROBOTS)
 def test_generated_batch_products_are_wide(header, robot, selection):

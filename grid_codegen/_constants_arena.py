@@ -1859,41 +1859,41 @@ def gen_init_gridData(self):
                   "const bool needs_kinematics = KIND == GRID_DATA_ALL || KIND == GRID_DATA_KINEMATICS;",
                   "// input variables used by dynamics and/or kinematics",
                   "if (needs_dynamics || needs_kinematics) {", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_q_qd_u, 3*NUM_JOINTS*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_q, NUM_JOINTS*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    hd_data->h_q_qd_u = grid_host_alloc<T>(3*NUM_JOINTS*NUM_TIMESTEPS*sizeof(T));", \
-                  "    hd_data->h_q = grid_host_alloc<T>(NUM_JOINTS*NUM_TIMESTEPS*sizeof(T));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_q_qd_u, 3*NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_q, NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
+                  "    hd_data->h_q_qd_u = grid_host_alloc<T>(3*NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T));", \
+                  "    hd_data->h_q = grid_host_alloc<T>(NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T));", \
                   "    // external forces (body-major 6*NUM_BODIES local-frame); zeroed so the", \
                   "    // default (no-fext) path subtracts nothing. Users overwrite h_f_ext and", \
                   "    // copy to d_f_ext to apply external forces.", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_f_ext, 6*NUM_BODIES*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    gpuErrchk(cudaMemset(hd_data->d_f_ext, 0, 6*NUM_BODIES*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    hd_data->h_f_ext = (T *)calloc(6*NUM_BODIES*NUM_TIMESTEPS, sizeof(T));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_f_ext, 6*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
+                  "    gpuErrchk(cudaMemset(hd_data->d_f_ext, 0, 6*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
+                  "    hd_data->h_f_ext = (T *)calloc(6*NUM_BODIES*size_t(NUM_TIMESTEPS), sizeof(T));", \
                   "}", \
                   "if (" + q_qd_guard + ") {", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_q_qd, 2*NUM_JOINTS*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    hd_data->h_q_qd = grid_host_alloc<T>(2*NUM_JOINTS*NUM_TIMESTEPS*sizeof(T));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_q_qd, 2*NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
+                  "    hd_data->h_q_qd = grid_host_alloc<T>(2*NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T));", \
                   "}", \
                   "// dynamics outputs and fallback workspace", \
                   "if (needs_dynamics) {", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_c, NUM_JOINTS*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_Minv, NUM_VEL*NUM_VEL*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_qdd, NUM_JOINTS*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_M, NUM_VEL*NUM_VEL*NUM_TIMESTEPS*sizeof(T)));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_c, NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_Minv, NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_qdd, NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_M, NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
                   "    #if GRID_HAS_INVERSE_DYNAMICS_GRADIENT" + ag("inverse_dynamics_gradient", "inverse_dynamics_gradient_mjx"), \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_dc_du, 2*NUM_VEL*NUM_VEL*NUM_TIMESTEPS*sizeof(T)));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_dc_du, 2*NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
                   "    #endif", \
                   "    #if GRID_HAS_FORWARD_DYNAMICS_GRADIENT" + ag("forward_dynamics_gradient", "forward_dynamics_gradient_mjx"), \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_df_du, 2*NUM_VEL*NUM_VEL*NUM_TIMESTEPS*sizeof(T)));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_df_du, 2*NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
                   "    #endif", \
                   "    // f_ext gradient column (section A): dtau/dfext, dqdd/dfext are each nv x (6*NB)", \
                   "    #if GRID_HAS_F_EXT_GRADIENT" + ag("f_ext_gradient"), \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_dtau_dfext, NUM_VEL*6*NUM_BODIES*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_dqdd_dfext, NUM_VEL*6*NUM_BODIES*NUM_TIMESTEPS*sizeof(T)));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_dtau_dfext, NUM_VEL*6*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_dqdd_dfext, NUM_VEL*6*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
                   "    #endif"]
                   + ag_open("f_ext_gradient") + [
-                  "    hd_data->h_dtau_dfext = grid_host_alloc<T>(NUM_VEL*6*NUM_BODIES*NUM_TIMESTEPS*sizeof(T));",
-                  "    hd_data->h_dqdd_dfext = grid_host_alloc<T>(NUM_VEL*6*NUM_BODIES*NUM_TIMESTEPS*sizeof(T));"]
+                  "    hd_data->h_dtau_dfext = grid_host_alloc<T>(NUM_VEL*6*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T));",
+                  "    hd_data->h_dqdd_dfext = grid_host_alloc<T>(NUM_VEL*6*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T));"]
                   + ag_close() + [
                   "    // f_ext A.3: -dJ^T/dq = d(inverse_dynamics_gradient)/dfext, nv*6NB*nv (fixed base only; the largest per-timestep buffer)",
                   "    // sizeof(T) leads so the byte count is size_t throughout: the element count",
@@ -1904,12 +1904,12 @@ def gen_init_gridData(self):
                   "    #endif",
                   "    // R2: regressor Y and FD param-gradient dqdd/dpi (each nv x 10*NUM_BODIES)",
                   "    #if GRID_HAS_INVERSE_DYNAMICS_REGRESSOR" + ag("inverse_dynamics_regressor"),
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_Y, NUM_VEL*10*NUM_BODIES*NUM_TIMESTEPS*sizeof(T)));",
-                  "    hd_data->h_Y = grid_host_alloc<T>(NUM_VEL*10*NUM_BODIES*NUM_TIMESTEPS*sizeof(T));",
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_Y, NUM_VEL*10*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T)));",
+                  "    hd_data->h_Y = grid_host_alloc<T>(NUM_VEL*10*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T));",
                   "    #endif",
                   "    #if GRID_HAS_FORWARD_DYNAMICS_PARAMETER_GRADIENT" + ag("forward_dynamics_parameter_gradient"),
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_dqdd_dpi, NUM_VEL*10*NUM_BODIES*NUM_TIMESTEPS*sizeof(T)));",
-                  "    hd_data->h_dqdd_dpi = grid_host_alloc<T>(NUM_VEL*10*NUM_BODIES*NUM_TIMESTEPS*sizeof(T));",
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_dqdd_dpi, NUM_VEL*10*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T)));",
+                  "    hd_data->h_dqdd_dpi = grid_host_alloc<T>(NUM_VEL*10*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T));",
                   "    #endif",
                   "    // B.0: dY/dx (dq | dqd halves, each direction an nv x 10NB row-major block).",
                   "    // sizeof(T) leads: 2*nv*nv*10NB*NUM_TIMESTEPS alone overflows int on big robots.",
@@ -1929,15 +1929,15 @@ def gen_init_gridData(self):
                   "    gpuErrchk(cudaMalloc((void**)&hd_data->d_df2, sizeof(T)*SECOND_ORDER_TENSOR_SIZE*NUM_TIMESTEPS));", \
                   "    #endif"]
                   + [
-                  "    hd_data->h_c = grid_host_alloc<T>(NUM_JOINTS*NUM_TIMESTEPS*sizeof(T));", \
-                  "    hd_data->h_Minv = grid_host_alloc<T>(NUM_VEL*NUM_VEL*NUM_TIMESTEPS*sizeof(T));", \
-                  "    hd_data->h_M = grid_host_alloc<T>(NUM_VEL*NUM_VEL*NUM_TIMESTEPS*sizeof(T));", \
-                  "    hd_data->h_qdd = grid_host_alloc<T>(NUM_JOINTS*NUM_TIMESTEPS*sizeof(T));", \
+                  "    hd_data->h_c = grid_host_alloc<T>(NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T));", \
+                  "    hd_data->h_Minv = grid_host_alloc<T>(NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));", \
+                  "    hd_data->h_M = grid_host_alloc<T>(NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));", \
+                  "    hd_data->h_qdd = grid_host_alloc<T>(NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T));", \
                   "    #if GRID_HAS_INVERSE_DYNAMICS_GRADIENT" + ag("inverse_dynamics_gradient", "inverse_dynamics_gradient_mjx"), \
-                  "    hd_data->h_dc_du = grid_host_alloc<T>(2*NUM_VEL*NUM_VEL*NUM_TIMESTEPS*sizeof(T));", \
+                  "    hd_data->h_dc_du = grid_host_alloc<T>(2*NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));", \
                   "    #endif", \
                   "    #if GRID_HAS_FORWARD_DYNAMICS_GRADIENT" + ag("forward_dynamics_gradient", "forward_dynamics_gradient_mjx"), \
-                  "    hd_data->h_df_du = grid_host_alloc<T>(2*NUM_VEL*NUM_VEL*NUM_TIMESTEPS*sizeof(T));", \
+                  "    hd_data->h_df_du = grid_host_alloc<T>(2*NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));", \
                   "    #endif", \
                   "    #if GRID_HAS_IDSVA_SO" + ag("idsva_so", "idsva_so_body_frame", "idsva_so_world_frame", "idsva_so_world_frame_mjx"), \
                   "    hd_data->h_idsva_so = grid_host_alloc<T>(sizeof(T)*SECOND_ORDER_TENSOR_SIZE*NUM_TIMESTEPS);", \
@@ -1946,51 +1946,51 @@ def gen_init_gridData(self):
                   "    hd_data->h_df2 = grid_host_alloc<T>(sizeof(T)*SECOND_ORDER_TENSOR_SIZE*NUM_TIMESTEPS);", \
                   "    #endif", \
                   "    #if GRID_HAS_INTEGRATOR", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_x_kp1, 2*NUM_JOINTS*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    hd_data->h_x_kp1 = grid_host_alloc<T>(2*NUM_JOINTS*NUM_TIMESTEPS*sizeof(T));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_x_kp1, 2*NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
+                  "    hd_data->h_x_kp1 = grid_host_alloc<T>(2*NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T));", \
                   "    #endif", \
                   "    #if GRID_HAS_INTEGRATOR_GRADIENT" + ag("integrator_gradient", "integrator_with_gradient"), \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_dAB, 2*NUM_JOINTS*3*NUM_JOINTS*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    hd_data->h_dAB = grid_host_alloc<T>(2*NUM_JOINTS*3*NUM_JOINTS*NUM_TIMESTEPS*sizeof(T));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_dAB, 2*NUM_JOINTS*3*NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
+                  "    hd_data->h_dAB = grid_host_alloc<T>(2*NUM_JOINTS*3*NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T));", \
                   "    #endif", \
                   "}", \
                   "// kinematics outputs", \
                   "if (needs_kinematics) {", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_end_effector_pose, 6*NUM_EES*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_end_effector_pose_gradient, 6*NUM_EES*NUM_VEL*NUM_TIMESTEPS*sizeof(T)));"]
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_end_effector_pose, 6*NUM_EES*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_end_effector_pose_gradient, 6*NUM_EES*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));"]
                   + ag_open("end_effector_pose_hessian") + [
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_end_effector_pose_hessian, 6*NUM_EES*NUM_VEL*NUM_VEL*NUM_TIMESTEPS*sizeof(T)));"]
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_end_effector_pose_hessian, 6*NUM_EES*NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));"]
                   + ag_close() + [
-                  "    hd_data->h_end_effector_pose = grid_host_alloc<T>(6*NUM_EES*NUM_TIMESTEPS*sizeof(T));", \
-                  "    hd_data->h_end_effector_pose_gradient = grid_host_alloc<T>(6*NUM_EES*NUM_VEL*NUM_TIMESTEPS*sizeof(T));"]
+                  "    hd_data->h_end_effector_pose = grid_host_alloc<T>(6*NUM_EES*size_t(NUM_TIMESTEPS)*sizeof(T));", \
+                  "    hd_data->h_end_effector_pose_gradient = grid_host_alloc<T>(6*NUM_EES*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));"]
                   + ag_open("end_effector_pose_hessian") + [
-                  "    hd_data->h_end_effector_pose_hessian = grid_host_alloc<T>(6*NUM_EES*NUM_VEL*NUM_VEL*NUM_TIMESTEPS*sizeof(T));"]
+                  "    hd_data->h_end_effector_pose_hessian = grid_host_alloc<T>(6*NUM_EES*NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));"]
                   + ag_close() + [
                   # E2/S1: general-frame Jacobian outputs (J / Jdot: 6*NV each ; Lambda: 36)
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_frame_jacobian, 6*NUM_VEL*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_frame_jacobian_dot, 6*NUM_VEL*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_frame_velocity, 6*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_frame_acceleration, 6*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_frame_velocity_gradient, 12*NUM_VEL*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_frame_acceleration_gradient, 18*NUM_VEL*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_osc_inertia, 36*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    hd_data->h_frame_jacobian = grid_host_alloc<T>(6*NUM_VEL*NUM_TIMESTEPS*sizeof(T));", \
-                  "    hd_data->h_frame_jacobian_dot = grid_host_alloc<T>(6*NUM_VEL*NUM_TIMESTEPS*sizeof(T));", \
-                  "    hd_data->h_frame_velocity = grid_host_alloc<T>(6*NUM_TIMESTEPS*sizeof(T));", \
-                  "    hd_data->h_frame_acceleration = grid_host_alloc<T>(6*NUM_TIMESTEPS*sizeof(T));", \
-                  "    hd_data->h_frame_velocity_gradient = grid_host_alloc<T>(12*NUM_VEL*NUM_TIMESTEPS*sizeof(T));", \
-                  "    hd_data->h_frame_acceleration_gradient = grid_host_alloc<T>(18*NUM_VEL*NUM_TIMESTEPS*sizeof(T));", \
-                  "    hd_data->h_osc_inertia = grid_host_alloc<T>(36*NUM_TIMESTEPS*sizeof(T));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_frame_jacobian, 6*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_frame_jacobian_dot, 6*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_frame_velocity, 6*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_frame_acceleration, 6*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_frame_velocity_gradient, 12*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_frame_acceleration_gradient, 18*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_osc_inertia, 36*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
+                  "    hd_data->h_frame_jacobian = grid_host_alloc<T>(6*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));", \
+                  "    hd_data->h_frame_jacobian_dot = grid_host_alloc<T>(6*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));", \
+                  "    hd_data->h_frame_velocity = grid_host_alloc<T>(6*size_t(NUM_TIMESTEPS)*sizeof(T));", \
+                  "    hd_data->h_frame_acceleration = grid_host_alloc<T>(6*size_t(NUM_TIMESTEPS)*sizeof(T));", \
+                  "    hd_data->h_frame_velocity_gradient = grid_host_alloc<T>(12*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));", \
+                  "    hd_data->h_frame_acceleration_gradient = grid_host_alloc<T>(18*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));", \
+                  "    hd_data->h_osc_inertia = grid_host_alloc<T>(36*size_t(NUM_TIMESTEPS)*sizeof(T));", \
                   # runtime-target pose / pose-gradient (additive, opt-in). The runtime
                   # 3-vector offset is a single device buffer init to {0,0,0} (frame origin);
                   # a binding overwrites it before the call to request a nonzero tool transform.
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_eePose, 6*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_eePoseGrad, 6*NUM_VEL*NUM_TIMESTEPS*sizeof(T)));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_eePose, 6*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_eePoseGrad, 6*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
                   "    gpuErrchk(cudaMalloc((void**)&hd_data->d_eepose_runtime_offset, 16*sizeof(T)));", \
                   "    { T h_Xtool_identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};", \
                   "      gpuErrchk(cudaMemcpy(hd_data->d_eepose_runtime_offset, h_Xtool_identity, 16*sizeof(T), cudaMemcpyHostToDevice)); }", \
-                  "    hd_data->h_eePose = grid_host_alloc<T>(6*NUM_TIMESTEPS*sizeof(T));", \
-                  "    hd_data->h_eePoseGrad = grid_host_alloc<T>(6*NUM_VEL*NUM_TIMESTEPS*sizeof(T));"] \
+                  "    hd_data->h_eePose = grid_host_alloc<T>(6*size_t(NUM_TIMESTEPS)*sizeof(T));", \
+                  "    hd_data->h_eePoseGrad = grid_host_alloc<T>(6*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));"] \
                   # W1b.3 batched multi-target. Emitted ONLY for an MT robot (Python-conditional,
                   # not a #if) so a non-MT header is byte-identical AND never references
                   # NUM_MULTI_TARGETS, which only exists when the batch is emitted.
@@ -2004,8 +2004,8 @@ def gen_init_gridData(self):
                   # compute-sanitizer memcheck). The floor costs a few KB and makes it unbreakable;
                   # the D2H copy still moves only the natural 3*NUM_MULTI_TARGETS*n elements.
                   + ([
-                  "    const int MT_POS_SLOTS  = 3*NUM_MULTI_TARGETS*NUM_TIMESTEPS;",
-                  "    const int MT_GRAD_SLOTS = 3*NUM_VEL*NUM_MULTI_TARGETS*NUM_TIMESTEPS;",
+                  "    const size_t MT_POS_SLOTS  = size_t(3)*NUM_MULTI_TARGETS*NUM_TIMESTEPS;",
+                  "    const size_t MT_GRAD_SLOTS = size_t(3)*NUM_VEL*NUM_MULTI_TARGETS*NUM_TIMESTEPS;",
                   "    gpuErrchk(cudaMalloc((void**)&hd_data->d_multi_target_position, (MT_POS_SLOTS > 1024 ? MT_POS_SLOTS : 1024)*sizeof(T)));",
                   "    gpuErrchk(cudaMalloc((void**)&hd_data->d_multi_target_position_gradient, (MT_GRAD_SLOTS > 1024 ? MT_GRAD_SLOTS : 1024)*sizeof(T)));",
                   "    hd_data->h_multi_target_position = grid_host_alloc<T>(MT_POS_SLOTS*sizeof(T));",
@@ -2015,29 +2015,29 @@ def gen_init_gridData(self):
                   "}", \
                   "// G2 centroidal quick-wins outputs (com: 3+3*NV ; ccrba: 6*NV+6 ; energy: 3)", \
                   "if (needs_dynamics || needs_kinematics) {", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_com, (3+3*NUM_VEL)*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_ccrba, (6*NUM_VEL+6)*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_energy, 3*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    hd_data->h_com = grid_host_alloc<T>((3+3*NUM_VEL)*NUM_TIMESTEPS*sizeof(T));", \
-                  "    hd_data->h_ccrba = grid_host_alloc<T>((6*NUM_VEL+6)*NUM_TIMESTEPS*sizeof(T));", \
-                  "    hd_data->h_energy = grid_host_alloc<T>(3*NUM_TIMESTEPS*sizeof(T));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_com, (3+3*NUM_VEL)*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_ccrba, (6*NUM_VEL+6)*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_energy, 3*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
+                  "    hd_data->h_com = grid_host_alloc<T>((3+3*NUM_VEL)*size_t(NUM_TIMESTEPS)*sizeof(T));", \
+                  "    hd_data->h_ccrba = grid_host_alloc<T>((6*NUM_VEL+6)*size_t(NUM_TIMESTEPS)*sizeof(T));", \
+                  "    hd_data->h_energy = grid_host_alloc<T>(3*size_t(NUM_TIMESTEPS)*sizeof(T));", \
                   "    // PS5 energy regressors (each 10*NUM_BODIES): KE (dynamics) + PE (kinematics)", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_ke_regressor, 10*NUM_BODIES*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_pe_regressor, 10*NUM_BODIES*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    hd_data->h_ke_regressor = grid_host_alloc<T>(10*NUM_BODIES*NUM_TIMESTEPS*sizeof(T));", \
-                  "    hd_data->h_pe_regressor = grid_host_alloc<T>(10*NUM_BODIES*NUM_TIMESTEPS*sizeof(T));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_ke_regressor, 10*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_pe_regressor, 10*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
+                  "    hd_data->h_ke_regressor = grid_host_alloc<T>(10*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T));", \
+                  "    hd_data->h_pe_regressor = grid_host_alloc<T>(10*NUM_BODIES*size_t(NUM_TIMESTEPS)*sizeof(T));", \
                   "    // PS5 Coriolis matrix C(q,qd) (nv x nv)", \
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_coriolis, NUM_VEL*NUM_VEL*NUM_TIMESTEPS*sizeof(T)));", \
-                  "    hd_data->h_coriolis = grid_host_alloc<T>(NUM_VEL*NUM_VEL*NUM_TIMESTEPS*sizeof(T));", \
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_coriolis, NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));", \
+                  "    hd_data->h_coriolis = grid_host_alloc<T>(NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));", \
                   "    // PS5 dCCRBA: dccrba tensor (6*nv*nv) + cmm_time_variation Adot (6*nv)"]
                   + ag_open("dccrba") + [
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_dccrba, 6*NUM_VEL*NUM_VEL*NUM_TIMESTEPS*sizeof(T)));"]
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_dccrba, 6*NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));"]
                   + ag_close() + [
-                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_cmm_time_variation, 6*NUM_VEL*NUM_TIMESTEPS*sizeof(T)));"]
+                  "    gpuErrchk(cudaMalloc((void**)&hd_data->d_cmm_time_variation, 6*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T)));"]
                   + ag_open("dccrba") + [
-                  "    hd_data->h_dccrba = grid_host_alloc<T>(6*NUM_VEL*NUM_VEL*NUM_TIMESTEPS*sizeof(T));"]
+                  "    hd_data->h_dccrba = grid_host_alloc<T>(6*NUM_VEL*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));"]
                   + ag_close() + [
-                  "    hd_data->h_cmm_time_variation = grid_host_alloc<T>(6*NUM_VEL*NUM_TIMESTEPS*sizeof(T));", \
+                  "    hd_data->h_cmm_time_variation = grid_host_alloc<T>(6*NUM_VEL*size_t(NUM_TIMESTEPS)*sizeof(T));", \
                   "}"]
                   # Identification is a capacity-sized output. It must precede
                   # workspace auto-fit and be counted in the device slab.
