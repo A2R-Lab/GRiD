@@ -308,7 +308,7 @@ def gen_forward_dynamics_host(self, mode = 0):
         # start code with memory transfer
         self.gen_add_code_lines(["// start code with memory transfer", \
                                  "gpuErrchk(cudaMemcpyAsync(hd_data->d_q_qd_u,hd_data->h_q_qd_u,stride_q_qd_u*" + \
-                                    ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));", \
+                                    ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));", \
                                  "gpuErrchkKernel();"])
     # then compute
     self.gen_add_code_line("// then call the kernel")

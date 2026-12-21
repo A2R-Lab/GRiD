@@ -240,7 +240,7 @@ def gen_kinetic_energy_regressor_host(self, mode=0):
         self.gen_add_code_lines([
             "// finally transfer the result back into the gridData host buffer (hd_data->d_ke_regressor -> hd_data->h_ke_regressor)",
             "gpuErrchk(cudaMemcpy(hd_data->h_ke_regressor,hd_data->d_ke_regressor," +
-            ("num_timesteps*" if not single_call_timing else "") + str(out_size) + "*sizeof(T),cudaMemcpyDeviceToHost));",
+            ("size_t(num_timesteps)*" if not single_call_timing else "") + str(out_size) + "*sizeof(T),cudaMemcpyDeviceToHost));",
             "gpuErrchkKernel();",
         ])
     else:
@@ -442,7 +442,7 @@ def gen_potential_energy_regressor_host(self, mode=0):
         self.gen_add_code_lines([
             "// finally transfer the result back into the gridData host buffer (hd_data->d_pe_regressor -> hd_data->h_pe_regressor)",
             "gpuErrchk(cudaMemcpy(hd_data->h_pe_regressor,hd_data->d_pe_regressor," +
-            ("num_timesteps*" if not single_call_timing else "") + str(out_size) + "*sizeof(T),cudaMemcpyDeviceToHost));",
+            ("size_t(num_timesteps)*" if not single_call_timing else "") + str(out_size) + "*sizeof(T),cudaMemcpyDeviceToHost));",
             "gpuErrchkKernel();",
         ])
     else:

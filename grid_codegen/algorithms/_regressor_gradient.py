@@ -440,7 +440,7 @@ def _emit_idrg_kernel_body_for_flags(self, NUM_POS, nv, use_selective_spill, use
         if use_selective_spill:
             self.gen_add_code_line(gen_workspace_repoint_line("d_temp_spill", batch_indexed=True))
         self.gen_add_code_line("// compute (direct-to-global output slab for this timestep)")
-        _device_call("&d_dY_dx[k*" + str(out_size) + "]")
+        _device_call("&d_dY_dx[size_t(k)*" + str(out_size) + "]")
         self.gen_add_sync()
         self.gen_add_end_control_flow()
     else:
@@ -522,7 +522,7 @@ def gen_inverse_dynamics_regressor_gradient_host(self, mode=0):
         self.gen_add_code_lines([
             "// start code with memory transfer",
             "gpuErrchk(cudaMemcpyAsync(hd_data->d_q_qd_u,hd_data->h_q_qd_u,stride_q_qd_qdd*" +
-            ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));",
+            ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));",
             "gpuErrchkKernel();",
         ])
     self.gen_add_code_line("// then call the kernel")
@@ -544,7 +544,7 @@ def gen_inverse_dynamics_regressor_gradient_host(self, mode=0):
         self.gen_add_code_lines([
             "// finally transfer the result back (hd_data->d_dY_dx -> hd_data->h_dY_dx)",
             "gpuErrchk(cudaMemcpy(hd_data->h_dY_dx,hd_data->d_dY_dx," +
-            ("num_timesteps*" if not single_call_timing else "") + str(out_size) + "*sizeof(T),cudaMemcpyDeviceToHost));",
+            ("size_t(num_timesteps)*" if not single_call_timing else "") + str(out_size) + "*sizeof(T),cudaMemcpyDeviceToHost));",
             "gpuErrchkKernel();",
         ])
     else:

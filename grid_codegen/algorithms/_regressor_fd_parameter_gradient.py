@@ -292,7 +292,7 @@ def gen_forward_dynamics_parameter_gradient_host(self, mode=0):
         self.gen_add_code_lines([
             "// start code with memory transfer",
             "gpuErrchk(cudaMemcpyAsync(hd_data->d_q_qd_u,hd_data->h_q_qd_u,stride_q_qd_u*" +
-            ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));",
+            ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));",
             "gpuErrchkKernel();",
         ])
     self.gen_add_code_line("// then call the kernel")
@@ -315,7 +315,7 @@ def gen_forward_dynamics_parameter_gradient_host(self, mode=0):
         self.gen_add_code_lines([
             "// finally transfer the result back into the gridData host buffer (hd_data->d_dqdd_dpi -> hd_data->h_dqdd_dpi)",
             "gpuErrchk(cudaMemcpy(hd_data->h_dqdd_dpi,hd_data->d_dqdd_dpi," +
-            ("num_timesteps*" if not single_call_timing else "") + str(out_size) + "*sizeof(T),cudaMemcpyDeviceToHost));",
+            ("size_t(num_timesteps)*" if not single_call_timing else "") + str(out_size) + "*sizeof(T),cudaMemcpyDeviceToHost));",
             "gpuErrchkKernel();",
         ])
     if single_call_timing:

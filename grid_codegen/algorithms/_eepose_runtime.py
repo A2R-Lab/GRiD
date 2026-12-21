@@ -267,7 +267,7 @@ def _gen_runtime_host(self, base_name, out_field, out_count, single_call_timing=
     if not compute_only:
         self.gen_add_code_lines(["// finally transfer the result back",
                                  "gpuErrchk(cudaMemcpy(hd_data->h_" + out_field + ",hd_data->d_" + out_field + "," + out_count + "*" +
-                                    ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyDeviceToHost));",
+                                    ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyDeviceToHost));",
                                  "gpuErrchkKernel();"])
     if single_call_timing:
         from ..algo_registry import single_call_printf_line

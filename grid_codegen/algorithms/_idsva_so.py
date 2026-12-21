@@ -2960,7 +2960,7 @@ def _emit_idsva_so_body_frame_kernel_body_for_flags(self, n, NUM_POS, use_qdd_in
         self.gen_add_code_line("// compute (the inner loads/updates XImats internally, after its scratch repoint)")
         if use_global_output:
             self.gen_add_code_line("// Write directly to RAM due to output tensor size")
-            self.gen_add_code_line(f"T *s_idsva_so = &d_idsva_so[k*{4*n**3}];")
+            self.gen_add_code_line(f"T *s_idsva_so = &d_idsva_so[size_t(k)*{4*n**3}];")
         self.gen_idsva_so_body_frame_inner_function_call({"d_f_ext_name": "(d_f_ext ? d_f_ext + static_cast<size_t>(k)*6*NUM_BODIES : nullptr)"}, bc_in_smem_expr = bc_in_smem_expr, scratch_in_smem_expr = scratch_in_smem_expr, tp_in_smem_expr = tp_in_smem_expr)
         self.gen_idsva_so_body_frame_public_dvdq_layout_repair()
         _emit_public_idsva_slabs(self)
@@ -3067,7 +3067,7 @@ def gen_idsva_so_body_frame_host(self, mode = 0):
         # start code with memory transfer
         self.gen_add_code_lines(["// start code with memory transfer", \
                                 "gpuErrchk(cudaMemcpyAsync(hd_data->d_q_qd_u,hd_data->h_q_qd_u,stride_q_qd*" + \
-                                ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));", \
+                                ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));", \
                                  "gpuErrchkKernel();"])
     self.gen_add_code_line("// then call the kernel")
     # (possible future perf: skip the qdd-dependent terms when qdd is identically
@@ -4876,7 +4876,7 @@ def _emit_idsva_so_world_frame_kernel_body_for_flags(self, n, NUM_POS, single_ca
             self.gen_add_code_line(gen_workspace_repoint_line("d_temp_spill", ts_off))
         _emit_mjx_input_and_scratch(ts_off)
         if use_global_output:
-            self.gen_add_code_line(f"T *s_idsva_so = &d_idsva_so[k*{4*n**3}];")
+            self.gen_add_code_line(f"T *s_idsva_so = &d_idsva_so[size_t(k)*{4*n**3}];")
         self.gen_idsva_so_world_frame_inner_function_call(scratch_in_smem_expr, cold_in_smem_expr, mjx_expr, force_expr="(d_f_ext ? d_f_ext + static_cast<size_t>(k)*6*NUM_BODIES : nullptr)")
         _emit_public_idsva_slabs(self)
         if not use_global_output:
@@ -4966,7 +4966,7 @@ def gen_idsva_so_world_frame_host(self, mode = 0):
     if not compute_only:
         self.gen_add_code_lines([
             "// start code with memory transfer",
-            "gpuErrchk(cudaMemcpyAsync(hd_data->d_q_qd_u,hd_data->h_q_qd_u,stride_q_qd*" + ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));",
+            "gpuErrchk(cudaMemcpyAsync(hd_data->d_q_qd_u,hd_data->h_q_qd_u,stride_q_qd*" + ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));",
             "gpuErrchkKernel();",
         ])
     self.gen_add_code_line("// then call the kernel")

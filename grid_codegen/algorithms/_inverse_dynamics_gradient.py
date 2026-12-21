@@ -1838,7 +1838,7 @@ def gen_inverse_dynamics_gradient_host(self, mode = 0):
         # start code with memory transfer
         self.gen_add_code_lines(host_q_qd_input_transfer_lines(single_call_timing) + \
                                 ["if (USE_QDD_FLAG) {gpuErrchk(cudaMemcpyAsync(hd_data->d_qdd,hd_data->h_qdd,NUM_JOINTS*" + \
-                                    ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[1]));}", \
+                                    ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[1]));}", \
                                  "gpuErrchkKernel();"])
     else:
         self.gen_add_code_line("int stride_q_qd = USE_COMPRESSED_MEM ? 2*NUM_JOINTS: 3*NUM_JOINTS;")

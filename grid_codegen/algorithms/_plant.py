@@ -1981,24 +1981,24 @@ def gen_plant_step_kernel(self):
         # MuJoCo velocity step and the global-add position (until 2026-11-03 the
         # raw world-frame velocity was fed as the local one).
         self.gen_add_parallel_loop("ind", str(nx))
-        self.gen_add_code_line("s_x_mjx[ind] = d_x[k*stride_x + ind];")
+        self.gen_add_code_line("s_x_mjx[ind] = d_x[size_t(k)*stride_x + ind];")
         self.gen_add_end_control_flow()
         self.gen_add_parallel_loop("ind", str(self.robot.get_num_vel()))
-        self.gen_add_code_line("s_u_mjx[ind] = d_u[k*stride_u + ind];")
+        self.gen_add_code_line("s_u_mjx[ind] = d_u[size_t(k)*stride_u + ind];")
         self.gen_add_end_control_flow()
         self.gen_add_sync()
         self.gen_mjx_input_convert(q_name="s_x_mjx", qd_name="(s_x_mjx + " + str(nq) + ")", u_name="s_u_mjx")
-        self.gen_add_code_line("plant_step<T, IT, true>(&d_x_kp1[k*" + str(nx) + "], s_x_mjx, s_u_mjx, d_robotModel, sample_force, gravity, dt);")
+        self.gen_add_code_line("plant_step<T, IT, true>(&d_x_kp1[size_t(k)*" + str(nx) + "], s_x_mjx, s_u_mjx, d_robotModel, sample_force, gravity, dt);")
         self.gen_add_end_control_flow()
         self.gen_add_code_line("else {", True)
-        self.gen_add_code_line("plant_step<T, IT, false>(&d_x_kp1[k*" + str(nx) + "], &d_x[k*stride_x], &d_u[k*stride_u], d_robotModel, sample_force, gravity, dt);")
+        self.gen_add_code_line("plant_step<T, IT, false>(&d_x_kp1[size_t(k)*" + str(nx) + "], &d_x[size_t(k)*stride_x], &d_u[size_t(k)*stride_u], d_robotModel, sample_force, gravity, dt);")
         self.gen_add_end_control_flow()
         self.gen_add_sync()
         self.gen_add_end_control_flow()
     else:
         self.gen_add_parallel_loop("k", "NUM_TIMESTEPS", block_level=True)
         self.gen_add_code_line("T *sample_force = d_f_ext ? d_f_ext + static_cast<size_t>(k)*6*grid::NUM_BODIES : nullptr;")
-        self.gen_add_code_line("plant_step<T, IT>(&d_x_kp1[k*" + str(nx) + "], &d_x[k*stride_x], &d_u[k*stride_u], d_robotModel, sample_force, gravity, dt);")
+        self.gen_add_code_line("plant_step<T, IT>(&d_x_kp1[size_t(k)*" + str(nx) + "], &d_x[size_t(k)*stride_x], &d_u[size_t(k)*stride_u], d_robotModel, sample_force, gravity, dt);")
         self.gen_add_sync()
         self.gen_add_end_control_flow()
     self.gen_add_end_function()
@@ -2115,10 +2115,10 @@ def gen_plant_step_gradient_kernel(self):
     self.gen_add_code_line("T *sample_force = d_f_ext ? d_f_ext + static_cast<size_t>(k)*6*grid::NUM_BODIES : nullptr;")
     # stage x (q;qd) + u into smem (plant_step_gradient mutates q/qd across stages).
     self.gen_add_parallel_loop("ind", str(nx))
-    self.gen_add_code_line("s_x[ind] = d_x[k*stride_x + ind];")
+    self.gen_add_code_line("s_x[ind] = d_x[size_t(k)*stride_x + ind];")
     self.gen_add_end_control_flow()
     self.gen_add_parallel_loop("ind", str(n))
-    self.gen_add_code_line("s_u[ind] = d_u[k*stride_u + ind];")
+    self.gen_add_code_line("s_u[ind] = d_u[size_t(k)*stride_u + ind];")
     self.gen_add_end_control_flow()
     self.gen_add_sync()
     # mjx input convert (GRADIENT family): quat wxyz->xyzw + base-linear velocity +
@@ -2137,7 +2137,7 @@ def gen_plant_step_gradient_kernel(self):
                            + "s_temp, nullptr, nullptr, d_robotModel, sample_force, gravity, dt);")
     self.gen_add_sync()
     self.gen_add_serial_ops()
-    self.gen_add_code_line("for (int ind = 0; ind < " + str(2 * n * 3 * n) + "; ++ind) d_dAB[k*" + str(2 * n * 3 * n) + " + ind] = s_dAB[ind];")
+    self.gen_add_code_line("for (int ind = 0; ind < " + str(2 * n * 3 * n) + "; ++ind) d_dAB[size_t(k)*" + str(2 * n * 3 * n) + " + ind] = s_dAB[ind];")
     self.gen_add_end_control_flow()
     self.gen_add_sync()
     self.gen_add_end_control_flow()
@@ -2292,10 +2292,10 @@ def _emit_plant_step_hessian_kernel_body_for_flags(self, n, nx, d2ab_count,
     self.gen_add_parallel_loop("k", "NUM_TIMESTEPS", block_level=True)
     self.gen_add_code_line("T *sample_force = d_f_ext ? d_f_ext + static_cast<size_t>(k)*6*grid::NUM_BODIES : nullptr;")
     self.gen_add_parallel_loop("ind", str(nx))
-    self.gen_add_code_line("s_x[ind] = d_x[k*stride_x + ind];")
+    self.gen_add_code_line("s_x[ind] = d_x[size_t(k)*stride_x + ind];")
     self.gen_add_end_control_flow()
     self.gen_add_parallel_loop("ind", str(n))
-    self.gen_add_code_line("s_u[ind] = d_u[k*stride_u + ind];")
+    self.gen_add_code_line("s_u[ind] = d_u[size_t(k)*stride_u + ind];")
     self.gen_add_end_control_flow()
     self.gen_add_sync()
     # mjx input convert (floating only): quat wxyz->xyzw + base-linear velocity + force
@@ -2347,7 +2347,7 @@ def _emit_plant_step_hessian_kernel_body_for_flags(self, n, nx, d2ab_count,
     # scratch slice, not the user's output array).
     src = "s_d2AB"
     self.gen_add_parallel_loop("ind", str(d2ab_count))
-    self.gen_add_code_line("d_d2AB[k*" + str(d2ab_count) + " + ind] = " + src + "[ind];")
+    self.gen_add_code_line("d_d2AB[size_t(k)*" + str(d2ab_count) + " + ind] = " + src + "[ind];")
     self.gen_add_end_control_flow()
     self.gen_add_sync()
     self.gen_add_end_control_flow()
@@ -2477,7 +2477,7 @@ def gen_com_cost_kernel(self):
     # COM_DYNAMIC_SHARED_MEM_BYTES); the cost fns lay their scratch out from it.
     self.gen_add_code_line("extern __shared__ __align__(16) T s_com_arena[];")
     self.gen_add_parallel_loop("k", "NUM_TIMESTEPS", block_level=True)
-    self.gen_add_code_line("const T *s_q = &d_q[k*" + str(nq) + "]; const T *s_p_des = &d_p_des[k*3]; const T *s_W = &d_W[k*3];")
+    self.gen_add_code_line("const T *s_q = &d_q[size_t(k)*" + str(nq) + "]; const T *s_p_des = &d_p_des[size_t(k)*3]; const T *s_W = &d_W[size_t(k)*3];")
     if self.robot.floating_base:
         # mjx INPUT convert (q wxyz->xyzw) so the world-frame CoM/J_com are computed
         # from the correct PIN base orientation; cost helpers reframe their own contributions.
@@ -2493,9 +2493,9 @@ def gen_com_cost_kernel(self):
         gh_tmpl = ""
     self.gen_add_code_line("com_cost<T>(&d_out[k], " + qname + ", s_p_des, s_W, s_com_arena, d_robotModel);")
     self.gen_add_sync()
-    self.gen_add_code_line("com_cost_gradient<T" + gh_tmpl + ">(&d_grad[k*" + str(nx) + "], " + qname + ", s_p_des, s_W, s_com_arena, d_robotModel);")
+    self.gen_add_code_line("com_cost_gradient<T" + gh_tmpl + ">(&d_grad[size_t(k)*" + str(nx) + "], " + qname + ", s_p_des, s_W, s_com_arena, d_robotModel);")
     self.gen_add_sync()
-    self.gen_add_code_line("com_cost_hessian<T" + gh_tmpl + ">(&d_hess[k*" + str(nx*nx) + "], " + qname + ", s_W, s_com_arena, d_robotModel);")
+    self.gen_add_code_line("com_cost_hessian<T" + gh_tmpl + ">(&d_hess[size_t(k)*" + str(nx*nx) + "], " + qname + ", s_W, s_com_arena, d_robotModel);")
     self.gen_add_sync()
     self.gen_add_end_control_flow()
     self.gen_add_end_function()
@@ -2528,8 +2528,8 @@ def gen_momentum_cost_kernel(self):
     # Exact dccrba arena, with its output and sweep-J spill placements.
     self.gen_add_code_line("extern __shared__ __align__(16) T s_ccrba_arena[];")
     self.gen_add_parallel_loop("k", "NUM_TIMESTEPS", block_level=True)
-    self.gen_add_code_line("const T *s_q = &d_q[k*" + str(nq) + "]; const T *s_qd = &d_qd[k*" + str(nv) + "];")
-    self.gen_add_code_line("const T *s_h_des = &d_h_des[k*6]; const T *s_W = &d_W[k*6];")
+    self.gen_add_code_line("const T *s_q = &d_q[size_t(k)*" + str(nq) + "]; const T *s_qd = &d_qd[size_t(k)*" + str(nv) + "];")
+    self.gen_add_code_line("const T *s_h_des = &d_h_des[size_t(k)*6]; const T *s_W = &d_W[size_t(k)*6];")
     if self.robot.floating_base:
         # mjx INPUT convert: q wxyz->xyzw AND qd[0:3]=R^T qd[0:3] (mjx GLOBAL base
         # velocity -> pin LOCAL), so the centroidal momentum h = A qd is computed in
@@ -2544,7 +2544,7 @@ def gen_momentum_cost_kernel(self):
     else:
         qn, qdn = "s_q", "s_qd"
     self.gen_add_code_line("unsigned char *slot = d_workspace ? d_workspace + grid::grid_workspace_slot()*grid::GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>() : nullptr;")
-    self.gen_add_code_line("momentum_cost_terms<T, false, MUJOCO_OUTPUT, RESOURCE_TIER>(&d_out[k], &d_grad[k*" + str(nx) + "], &d_hess[k*" + str(nx*nx) + "], " + qn + ", " + qdn + ", s_h_des, s_W, s_ccrba_arena, d_robotModel, slot);")
+    self.gen_add_code_line("momentum_cost_terms<T, false, MUJOCO_OUTPUT, RESOURCE_TIER>(&d_out[k], &d_grad[size_t(k)*" + str(nx) + "], &d_hess[size_t(k)*" + str(nx*nx) + "], " + qn + ", " + qdn + ", s_h_des, s_W, s_ccrba_arena, d_robotModel, slot);")
     self.gen_add_sync()
     self.gen_add_end_control_flow()
     self.gen_add_end_function()
@@ -2584,7 +2584,7 @@ def gen_quadratic_cost_kernel(self, which):
         # mjx INPUT convert: x's velocity block -> pin frame (value is convention-
         # dependent), plus an xyzw config for the derivative frame change. The
         # q-block of x_use stays mjx (differenced vs the user's mjx x_des).
-        self.gen_add_code_line("const T *s_x = &d_x[k*" + N + "];")
+        self.gen_add_code_line("const T *s_x = &d_x[size_t(k)*" + N + "];")
         self.gen_add_code_line("const T *s_x_arg = s_x; const T *s_q_arg = s_x;")
         self.gen_add_code_line("if constexpr (MUJOCO_OUTPUT) {", True)
         bufs = _gen_state_cost_mjx_kernel_input(self, nq, nv)
@@ -2594,9 +2594,9 @@ def gen_quadratic_cost_kernel(self, which):
         xarg, qarg = "s_x_arg", ", s_q_arg"
     else:
         vgh_tmpl = ""
-        xarg, qarg = "&d_" + var + "[k*" + N + "]", ""
-    self.gen_add_code_line(base + "_value_grad_hess<T" + vgh_tmpl + ">(&d_out[k], &d_grad[k*" + N + "], &d_hess[k*" + str(size*size) + "], "
-                           + xarg + ", &d_" + des + "[k*" + N + "], &d_" + w + "[k*" + N + "], s_scratch" + qarg + ");")
+        xarg, qarg = "&d_" + var + "[size_t(k)*" + N + "]", ""
+    self.gen_add_code_line(base + "_value_grad_hess<T" + vgh_tmpl + ">(&d_out[k], &d_grad[size_t(k)*" + N + "], &d_hess[size_t(k)*" + str(size*size) + "], "
+                           + xarg + ", &d_" + des + "[size_t(k)*" + N + "], &d_" + w + "[size_t(k)*" + N + "], s_scratch" + qarg + ");")
     self.gen_add_sync()
     self.gen_add_end_control_flow()
     self.gen_add_end_function()
@@ -2642,8 +2642,8 @@ def gen_ee_pos_cost_kernel(self):
     # gradient arena, which dominates). 16B aligned for the homogeneous-transform loads.
     self.gen_add_code_line("extern __shared__ __align__(16) T s_ee_arena[];")
     self.gen_add_parallel_loop("k", "NUM_TIMESTEPS", block_level=True)
-    self.gen_add_code_line("const T *s_q = &d_q[k*" + str(nq) + "]; const T *s_p_des = &d_p_des[k*3]; const T *s_W = &d_W[k*3];")
-    self.gen_add_code_line("T *s_end_effector_pose = &d_end_effector_pose[k*" + str(6*num_ees) + "]; T *s_end_effector_pose_gradient = &d_end_effector_pose_gradient[k*" + str(6*nv*num_ees) + "];")
+    self.gen_add_code_line("const T *s_q = &d_q[size_t(k)*" + str(nq) + "]; const T *s_p_des = &d_p_des[size_t(k)*3]; const T *s_W = &d_W[size_t(k)*3];")
+    self.gen_add_code_line("T *s_end_effector_pose = &d_end_effector_pose[size_t(k)*" + str(6*num_ees) + "]; T *s_end_effector_pose_gradient = &d_end_effector_pose_gradient[size_t(k)*" + str(6*nv*num_ees) + "];")
     if self.robot.floating_base:
         # mjx INPUT convert (q wxyz->xyzw) into a per-block buffer, so the world-frame
         # EE pose/Jacobian are computed from the correct PIN-frame base orientation;
@@ -2666,9 +2666,9 @@ def gen_ee_pos_cost_kernel(self):
         hess_tmpl = ", EE, false, true"
     self.gen_add_code_line("ee_pos_cost<T, EE>(&d_out[k], " + qname + ", s_p_des, s_W, s_end_effector_pose, s_ee_arena, d_robotModel);")
     self.gen_add_sync()
-    self.gen_add_code_line("ee_pos_cost_gradient<T" + gh_tmpl + ">(&d_grad[k*" + str(nx) + "], " + qname + ", s_p_des, s_W, s_end_effector_pose, s_end_effector_pose_gradient, s_ee_arena, d_robotModel);")
+    self.gen_add_code_line("ee_pos_cost_gradient<T" + gh_tmpl + ">(&d_grad[size_t(k)*" + str(nx) + "], " + qname + ", s_p_des, s_W, s_end_effector_pose, s_end_effector_pose_gradient, s_ee_arena, d_robotModel);")
     self.gen_add_sync()
-    self.gen_add_code_line("ee_pos_cost_hessian<T" + hess_tmpl + ">(&d_hess[k*" + str(nx*nx) + "], " + qname + ", s_p_des, s_W, s_end_effector_pose, s_end_effector_pose_gradient, nullptr, s_ee_arena, d_robotModel);")
+    self.gen_add_code_line("ee_pos_cost_hessian<T" + hess_tmpl + ">(&d_hess[size_t(k)*" + str(nx*nx) + "], " + qname + ", s_p_des, s_W, s_end_effector_pose, s_end_effector_pose_gradient, nullptr, s_ee_arena, d_robotModel);")
     self.gen_add_sync()
     self.gen_add_end_control_flow()
     self.gen_add_end_function()
@@ -2700,15 +2700,15 @@ def gen_barrier_kernel(self, base, count, var_offset):
     self.gen_add_code_line("d_out[k] = static_cast<T>(0);")
     self.gen_add_end_control_flow()
     self.gen_add_sync()
-    self.gen_add_code_line("const T *s_var = &d_var[k*" + N + "]; const T *s_lo = &d_lower[k*" + N + "]; const T *s_hi = &d_upper[k*" + N + "];")
+    self.gen_add_code_line("const T *s_var = &d_var[size_t(k)*" + N + "]; const T *s_lo = &d_lower[size_t(k)*" + N + "]; const T *s_hi = &d_upper[size_t(k)*" + N + "];")
     # value reads s_var[VAR_OFFSET + i]; we pass an offset-0 view, so call with VAR_OFFSET=0 semantics.
     self.gen_add_code_line(base + "<T>(&d_out[k], s_var, s_lo, s_hi, mu, s_scratch);")
     self.gen_add_sync()
     # grad/hess templates default VAR_OFFSET to the packed slice offset; we pass an
     # offset-0 view of s_var and want offset-0 writes, so force both offsets to 0.
     self.gen_add_parallel_loop("i", N)
-    self.gen_add_code_line("d_grad[k*" + N + " + i] = grid_plant_log_barrier_grad<T>(s_var[i], s_lo[i], s_hi[i], mu);")
-    self.gen_add_code_line("d_hess_diag[k*" + N + " + i] = grid_plant_log_barrier_hess<T>(s_var[i], s_lo[i], s_hi[i], mu);")
+    self.gen_add_code_line("d_grad[size_t(k)*" + N + " + i] = grid_plant_log_barrier_grad<T>(s_var[i], s_lo[i], s_hi[i], mu);")
+    self.gen_add_code_line("d_hess_diag[size_t(k)*" + N + " + i] = grid_plant_log_barrier_hess<T>(s_var[i], s_lo[i], s_hi[i], mu);")
     self.gen_add_end_control_flow()
     self.gen_add_sync()
     self.gen_add_end_control_flow()

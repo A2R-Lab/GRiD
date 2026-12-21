@@ -499,7 +499,7 @@ def _gen_mt_kernel(self, name, out_size, doc, out_doc, ws_doc, single_call_timin
         self.gen_add_parallel_loop("k", "NUM_TIMESTEPS", block_level=True)
         self.gen_kernel_load_inputs("q", str(n_pos), stride="stride_q")
         self.gen_add_code_line("// compute straight into this timestep's output slab")
-        self.gen_add_code_line(name + "_device<T, RESOURCE_TIER>(&" + d_out + "[k*" + str(out_size) + "], s_q, d_robotModel, " + _mt_kernel_workspace_expr() + ");")
+        self.gen_add_code_line(name + "_device<T, RESOURCE_TIER>(&" + d_out + "[size_t(k)*" + str(out_size) + "], s_q, d_robotModel, " + _mt_kernel_workspace_expr() + ");")
         self.gen_add_sync()
         self.gen_add_end_control_flow()
     else:

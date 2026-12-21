@@ -769,8 +769,8 @@ def _emit_fdsva_so_kernel_body_for_flags(self, n, NUM_POS, use_global_tensors, u
                 self.gen_add_code_line('T *s_df2 = d_df2;')
                 self.gen_add_code_line('T *s_idsva_so = d_idsva_so;')
             else:
-                self.gen_add_code_line(f'T *s_df2 = &d_df2[k*{4*n**3}];')
-                self.gen_add_code_line(f'T *s_idsva_so = &d_idsva_so[k*{4*n**3}];')
+                self.gen_add_code_line(f'T *s_df2 = &d_df2[size_t(k)*{4*n**3}];')
+                self.gen_add_code_line(f'T *s_idsva_so = &d_idsva_so[size_t(k)*{4*n**3}];')
         if use_workspace_temp:
             self.gen_add_code_line(gen_workspace_repoint_line("s_fdsva_temp", "GRID_SO_WORKSPACE_TEMP_OFFSET_BYTES<T>()", batch_indexed=not timing, declare=True))
         if fd_grad_use_spill:
@@ -907,7 +907,7 @@ def gen_fdsva_so_host(self, mode = 0):
         # start code with memory transfer
         self.gen_add_code_lines(["// start code with memory transfer", \
                                  "gpuErrchk(cudaMemcpyAsync(hd_data->d_q_qd_u,hd_data->h_q_qd_u,stride_q_qd_qdd" + \
-                                    ("*num_timesteps" if not single_call_timing else "") + "*sizeof(T),cudaMemcpyHostToDevice,streams[0]));", \
+                                    ("*size_t(num_timesteps)" if not single_call_timing else "") + "*sizeof(T),cudaMemcpyHostToDevice,streams[0]));", \
                                  "gpuErrchkKernel();"])    
     
     # then compute:

@@ -612,7 +612,7 @@ def mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, comp
 def host_q_qd_input_transfer_lines(single_call_timing):
     """The standard USE_COMPRESSED_MEM q_qd host->device input transfer block
     (comment + stride decl + the two async memcpy branches)."""
-    nt = "num_timesteps*" if not single_call_timing else ""
+    nt = "size_t(num_timesteps)*" if not single_call_timing else ""
     return ["// start code with memory transfer",
             "int stride_q_qd;",
             "if (USE_COMPRESSED_MEM) {stride_q_qd = 2*NUM_JOINTS; " +
@@ -628,12 +628,12 @@ def host_q_input_transfer_lines(single_call_timing):
     decl + async memcpy). q-only mirror of host_q_qd_input_transfer_lines."""
     return ["// start code with memory transfer", "int stride_q = NUM_JOINTS;",
             "gpuErrchk(cudaMemcpyAsync(hd_data->d_q,hd_data->h_q,stride_q*" +
-            ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));"]
+            ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));"]
 
 
 def gen_emit_host_result_transfer(self, h_buf, d_buf, size_expr, single_call_timing):
     """Emit the canonical host D2H result tail: comment + blocking
-    cudaMemcpy(hd_data->h_buf <- hd_data->d_buf, size_expr [num_timesteps*]
+    cudaMemcpy(hd_data->h_buf <- hd_data->d_buf, size_expr [size_t(num_timesteps)*]
     sizeof(T)) + gpuErrchkKernel(). ``size_expr`` is the per-timestep
     element-count C expression WITH its trailing ``*`` (e.g. "NUM_VEL*NUM_VEL*").
     Sites whose emission deliberately deviates (idsva_so's sizeof(T)-first
@@ -641,7 +641,7 @@ def gen_emit_host_result_transfer(self, h_buf, d_buf, size_expr, single_call_tim
     keep their bespoke blocks — do not force them through this helper."""
     self.gen_add_code_lines(["// finally transfer the result back",
                              "gpuErrchk(cudaMemcpy(hd_data->" + h_buf + ",hd_data->" + d_buf + "," + size_expr +
-                             ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyDeviceToHost));",
+                             ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyDeviceToHost));",
                              "gpuErrchkKernel();"])
 
 
@@ -688,7 +688,7 @@ def host_q_compressed_input_transfer_lines(single_call_timing, errcheck=True):
     3*NUM_JOINTS), and the launch-error check. A thin string helper: it encodes
     today's hd_data->h_* staging only (the W04-B lease design replaces the
     staging, not this helper's shape)."""
-    nt = "num_timesteps*" if not single_call_timing else ""
+    nt = "size_t(num_timesteps)*" if not single_call_timing else ""
     lines = ["// start code with memory transfer",
              "int stride_q;",
              "if (USE_COMPRESSED_MEM) {stride_q = NUM_JOINTS; " +
@@ -1025,14 +1025,14 @@ def gen_kernel_load_inputs(self, name, amount, name2=None, amount2=1, name3=None
     """Emit a load-inputs-to-shared block for up to 3 (name, amount) pairs.
 
     Batched-k kernels pass `stride{,2,3}` to address each timestep's slot via
-    `&d_<name>[k*stride]`. Single-timing kernels omit strides; the load reads
+    `&d_<name>[size_t(k)*stride]`. Single-timing kernels omit strides; the load reads
     `d_<name>` directly.
     """
     def _emit(nm, amt, st):
         if st is None:
             src = "d_" + nm
         else:
-            self.gen_add_code_line("const T *d_" + nm + "_k = &d_" + nm + "[k*" + st + "];")
+            self.gen_add_code_line("const T *d_" + nm + "_k = &d_" + nm + "[size_t(k)*" + st + "];")
             src = "d_" + nm + "_k"
         self.gen_add_parallel_loop("ind", amt)
         self.gen_add_code_line("s_" + nm + "[ind] = " + src + "[ind];")
@@ -1047,7 +1047,7 @@ def gen_kernel_load_inputs(self, name, amount, name2=None, amount2=1, name3=None
 
 def gen_kernel_save_result(self, store_to_name, amount, load_from_name=None, stride=None, sync=True):
     """Emit a save-result-from-shared block. Batched-k kernels pass `stride`
-    to address each timestep's slot via `&d_<store_to_name>[k*stride]`;
+    to address each timestep's slot via `&d_<store_to_name>[size_t(k)*stride]`;
     single-timing kernels omit it. `sync=False` drops the trailing barrier: use it
     for the first of two back-to-back saves of DIFFERENT buffers (the copies are
     independent, so one barrier after the second covers both — barrier audit
@@ -1058,7 +1058,7 @@ def gen_kernel_save_result(self, store_to_name, amount, load_from_name=None, str
     if stride is None:
         dst = "d_" + store_to_name
     else:
-        self.gen_add_code_line("T *d_" + store_to_name + "_k = &d_" + store_to_name + "[k*" + stride + "];")
+        self.gen_add_code_line("T *d_" + store_to_name + "_k = &d_" + store_to_name + "[size_t(k)*" + stride + "];")
         dst = "d_" + store_to_name + "_k"
     self.gen_add_parallel_loop("ind", amount)
     self.gen_add_code_line(dst + "[ind] = " + load_from_name + "[ind];")

@@ -818,7 +818,7 @@ def gen_frame_jacobian_dot_host(self, mode=0):
         self.gen_add_code_lines(["// start code with memory transfer",
                                  "int stride_q_qd = 3*NUM_JOINTS;",
                                  "gpuErrchk(cudaMemcpyAsync(hd_data->d_q_qd_u,hd_data->h_q_qd_u,stride_q_qd*" +
-                                    ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));",
+                                    ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));",
                                  "gpuErrchkKernel();"])
     else:
         self.gen_add_code_line("int stride_q_qd = 3*NUM_JOINTS;")
@@ -1018,7 +1018,7 @@ def _gen_frame_kin_host(self, name, mode, bytes_macro, out_expr="6*"):
         self.gen_add_code_lines(["// start code with memory transfer",
                                  "int stride_q_qd = 3*NUM_JOINTS;",
                                  "gpuErrchk(cudaMemcpyAsync(hd_data->d_q_qd_u,hd_data->h_q_qd_u,stride_q_qd*" +
-                                    ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));",
+                                    ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));",
                                  "gpuErrchkKernel();"])
     else:
         self.gen_add_code_line("int stride_q_qd = 3*NUM_JOINTS;")

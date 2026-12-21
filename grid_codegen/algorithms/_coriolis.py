@@ -780,7 +780,7 @@ def gen_coriolis_matrix_host(self, mode=0):
         self.gen_add_code_lines([
             "// finally transfer the result back into the gridData host buffer (hd_data->d_coriolis -> hd_data->h_coriolis)",
             "gpuErrchk(cudaMemcpy(hd_data->h_coriolis,hd_data->d_coriolis," +
-            ("num_timesteps*" if not single_call_timing else "") + str(out_size) + "*sizeof(T),cudaMemcpyDeviceToHost));",
+            ("size_t(num_timesteps)*" if not single_call_timing else "") + str(out_size) + "*sizeof(T),cudaMemcpyDeviceToHost));",
             "gpuErrchkKernel();",
         ])
     else:

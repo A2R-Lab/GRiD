@@ -941,7 +941,7 @@ def _emit_eepose_grad_kernel_body_for_flags(self, n, num_ees, fixed_target_name,
         if use_workspace_dxhom:
             self.gen_add_code_line(gen_workspace_repoint_line("s_dXmatsHom", "GRID_END_EFFECTOR_POSE_GRADIENT_WORKSPACE_DXHOM_OFFSET_BYTES<T>()", batch_indexed=True, declare=True))
         if use_workspace_temp:
-            self.gen_add_code_line("T *s_end_effector_pose_gradient = &d_end_effector_pose_gradient[k*" + str(6*nv*num_ees) + "];")
+            self.gen_add_code_line("T *s_end_effector_pose_gradient = &d_end_effector_pose_gradient[size_t(k)*" + str(6*nv*num_ees) + "];")
             self.gen_add_code_line(gen_workspace_repoint_line("s_eegrad_temp", eegrad_temp_off, batch_indexed=True, declare=True))
             # Whole inner arena spilled -> smem s_temp is null. Repoint it at the
             # spilled workspace so the XmatsHom helper's sincos scratch is backed.
@@ -2474,9 +2474,9 @@ def _emit_d2ee_kernel_body_for_flags(self, n, num_ees, use_workspace_output,
             self.gen_add_end_control_flow()
         if use_workspace_output:
             self.gen_add_code_line("T *s_end_effector_pose_hessian = nullptr;  // inner repoints at d_workspace slice")
-            self.gen_add_code_line("T *s_end_effector_pose_gradient = &d_end_effector_pose_gradient[k*" + str(6*nv*num_ees) + "];")
+            self.gen_add_code_line("T *s_end_effector_pose_gradient = &d_end_effector_pose_gradient[size_t(k)*" + str(6*nv*num_ees) + "];")
             self.gen_add_code_line("// Use d_end_effector_pose_hessian directly as the spill target so the inner writes into the persistent output buffer (one allocation, no extra copy).")
-            self.gen_add_code_line("T *s_end_effector_pose_hessian_ws = &d_end_effector_pose_hessian[k*" + str(output_count) + "];")
+            self.gen_add_code_line("T *s_end_effector_pose_hessian_ws = &d_end_effector_pose_hessian[size_t(k)*" + str(output_count) + "];")
         else:
             self.gen_add_code_line("(void)d_workspace;")
         self.gen_add_code_line("// compute")
@@ -2630,9 +2630,9 @@ def gen_end_effector_pose_hessian_host(self, mode = 0, fixed_target_name = ""):
         # then transfer memory back
         self.gen_add_code_lines(["// finally transfer the result back", \
                                  "gpuErrchk(cudaMemcpy(hd_data->h_end_effector_pose_gradient,hd_data->d_end_effector_pose_gradient,6*NUM_EES*NUM_VEL*" + \
-                                    ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyDeviceToHost));",
+                                    ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyDeviceToHost));",
                                  "gpuErrchk(cudaMemcpy(hd_data->h_end_effector_pose_hessian,hd_data->d_end_effector_pose_hessian,6*NUM_EES*NUM_VEL*NUM_VEL*" + \
-                                    ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyDeviceToHost));",
+                                    ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyDeviceToHost));",
                                  "gpuErrchkKernel();"])
     # finally report out timing if requested
     if single_call_timing:
@@ -3083,7 +3083,7 @@ def gen_ee_pose_fk_batched_kernel(self):
         self.gen_add_code_line("int *s_topology_helpers = nullptr;")
     self.gen_add_code_line("for (int b = blockIdx.x; b < B; b += gridDim.x) {", True)
     # cooperative load of this sample's q
-    self.gen_add_code_line("for (int j = threadIdx.x; j < " + str(n) + "; j += blockDim.x) { s_q[j] = d_q[b*stride_q + j]; }")
+    self.gen_add_code_line("for (int j = threadIdx.x; j < " + str(n) + "; j += blockDim.x) { s_q[j] = d_q[size_t(b)*stride_q + j]; }")
     self.gen_add_sync()
     # mjx input convert (quaternion only): reorder the base quaternion wxyz->xyzw
     # before XmatsHom builds X[0]; the pose7 output (already wxyz) is frame-INVARIANT
@@ -3110,7 +3110,7 @@ def gen_ee_pose_fk_batched_kernel(self):
     self.gen_add_code_line("const T r00=X[0], r10=X[1], r20=X[2];")
     self.gen_add_code_line("const T r01=X[4], r11=X[5], r21=X[6];")
     self.gen_add_code_line("const T r02=X[8], r12=X[9], r22=X[10];")
-    self.gen_add_code_line("T* o = &d_pose7[b*7];")
+    self.gen_add_code_line("T* o = &d_pose7[size_t(b)*7];")
     self.gen_add_code_line("o[0]=X[12]; o[1]=X[13]; o[2]=X[14];")
     self.gen_add_code_line("// quaternion (w,x,y,z) from rotation (Shepperd's method)")
     self.gen_add_code_line("const T tr = r00 + r11 + r22;")
