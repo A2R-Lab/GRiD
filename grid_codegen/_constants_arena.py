@@ -986,6 +986,21 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
     if getattr(self, "_has_multi_target_position", False):
         _mt_spill_ws = max(self.gen_multi_target_position_inner_temp_mem_size(self._mt_batch),
                            self.gen_multi_target_position_gradient_inner_temp_mem_size(self._mt_batch))
+    # Kinematics-only arenas must back the runtime tier, including when
+    # the primary tier uses shared memory. Do not charge absent kernels.
+    selected = set(getattr(self, "generated_algorithms", ()))
+    self._kinematics_spill = any(
+        key in selected and any(picks)
+        for key, picks in (
+            ("end_effector_pose_gradient", self.end_effector_pose_gradient_spill_tier_3way),
+            ("com", self.com_spill_tier_3way),
+            ("ccrba", self.ccrba_spill_tier_3way),
+            ("energy", self.energy_spill_tier_3way),
+            ("cmm_time_variation", cmm_picks),
+            ("dccrba", self.dccrba_spill_tier_3way),
+            ("osc_inertia", self.osc_inertia_spill_tier_3way),
+        )
+    )
     so_workspace_t_count = max(8*max(nv**3, 1), d2ee_workspace_t_count, end_effector_pose_gradient_workspace_t_count, idsva_so_body_frame_grav_spill_t_count, idsva_so_spill_ws_t_count, _fpg_spill_ws, _idr_spill_ws, _feg_spill_ws, _feg_dq_spill_ws, _dccrba_spill_ws, _cmm_spill_ws, _centroidal_spill_ws, _mt_spill_ws)
     # Deprecated launch-count constants remain for external callers that still
     # pass COUNT*sizeof(T).  Make them conservative aliases for the byte arena
@@ -1835,6 +1850,9 @@ def gen_init_gridData(self):
         _ws_keys += ("multi_target_position", "multi_target_position_gradient")
     if "forward_dynamics_armature_gradient" in getattr(self, "generated_algorithms", ()):
         _ws_keys += ("forward_dynamics_armature_gradient",)
+    # These host calls accept KIND=KINEMATICS with USE_COMPRESSED_MEM.
+    compressed = {"ccrba", "energy", "cmm_time_variation"}.intersection(self.generated_algorithms)
+    q_qd_guard = "needs_dynamics || needs_kinematics" if compressed else "needs_dynamics"
     code_lines = (["gridData<T, KIND> *hd_data = (gridData<T, KIND> *)calloc(1, sizeof(gridData<T, KIND>));",
                   "const bool needs_dynamics = KIND == GRID_DATA_ALL || KIND == GRID_DATA_DYNAMICS;",
                   "const bool needs_kinematics = KIND == GRID_DATA_ALL || KIND == GRID_DATA_KINEMATICS;",
@@ -1851,7 +1869,7 @@ def gen_init_gridData(self):
                   "    gpuErrchk(cudaMemset(hd_data->d_f_ext, 0, 6*NUM_BODIES*NUM_TIMESTEPS*sizeof(T)));", \
                   "    hd_data->h_f_ext = (T *)calloc(6*NUM_BODIES*NUM_TIMESTEPS, sizeof(T));", \
                   "}", \
-                  "if (needs_dynamics) {", \
+                  "if (" + q_qd_guard + ") {", \
                   "    gpuErrchk(cudaMalloc((void**)&hd_data->d_q_qd, 2*NUM_JOINTS*NUM_TIMESTEPS*sizeof(T)));", \
                   "    hd_data->h_q_qd = grid_host_alloc<T>(2*NUM_JOINTS*NUM_TIMESTEPS*sizeof(T));", \
                   "}", \
@@ -2035,6 +2053,7 @@ def gen_init_gridData(self):
                   # arena too (W2b Component B; Python-conditional so non-MT robots
                   # emit this line unchanged).
                   "    if (needs_dynamics || (needs_kinematics && (GRID_END_EFFECTOR_POSE_HESSIAN_USES_WORKSPACE_TEMP || GRID_END_EFFECTOR_POSE_GRADIENT_USES_WORKSPACE_TEMP || GRID_DCCRBA_USES_WORKSPACE_TEMP || GRID_OSC_INERTIA_USES_WORKSPACE"
+                  + (" || 1 /* reachable kinematics spill tier */" if self._kinematics_spill else "")
                   + (" || 1 /* multi_target spill tiers */" if getattr(self, "_has_multi_target_position", False) else "")
                   + "))) {", \
                   "        const size_t _ws_per_ts = GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()*GRID_WORKSPACE_SLOTS;", \

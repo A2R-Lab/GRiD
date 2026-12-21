@@ -61,3 +61,25 @@ def test_geometry_without_ee(tmp_path, floating_robot, feature):
                    "multi_target_position_gradient_device"):
         assert re.search(r"^\s*void " + symbol + r"\(", header, re.M), symbol
     assert not re.search(r"^\s*void end_effector_pose_kernel\(", header, re.M)
+
+
+@pytest.mark.parametrize("algorithm", [
+    "end_effector_pose_gradient", "com", "ccrba", "energy",
+    "cmm_time_variation", "dccrba", "osc_inertia", "end_effector_pose",
+])
+def test_kinematics_only_allocations(tmp_path, floating_robot, algorithm):
+    # A second algorithm must not accidentally provide the missing buffer.
+    header = _emit(tmp_path, floating_robot, [algorithm])
+    constants = dict(re.findall(r"const int (GRID_\w+) = ([01]);", header))
+    guards = re.findall(r"if \(needs_dynamics \|\| \(needs_kinematics && \(([^\n]+?)\)\)\) \{", header)
+    assert len(guards) == 4  # release, two constructors, pool size
+    for guard in guards:
+        terms = re.sub(r"/\*.*?\*/", "", guard).split("||")
+        values = [constants.get(t.strip(), t.strip()) for t in terms]
+        assert set(values) <= {"0", "1"}
+        assert ("1" in values) == (algorithm != "end_effector_pose"), algorithm
+    # A compressed q/qd copy requires both sides of the transfer and pool space.
+    compressed = algorithm in {"ccrba", "energy", "cmm_time_variation"}
+    assert ("hd_data->d_q_qd,hd_data->h_q_qd," in header) == compressed
+    inputs = re.findall(r"if \((needs_dynamics[^\n]*)\) \{\n[^\n]*(?:hd_data->d_q_qd\b|grid_pool_align\(2\*NUM_JOINTS\*NUM_TIMESTEPS\*)", header)
+    assert inputs == ["needs_dynamics || needs_kinematics" if compressed else "needs_dynamics"] * 4
