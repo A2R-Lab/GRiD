@@ -36,3 +36,20 @@ def test_queries_follow_every_device_carve(tmp_path, gated):
     armature = "#if !defined(GRID_ALLOC_GATE) || GRID_ALLOC_FORWARD_DYNAMICS_ARMATURE_GRADIENT"
     guard = query.split(armature, 1)[1].split("#endif", 1)[0]
     assert "NUM_ARMATURE_PARAMS ?" in guard and "_ws_per_ts" not in guard
+
+
+def test_every_direct_workspace_user_has_a_solo_gate(tmp_path):
+    text, gen = _emit(tmp_path, "go2", ["all", "frame-jacobian", "forward_dynamics_armature_gradient"], True)
+    assert max(gen.inverse_dynamics_regressor_gradient_spill_tier_3way) > 0
+    readers = set()
+    for line in text.splitlines():
+        if "<<<" in line and "hd_data->d_workspace" in line:
+            match = re.search(r"(\w+)_kernel\w*<", line)
+            assert match, line
+            readers.add("GRID_ALLOC_" + match[1].upper())
+    assert "GRID_ALLOC_INVERSE_DYNAMICS_REGRESSOR_GRADIENT" in readers
+    guards = [set(line.split(" || ")) for line in text.splitlines()
+              if line.strip().startswith("#if !defined(GRID_ALLOC_GATE) || GRID_ALLOC_MINV ||")]
+    assert len(guards) == 4
+    for guard in guards:
+        assert not readers - guard

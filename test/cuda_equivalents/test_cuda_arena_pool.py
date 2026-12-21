@@ -27,6 +27,7 @@ ALGORITHMS = ["forward_dynamics_armature_gradient", "inverse_dynamics_regressor_
 BUILDS = {
     "ungated": (1, 1, []),
     "armature": (1, 0, ["GRID_ALLOC_GATE=1", "GRID_ALLOC_FORWARD_DYNAMICS_ARMATURE_GRADIENT=1"]),
+    "regressor": (0, 1, ["GRID_ALLOC_GATE=1", "GRID_ALLOC_INVERSE_DYNAMICS_REGRESSOR_GRADIENT=1"]),
 }
 
 
