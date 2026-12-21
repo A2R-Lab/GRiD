@@ -672,6 +672,12 @@ def gen_host_wrapper_head(self, name, func_def_start, func_def_end, kind_rule="d
     if kind_rule is not None:
         kind = {"dynamics": "GRID_DATA_DYNAMICS", "kinematics": "GRID_DATA_KINEMATICS"}[kind_rule]
         self.gen_add_code_line(f'static_assert(KIND == GRID_DATA_ALL || KIND == {kind}, "{name} requires all-data or {kind_rule} gridData");')
+    # Before any transfer or launch, so a refused call leaves the buffers alone also under
+    # GRID_GPUERRCHK_NO_EXIT, where gpuErrchk records the error and returns.
+    host_name = func_def_start.split("(")[0].split()[-1]
+    check = "grid_check_single_block" if host_name.endswith("_single_timing") else "grid_check_launch_shape"
+    self.gen_add_code_line(f'{{ const cudaError_t _shape = {check}("{host_name}", block_dimms); '
+                           'if (_shape != cudaSuccess) { gpuErrchk(_shape); return; } }')
     return mjx_host
 
 
@@ -1301,6 +1307,25 @@ def gen_add_shared_memory_helpers(self):
         "    return cudaSuccess;",
         "}",
         "",
+        "// Launch shapes. A kernel numbers its blocks blockIdx.x + blockIdx.y*gridDim.x and strides over the",
+        "// states by gridDim.x*gridDim.y, so x and y may be anything but every z layer repeats all states.",
+        "__host__ inline cudaError_t grid_check_launch_shape(const char *host_name, dim3 blocks) {",
+        "    if (blocks.z > 1) {",
+        "        fprintf(stderr, \"GRID %s takes a grid of blocks in x and y, got %u x %u x %u: z must be 1\\n\",",
+        "                host_name, blocks.x, blocks.y, blocks.z);",
+        "        return cudaErrorInvalidConfiguration;",
+        "    }",
+        "    return cudaSuccess;",
+        "}",
+        "// A _single_timing kernel computes state 0 in every block, with one output and one workspace slot.",
+        "__host__ inline cudaError_t grid_check_single_block(const char *host_name, dim3 blocks) {",
+        "    if (blocks.x != 1 || blocks.y != 1 || blocks.z != 1) {",
+        "        fprintf(stderr, \"GRID %s times one state in one block, got a grid of %u x %u x %u blocks\\n\",",
+        "                host_name, blocks.x, blocks.y, blocks.z);",
+        "        return cudaErrorInvalidConfiguration;",
+        "    }",
+        "    return cudaSuccess;",
+        "}",
         "// The requested grid, or `limit` blocks in a row where it has more than that. The product is formed",
         "// in 64 bits: 65536 x 32768 blocks is negative as an int.",
         "__host__ inline dim3 grid_fit_blocks(dim3 blocks, int limit) {",
