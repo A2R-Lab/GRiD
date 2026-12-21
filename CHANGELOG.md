@@ -28,6 +28,21 @@ repository. Everything below describes the packaged A2R-Lab releases.
   `glass::pcg_checked` solver. Generated plant code now compiles when a
   consumer includes the top-level `glass.cuh` before a vendored `grid.cuh`.
 
+- Fixed memory corruption in `integrator_gradient` and
+  `integrator_with_gradient` at the lite and minimal resource tiers. When the
+  workspace held fewer slots than the batch has states, both wrote past its
+  end. The outputs were usually still right, so nothing reported it. Versions
+  0.5.0 to 0.7.7 are affected, including the bundled launch profiles that
+  select these tiers. Regenerate standalone headers and rebuild registered
+  robots. The generator now rejects a kernel that addresses the workspace by
+  state.
+
+- Batch positions and counts are 64 bits wide before they multiply a per-state
+  size. On g1 the plant step Hessian, the regressor gradient, the force
+  gradient and the second derivatives used a wrong address from 2,783, 2,922,
+  9,741 and 12,523 states. The JAX and PyTorch copies of the second derivatives
+  had the same limit.
+
 - Fixed device arena sizes in standalone headers.
   - Kinematics-only arenas now hold the scratch that the lower memory tiers
     use, and the packed position and velocity inputs of the centroidal and
