@@ -60,9 +60,12 @@ CONVERTED = {
                                            "forward_dynamics_parameter_gradient"},
     "cuda_mimic_scratch_bounds_runner.cu": {"inverse_dynamics", "crba", "aba", "minv", "forward_dynamics",
                                             "nonlinear_effects", "generalized_gravity"},
+    "cuda_launch_shape_runner.cu": {"forward_dynamics_armature_gradient", "forward_dynamics", "inverse_dynamics"},
 }
 # a launched host wrapper that dispatches to frame-specific kernels
-_DISPATCH = {"idsva_so": {"idsva_so_world_frame", "idsva_so_body_frame"}}
+_DISPATCH = {"idsva_so": {"idsva_so_world_frame", "idsva_so_body_frame"},
+             # the launch-shape runner sizes this one bench-only twin itself
+             "forward_dynamics_single_timing": {"forward_dynamics"}}
 _REG = re.compile(r"init_grid_kernel_attr_([a-z_0-9]+)_checked<T>\(\)")
 _DIRECT_REG = re.compile(r"cudaFuncSetAttribute\(\(const void \*\)&grid::(\w+)_kernel<")
 _HOST_CALL = re.compile(r"grid::([a-z_0-9]+)<T(?:,[^<>()]*)?>\(")
