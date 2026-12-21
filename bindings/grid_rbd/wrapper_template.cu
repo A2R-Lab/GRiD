@@ -1341,19 +1341,23 @@ extern "C" int grid_rbd_fk_batched(long long ctx_id,
 __global__ void grid_rbd_tool_fext_kernel(const T* d_q, int stride_q, int jid,
                                           const T* d_rc, const T* d_wrench,
                                           const grid::robotModel<T>* d_robotModel,
-                                          T* d_workspace, T* d_out) {
-    const int k = blockIdx.x;
+                                          unsigned char* d_workspace, T* d_out, int batch) {
     const int tid = threadIdx.x + threadIdx.y * blockDim.x;
     const int nth = blockDim.x * blockDim.y;
     __shared__ T s_fext[6 * grid::NUM_BODIES];
     __shared__ T s_rc[3];
     if (tid < 3) s_rc[tid] = d_rc[tid];
     __syncthreads();
-    grid::f_ext_body_runtime_device<T>(s_fext, &d_wrench[(size_t)k * 6], jid, s_rc,
-                                       &d_q[(size_t)k * stride_q], d_robotModel, d_workspace);
-    __syncthreads();
-    for (int i = tid; i < 6 * grid::NUM_BODIES; i += nth)
-        d_out[(size_t)k * 6 * grid::NUM_BODIES + i] = s_fext[i];
+    // The grid is capped at the workspace slots, so each block strides over its states.
+    for (int k = blockIdx.x; k < batch; k += gridDim.x) {
+        grid::f_ext_body_runtime_device<T>(s_fext, &d_wrench[(size_t)k * 6], jid, s_rc,
+                                           &d_q[(size_t)k * stride_q], d_robotModel,
+                                           reinterpret_cast<T*>(&d_workspace[grid::grid_workspace_slot()*grid::GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()]));
+        __syncthreads();
+        for (int i = tid; i < 6 * grid::NUM_BODIES; i += nth)
+            d_out[(size_t)k * 6 * grid::NUM_BODIES + i] = s_fext[i];
+        __syncthreads();
+    }
 }
 
 extern "C" int grid_rbd_tool_fext(long long ctx_id, const T* q, const T* wrench, int jid, const T* rc,
@@ -1379,7 +1383,7 @@ extern "C" int grid_rbd_tool_fext(long long ctx_id, const T* q, const T* wrench,
     GridForceOutput force_output(g_data->d_f_ext, batch);
     grid_rbd_tool_fext_kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(grid_rbd_tool_fext_kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem>>>(
         g_data->d_q_qd_u, stride_q, jid, d_rc, d_wrench, g_robot,
-        reinterpret_cast<T*>(g_data->d_workspace), g_data->d_f_ext);
+        g_data->d_workspace, g_data->d_f_ext, batch);
     { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) { cudaFree(d_wrench); cudaFree(d_rc); return 200 + (int)_le; } }
     cudaError_t e = cudaDeviceSynchronize();
     // NO_EXIT builds: a LAUNCH-time failure inside a generated host wrapper is
@@ -1424,16 +1428,20 @@ extern "C" int grid_rbd_num_contact_frames() {
 __global__ void grid_rbd_contact_fext_kernel(const T* d_q, int stride_q,
                                              const T* d_fc,
                                              const grid::robotModel<T>* d_robotModel,
-                                             T* d_workspace, T* d_out) {
-    const int k = blockIdx.x;
+                                             unsigned char* d_workspace, T* d_out, int batch) {
     const int tid = threadIdx.x + threadIdx.y * blockDim.x;
     const int nth = blockDim.x * blockDim.y;
     __shared__ T s_fext[6 * grid::NUM_BODIES];
-    grid::f_ext_body_device<T>(s_fext, &d_fc[(size_t)k * 6 * grid::NUM_CONTACT_FRAMES],
-                               &d_q[(size_t)k * stride_q], d_robotModel, d_workspace);
-    __syncthreads();
-    for (int i = tid; i < 6 * grid::NUM_BODIES; i += nth)
-        d_out[(size_t)k * 6 * grid::NUM_BODIES + i] = s_fext[i];
+    // The grid is capped at the workspace slots, so each block strides over its states.
+    for (int k = blockIdx.x; k < batch; k += gridDim.x) {
+        grid::f_ext_body_device<T>(s_fext, &d_fc[(size_t)k * 6 * grid::NUM_CONTACT_FRAMES],
+                                   &d_q[(size_t)k * stride_q], d_robotModel,
+                                   reinterpret_cast<T*>(&d_workspace[grid::grid_workspace_slot()*grid::GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()]));
+        __syncthreads();
+        for (int i = tid; i < 6 * grid::NUM_BODIES; i += nth)
+            d_out[(size_t)k * 6 * grid::NUM_BODIES + i] = s_fext[i];
+        __syncthreads();
+    }
 }
 
 extern "C" int grid_rbd_contact_fext(long long ctx_id, const T* q, const T* f_c, T* out, int batch) {
@@ -1456,7 +1464,7 @@ extern "C" int grid_rbd_contact_fext(long long ctx_id, const T* q, const T* f_c,
     GridForceOutput force_output(g_data->d_f_ext, batch);
     grid_rbd_contact_fext_kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(grid_rbd_contact_fext_kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem>>>(
         g_data->d_q_qd_u, stride_q, d_fc, g_robot,
-        reinterpret_cast<T*>(g_data->d_workspace), g_data->d_f_ext);
+        g_data->d_workspace, g_data->d_f_ext, batch);
     { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) { cudaFree(d_fc); return 200 + (int)_le; } }
     cudaError_t e = cudaDeviceSynchronize();
     if (e == cudaSuccess) e = grid_consume_last_error();

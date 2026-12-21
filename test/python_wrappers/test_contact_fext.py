@@ -196,3 +196,33 @@ def test_four_foot_loads_through_both_dynamics_kernels_on_the_subset_build(go2_s
     # The same torque without the load does not give that acceleration.
     assert np.max(np.abs(h.forward_dynamics(q, qd, tau) - qdd)) > 1.0
 
+
+
+def test_force_maps_cover_every_state_with_few_workspace_slots():
+    """The launch is capped at the fitted slots, so each block must take several states.
+
+    Both kernels once computed one state per block and left the others stale."""
+    batch = 32
+    rng = np.random.default_rng(3)
+    q = rng.uniform(-1, 1, (batch, 7)).astype(np.float32)
+    forces = rng.uniform(-5, 5, (batch, 6 * len(_FRAMES))).astype(np.float32)
+    handle = _grid_rbd.register_robot(
+        "iiwa14_fext_slots_test", str(_IIWA), floating_base=False, contact_frames=_FRAMES,
+        enable_tool=True, algorithm_list=["inverse_dynamics", "forward_dynamics"],
+        enable_mujoco_kernels=False, max_batch_size=batch)
+
+    def maps(source):
+        return (np.asarray(source.contact_fext(q, forces)),
+                np.asarray(source.tool_fext(q, forces[:, :6], joint="iiwa_joint_7", offset=[.01, .02, .1])))
+
+    full = maps(handle)
+    assert handle.device_profile["workspace_slots"] == batch
+    for slots in (3, 1):  # 3 does not divide the batch
+        few = handle.context(workspace_slots=slots)
+        assert few.device_profile["workspace_slots"] == slots
+        # Other states first, so a state that is not computed cannot look right.
+        few.contact_fext(q[::-1].copy(), forces[::-1].copy())
+        for got, want, name in zip(maps(few), full, ("contact_fext", "tool_fext")):
+            np.testing.assert_array_equal(got, want, err_msg=f"{name} with {slots} slots")
+        few.close()
+    handle.close()
