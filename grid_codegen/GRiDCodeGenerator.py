@@ -1357,6 +1357,8 @@ class GRiDCodeGenerator:
         # 2026-06-19 incident). One pass fixes all ~170 launch sites for every
         # consumer (bindings, GATO/MPCGPU-style direct callers, bench exes).
         self.code_str = _apply_host_thread_clamp_pass(self.code_str)
+        from .workspace_rules import check_workspace_addressing as _check_workspace_addressing
+        _check_workspace_addressing(self.code_str)
         # M3 F0 (docs/open-tasks/header_fragments_design_2026-09-14.md): slice
         # the stream on the fragment sentinels and STRIP them, so the written
         # grid.cuh is byte-identical to the pre-F0 emission (gate:
