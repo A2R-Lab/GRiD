@@ -2037,7 +2037,16 @@ def gen_init_gridData(self):
                   "    hd_data->h_dccrba = grid_host_alloc<T>(6*NUM_VEL*NUM_VEL*NUM_TIMESTEPS*sizeof(T));"]
                   + ag_close() + [
                   "    hd_data->h_cmm_time_variation = grid_host_alloc<T>(6*NUM_VEL*NUM_TIMESTEPS*sizeof(T));", \
-                  "}", \
+                  "}"]
+                  # Identification is a capacity-sized output. It must precede
+                  # workspace auto-fit and be counted in the device slab.
+                  + ([
+                  "#if !defined(GRID_ALLOC_GATE) || GRID_ALLOC_FORWARD_DYNAMICS_ARMATURE_GRADIENT",
+                  "gpuErrchk(cudaMalloc((void**)&hd_data->d_dqdd_da, sizeof(T)*(NUM_ARMATURE_PARAMS ? NUM_VEL*NUM_ARMATURE_PARAMS*NUM_TIMESTEPS : 1)));",
+                  "hd_data->h_dqdd_da = grid_host_alloc<T>(sizeof(T)*(NUM_ARMATURE_PARAMS ? NUM_VEL*NUM_ARMATURE_PARAMS*NUM_TIMESTEPS : 1));",
+                  "#endif",
+                  ] if "forward_dynamics_armature_gradient" in getattr(self, "generated_algorithms", ()) else [])
+                  + [
                   # Workspace arena LAST (after every other device alloc, so cudaMemGetInfo sees
                   # true remaining memory): auto-fit the slot count. The per-timestep workspace is
                   # the large-batch RAM hog on big robots (h2_plus nv=81 @N=1024: 27.3 GB); when
@@ -2087,13 +2096,6 @@ def gen_init_gridData(self):
                   "    }"]
                   + ag_close() + [
                   "return hd_data;"])
-    if "forward_dynamics_armature_gradient" in getattr(self, "generated_algorithms", ()):
-        code_lines[-1:-1] = [
-            "#if !defined(GRID_ALLOC_GATE) || GRID_ALLOC_FORWARD_DYNAMICS_ARMATURE_GRADIENT",
-            "gpuErrchk(cudaMalloc((void**)&hd_data->d_dqdd_da, sizeof(T)*(NUM_ARMATURE_PARAMS ? NUM_VEL*NUM_ARMATURE_PARAMS*NUM_TIMESTEPS : 1)));",
-            "hd_data->h_dqdd_da = grid_host_alloc<T>(sizeof(T)*(NUM_ARMATURE_PARAMS ? NUM_VEL*NUM_ARMATURE_PARAMS*NUM_TIMESTEPS : 1));",
-            "#endif",
-        ]
     # Complete every initialization write before making the arena available on another stream.
     code_lines.insert(-1, "gpuErrchk(cudaStreamSynchronize(0));")
     # Pinned host staging: page-locked pages let the DMA engine run at full
