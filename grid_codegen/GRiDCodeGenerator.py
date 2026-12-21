@@ -761,6 +761,9 @@ class GRiDCodeGenerator:
                 "True for floating-base) or remove fdsva_so from algorithms."
             )
         include_any_kinematics = any(name in algorithms for name in ("end_effector_pose", "end_effector_pose_gradient", "end_effector_pose_hessian"))
+        # Both optional geometry paths consume the homogeneous transforms
+        # and the world FK helpers even on a dynamics-only selection.
+        include_any_kinematics |= multi_target_batch is not None or collision_spec is not None
         # The contact families (baked contact_frames / runtime tool contact) compose
         # load_update_XmatsHom_helpers, which copies the homogeneous-transform block
         # out of d_XImats — so they need that block appended to the XImats table

@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from grid_codegen.algorithms._collision import build_self_cc_ranges
 from test.cuda_equivalents.model_codegen import generator_for, parse_from_source
 
 
@@ -46,3 +47,17 @@ def test_single_operation_spill(gated_header, floating_robot, key):
     terms = re.findall(r"#if ([^\n]+)\n\s+_t = sizeof\(T\) \* static_cast<size_t>\((\d+)\);", union)
     extent = max((int(n) for condition, n in terms if define in condition.split(" || ")), default=0)
     assert extent >= need > 0
+
+
+@pytest.mark.parametrize("feature", ["collision", "targets"])
+def test_geometry_without_ee(tmp_path, floating_robot, feature):
+    anchors = [1, 4]
+    options = ({"collision_spec": dict(anchor=anchors, radius=[.02, .03], offset=[.01]*6,
+                                       self_cc_ranges=build_self_cc_ranges(floating_robot, anchors))}
+               if feature == "collision" else
+               {"multi_target_batch": [dict(anchor_jid=i, offset=[.01]*3) for i in anchors]})
+    header = _emit(tmp_path, floating_robot, ["forward_dynamics"], **options)
+    for symbol in ("load_update_XmatsHom_helpers", "multi_target_position_device",
+                   "multi_target_position_gradient_device"):
+        assert re.search(r"^\s*void " + symbol + r"\(", header, re.M), symbol
+    assert not re.search(r"^\s*void end_effector_pose_kernel\(", header, re.M)
