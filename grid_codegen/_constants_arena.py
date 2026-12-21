@@ -1357,6 +1357,12 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
                                      ("idsva_so", "idsva_so_body_frame", "idsva_so_world_frame", "idsva_so_world_frame_mjx")),
                                     (idsva_so_spill_ws_t_count,
                                      ("idsva_so", "idsva_so_body_frame", "idsva_so_world_frame", "idsva_so_world_frame_mjx")),
+                                    # The deepest tiers also spill these outputs at SO offset zero.
+                                    # The ordinary 8*nv**3 floor dominates them only without gating.
+                                    (nv*nv if any(p >= 1 for p in self.crba_spill_tier_3way) else 0, ("crba",)),
+                                    (nv*nv if any(p >= 1 for p in self.coriolis_matrix_spill_tier_3way) else 0, ("coriolis_matrix",)),
+                                    (3*nv*nv if any(p >= 3 for p in self.forward_dynamics_gradient_spill_tier_3way) else 0,
+                                     ("forward_dynamics_gradient", "forward_dynamics_gradient_mjx")),
                                     (_fpg_spill_ws, ("forward_dynamics_parameter_gradient",)),
                                     (_idr_spill_ws, ("inverse_dynamics_regressor",)),
                                     (_feg_spill_ws, ("f_ext_gradient",)),
@@ -1810,8 +1816,9 @@ def gen_init_gridData(self):
     # Algos whose HOST WRAPPERS pass hd_data->d_workspace to a kernel (scan of
     # the generated wrappers, 2026-08-01). Everything NOT here (inverse_dynamics,
     # end_effector_pose, frame_jacobian(_dot), ke/pe regressors, the runtime-EE
-    # pair, multi_target pair) never touches the arena, so its solo exe skips
+    # pair) never touches the arena, so its solo exe skips
     # the (potentially multi-GB) workspace alloc entirely.
+    # Multi-target FK and Jacobian scratch live in the SO band for LITE and MINIMAL.
     _ws_keys = ("minv", "forward_dynamics", "aba", "crba",
                 "inverse_dynamics_gradient", "inverse_dynamics_gradient_mjx",
                 "forward_dynamics_gradient", "forward_dynamics_gradient_mjx",
@@ -1824,6 +1831,8 @@ def gen_init_gridData(self):
                 "end_effector_pose_gradient", "end_effector_pose_hessian",
                 "idsva_so", "idsva_so_body_frame", "idsva_so_world_frame",
                 "idsva_so_world_frame_mjx", "fdsva_so", "fdsva_so_mjx")
+    if getattr(self, "_has_multi_target_position", False):
+        _ws_keys += ("multi_target_position", "multi_target_position_gradient")
     if "forward_dynamics_armature_gradient" in getattr(self, "generated_algorithms", ()):
         _ws_keys += ("forward_dynamics_armature_gradient",)
     code_lines = (["gridData<T, KIND> *hd_data = (gridData<T, KIND> *)calloc(1, sizeof(gridData<T, KIND>));",
