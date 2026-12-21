@@ -83,3 +83,15 @@ def test_kinematics_only_allocations(tmp_path, floating_robot, algorithm):
     assert ("hd_data->d_q_qd,hd_data->h_q_qd," in header) == compressed
     inputs = re.findall(r"if \((needs_dynamics[^\n]*)\) \{\n[^\n]*(?:hd_data->d_q_qd\b|grid_pool_align\(2\*NUM_JOINTS\*size_t\(NUM_TIMESTEPS\)\*)", header)
     assert inputs == ["needs_dynamics || needs_kinematics" if compressed else "needs_dynamics"] * 4
+
+
+@pytest.mark.parametrize("name", ["iiwa14", "fr3"])
+def test_a_gated_second_order_build_reserves_its_inner_scratch(tmp_path, name):
+    """fdsva_so runs idsva_so inside: on small fixed arms that scratch is the larger of the two."""
+    path = Path(__file__).resolve().parents[1] / f"grid_assets/robots/{name}.urdf"
+    header = _emit(tmp_path, parse_from_source(str(path), floating_base=False), ["fdsva_so"], emit_alloc_gating=True)
+    union = header.split("size_t GRID_SO_WORKSPACE_BYTES_PER_TIMESTEP() {", 1)[1].split("return _m;", 1)[0]
+    terms = [(condition.split(" || "), int(n)) for condition, n in
+             re.findall(r"#if ([^\n]+)\n\s+_t = sizeof\(T\) \* static_cast<size_t>\((\d+)\);", union)]
+    inner = max(n for gates, n in terms if "GRID_ALLOC_IDSVA_SO" in gates)
+    assert max(n for gates, n in terms if "GRID_ALLOC_FDSVA_SO" in gates) >= inner > 0

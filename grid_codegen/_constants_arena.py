@@ -1368,10 +1368,13 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
                                     (8 * max(nv**3, 1), ("fdsva_so", "fdsva_so_mjx")),
                                     (d2ee_workspace_t_count, ("end_effector_pose_hessian",)),
                                     (end_effector_pose_gradient_workspace_t_count, ("end_effector_pose_gradient",)),
+                                    # fdsva_so runs idsva_so inside, so it needs these two as well.
                                     (idsva_so_body_frame_grav_spill_t_count,
-                                     ("idsva_so", "idsva_so_body_frame", "idsva_so_world_frame", "idsva_so_world_frame_mjx")),
+                                     ("idsva_so", "idsva_so_body_frame", "idsva_so_world_frame", "idsva_so_world_frame_mjx",
+                                      "fdsva_so", "fdsva_so_mjx")),
                                     (idsva_so_spill_ws_t_count,
-                                     ("idsva_so", "idsva_so_body_frame", "idsva_so_world_frame", "idsva_so_world_frame_mjx")),
+                                     ("idsva_so", "idsva_so_body_frame", "idsva_so_world_frame", "idsva_so_world_frame_mjx",
+                                      "fdsva_so", "fdsva_so_mjx")),
                                     # The deepest tiers also spill these outputs at SO offset zero.
                                     # The ordinary 8*nv**3 floor dominates them only without gating.
                                     (nv*nv if any(p >= 1 for p in self.crba_spill_tier_3way) else 0, ("crba",)),
