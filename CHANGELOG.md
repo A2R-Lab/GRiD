@@ -28,6 +28,21 @@ repository. Everything below describes the packaged A2R-Lab releases.
   `glass::pcg_checked` solver. Generated plant code now compiles when a
   consumer includes the top-level `glass.cuh` before a vendored `grid.cuh`.
 
+- Fixed device arena sizes in standalone headers.
+  - Kinematics-only arenas now hold the scratch that the lower memory tiers
+    use, and the packed position and velocity inputs of the centroidal and
+    energy calls. These arenas grow. An arena for all data keeps its size.
+  - The opt-in armature gradient output is now part of
+    `gridData_device_bytes` and is allocated before the workspace is fitted.
+    An exact-size pool was refused before.
+  - Builds that allocate for a single operation (`emit_alloc_gating`) now get
+    the full scratch for CRBA, the Coriolis matrix, the forward dynamics
+    gradient, multiple targets and the regressor gradient.
+  - Target and collision geometry can be generated without selecting a pose
+    algorithm.
+
+  Most generated headers change, so cached builds are rebuilt.
+
 ## [0.7.7] — 2026-12-19
 
 - Updated GLASS to `c846896` for more accurate small rotations in floating-base
