@@ -137,7 +137,8 @@ dependence of the velocity-frame conversion.
 For direct C++ calls with ``ACCUMULATE=true``, initialize the gradient and
 Hessian in the requested output frame. Raw state, center-of-mass and
 end-effector position costs transform only their own contribution before
-adding it. With ``MUJOCO_OUTPUT=true``, the base translation starts at
+adding it. The joint barrier functions have no ``ACCUMULATE`` parameter and
+always add to their output. With ``MUJOCO_OUTPUT=true``, the base translation starts at
 ``NQ`` in the raw state's velocity block and at zero in the geometric costs.
 
 For ``ee_pos_cost_hessian``, ``PSD_CLAMP=true`` floors the eigenvalues of the

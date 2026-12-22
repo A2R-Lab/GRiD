@@ -205,14 +205,8 @@ Upgrading from 0.7.6
 
 Rebuild every robot, including fixed arms, to pick up the small-rotation
 correction. Allow time for a full compile. Keep your original URDF and
-generation options.
-
-* For named robots, run ``grid_rbd.register_robot`` or ``grid_rbd.precompile``
-  again. Passing a source path to ``get_robot`` only builds a missing name.
-* Recreate prepared artifacts with ``build_artifact``. Regenerate standalone
-  CUDA headers and recompile the code that includes them.
-* For runtime-only hosts, build on a compatible machine, deploy the replacement
-  cache or artifacts, and restart processes that loaded the old libraries.
+generation options. :ref:`troubleshooting-rebuild` gives the call for named
+robots, prepared artifacts, standalone headers and machines without a compiler.
 
 Standalone MuJoCo conversions now require the model descriptor. Use the
 descriptor for the robot that produced each state. For example, replace
@@ -239,8 +233,7 @@ both directions, so they can account for rotation of the base::
    base_a = c.a_from_mujoco(base_q, base_v, a_mj, descriptor=d)
 
 See :doc:`../python/coordinate_conventions` for the frame conventions. If you
-are upgrading from 0.7.5 or earlier, also check the
-:doc:`second-order field order <migrating_to_0_7_6>`.
+are upgrading from 0.7.5 or earlier, also follow :doc:`migrating_to_0_7_6`.
 
 Source install for contributors
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

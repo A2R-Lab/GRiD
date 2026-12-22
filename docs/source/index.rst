@@ -11,6 +11,8 @@ dynamics, kinematics, collisions and analytical derivatives in batches.
 * :ref:`Upgrading from 0.7.6 <upgrading-from-0-7-6>` covers rebuilding robots
   and updating the MuJoCo converters. For older code, also check the
   :doc:`second-order field order <user_guide/getting_started/migrating_to_0_7_6>`.
+* :doc:`Troubleshooting <user_guide/getting_started/troubleshooting>` explains the
+  errors of a build, a launch and a full GPU.
 
 .. _library-overview:
 
@@ -268,7 +270,7 @@ research, cite the original paper and record the software commit or release:
    user_guide/getting_started/first_result
    user_guide/getting_started/building_and_caching
    user_guide/getting_started/compatibility
-   user_guide/getting_started/migrating_to_0_7
+   user_guide/getting_started/troubleshooting
    user_guide/getting_started/migrating_to_0_7_6
    user_guide/glossary
 

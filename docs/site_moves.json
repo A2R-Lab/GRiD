@@ -37,6 +37,10 @@
   {
    "page": "user_guide/performance/tuning",
    "note": "From benchmarks: per-host autotuning, launch-config autotuning and re-baking."
+  },
+  {
+   "page": "user_guide/getting_started/troubleshooting",
+   "note": "New: install and build errors, rebuilding after an upgrade, GPU memory, launch errors, accumulation and buffer lifetime."
   }
  ],
  "moves": [
@@ -322,6 +326,23 @@
     "iv-glass": "index#library-overview",
     "library-overview": "index#library-overview",
     "v-validation-tooling": "index#library-overview"
+   }
+  },
+  {
+   "old": "user_guide/getting_started/migrating_to_0_7",
+   "new": "user_guide/getting_started/migrating_to_0_7_6#migrating-from-0-6-to-0-7",
+   "kind": "merged",
+   "note": "Condensed into one section of the upgrade page. Its artifact example is on Model coordinates.",
+   "anchors": {
+    "build-lookup-and-prepared-execution-are-different-paths": "user_guide/getting_started/migrating_to_0_7_6#migrating-from-0-6-to-0-7",
+    "collision-margins": "user_guide/getting_started/migrating_to_0_7_6#migrating-from-0-6-to-0-7",
+    "declare-python-extensions": "user_guide/getting_started/migrating_to_0_7_6#migrating-from-0-6-to-0-7",
+    "defects-duals-and-the-second-derivative": "user_guide/getting_started/migrating_to_0_7_6#migrating-from-0-6-to-0-7",
+    "dimensions": "user_guide/getting_started/migrating_to_0_7_6#migrating-from-0-6-to-0-7",
+    "pin-and-keep-the-old-environment": "user_guide/getting_started/migrating_to_0_7_6#migrating-from-0-6-to-0-7",
+    "rebuild-prepared-artifacts-once": "user_guide/getting_started/migrating_to_0_7_6#migrating-from-0-6-to-0-7",
+    "validate": "user_guide/getting_started/migrating_to_0_7_6#migrating-from-0-6-to-0-7",
+    "workspaces-inside-your-kernel": "user_guide/getting_started/migrating_to_0_7_6#migrating-from-0-6-to-0-7"
    }
   },
   {

@@ -180,6 +180,8 @@ With ``runtime_transform=True``, placements describe the nominal baked model,
 not current mutable origin parameters. The static composer refuses such models.
 Existing runtime-transform operations remain available through their own APIs.
 
+.. _prepared-artifacts:
+
 Identity and prepared deployment
 --------------------------------
 
@@ -205,6 +207,19 @@ The exact tag forms are ``["null"]``, ``["bool", value]``,
 ``["list", encoded_elements]`` and
 ``["map", [[key, encoded_value], ...]]``. A map's keys remain plain strings;
 its values are recursively tagged. The top-level digest field alone is omitted.
+
+.. code-block:: python
+
+   from grid_rbd import describe_model, build_artifact, load_artifact
+
+   model = describe_model("robot.urdf")
+   art = build_artifact("myapp", "robot", "robot.urdf",
+                        sources=["kernel.cu"],
+                        algorithm_list=["end_effector_pose"],
+                        expected_descriptor_id=model["descriptor_id"])
+   # later, without a compiler or the URDF:
+   art = load_artifact("myapp", "robot",
+                       expected_descriptor_id=model["descriptor_id"])
 
 ``build_artifact(..., expected_descriptor_id=model["descriptor_id"])`` checks
 a previously inspected model on cold and reused builds. The returned

@@ -448,3 +448,50 @@ def test_documented_placement_parameters_match_the_generated_signatures(tmp_path
         assert template, name
         names = [part.split("=")[0].split()[-1] for part in template.group(1).split(",")]
         assert parameters.split(", ") == names, name
+
+
+def test_troubleshooting_quotes_messages_that_the_code_produces():
+    """Every message in the tables is a string of the product, in full or up to its values."""
+    text = (ROOT / "docs/source/user_guide/getting_started/troubleshooting.rst").read_text()
+    sources = [*(ROOT / "bindings/grid_rbd").rglob("*.py"), *(ROOT / "bindings/grid_rbd").glob("*.cu*"),
+               ROOT / "bindings/src/_core.cpp", *(ROOT / "grid_codegen").rglob("*.py")]
+    code = "\n".join(path.read_text() for path in sources)
+    code = re.sub(r'"[ \t]*\n\s*[fr]?"', "", code)          # adjacent literals are one string
+    code += "\n".join(("StaleRobotError from get_robot", "RobotNotRegisteredError from get_robot",
+                       "ArtifactIncompatibleError from load_artifact"))
+    outside = ("error: externally-managed-environment", "no kernel image is available")  # pip and PyTorch
+    cells = re.findall(r"^   \* - (.*?)\n     - ", text.split("How long buffers live")[0], re.S | re.M)
+    quoted = [" ".join(q.split()) for cell in cells for q in re.findall(r"``(.*?)``", cell, re.S)
+              if not re.fullmatch(r"qdd?|u|get_robot|load_artifact", q)]
+    assert len(quoted) >= 22
+    for message in quoted:
+        if message in outside:
+            continue
+        parts = [part.strip(" '") for part in re.split(r"\.\.\.|\bN\b|\bM\b|<kernel>", message)]
+        for part in filter(None, parts):
+            assert part in code or part.replace("GRID", "GRID %s", 1) in code, (message, part)
+
+
+def test_joint_barriers_add_and_costs_overwrite_by_default(tmp_path):
+    """The accumulation rules of the troubleshooting page, read from the emitted functions."""
+    import contextlib
+    import io
+
+    from grid_codegen.GRiDCodeGenerator import GRiDCodeGenerator
+    from grid_rbd import example_urdf
+    from URDFParser import URDFParser
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        robot = URDFParser().parse(str(example_urdf("iiwa14")))
+        GRiDCodeGenerator(robot).gen_all_code(output_path=str(tmp_path / "grid.cuh"), emit_plant=True,
+                                              algorithm_list=["end_effector_pose_hessian"])
+    header = (tmp_path / "grid.cuh").read_text()
+    functions = re.findall(r"template <([^>]*)>\s+__device__\s+void (\w+_(?:cost|barrier)(?:_gradient|_hessian)?)\(", header)
+    costs = [(name, args) for args, name in functions if name.endswith(("cost", "cost_gradient", "cost_hessian"))]
+    barriers = [(name, args) for args, name in functions if "barrier" in name]
+    assert len(costs) >= 10 and all("bool ACCUMULATE = false" in args for _, args in costs)
+    assert len(barriers) == 9 and not any("ACCUMULATE" in args for _, args in barriers)
+    for name, _ in barriers:
+        body = header.split(f"void {name}(", 1)[1].split("/**", 1)[0]
+        assert re.search(r"s_(out|grad|hess)\[[^\]]*\] \+= ", body), name
+        assert not re.search(r"s_(out|grad|hess)\[[^\]]*\] = ", body), name

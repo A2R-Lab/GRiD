@@ -261,4 +261,4 @@ checks the output against the reference. The notebook
        your kernel
 
 Code that builds and reloads compiled artifacts through ``grid_rbd`` starts
-from :doc:`../getting_started/migrating_to_0_7`.
+from :ref:`prepared-artifacts`.

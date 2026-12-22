@@ -11,6 +11,10 @@ How do I…?
      - :doc:`user_guide/getting_started/first_result`
    * - Install on another platform, or add JAX or PyTorch
      - :doc:`user_guide/getting_started/installation`
+   * - Fix an install, build, memory or launch error
+     - :doc:`user_guide/getting_started/troubleshooting`
+   * - Upgrade from an older release
+     - :ref:`upgrading-from-0-7-6`
    * - Call GRiD from Python
      - :doc:`user_guide/python/robot_handle`
    * - Keep data on the GPU with JAX or PyTorch
@@ -48,6 +52,8 @@ How do I…?
    * - Know what a release supports and does not
      - :doc:`user_guide/getting_started/compatibility` and the
        :doc:`support matrix <api_reference/cuda_support_status>`
+   * - Understand the generated code
+     - :ref:`trace-inverse-dynamics`
    * - Add an algorithm
      - :doc:`contributing/adding_an_algorithm`
    * - Run the tests, or fix a failing receipt check

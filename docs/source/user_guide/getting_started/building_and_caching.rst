@@ -278,6 +278,11 @@ and peak memory by the number of parallel units.
    * - ``GRID_RBD_SPLIT_COMPILE=N``
      - Off by default. Passes ``--split-compile N`` to ``nvcc`` on the
        heaviest units: about 3x faster for that unit at about 3x its memory.
+       ``GRID_RBD_SPLIT_COMPILE_UNITS`` names the units.
+   * - ``GRID_RBD_CUDA_ARCHS=86,89,120``
+     - Builds one library for several architectures, in addition to the one of
+       ``cuda_arch=`` or the detected GPU. All of them use the launch
+       configuration of that one. The list is part of both keys.
 
 Measured for 0.5.1 on an RTX 5090 with a 24-core host:
 ``max_batch_size=1024``, no MuJoCo twins, one build per process into an empty
@@ -418,6 +423,8 @@ go2 from a script or CI job. The call is safe to repeat.
 The first ``import jax`` or ``import torch`` and the first ``jax.jit`` trace in
 a process have their own one-time costs, which the cache does not remove.
 
+.. _gpu-memory-and-the-framework-allocator-pool:
+
 GPU memory and the framework allocator pool
 -------------------------------------------
 
@@ -428,8 +435,14 @@ allocator) instead of ``cudaMalloc``. XLA's default 75% preallocation can stay
 on without starving GRiD's allocations. The numpy handle keeps ``cudaMalloc``
 and fits its arena to the free device memory.
 ``GRID_WORKSPACE_TIMESTEP_SLOTS`` is honoured in both modes.
+:ref:`troubleshooting-gpu-memory` explains the slots and what to do when the
+arena does not fit.
 
-Use :py:meth:`~grid_rbd.RobotHandle.capabilities` to inspect a build.
+What a build contains
+---------------------
+
+Use :py:meth:`~grid_rbd.RobotHandle.capabilities` of the NumPy handle to
+inspect a build.
 For example, ``handle.capabilities()["world_wrench_jacobian"]["built"]``
 reports whether the generated header enabled this operation. It can be
 enabled by ``inverse_dynamics`` without appearing in the list of requested
@@ -451,4 +464,4 @@ See also
 * :doc:`../../api_reference/model_coordinates`: ``nq``, ``nv``, joint IDs and
   named frames of a loaded robot, and ``describe_model`` to inspect them
   without a GPU.
-* :doc:`migrating_to_0_7`: moving a 0.6 deployment to 0.7.
+* :doc:`troubleshooting`: messages, rebuilding after an upgrade and GPU memory.
