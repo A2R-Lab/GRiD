@@ -61,6 +61,8 @@ CONVERTED = {
     "cuda_mimic_scratch_bounds_runner.cu": {"inverse_dynamics", "crba", "aba", "minv", "forward_dynamics",
                                             "nonlinear_effects", "generalized_gravity"},
     "cuda_launch_shape_runner.cu": {"forward_dynamics_armature_gradient", "forward_dynamics", "inverse_dynamics"},
+    # one macro row per family names the kernel it registers and launches, so the two cannot disagree
+    "cuda_single_timing_feedback_runner.cu": set(),
 }
 # a launched host wrapper that dispatches to frame-specific kernels
 _DISPATCH = {"idsva_so": {"idsva_so_world_frame", "idsva_so_body_frame"},
