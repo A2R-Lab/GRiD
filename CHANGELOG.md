@@ -12,6 +12,11 @@ repository. Everything below describes the packaged A2R-Lab releases.
 
 ## Unreleased
 
+- Fixed a crash in `inverse_dynamics_gradient` and `forward_dynamics_gradient`
+  for floating robots with very few bodies at `TIER_MINIMAL`. A loop over bodies
+  ran five steps too far and read past shared memory. It is reproduced with one
+  and two bodies. Regenerate headers and rebuild.
+
 - Fixed direct C++ cost accumulation with MuJoCo output. Raw state,
   end-effector position and center-of-mass costs now rotate only the new
   derivatives. Previously even zero weights could rotate earlier terms.

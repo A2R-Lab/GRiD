@@ -955,7 +955,8 @@ def gen_inverse_dynamics_gradient_inner(self):
     # since all temps are done re-use one in practice
     self.gen_add_code_line("// At the same time compute the last temp var: -X^T * mx(f)")
     self.gen_add_code_line("// use Mx(Xv) temp memory as those values are no longer needed")
-    self.gen_add_parallel_loop("ind",str(6*n))
+    # one entry per body: a floating base has five more velocities than bodies
+    self.gen_add_parallel_loop("ind",str(6*NJ))
     if self.robot.floating_base: 
         self.gen_add_code_line("int XTcol = ind % 6; int jid = ind / 6; int dof_id6 = (jid+5)*6; int jid6 = jid*6;")
         self.gen_add_code_line("s_temp[" + str(Offset_MxXv) + " + ind] = -dot_prod<T,6,1,1>(" + \
