@@ -1704,8 +1704,7 @@ def resource_report(cap_kb: int | None = None, reserve_kb: int | None = None) ->
                  f"pool jobs, largest single charge {largest / gib:.1f} GiB "
                  f"({len(history.rows)} measured classes)")
     if largest > plan_budget:
-        lines.append("  a job charged that much can never be admitted here: the run would "
-                     "do what fits, wait and pause")
+        lines.append(NEVER_ADMITTED)
     return "\n".join(lines)
 
 
@@ -1754,6 +1753,10 @@ def shard_class(spec) -> tuple[str, str, str, int]:
     import resource_history
     return ('shard', '', resource_history.recipe_name(spec.targets),
             positive_int_env('GRID_RBD_BUILD_JOBS', 2))
+
+
+# The charge can be the class floor of a build nobody has measured on this machine.
+NEVER_ADMITTED = "  a job charged that much can never be admitted here: the run does what fits, waits and pauses"
 
 
 def fixed_profile_need_kb() -> int:
@@ -2465,8 +2468,7 @@ def _main(cleanup: ExitStack) -> int:
         print(f"Adaptive plan: budget {budget / gib:.1f} GiB, {units} units per build, "
               f"up to {slots} pool jobs, largest single charge {largest / gib:.1f} GiB", flush=True)
         if largest > budget:
-            print("  the largest recorded build does not fit this budget at one unit; "
-                  "it will wait and then pause", flush=True)
+            print(NEVER_ADMITTED, flush=True)
 
     if args.warm_one:
         return warm_one_worker(args.warm_one)
