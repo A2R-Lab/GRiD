@@ -42,7 +42,10 @@ library and returns a handle bound to it, on the numpy, jax and torch handles.
    * - Closing
      - ``close()`` is idempotent. No new call is admitted, admitted calls
        drain, the device completes, then the memory is released. A handle
-       dropped without ``close()`` is finalized at garbage collection.
+       dropped without ``close()`` is finalized at garbage collection. A call
+       on a closed handle raises ``RuntimeError: Cannot use a closed robot
+       handle`` on the NumPy, JAX and PyTorch handles. Through 0.7.7 it raised
+       ``AttributeError``.
    * - ``workspace_slots=N``
      - Caps the per-block workspace slot count; ``0`` fits it automatically.
        The explicit cap beats ``GRID_WORKSPACE_TIMESTEP_SLOTS``, which beats
