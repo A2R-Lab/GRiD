@@ -421,3 +421,94 @@ assert libs[0].state_get() == 101 and libs[1].state_get() == 202
 '''
     for ordered in (artifacts, artifacts[::-1]):
         subprocess.run([sys.executable, "-c", program, json.dumps(ordered)], check=True)
+
+
+# ─── an entry is the one its content key addresses (review of ae4c1199, finding 1) ───────────
+
+_SWAP_PROBE = '''import ctypes, json, sys
+from grid_rbd import load_artifact, ConsumerArtifactError
+try:
+    art = load_artifact(sys.argv[1], sys.argv[2], cache_dir=sys.argv[3], cuda_arch=int(sys.argv[4]))
+except ConsumerArtifactError as exc:
+    print(json.dumps({"refused": str(exc)}))
+else:
+    lib = ctypes.CDLL(str(art.path))
+    print(json.dumps({"value": getattr(lib, sys.argv[5])(), "nv": art.model_descriptor["nv"]}))
+'''
+
+
+def _named_reload_without_a_compiler(tmp_path, consumer, name, cache, arch, export):
+    """A new interpreter with nothing on PATH: the named load, then the value the library itself returns."""
+    import os
+    result = subprocess.run([sys.executable, "-c", _SWAP_PROBE, consumer, name, str(cache), str(arch), export],
+                            cwd=tmp_path, env=dict(os.environ, PATH="/nonexistent"), text=True,
+                            capture_output=True, timeout=120)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+def _copy_entry_over(source, target, aside):
+    """The reviewer's steps: the target entry moved aside, the complete source entry copied to its place."""
+    shutil.move(target.store_dir, aside)
+    shutil.copytree(source.store_dir, target.store_dir)
+
+
+def test_entry_copied_from_another_robot_is_refused_and_an_ordinary_build_restores_the_robot(tmp_path):
+    """The complete Go2 entry copied to the iiwa14 one, the manifest and the key map untouched:
+    one source, one artifact file name, and a host function returning the generated NUM_VEL."""
+    from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
+    arch, cache = int(_detect_cuda_arch()), tmp_path / "cache"
+    source = tmp_path / "probe.cu"
+    source.write_text('#include "grid.cuh"\n'
+                      'extern "C" __attribute__((visibility("default"))) int probe() { return grid::NUM_VEL; }\n')
+
+    def build(robot, **kw):
+        return _grid_rbd.build_artifact("swap", robot, robot_urdf(robot), sources=[source], cache_dir=cache,
+                                        cuda_arch=arch, algorithm_list=["kinematics"], **kw)
+
+    def reload(robot):
+        return _named_reload_without_a_compiler(tmp_path, "swap", robot, cache, arch, "probe")
+
+    arm, dog = build("iiwa14"), build("go2")
+    assert arm.compiled and dog.compiled and arm.path.name == dog.path.name
+    assert (reload("iiwa14")["value"], reload("go2")["value"]) == (7, 12)
+    assert arm.meta["content_key"] == arm.content_key == arm.store_dir.name
+    root = cache / "consumers" / "swap"
+    manifest = (root / "manifest.json").read_bytes()
+    _copy_entry_over(dog, arm, tmp_path / "original")
+    assert (root / "manifest.json").read_bytes() == manifest
+
+    with pytest.raises(_grid_rbd.ArtifactIncompatibleError, match="another store entry"):
+        _grid_rbd.load_artifact("swap", "iiwa14", cache_dir=cache, cuda_arch=arch)
+    assert "another store entry" in reload("iiwa14")["refused"]
+    plan = build("iiwa14", plan_only=True)
+    assert not plan["cached"] and plan["would"] != "load"
+    assert any("another store entry" in reason for reason in plan["stale_reasons"])
+
+    repaired = build("iiwa14")       # no force_rebuild
+    assert repaired.compiled and repaired.content_key == arm.content_key
+    # A repair is a link: the unit comes from the object cache.
+    assert repaired.meta["build"]["units"][source.name]["compiled"] is False
+    assert ctypes.CDLL(str(tmp_path / "original" / arm.path.name)).probe() == 7
+    assert reload("iiwa14") == {"value": 7, "nv": 7}
+    assert build("iiwa14", plan_only=True)["cached"] and not build("iiwa14").compiled
+    assert reload("go2") == {"value": 12, "nv": 12} and not build("go2").compiled
+
+
+def test_entry_copied_from_another_build_of_the_same_model_is_refused_and_restored(tmp_path):
+    """One URDF, one header and one descriptor; the consumer's code differs (a define)."""
+    from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
+    arch, cache = int(_detect_cuda_arch()), tmp_path / "cache"
+    one, two = _build(cache, name="one", tag=1, cuda_arch=arch), _build(cache, name="two", tag=2, cuda_arch=arch)
+    assert one.content_key != two.content_key and one.header.read_bytes() == two.header.read_bytes()
+    descriptor = one.meta["model_association"]["descriptor_id"]
+    assert descriptor == two.meta["model_association"]["descriptor_id"]
+    _copy_entry_over(two, one, tmp_path / "original")
+    with pytest.raises(_grid_rbd.ArtifactIncompatibleError, match="another store entry"):
+        _grid_rbd.load_artifact("gate", "one", cache_dir=cache, cuda_arch=arch, expected_descriptor_id=descriptor)
+    assert not _build(cache, name="one", tag=1, cuda_arch=arch, plan_only=True)["cached"]
+    repaired = _build(cache, name="one", tag=1, cuda_arch=arch)
+    assert repaired.compiled and repaired.content_key == one.content_key
+    reload = lambda name: _named_reload_without_a_compiler(tmp_path, "gate", name, cache, arch, "consumer_build_tag")
+    assert (reload("one")["value"], reload("two")["value"]) == (1, 2)
+    assert not _build(cache, name="one", tag=1, cuda_arch=arch).compiled
