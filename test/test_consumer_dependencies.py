@@ -205,3 +205,14 @@ def test_dependency_metadata_damage_is_repaired(case, damage):
     assert repaired.content_key == first.content_key
     assert repaired.meta["dependencies"]["schema"] == 1
     assert case.build(plan_only=True)["cached"]
+
+
+def test_a_build_that_only_links_reports_that_nvcc_ran(case):
+    """`compiled` means nvcc ran in this call. Every unit comes from the object cache here,
+    and the link still produces a new file."""
+    first = case.build()
+    first.path.unlink()
+    repaired = case.build()
+    assert case.compiles == 1 and repaired.meta["build"]["compiled_units"] == 0
+    assert repaired.path.is_file() and repaired.compiled
+    assert not case.build().compiled and not case.load().compiled

@@ -92,7 +92,7 @@ class ConsumerArtifact:
     input_key: str | None
     cuda_arch: int
     meta: dict[str, Any]
-    compiled: bool        # nvcc ran in this call (False: reused or loaded)
+    compiled: bool        # nvcc compiled or linked in this call (False: reused or loaded)
 
     @property
     def model_descriptor(self):
@@ -810,7 +810,7 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
                             python_abi=python_abi, toolchain=toolchain, dependencies=dependencies)
             _validate_python_exports(gen_dir / artifact_name, python_extension)
             check_build_inputs()
-            compiled = record["compiled_units"] > 0
+            compiled = True   # nvcc linked, even when every unit came from the object cache
             meta = {
                 "consumer": consumer, "name": name, "artifact": artifact_name,
                 "urdf": str(urdf_p), "urdf_sha256": hashlib.sha256(urdf_bytes).hexdigest(),
