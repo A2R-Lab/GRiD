@@ -37,14 +37,19 @@ def go2(tmp_path_factory):
                     multi_target_batch=[{"anchor_jid": 3, "offset": (0.0, 0.0, 0.1)}], enable_mujoco_kernels=True)
 
 
+@pytest.fixture(scope="module")
+def fr3(tmp_path_factory):
+    return generate(tmp_path_factory.mktemp("fr3"), robot_urdf("fr3"), True)
+
+
 @pytest.fixture(scope="module", params=["go2", "go2-foot", "fr3"])
-def floating(request, go2, tmp_path_factory):
+def floating(request, go2, fr3, tmp_path_factory):
     """The whole menu, the wrappers named after a fixed target, and a robot with a mimic joint."""
     if request.param == "go2":
         return go2
-    folder = tmp_path_factory.mktemp(request.param)
     if request.param == "fr3":
-        return generate(folder, robot_urdf("fr3"), True)
+        return fr3
+    folder = tmp_path_factory.mktemp(request.param)
     header = generate(folder, robot_urdf("go2"), True, algorithm_list=["end_effector_pose_hessian"],
                       fixed_target_name="FL_foot_joint")
     assert "end_effector_pose_hessian_FL_foot_joint_single_timing" in header.hosts
@@ -202,6 +207,131 @@ def test_a_fixed_robot_with_a_ball_joint_refuses_the_flag(tmp_path):
     for name in flagged(header):
         for values in header.calls(name):
             assert "ball joint" in (header.refusal(name, values) or ""), name
+
+
+# ── the kernels, launched directly ───────────────────────────────────────────
+# A program can launch a kernel itself. Its template order is not the wrappers':
+# kernel<T, ..., RESOURCE_TIER, MUJOCO_OUTPUT>.
+
+# The cost of an input is the same numbers in both conventions (abi_specs: no MuJoCo twin).
+SAME_IN_BOTH = {"quadratic_input_cost_kernel"}
+BALL_FLOATING = ["inverse_dynamics", "crba", "minv", "forward_dynamics", "inverse_dynamics_gradient", "forward_dynamics_gradient",
+                 "inverse_dynamics_regressor", "forward_dynamics_parameter_gradient", "end_effector_pose_hessian"]
+
+
+def flag_kernels(header):
+    return [k for k in header.kernels if k.flag and k.name not in SAME_IN_BOTH]
+
+
+def label(kernel):
+    return f"{kernel.name}({len(kernel.parameters)})"
+
+
+def silent(header):
+    """The kernels that accept the flag and return the Pinocchio convention, or part of a conversion."""
+    found = []
+    for kernel in flag_kernels(header):
+        if kernel.refusal is None:
+            if not header.converts(kernel):
+                found.append(label(kernel) + " ignores the flag")
+            elif kernel.name.endswith("_single_timing") and header.batched(kernel).conversions - kernel.conversions:
+                found.append(label(kernel) + " converts less than the batched kernel")
+    return found
+
+
+def test_the_kernels_of_the_menu_are_read(go2):
+    assert len(go2.kernels) > 100 and len(flag_kernels(go2)) > 80
+    assert sum(go2.converts(k) for k in flag_kernels(go2)) > 55
+
+
+def test_a_kernel_returns_the_mujoco_convention_or_refuses_the_flag(floating):
+    """The overloads without qdd, the timing kernels, and on a robot with a mimic joint the
+    gradients and the second-order kernels declare the flag and never read it."""
+    assert not silent(floating), "\n".join(silent(floating))
+
+
+def test_a_kernel_that_converts_is_not_refused(go2):
+    refused = [k for k in flag_kernels(go2) if k.refusal is not None]
+    assert len(refused) > 25
+    needless = [label(k) for k in refused if go2.converts(k)
+                and not (k.name.endswith("_single_timing") and go2.batched(k).conversions - k.conversions)]
+    assert not needless, needless
+    for name, count in (("inverse_dynamics_kernel", 8), ("inverse_dynamics_gradient_kernel", 9), ("forward_dynamics_gradient_kernel", 8),
+                        ("fdsva_so_kernel", 9), ("idsva_so_world_frame_kernel", 8), ("inverse_dynamics_gradient_kernel_single_timing", 9),
+                        ("minv_kernel", 6), ("plant_step_hessian_kernel", 11)):
+        assert go2.kernel(name, count).refusal is None, name
+
+
+def test_a_kernel_refusal_names_the_kernel_and_the_launch_that_is_served(floating):
+    for kernel in flag_kernels(floating):
+        if kernel.refusal is not None:
+            assert kernel.refusal.startswith(kernel.name + ": ") and f"Launch {kernel.name}<...> with MUJOCO_OUTPUT=false" in kernel.refusal, kernel.refusal
+            # The first statement of the body, so that it is the first error of the launch.
+            assert kernel.body.lstrip().startswith("static_assert(!MUJOCO_OUTPUT,"), kernel.name
+
+
+def test_the_kernels_without_qdd_and_the_timing_kernels_refuse_the_flag(go2):
+    for name, count in (("inverse_dynamics_kernel", 7), ("inverse_dynamics_gradient_kernel", 8), ("forward_dynamics_gradient_kernel", 10),
+                        ("inverse_dynamics_kernel_single_timing", 7), ("inverse_dynamics_gradient_kernel_single_timing", 8)):
+        assert "has no MuJoCo convention" in (go2.kernel(name, count).refusal or ""), name
+    assert "with 8 arguments converts" in go2.kernel("inverse_dynamics_kernel", 7).refusal
+    for name, count in (("crba_kernel_single_timing", 6), ("minv_kernel_single_timing", 6), ("inverse_dynamics_kernel_single_timing", 8),
+                        ("end_effector_pose_hessian_kernel_single_timing", 7), ("frame_jacobian_kernel_single_timing", 7)):
+        assert "this timing kernel has no MuJoCo convention" in (go2.kernel(name, count).refusal or ""), name
+
+
+def test_a_robot_with_a_mimic_joint_refuses_the_flag_in_its_gradient_kernels(fr3):
+    """The direct launch of the 0.7.8 review: fdsva_so_kernel<float, TIER_SHARED, true> on fr3."""
+    floating = fr3
+    for name, count in (("inverse_dynamics_gradient_kernel", 9), ("forward_dynamics_gradient_kernel", 8), ("fdsva_so_kernel", 9),
+                        ("idsva_so_world_frame_kernel", 8)):
+        assert "this kernel has no MuJoCo convention on this robot" in (floating.kernel(name, count).refusal or ""), name
+    for name, count in (("inverse_dynamics_gradient_kernel_single_timing", 9), ("fdsva_so_kernel_single_timing", 9)):
+        assert "this timing kernel has no MuJoCo convention" in (floating.kernel(name, count).refusal or ""), name
+    assert floating.kernel("inverse_dynamics_kernel", 8).refusal is None and floating.kernel("crba_kernel", 6).refusal is None
+
+
+def test_a_wrapper_that_accepts_the_flag_launches_no_kernel_that_refuses_it(floating):
+    for name in flagged(floating):
+        for values in floating.calls(name):
+            if floating.refusal(name, values) is None:
+                for kernel, flag in floating.launches(name, values):
+                    assert not (flag and kernel.refusal), (name, kernel.name)
+
+
+def test_the_registration_of_every_kernel_names_none_that_refuses_the_flag(floating, go2, fr3):
+    """init_grid_kernel_attrs takes the address of each MuJoCo kernel, which instantiates it."""
+    registered = floating.registered("init_grid_kernel_attrs_checked")
+    refused = [kernel for kernel, count in registered if floating.kernel(kernel, count).refusal is not None]
+    assert not refused, refused
+    # The kernels that convert stay registered.
+    assert len(set(go2.registered("init_grid_kernel_attrs_checked"))) == 16 and len(set(fr3.registered("init_grid_kernel_attrs_checked"))) == 11
+
+
+@pytest.mark.parametrize("floats", [True, False], ids=["floating", "fixed"])
+def test_every_kernel_of_a_robot_with_a_ball_joint_refuses_the_flag(tmp_path, floats):
+    """A kernel reorders the quaternion of the root only, and on a fixed base nothing."""
+    urdf = ROOT / "external/URDFParser/tests/fixtures/mixed_spherical_arm.urdf"
+    header = generate(tmp_path, urdf, floats, algorithm_list=BALL_FLOATING)
+    assert len(flag_kernels(header)) > 20
+    for kernel in flag_kernels(header):
+        assert "ball joint" in (kernel.refusal or ""), label(kernel)
+    assert header.kernel("quadratic_input_cost_kernel", 7).refusal is None
+    assert not header.registered("init_grid_kernel_attrs_checked")
+
+
+def test_a_fixed_base_kernel_takes_the_flag_and_is_the_same_kernel(tmp_path):
+    """Without a free root or a ball joint both conventions are the same numbers. No kernel
+    refuses the flag and none compiles anything for it."""
+    header = generate(tmp_path, robot_urdf("iiwa14"), False)
+    assert len(flag_kernels(header)) > 60
+    for kernel in flag_kernels(header):
+        assert kernel.refusal is None and not header.converts(kernel), label(kernel)
+
+
+def test_the_cost_of_an_input_is_the_same_kernel_in_both_conventions(go2):
+    kernel = go2.kernel("quadratic_input_cost_kernel", 7)
+    assert kernel.flag and kernel.refusal is None and not go2.converts(kernel)
 
 
 # ── the benchmark's *_mjx rows ───────────────────────────────────────────────

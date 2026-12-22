@@ -42,6 +42,11 @@ REFUSED = {
 }
 # robot: its description, whether its base floats, and the generator's options.
 MODELS = {"ball": (BALL, True, dict(algorithm_list=BALL_ALGORITHMS)),
+          # With the MuJoCo kernels switched on, which this suite's conftest switches off: the
+          # header then registers them and defines init_grid_kernel_attr_<algorithm>_mjx.
+          "ball-registered": (BALL, True, dict(algorithm_list=BALL_ALGORITHMS, enable_mujoco_kernels=True)),
+          "fr3-registered": (robot_urdf("fr3"), True, dict(algorithm_list=BALL_ALGORITHMS, enable_mujoco_kernels=True)),
+          "go2-registered": (robot_urdf("go2"), True, dict(algorithm_list=BALL_ALGORITHMS, enable_mujoco_kernels=True)),
           "fixed-ball": (BALL.with_name("spherical_arm.urdf"), False, dict(algorithm_list=BALL_ALGORITHMS)),
           "iiwa14": (robot_urdf("iiwa14"), False, {})}
 
@@ -61,13 +66,13 @@ def header(tmp_path_factory):
     return make
 
 
-def compile_probe(folder, probes, name, standard=CXX_STANDARD_FLAG):
+def compile_probe(folder, probes, name, standard=CXX_STANDARD_FLAG, source=PROBE):
     nvcc = shutil.which("nvcc")
     if nvcc is None:
         pytest.skip("nvcc was not found; install CUDA Toolkit to run CUDA tests.")
     flags = [standard if flag == CXX_STANDARD_FLAG else flag for flag in kernel_flags()]
     return cached_nvcc_run([nvcc, *flags, f"-arch=sm_{_detect_cuda_arch()}", f"-I{folder}",
-                            *[f"-DPROBE_{p}" for p in probes], "-c", str(PROBE), "-o", str(folder / f"{name}.o")],
+                            *[f"-DPROBE_{p}" for p in probes], "-c", str(source), "-o", str(folder / f"{name}.o")],
                            capture_output=True, text=True)
 
 
@@ -87,8 +92,11 @@ def test_a_wrapper_without_a_mujoco_kernel_does_not_compile_with_the_flag(header
     for call, why in expected:
         assert re.search(rf'static assertion failed with "{call}: {why}', log), (call, log[-3000:])
     # idsva_so forwards to the wrapper of one frame, which refuses the flag in its own name.
+    # A wrapper that hands the flag to its kernel gets that kernel's refusal as well.
     refusals = re.findall(rf'error: static assertion failed with "(\w+): (?:{NO_KERNEL}|{BALL_JOINT})', log)
-    assert set(refusals) - {call for call, _ in expected} <= {"idsva_so_world_frame", "idsva_so_world_frame_compute_only"}, refusals
+    below = {"idsva_so_world_frame", "idsva_so_world_frame_compute_only"} | {
+        f"{name}_kernel{timing}" for names, _ in REFUSED[robot].values() for name in names for timing in ("", "_single_timing")}
+    assert set(refusals) - {call for call, _ in expected} <= below, refusals
     assert re.search(rf"^{len(refusals)} errors detected", log, re.M), log[-3000:]
 
 
@@ -164,3 +172,95 @@ def test_an_argument_of_the_wrong_type_does_not_compile(header, standard, robot)
     # Only the slot that got the wrong type complains.
     assert len(re.findall(r'static assertion failed with "\w+: MUJOCO_OUTPUT takes', log)) == 4, log[-3000:]
     assert len(re.findall(r'static assertion failed with "\w+: RESOURCE_TIER takes', log)) == 2, log[-3000:]
+
+
+# ── kernels launched directly ────────────────────────────────────────────────
+# A program can launch a kernel itself, as kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>. Where the
+# kernel has no conversion the flag used to compile and return the Pinocchio convention.
+KERNEL_PROBE = HERE / "cuda_mujoco_kernel_flag_probe.cu"
+NO_CONVENTION = "this kernel has no MuJoCo convention on this robot: MUJOCO_OUTPUT=true would return the Pinocchio convention"
+NO_TIMING = "this timing kernel has no MuJoCo convention: MUJOCO_OUTPUT=true would return the Pinocchio convention"
+VALUES = ["inverse_dynamics_kernel", "crba_kernel", "minv_kernel", "forward_dynamics_kernel"]
+GRADIENTS = ["inverse_dynamics_gradient_kernel", "forward_dynamics_gradient_kernel"]
+SECOND_ORDER = ["fdsva_so_kernel", "idsva_so_world_frame_kernel"]
+WITHOUT_QDD = ["inverse_dynamics_kernel", "inverse_dynamics_gradient_kernel", "forward_dynamics_gradient_kernel"]
+TIMED = [name + "_single_timing" for name in VALUES]
+
+
+def both(names):
+    return names + [name + "_single_timing" for name in names]
+
+
+def _plain(names, timing):
+    return {name: NO_TIMING if name.endswith("_single_timing") else timing for name in names}
+
+
+# robot: probe: the kernels that must not compile there and each one's reason.
+KERNELS_REFUSED = {
+    "go2": {"KERNEL_WITHOUT_QDD": _plain(WITHOUT_QDD, NO_CONVENTION), "KERNEL_TIMING": _plain(TIMED, NO_TIMING)},
+    "fr3": {"KERNEL_GRADIENTS": _plain(both(GRADIENTS), NO_CONVENTION), "KERNEL_SECOND_ORDER": _plain(both(SECOND_ORDER), NO_CONVENTION),
+            "KERNEL_WITHOUT_QDD": _plain(WITHOUT_QDD, NO_CONVENTION), "KERNEL_TIMING": _plain(TIMED, NO_TIMING)},
+    # Asking by name for the registration of a MuJoCo kernel the robot does not have.
+    "fr3-registered": {"REGISTER_GRADIENT_MUJOCO": _plain(GRADIENTS[:1], NO_CONVENTION)},
+    "ball-registered": {"REGISTER_GRADIENT_MUJOCO": dict.fromkeys(GRADIENTS[:1], BALL_JOINT)},
+    "h1_2": {"KERNEL_GRADIENTS": _plain(both(GRADIENTS), NO_CONVENTION), "KERNEL_SECOND_ORDER": _plain(both(SECOND_ORDER), NO_CONVENTION)},
+    "ball": {"KERNEL_VALUES": dict.fromkeys(VALUES, BALL_JOINT), "KERNEL_GRADIENTS": dict.fromkeys(both(GRADIENTS), BALL_JOINT),
+             "KERNEL_WITHOUT_QDD": dict.fromkeys(WITHOUT_QDD, BALL_JOINT), "KERNEL_TIMING": dict.fromkeys(TIMED, BALL_JOINT)},
+    "fixed-ball": {"KERNEL_VALUES": dict.fromkeys(VALUES, BALL_JOINT), "KERNEL_GRADIENTS": dict.fromkeys(both(GRADIENTS), BALL_JOINT),
+                   "KERNEL_WITHOUT_QDD": dict.fromkeys(WITHOUT_QDD, BALL_JOINT), "KERNEL_TIMING": dict.fromkeys(TIMED, BALL_JOINT)},
+}
+# robot: the probes that compile there, and the kernels each instantiates with the flag. This
+# go2 header has the MuJoCo kernels switched off (conftest): nothing registers them, and a
+# program that launches one itself still gets the kernel that converts.
+KERNELS_SERVED = {
+    "go2": {"KERNEL_VALUES": VALUES, "KERNEL_GRADIENTS": both(GRADIENTS), "KERNEL_SECOND_ORDER": both(SECOND_ORDER),
+            "KERNEL_INPUT_COST": []},
+    "fr3": {"KERNEL_VALUES": VALUES, "KERNEL_INPUT_COST": []},
+    # On a fixed base the flag is accepted and changes nothing.
+    "iiwa14": {"KERNEL_VALUES": VALUES, "KERNEL_GRADIENTS": both(GRADIENTS), "KERNEL_WITHOUT_QDD": WITHOUT_QDD, "KERNEL_TIMING": TIMED,
+               "KERNEL_INPUT_COST": []},
+}
+
+
+@pytest.mark.parametrize("robot,probe", [(robot, probe) for robot, probes in KERNELS_REFUSED.items() for probe in probes])
+def test_a_kernel_without_a_conversion_does_not_compile_with_the_flag(header, robot, probe):
+    """One error per kernel, which names it. Nothing else stops the compilation."""
+    expected = KERNELS_REFUSED[robot][probe]
+    ran = compile_probe(header(robot), [probe], "kernel_refused_" + probe.lower(), source=KERNEL_PROBE)
+    log = ran.stdout + ran.stderr
+    assert ran.returncode != 0, "the launches compiled"
+    refusals = re.findall(r'error: static assertion failed with "(\w+): ([^"]*)"', log)
+    assert sorted(name for name, _ in refusals) == sorted(expected), (refusals, log[-3000:])
+    for name, message in refusals:
+        assert message.startswith(expected[name]) and f"Launch {name}<...> with MUJOCO_OUTPUT=false" in message, message
+    assert re.search(rf"^{len(expected)} errors? detected", log, re.M), log[-3000:]
+
+
+@pytest.mark.parametrize("robot", KERNELS_SERVED)
+def test_a_kernel_that_is_served_compiles_with_the_flag(header, robot):
+    folder = header(robot)
+    ran = compile_probe(folder, list(KERNELS_SERVED[robot]), "kernel_served", source=KERNEL_PROBE)
+    assert ran.returncode == 0, (ran.stdout + ran.stderr)[-3000:]
+    table = subprocess.run(["nm", "-C", str(folder / "kernel_served.o")], capture_output=True, text=True, check=True).stdout
+    for kernel in {k for kernels in KERNELS_SERVED[robot].values() for k in kernels}:
+        assert f"void grid::{kernel}<float, 0, true>(" in table, kernel
+    assert "void grid_plant::quadratic_input_cost_kernel<float, true>(" in table
+
+
+def test_a_kernel_without_the_parameter_takes_no_third_argument(header):
+    """The kernels that never convert are kernel<T, RESOURCE_TIER>: the flag has no place."""
+    ran = compile_probe(header("go2"), ["KERNEL_WITHOUT_THE_PARAMETER"], "kernel_no_flag", source=KERNEL_PROBE)
+    assert ran.returncode != 0 and "f_ext_gradient_kernel" in ran.stdout + ran.stderr, (ran.stdout + ran.stderr)[-2000:]
+
+
+@pytest.mark.parametrize("robot", ["go2-registered", "fr3-registered", "ball-registered"])
+def test_registering_every_kernel_compiles(header, robot):
+    """init_grid_kernel_attrs takes the address of every kernel, which instantiates it: of the
+    MuJoCo kernels, those that convert on this robot and no other."""
+    folder = header(robot)
+    ran = compile_probe(folder, ["REGISTER_EVERY_KERNEL"], "register", source=KERNEL_PROBE)
+    assert ran.returncode == 0, (ran.stdout + ran.stderr)[-3000:]
+    table = subprocess.run(["nm", "-C", str(folder / "register.o")], capture_output=True, text=True, check=True).stdout
+    found = set(re.findall(r"\bvoid grid::(\w+)<float, 0, true>\(", table))
+    wanted = {"go2-registered": set(VALUES + GRADIENTS), "fr3-registered": set(VALUES), "ball-registered": set()}[robot]
+    assert found == wanted, sorted(found)

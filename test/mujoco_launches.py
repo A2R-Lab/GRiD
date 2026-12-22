@@ -35,6 +35,12 @@ class Function:
         return "MUJOCO_OUTPUT" in dict(self.template)
 
     @property
+    def refusal(self):
+        """The message with which this function refuses MUJOCO_OUTPUT whatever its other arguments, if it does."""
+        found = [message for condition, message in _ASSERT.findall(self.body) if condition.split() == ["!MUJOCO_OUTPUT"]]
+        return found[0] if found else None
+
+    @property
     def conversions(self):
         """The blocks this kernel compiles only for MuJoCo, and the functions it passes the flag to."""
         blocks = {_PLACED.sub("", " ".join(self.body[at:_close(self.body, at)].split()))
@@ -44,10 +50,33 @@ class Function:
 
 class Header:
     def __init__(self, text):
-        code = _COMMENT.sub(" ", text)
+        self.code = code = _COMMENT.sub(" ", text)
         self.functions = [Function(code, m) for m in _FUNCTION.finditer(code)]
         self.hosts = {f.name: f for f in self.functions if f.host and
                       re.search(r"<<<|\bhd_data\s*,\s*d_robotModel\b", f.body)}
+
+    @property
+    def kernels(self):
+        return [f for f in self.functions if f.kernel]
+
+    def converts(self, function, seen=()):
+        """Whether the flag changes what ``function`` compiles to: a block of its own that is
+        compiled only for MuJoCo, or a function it passes the flag to that has one."""
+        if function in seen:
+            return False
+        return any(c.startswith("{") or any(g.flag and self.converts(g, (*seen, function)) for g in self.functions if g.name == c)
+                   for c in function.conversions)
+
+    def batched(self, kernel):
+        """The kernel a timing kernel repeats: the same name without the suffix and the same arguments."""
+        return self.kernel(kernel.name.removesuffix("_single_timing"), len(kernel.parameters))
+
+    def registered(self, name):
+        """The kernels whose MuJoCo instantiation the function ``name`` registers, as ``(kernel, argument count)``."""
+        start = re.search(rf"\b{name}\s*\(", self.code).end() - 1
+        opened = self.code.index("{", _close(self.code, start, "()"))
+        return [(kernel, len(split(signature))) for signature, kernel in
+                re.findall(r"static_cast<void \(\*\)\(([^()]*)\)>\(&(\w+)<[^<>;()]*\btrue>\)", self.code[opened:_close(self.code, opened)])]
 
     def kernel(self, name, count):
         """The overload of a kernel that accepts ``count`` arguments."""
