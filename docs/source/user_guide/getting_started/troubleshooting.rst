@@ -131,7 +131,8 @@ results are the same. Fewer states run at the same time.
 ``workspace_slots``, ``max_batch`` and the free memory at the start.
 
 The call fails if the arena does not fit even with one slot. The NumPy handle
-then raises ``CUDA error 2 = cudaErrorMemoryAllocation``, and the line
+then raises ``CUDA error 2 = cudaErrorMemoryAllocation: a device memory
+allocation failed, usually at context creation``, and the line
 ``grid_rbd context create: ... failed: out of memory`` on the standard error
 output names the buffer. After you free memory, the same handle works. To use
 less memory, in order of effort:
@@ -177,8 +178,8 @@ Calls and launches
    * - ``CUDA error ... at kernel LAUNCH`` from NumPy, or ``<kernel> launch
        failed: ...`` on JAX and PyTorch
      - The GPU refused the launch and nothing was computed. NumPy says this for
-       error 701, and ``at kernel launch or sync`` for other errors. The handles
-       already
+       error 701, and ``at context creation, kernel launch or sync`` for other
+       errors. The handles already
        limit the thread count to what the kernel accepts, so look at the
        shared memory: see the next row, and :doc:`../performance/tuning` to
        build with a smaller tier.

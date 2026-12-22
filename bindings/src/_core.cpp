@@ -2097,8 +2097,8 @@ public:
     // wording, with no "failed: rc=" prefix, per the wrapper subset tests);
     // 4 missing required input (the mjx derivative surfaces need an explicit
     // qdd) or a device scratch alloc failure; 5 cudaMemcpy failure;
-    // 6 cudaMalloc failure; 100+e cudaError_t e surfaced at sync (2000+e for
-    // e >= 100, which would otherwise read as a launch error);
+    // 6 cudaMalloc failure; 100+e cudaError_t e from context creation, a copy
+    // or the sync (2000+e for e >= 100, which would otherwise read as a launch error);
     // 200+e cudaError_t e at kernel LAUNCH time.
     std::string rc_message(int rc, const char* fn, const char* rc3_hint) const {
         if (rc == 3)
@@ -2141,8 +2141,13 @@ public:
                  "usually threads above the kernel's __launch_bounds__ or dynamic "
                  "shared memory above the device cap — lower threads or pick a "
                  "smaller tier via set_threads_for)";
+        else if (rc == 102)
+            m += " (CUDA error " + cuda_err(2) + ": a device memory allocation failed, "
+                 "usually at context creation — a handle allocates its device memory on "
+                 "its first call and in context(), and the 'grid_rbd context create:' "
+                 "line on stderr names the buffer)";
         else if (rc >= 100)
-            m += " (CUDA error " + cuda_err(rc - 100) + " at kernel launch or sync)";
+            m += " (CUDA error " + cuda_err(rc - 100) + " at context creation, kernel launch or sync)";
         return m;
     }
 

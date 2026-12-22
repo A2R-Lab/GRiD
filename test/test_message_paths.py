@@ -115,3 +115,33 @@ def test_the_armature_of_a_closed_handle_keeps_its_own_message(library):
         _ = handle.armature
     with pytest.raises(RuntimeError, match="Cannot set armature on a closed robot handle"):
         handle.set_armature([0.0, 0.0])
+
+
+# ─── 2. a failed allocation at context creation ──────────────────────────────
+
+def _failure(library, rc, call):
+    handle = _handle(library)
+    library[1](rc)
+    try:
+        with pytest.raises(RuntimeError) as raised:
+            call(handle)
+    finally:
+        library[1](0)
+        handle.close()
+    return str(raised.value)
+
+
+@pytest.mark.parametrize("call, name", [(lambda h: h.inverse_dynamics(STATE, STATE, STATE), "inverse_dynamics"),
+                                        (lambda h: h.context(), "ctx_create")])
+def test_a_failed_allocation_names_context_creation(library, call, name):
+    """Context creation returns 100 + cudaErrorMemoryAllocation when its arena does not fit:
+    on the first call of a handle, and in context()."""
+    message = _failure(library, 102, call)
+    assert message.startswith(f"{name} failed: rc=102 (CUDA error 2 = cudaErrorMemoryAllocation")
+    assert "context" in message and "allocat" in message and "stderr" in message
+    assert "kernel sync" not in message and "launch or sync" not in message
+
+
+def test_other_errors_of_that_range_list_context_creation_as_a_stage(library):
+    message = _failure(library, 101, lambda h: h.inverse_dynamics(STATE, STATE, STATE))
+    assert message.endswith("(CUDA error 1 = cudaErrorInvalidValue at context creation, kernel launch or sync)")
