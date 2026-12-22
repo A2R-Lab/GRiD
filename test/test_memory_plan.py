@@ -171,12 +171,19 @@ class Runner:
         return True
 
 
-def real_install(robot, capacity, budget):
-    """Run the real ``RobotHandle.install_device_pool`` with a framework that grants ``budget`` counted bytes."""
-    runner, tables = Runner(robot, capacity), counted(robot, capacity, 1)[0]
+POLICIES = {"largest_grant": "a framework that grants every slab within the budget",
+            "joint_fit": "a framework that grants a slab only when what is allocated after it also fits"}
+
+
+def real_install(robot, capacity, budget, reserve):
+    """Run the real ``RobotHandle.install_device_pool`` with a framework that has ``budget`` counted bytes.
+
+    The framework refuses a slab that does not leave ``reserve`` bytes free. With 0 it decides on the slab alone,
+    as the real allocators do. With the bytes of the tables it keeps room for them, which no real allocator knows to do."""
+    runner = Runner(robot, capacity)
 
     def allocate(size):
-        if tables + size > budget:
+        if reserve + size > budget:
             raise MemoryError(size)
         return object(), 1
     with warnings.catch_warnings(record=True) as caught:
@@ -185,86 +192,291 @@ def real_install(robot, capacity, budget):
     return runner, size, caught
 
 
-def predicted_slots(found):
-    """The slot count of the slab one report expects a framework to grant. None: no slab is installed."""
-    verdict = found["fit"]["device"]
-    if "framework_slab" in verdict or verdict["status"] == "does_not_fit":
-        return None
-    return verdict.get("largest_slots", found["contexts"][0]["device"]["arena"][-1]["slots"])
-
-
 def installed_slots(runner, capacity):
     return None if runner.installed is None else min(runner.installed, capacity)      # the generated code clamps
 
 
-def check_the_rest(found, runner, size, caught, capacity):
-    """What one report says beside the slot count, against the same real installation."""
+def check_both_installs(found, robot, capacity, budget):
+    """One report against the real installer under both frameworks of ``POLICIES``. Returns the two slot counts."""
     context, verdict = found["contexts"][0], found["fit"]["device"]
-    assert context["slab_requests"][:len(runner.asked)] == runner.asked
-    if runner.installed is None:
-        assert size == 0 and len(caught) == 1 and "cudaMalloc" in str(caught[0].message)
-        assert runner.asked == context["slab_requests"] and runner.asked[-1] == 1
-        assert verdict["framework_slab"]["status"] == "refused_at_one_slot"
-        return
-    slots = installed_slots(runner, capacity)
-    assert not caught and size == counted(runner.robot, capacity, slots)[1]
-    assert verdict["status"] == ("counted_bytes_fit" if slots == context["device"]["arena"][-1]["slots"] else "needs_fewer_slots")
+    slab = verdict["slab"]
+    assert [r["request"] for r in slab["requests"]] == context["slab_requests"]
+    after = slab["tables_bytes"] + slab["other_contexts_bytes"]
+    assert slab["tables_bytes"] == counted(robot, capacity, 1)[0]
+    for row in slab["requests"]:
+        assert row["slots"] == min(row["request"], capacity) and row["slab_bytes"] == counted(robot, capacity, row["slots"])[1]
+        left = budget - row["slab_bytes"]
+        if left < 0:
+            assert row == {"request": row["request"], "slots": row["slots"], "slab_bytes": row["slab_bytes"],
+                           "within_budget": False, "short_bytes": -left}
+            continue
+        assert (row["within_budget"], row["left_bytes"]) == (True, left)
+        assert row["tables_short_bytes"] == max(0, slab["tables_bytes"] - left) and row["short_bytes"] == max(0, after - left)
+    seen = {}
+    for which, reserve in (("largest_grant", 0), ("joint_fit", after)):
+        runner, size, caught = real_install(robot, capacity, budget, reserve)
+        row = slab[which]
+        assert context["slab_requests"][:len(runner.asked)] == runner.asked
+        seen[which] = installed_slots(runner, capacity)
+        if runner.installed is None:
+            assert size == 0 and len(caught) == 1 and "cudaMalloc" in str(caught[0].message)
+            assert runner.asked == context["slab_requests"] and runner.asked[-1] == 1
+            assert row is None and "fallback" in verdict, (which, verdict)
+            continue
+        assert not caught and row is not None, (which, verdict)
+        assert (row["request"], row["slots"], row["slab_bytes"]) == (runner.installed, seen[which], size), (which, row)
+        assert row["short_bytes"] == 0 or which == "largest_grant"
+    assert ("framework_slab" in verdict) == (seen["largest_grant"] is None)
+    return seen["largest_grant"], seen["joint_fit"]
 
 
-@pytest.mark.parametrize("slots, change, installed", [(4, 0, 4), (4, -1, 2), (2, 1, 2), (2, 0, 2), (2, -1, 1), (1, 0, 1), (1, -1, None)],
-                         ids=["four", "four_less1", "two_plus1", "two", "two_less1", "one", "one_less1"])
-def test_framework_slab_is_lowered_from_the_slot_setting_as_the_handle_lowers_it(monkeypatch, slots, change, installed):
-    """The review's case: Go2, float32, capacity 8, PyTorch and a setting of four slots.
+def test_the_review_budget_reports_the_joint_fit_and_the_larger_grant_apart(monkeypatch):
+    """The review's case: Go2, float32, capacity 8, PyTorch, a setting of four slots and 7,051,195 free bytes.
 
-    The budget is the counted total at ``slots`` slots plus ``change`` bytes."""
+    The real installer is granted four slots on its first request and 29,371 bytes remain for 29,372 bytes of tables."""
     monkeypatch.setenv(SETTING, "4")
-    budget = sum(counted("go2", 8, slots)) + change
+    tables, four = counted("go2", 8, 4)
+    assert (tables, four, tables + four - 1) == (29372, 7021824, 7051195)
+    found = report("go2", backend="torch", capacity=8, device_free_bytes=7051195)
+    verdict = found["fit"]["device"]
+    assert check_both_installs(found, "go2", 8, 7051195) == (4, 2)
+    assert {k: v for k, v in verdict.items() if k not in ("slab", "reason")} == {
+        "status": "depends_on_allocator", "budget_bytes": 7051195, "short_bytes": 1}
+    assert verdict["slab"]["largest_grant"] == {"request": 4, "slots": 4, "slab_bytes": 7021824, "within_budget": True,
+                                                "left_bytes": 29371, "tables_short_bytes": 1, "short_bytes": 1}
+    two = counted("go2", 8, 2)[1]
+    assert verdict["slab"]["joint_fit"] == {"request": 2, "slots": 2, "slab_bytes": two, "within_budget": True,
+                                            "left_bytes": 7051195 - two, "tables_short_bytes": 0, "short_bytes": 0}
+    # No retry is promised: the count is the framework's choice, and the report names no slot count as the outcome.
+    assert "largest_slots" not in verdict and "only when the framework refuses" in verdict["slab"]["after_a_grant"]
+    runner, size, _ = real_install("go2", 8, 7051195, reserve=0)
+    assert (runner.asked, runner.installed, size, 7051195 - size) == ([4], 4, 7021824, 29371)
+    # One byte more and both frameworks install four slots with nothing left over.
+    roomy = report("go2", backend="torch", capacity=8, device_free_bytes=7051196)
+    assert check_both_installs(roomy, "go2", 8, 7051196) == (4, 4)
+    assert {k: v for k, v in roomy["fit"]["device"].items() if k not in ("slab", "reason")} == {
+        "status": "counted_bytes_fit", "budget_bytes": 7051196, "left_bytes": 0}
+    # One byte less than the review's budget: the same two outcomes, two bytes short.
+    tight = report("go2", backend="torch", capacity=8, device_free_bytes=7051194)
+    assert check_both_installs(tight, "go2", 8, 7051194) == (4, 2)
+    assert (tight["fit"]["device"]["status"], tight["fit"]["device"]["short_bytes"]) == ("depends_on_allocator", 2)
+
+
+BOUNDARIES = [
+    # slots, with the tables, change: granted without a reservation, granted with one, status, short bytes, largest_slots
+    (4, True, 1, 4, 4, "counted_bytes_fit", None, None), (4, True, 0, 4, 4, "counted_bytes_fit", None, None),
+    (4, True, -1, 4, 2, "depends_on_allocator", 1, None),
+    (4, False, 1, 4, 2, "depends_on_allocator", 29371, None), (4, False, 0, 4, 2, "depends_on_allocator", 29372, None),
+    (4, False, -1, 2, 2, "needs_fewer_slots", 29373, 2),
+    (2, True, 1, 2, 2, "needs_fewer_slots", None, 2), (2, True, 0, 2, 2, "needs_fewer_slots", None, 2),
+    (2, True, -1, 2, 1, "depends_on_allocator", 1, None),
+    (2, False, 1, 2, 1, "depends_on_allocator", 29371, None), (2, False, 0, 2, 1, "depends_on_allocator", 29372, None),
+    (2, False, -1, 1, 1, "needs_fewer_slots", None, 1),
+    (1, True, 1, 1, 1, "needs_fewer_slots", None, 1), (1, True, 0, 1, 1, "needs_fewer_slots", None, 1),
+    (1, True, -1, 1, None, "does_not_fit", 1, None),
+    (1, False, 1, 1, None, "does_not_fit", 29371, None), (1, False, 0, 1, None, "does_not_fit", 29372, None),
+    (1, False, -1, None, None, "does_not_fit", None, None),
+]
+
+
+@pytest.mark.parametrize("slots, with_tables, change, granted, joint, status, short, largest", BOUNDARIES, ids=[
+    f"{'total' if b[1] else 'slab'}{b[0]}{'_less1' if b[2] < 0 else '_plus1' if b[2] else ''}" for b in BOUNDARIES])
+def test_one_byte_either_side_of_each_slab_boundary(monkeypatch, slots, with_tables, change, granted, joint, status, short, largest):
+    """Go2, float32, capacity 8, PyTorch, setting 4. The budget is the slab of ``slots`` slots, alone or with the
+    tables, plus ``change`` bytes. Both frameworks run the real installer."""
+    monkeypatch.setenv(SETTING, "4")
+    tables, slab = counted("go2", 8, slots)
+    budget = slab + tables * with_tables + change
     found = report("go2", backend="torch", capacity=8, device_free_bytes=budget)
-    runner, size, caught = real_install("go2", 8, budget)
-    assert runner.installed == installed and runner.asked == [4, 2, 1][:[4, 2, 1, None].index(installed) + 1]
-    assert predicted_slots(found) == installed, found["fit"]["device"]
-    check_the_rest(found, runner, size, caught, 8)
+    verdict = found["fit"]["device"]
+    assert check_both_installs(found, "go2", 8, budget) == (granted, joint), verdict
+    assert (verdict["status"], verdict.get("largest_slots")) == (status, largest), verdict
+    if short is not None:
+        assert verdict["short_bytes"] == short
+    # The totals describe the request and do not move with the budget.
     workspace = found["contexts"][0]["device"]["arena"][-1]
     assert (workspace["slots"], workspace["kind"], workspace["slots_source"]) == (4, "bound", SETTING)
     assert found["totals"]["device"] == {"bytes": sum(counted("go2", 8, 4)), "kind": "bound", "minimum_bytes": sum(counted("go2", 8, 1))}
-    if installed is None:      # the handle then allocates per buffer, where the setting is a fixed count
-        native = report("go2", capacity=8, device_free_bytes=budget)
-        fallback, verdict = found["fit"]["device"]["fallback"], found["fit"]["device"]
-        assert (fallback["slots"], fallback["slots_source"], fallback["kind"]) == (4, SETTING, "exact")
-        assert fallback["bytes"] == native["totals"]["device"]["bytes"] and "per buffer" in fallback["allocator"]
-        assert (verdict["status"], verdict["short_bytes"]) == ("does_not_fit", native["fit"]["device"]["short_bytes"])
-        assert verdict["framework_slab"]["short_bytes"] == 1
+    if joint is not None:
+        assert "fallback" not in verdict
+        return
+    # No slab fits with its tables. A handle then works only when the framework refuses every request and the
+    # generated code allocates per buffer, where the setting is a fixed count: four slots after one was refused.
+    native = report("go2", capacity=8, device_free_bytes=budget)
+    fallback = verdict["fallback"]
+    assert (fallback["slots"], fallback["slots_source"], fallback["kind"]) == (4, SETTING, "exact")
+    assert fallback["bytes"] == native["totals"]["device"]["bytes"] and "per buffer" in fallback["allocator"]
+    assert fallback["fit"] == native["fit"]["device"] and fallback["fit"]["status"] == "does_not_fit"
+    if granted is None:
+        assert verdict["framework_slab"] == {"status": "refused_at_one_slot", "short_bytes": 1}
+        assert verdict["short_bytes"] == fallback["fit"]["short_bytes"]
+    else:
+        assert verdict["short_bytes"] == min(verdict["slab"]["largest_grant"]["short_bytes"], fallback["fit"]["short_bytes"])
 
 
 @pytest.mark.parametrize("backend", ["torch", "jax"])
-@pytest.mark.parametrize("setting", [None, "1", "3", "5", "7", "16", " 4 ", "+4", "4.0", "0", "many"],
-                         ids=["unset", "1", "3", "5", "7", "16", "4_in_spaces", "plus4", "4_point_0", "0", "text"])
+@pytest.mark.parametrize("setting", [None, "1", "2", "3", "5", "6", "7", "8", "16", " 4 ", "+4", "4.0", "0", "many"],
+                         ids=["unset", "1", "2", "3", "5", "6", "7", "8", "16", "4_in_spaces", "plus4", "4_point_0", "0", "text"])
 def test_every_slab_budget_boundary_matches_the_real_install(monkeypatch, setting, backend):
-    """Each slot count of the capacity, one byte under it and one byte over, for well-formed and other settings."""
+    """Each slot count of the capacity, alone and with its tables, one byte under and over, for well-formed, odd,
+    capped and other settings. The framework without a reservation must install ``largest_grant`` and the one that
+    reserves the tables ``joint_fit``."""
     capacity = 7
     monkeypatch.delenv(SETTING, raising=False)
     if setting is not None:
         monkeypatch.setenv(SETTING, setting)
-    cases, wrong = [], []
+    tables = counted("iiwa14", capacity, 1)[0]
+    granted, joint, statuses = set(), set(), set()
     for slots in range(1, capacity + 1):
+        for with_tables in (False, True):
+            for change in (-1, 0, 1):
+                budget = counted("iiwa14", capacity, slots)[1] + tables * with_tables + change
+                found = report("iiwa14", backend=backend, capacity=capacity, device_free_bytes=budget)
+                verdict = found["fit"]["device"]
+                first, second = check_both_installs(found, "iiwa14", capacity, budget)
+                granted.add(first), joint.add(second), statuses.add(verdict["status"])
+                nominal = found["contexts"][0]["device"]["arena"][-1]["slots"]
+                if first == second and first is not None:
+                    assert verdict["status"] == ("counted_bytes_fit" if first == nominal else "needs_fewer_slots")
+                    assert verdict.get("largest_slots") == (None if first == nominal else first)
+                    continue
+                assert "largest_slots" not in verdict or first is None
+                native = report("iiwa14", capacity=capacity, device_free_bytes=budget)
+                if second is None:     # the per-buffer rule under the same setting decides what a full refusal leads to
+                    assert verdict["fallback"]["fit"] == native["fit"]["device"]
+                    assert verdict["fallback"]["bytes"] == native["totals"]["device"]["bytes"]
+                    assert verdict["fallback"]["minimum_bytes"] == native["totals"]["device"]["minimum_bytes"]
+                if first is None:
+                    assert {k: verdict.get(k) for k in ("status", "short_bytes", "largest_slots")} == {
+                        k: native["fit"]["device"].get(k) for k in ("status", "short_bytes", "largest_slots")}
+                    continue
+                works = second is not None or native["fit"]["device"]["status"] != "does_not_fit"
+                assert verdict["status"] == ("depends_on_allocator" if works else "does_not_fit")
+                assert verdict["short_bytes"] == verdict["slab"]["largest_grant"]["short_bytes"] or not works
+    start = found["contexts"][0]["slab_requests"][0]
+    reachable = {min(start >> k, capacity) for k in range(6) if start >> k}
+    assert granted == reachable | {None} and joint == reachable | {None}
+    assert "depends_on_allocator" in statuses and "counted_bytes_fit" in statuses
+
+
+def test_extra_contexts_count_in_the_joint_fit_and_not_in_the_grant(monkeypatch):
+    """Go2, capacity 8, PyTorch, setting 4 and three more contexts: no cap, a cap of 2 and a cap above the capacity.
+
+    The framework is asked at registration, before any of them exists, so they cannot change what it grants."""
+    monkeypatch.setenv(SETTING, "4")
+    tables = counted("go2", 8, 1)[0]
+    later = sum(report("go2", capacity=8, workspace_slots=n)["totals"]["device"]["bytes"] for n in (4, 2, 8))
+    alone = report("go2", backend="torch", capacity=8, device_free_bytes=sum(counted("go2", 8, 4)))
+    assert alone["fit"]["device"]["status"] == "counted_bytes_fit"
+    for slots, lower in ((4, 2), (2, 1), (1, None)):
         for change in (-1, 0, 1):
-            budget = sum(counted("iiwa14", capacity, slots)) + change
-            found = report("iiwa14", backend=backend, capacity=capacity, device_free_bytes=budget)
-            cases.append((budget, found, *real_install("iiwa14", capacity, budget)))
-            if predicted_slots(found) != installed_slots(cases[-1][2], capacity):
-                wrong.append(f"{slots} slots{change:+d}: predicted {predicted_slots(found)}, installed {installed_slots(cases[-1][2], capacity)}")
-    assert not wrong, wrong
-    first = cases[0][2].asked[0]
-    assert {installed_slots(c[2], capacity) for c in cases} == {min(first >> k, capacity) for k in range(6) if first >> k} | {None}
-    for budget, found, runner, size, caught in cases:
-        check_the_rest(found, runner, size, caught, capacity)
-        if runner.installed is None:     # no slab: the report follows the per-buffer rule under the same setting
-            native = report("iiwa14", capacity=capacity, device_free_bytes=budget)
+            budget = sum(counted("go2", 8, slots)) + later + change
+            found = report("go2", backend="torch", capacity=8, extra_contexts=(0, 2, 16), device_free_bytes=budget)
             verdict = found["fit"]["device"]
-            assert verdict["fallback"]["bytes"] == native["totals"]["device"]["bytes"]
-            assert verdict["fallback"]["minimum_bytes"] == native["totals"]["device"]["minimum_bytes"]
-            assert {k: verdict.get(k) for k in ("status", "short_bytes", "largest_slots")} == {
-                k: native["fit"]["device"].get(k) for k in ("status", "short_bytes", "largest_slots")}
+            slab = verdict["slab"]
+            assert (slab["tables_bytes"], slab["other_contexts_bytes"]) == (tables, later)
+            first, second = check_both_installs(found, "go2", 8, budget)
+            # the slab alone is far within this budget, so the framework without a reservation grants the first request
+            assert (first, second) == (4, slots if change >= 0 else lower), (slots, change, verdict)
+            assert "largest_slots" not in verdict
+            grant = slab["largest_grant"]
+            assert grant["tables_short_bytes"] == 0 and grant["short_bytes"] == max(0, sum(counted("go2", 8, 4)) + later - budget)
+            if second == 4:
+                assert (verdict["status"], verdict["left_bytes"]) == ("counted_bytes_fit", change)
+            elif second is not None:
+                assert (verdict["status"], verdict["short_bytes"]) == ("depends_on_allocator", grant["short_bytes"])
+            else:   # with every request refused the default context takes four slots per buffer, which is more again
+                assert verdict["status"] == "does_not_fit" and verdict["fallback"]["slots"] == 4
+                assert verdict["short_bytes"] == min(grant["short_bytes"], verdict["fallback"]["fit"]["short_bytes"])
+    # Without a setting the context without a cap is fitted to the free memory: it counts at one slot in the joint fit.
+    monkeypatch.delenv(SETTING)
+    one, eight = (report("go2", capacity=8, workspace_slots=n)["totals"]["device"]["bytes"] for n in (1, 8))
+    budget = sum(counted("go2", 8, 8)) + one
+    for change in (-1, 0):
+        found = report("go2", backend="torch", capacity=8, extra_contexts=(0,), device_free_bytes=budget + change)
+        verdict = found["fit"]["device"]
+        assert verdict["slab"]["other_contexts_bytes"] == one < eight
+        assert check_both_installs(found, "go2", 8, budget + change) == (8, 8 if change == 0 else 4)
+        # eight slots for the slab fit, eight more for the other context do not: that context is lowered, not refused
+        assert verdict["status"] == ("needs_fewer_slots" if change == 0 else "depends_on_allocator") and "largest_slots" not in verdict
+
+
+def test_a_sign_before_the_setting_reaches_one_reader_only(monkeypatch):
+    """``+4``: ``install_device_pool`` wants digits and finds no setting, the generated ``atoi`` reads four.
+
+    So the slab starts at the capacity while a context without a cap, and the default context after a fully
+    refused slab, are allocated per buffer at four slots."""
+    tables, one = counted("go2", 8, 1)
+    seen = {}
+    for text in ("4", "+4"):
+        monkeypatch.setenv(SETTING, text)
+        found = report("go2", backend="torch", capacity=8, extra_contexts=(0,), device_free_bytes=one - 1)
+        default, extra = (c["device"]["arena"][-1] for c in found["contexts"])
+        verdict = found["fit"]["device"]
+        runner, _, _ = real_install("go2", 8, one - 1, reserve=0)
+        assert runner.asked == found["contexts"][0]["slab_requests"] and runner.installed is None
+        assert verdict["framework_slab"] == {"status": "refused_at_one_slot", "short_bytes": 1}
+        seen[text] = (found["contexts"][0]["slab_requests"], default["slots"], default["slots_source"],
+                      (extra["slots"], extra["kind"], extra["slots_source"]),
+                      (verdict["fallback"]["slots"], verdict["fallback"]["kind"], verdict["fallback"]["slots_source"]))
+    assert seen["4"] == ([4, 2, 1], 4, SETTING, (4, "exact", SETTING), (4, "exact", SETTING))
+    assert seen["+4"] == ([8, 4, 2, 1], 8, "one slot per state, lowered if memory is short", (4, "exact", SETTING), (4, "exact", SETTING))
+    # With room for the whole capacity the two spellings install different slabs under either framework.
+    budget = sum(counted("go2", 8, 8))
+    for text, slots in (("4", 4), ("+4", 8)):
+        monkeypatch.setenv(SETTING, text)
+        assert check_both_installs(report("go2", backend="torch", capacity=8, device_free_bytes=budget), "go2", 8, budget) == (slots, slots)
+
+
+@pytest.mark.parametrize("setting, slots, kind, source", [("4", 4, "exact", SETTING), ("0", 8, "bound", "auto-fit"), (None, 8, "bound", "auto-fit")],
+                         ids=["setting4", "setting0", "unset"])
+def test_an_override_of_zero_is_no_override(monkeypatch, setting, slots, kind, source):
+    """``handle.context(workspace_slots=0)`` and a setting of ``0`` both mean not given, for both readers."""
+    monkeypatch.delenv(SETTING, raising=False)
+    if setting is not None:
+        monkeypatch.setenv(SETTING, setting)
+    assert _memory._slot_settings(setting or "") == ((4, 4) if setting == "4" else (0, 0))
+    tables, one = counted("go2", 8, 1)
+    per_buffer_one = report("go2", capacity=8, workspace_slots=1)["totals"]["device"]["bytes"]
+    for backend in ("numpy", "torch"):
+        found = report("go2", backend=backend, capacity=8, extra_contexts=(0,))
+        workspace = found["contexts"][1]["device"]["arena"][-1]
+        assert (workspace["slots"], workspace["kind"], workspace["slots_source"]) == (slots, kind, source)
+        assert found["fit"]["device"] == {"status": "unknown", "reason": "no budget was given"}
+    # One byte either side of the least that the slab at one slot, its tables and the second context need.
+    least = one + tables + (per_buffer_one if kind == "bound" else report("go2", capacity=8, workspace_slots=slots)["totals"]["device"]["bytes"])
+    for change, joint in ((-1, None), (0, 1), (1, 1)):
+        found = report("go2", backend="torch", capacity=8, extra_contexts=(0,), device_free_bytes=least + change)
+        granted, second = check_both_installs(found, "go2", 8, least + change)
+        assert second == joint and granted >= 1 and found["fit"]["device"]["slab"]["other_contexts_bytes"] == least - one - tables
+
+
+def test_a_refused_slab_falls_back_to_the_per_buffer_rule_of_the_setting(monkeypatch):
+    """One byte under the one-slot slab every framework refuses. What follows depends on the setting alone."""
+    tables, one = counted("go2", 8, 1)
+    for setting, slots, kind in (("4", 4, "exact"), (None, 8, "bound")):
+        monkeypatch.delenv(SETTING, raising=False)
+        if setting:
+            monkeypatch.setenv(SETTING, setting)
+        for backend in ("torch", "jax"):
+            found = report("go2", backend=backend, capacity=8, device_free_bytes=one - 1)
+            verdict = found["fit"]["device"]
+            assert check_both_installs(found, "go2", 8, one - 1) == (None, None)
+            assert verdict["slab"]["largest_grant"] is None and verdict["slab"]["joint_fit"] is None
+            assert all(not r["within_budget"] for r in verdict["slab"]["requests"])
+            assert verdict["framework_slab"] == {"status": "refused_at_one_slot", "short_bytes": 1}
+            native = report("go2", capacity=8, device_free_bytes=one - 1)
+            assert (verdict["fallback"]["slots"], verdict["fallback"]["kind"]) == (slots, kind)
+            assert verdict["fallback"]["fit"] == native["fit"]["device"]
+            assert {k: v for k, v in verdict.items() if k not in ("framework_slab", "fallback", "slab")} == native["fit"]["device"]
+    # Per buffer nothing is padded, so without a setting one slot can fit where the padded one-slot slab did not.
+    padding = one - (report("go2", capacity=8, workspace_slots=1)["totals"]["device"]["bytes"] - tables)
+    assert 0 < padding < tables and native["fit"]["device"]["status"] == "does_not_fit"
+    roomy = report("go2", backend="torch", capacity=8, device_free_bytes=one + tables - 1)
+    assert check_both_installs(roomy, "go2", 8, one + tables - 1) == (1, None)
+    assert roomy["fit"]["device"]["status"] == "depends_on_allocator" and roomy["fit"]["device"]["short_bytes"] == 1
+    assert roomy["fit"]["device"]["fallback"]["fit"]["status"] == "needs_fewer_slots"
+    assert roomy["fit"]["device"]["fallback"]["fit"]["largest_slots"] == 1
 
 
 def test_extra_context_without_an_override_takes_the_slot_setting(monkeypatch):
@@ -333,7 +545,11 @@ def test_fit_is_unknown_without_a_budget():
     roomy = verdict(2 * need)
     assert roomy["status"] == "counted_bytes_fit" and "not_counted" in roomy["reason"]
     assert verdict(need - 1, workspace_slots=16384)["status"] == "does_not_fit"     # a fixed slot count is never lowered
-    assert verdict(need - 1, backend="jax")["largest_slots"] in {16384 >> k for k in range(1, 15)}
+    # A framework: the padded slab at the full capacity is within this budget by itself and leaves the tables short.
+    slab = verdict(need - 1, backend="jax")
+    assert slab["status"] == "depends_on_allocator" and "largest_slots" not in slab
+    assert slab["slab"]["largest_grant"]["slots"] == 16384 and slab["slab"]["joint_fit"]["slots"] == 8192
+    assert 0 < slab["short_bytes"] == slab["slab"]["largest_grant"]["tables_short_bytes"] < slab["slab"]["tables_bytes"]
 
 
 @pytest.mark.parametrize("robot", ROBOTS)
