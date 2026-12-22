@@ -50,6 +50,11 @@ The rules are the same on the NumPy, JAX and PyTorch handles.
   ``[0, 0, 0, 1]``) and body-frame base velocities. The MuJoCo interface
   uses ``[w, x, y, z]`` and world-frame linear velocity. Both order the
   base velocity as ``[linear; angular]``.
+* By default the generated code normalizes the quaternion of a floating base
+  and of each spherical joint where it reads it, so a quaternion that has
+  drifted from unit norm gives the result of the normalized one. A zero
+  quaternion is invalid. ``register_robot(..., assume_unit_quaternions=True)``
+  compiles the normalization out, as a separate cached build.
 
 :doc:`../../api_reference/operand_validation` lists what each handle coerces
 and refuses. The padded buffer that the generated kernels read is internal to

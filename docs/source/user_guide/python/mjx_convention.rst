@@ -121,8 +121,8 @@ acts on the six base velocity entries. ``G`` is orthogonal.
 
 Every other coordinate is identical in the two conventions: every scalar
 joint, and everything on a fixed-base robot without ball joints apart from the
-last two rows. The MuJoCo twins expect a unit quaternion and do not
-renormalize it.
+last two rows. The MuJoCo twins normalize the quaternion as the standard
+kernels do (:doc:`coordinate_conventions`).
 
 ``grid_rbd.conventions`` converts single states between the two layouts
 (:doc:`coordinate_conventions`).

@@ -121,9 +121,9 @@ The gradients mean the same thing on both backends.
        direction.
    * - Floating base, MuJoCo convention
      - The twins use the MuJoCo free-joint chart (linear world, angular
-       local, ``quat_wxyz``) and expect a unit quaternion, which they do not
-       renormalize. The cotangent is the pullback on the manifold, with zero
-       radial component.
+       local, ``quat_wxyz``). The value is that of the normalized quaternion.
+       The cotangent is the pullback on the manifold, with zero radial
+       component. Pass a unit quaternion when you differentiate.
    * - Spherical joints
      - Each has its own block of four positions and three tangent entries.
        The pullback uses the model's per-joint coordinate offsets. A

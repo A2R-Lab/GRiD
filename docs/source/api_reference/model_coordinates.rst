@@ -57,6 +57,17 @@ exactly. ``configuration_layout`` is a view of these blocks sorted by q
 start. The Python property ``num_joints`` equals ``nq``. ``joint_names`` is
 indexed by effective joint ID, not by q or v slot.
 
+``joint_names``, ``configuration_layout`` and ``capabilities()`` are members of
+the NumPy handle. A JAX or PyTorch handle ``h`` gives the same information
+through its descriptor and its name:
+
+.. code-block:: python
+
+   joints = h.model_descriptor["joints"]
+   names = [j["name"] for j in joints]                       # by joint ID
+   blocks = [(j["name"], j["q_start"], j["local_nq"]) for j in joints]
+   built = grid_rbd.get_robot(h.name).capabilities()         # opens no second library
+
 .. list-table:: Local parameterizations
    :header-rows: 1
 
