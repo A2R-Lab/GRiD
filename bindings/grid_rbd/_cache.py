@@ -731,10 +731,13 @@ def library_sha256(path: Path) -> str:
 
 
 def library_reasons(entry_dir: Path) -> list[str]:
-    """Why the robot.so under `entry_dir` is not the one its meta.json was published with:
-    [] = same bytes and numerical version. A partial copy or another entry's library loads as
-    valid ELF and can return wrong numbers or stop the process, so every lookup reads the file
-    once. The version is here too: an older library and meta.json copied in together agree."""
+    """Why the robot.so under `entry_dir` is not the one its meta.json was published with, or the
+    two were not published in this entry: [] = same bytes, numerical version and entry. A partial
+    copy or another entry's library loads as valid ELF and can return wrong numbers or stop the
+    process, so every lookup reads the file once. The version is here too: an older library and
+    meta.json copied in together agree. So do the library and meta.json of another robot, which is
+    why the record names its entry. It names the content key, never a path: a store that is moved
+    or copied whole still agrees, and so do two robot names registered for the same content."""
     try:
         meta = json.loads((entry_dir / "meta.json").read_text())
         recorded = meta.get("library_sha256")
@@ -746,6 +749,32 @@ def library_reasons(entry_dir: Path) -> list[str]:
         return ["robot.so: the file does not match its recorded digest (damaged, or copied from another build)"]
     if meta.get("numerics") != _NUMERICS:
         return ["robot.so: its record (meta.json) is from a build with a different numerical version"]
+    bound = meta.get("content_key")
+    if not isinstance(bound, str):
+        # Without the name, an entry from before it was recorded cannot be told from a copied pair.
+        return ["robot.so: its record (meta.json) does not say which store entry it was built for "
+                "(written by an earlier grid_rbd)"]
+    if bound != entry_dir.name:
+        return ["robot.so: it and its record (meta.json) were built for another store entry "
+                "(copied from a different robot or build)"]
+    return []
+
+
+def _recorded_digest(entry_dir: Path) -> str | None:
+    try:
+        recorded = json.loads((entry_dir / "meta.json").read_text()).get("library_sha256")
+    except (FileNotFoundError, ValueError, AttributeError):
+        return None
+    return recorded if isinstance(recorded, str) else None
+
+
+def registration_reasons(registered: dict[str, Any], entry_dir: Path) -> list[str]:
+    """Why the build in `entry_dir` is not the one the manifest registered under a name: [] = the
+    same library. Check `library_reasons` first, which reads the file. The manifest sits outside
+    the entry, so this also refuses a copied pair whose record was edited to name the entry."""
+    if registered.get("library_sha256") != _recorded_digest(entry_dir):
+        return ["robot.so: it is not the build that was registered under this name (the store entry was "
+                "replaced or copied in afterwards; registering the name again binds it to the entry)"]
     return []
 
 
@@ -864,6 +893,14 @@ def manifest_register(
                 "cache_key": cache_key,
                 **meta,
             }
+            # One content key holds one library, and two compiles of it differ in bytes. After a
+            # rebuild in place, every name bound to the key must record the library that is there:
+            # the other names, and this one when another process published after this build.
+            current = _recorded_digest(store_dir(cache_dir, cache_key))
+            if current is not None:
+                for registered in manifest["robots"].values():
+                    if registered.get("cache_key") == cache_key:
+                        registered["library_sha256"] = current
             save_manifest(cache_dir, manifest)
         finally:
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)

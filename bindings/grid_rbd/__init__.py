@@ -770,7 +770,7 @@ def warm_robot(
             _build_notice_end(name, time.monotonic() - t_build, cache_dir, untracked_inputs)
             check_build_inputs()
             write_build_inputs(gen_dir, identity)  # published with the entry
-            meta = dict(meta, numerics=identity["numerics"],
+            meta = dict(meta, numerics=identity["numerics"], content_key=content_key,
                         library_sha256=library_sha256(gen_dir / "robot.so"))
             atomic_write_text(gen_dir / "meta.json", json.dumps(meta, indent=2))
             meta = publish_entry(gen_dir, entry_dir, "robot.so", force=replace)
@@ -855,7 +855,8 @@ def get_robot(name: str, cache_dir: str | Path | None = None, *,
     # entry loaded and died on an undefined symbol. No GPU detectable -> the
     # arch is taken from the entry (the runtime fails on its own terms then).
     identity = _cache.load_identity(detect_cuda_arch() or int(entry.get("cuda_arch", 0)))
-    reasons = load_incompat_reasons(so_path.parent, identity) or library_reasons(so_path.parent)
+    reasons = (load_incompat_reasons(so_path.parent, identity) or library_reasons(so_path.parent)
+               or _cache.registration_reasons(entry, so_path.parent))
     if reasons:
         raise StaleRobotError(name, reasons)
     handle = RobotHandle(name, str(so_path), entry)

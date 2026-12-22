@@ -22,6 +22,8 @@ class BuildStubs:
         self.generate_calls = 0
         self.compile_calls = 0
         self.emitted = "// grid.cuh v1\n"
+        self.library = b"\x7fELF-stub"   # what the compile half writes: change it for another build
+        self.joints = 1
 
     def generate_sources(self, urdf_path, options, out_dir):
         self.generate_calls += 1
@@ -29,13 +31,13 @@ class BuildStubs:
         (out_dir / "grid.cuh").write_text(self.emitted)
         (out_dir / "wrapper.cu").write_text("// wrapper\n")
         (out_dir / "wrapper_common.cuh").write_text("// common\n")   # hashed with wrapper.cu (multi-TU build)
-        return {"NUM_JOINTS": 1, "NUM_VEL": 1, "NUM_EES": 0}
+        return {"NUM_JOINTS": self.joints, "NUM_VEL": self.joints, "NUM_EES": 0}
 
     def compile_sources(self, gen_dir, meta, options, *, cuda_arch, max_batch,
                         torch_op_key, build_inputs, object_cache_dir=None, reuse_objects=True):
         self.compile_calls += 1
         gen_dir = Path(gen_dir)
-        (gen_dir / "robot.so").write_bytes(b"\x7fELF-stub")
+        (gen_dir / "robot.so").write_bytes(self.library)
         meta = dict(meta, cuda_arch=cuda_arch, max_batch=max_batch)
         (gen_dir / "meta.json").write_text(json.dumps(meta))
         return meta
