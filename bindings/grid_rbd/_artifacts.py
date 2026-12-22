@@ -701,6 +701,8 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
             return ["entry incomplete (artifact or meta.json missing)"]
         if not _schema_ok(meta):
             return ['artifact_schema: incompatible metadata; rebuild artifact']
+        if meta.get("numerics") != _cache._NUMERICS:
+            return ["numerics: metadata is from an incompatible numerical version; rebuild artifact"]
         try:
             validate_model_association(entry_dir, meta, artifact_name, expected_descriptor_id)
         except ValueError as exc:
@@ -796,7 +798,8 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
             replace = replace or cached_meta.get("sphere_overlap") != generated.get("sphere_overlap")
             replace = replace or not _schema_ok(cached_meta) or recorded is None or (
                 not _schema_ok(recorded) or recorded.get("key_schema") != _KEY_SCHEMA
-                or recorded.get("numerics") != _cache._NUMERICS)
+                or recorded.get("numerics") != _cache._NUMERICS
+                or cached_meta.get("numerics") != _cache._NUMERICS)
             try:
                 validate_model_association(entry_dir, cached_meta, artifact_name, expected_descriptor_id)
             except ValueError:
@@ -828,6 +831,7 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
                 "dependencies": dependencies,
                 "code_options": code_options, "cuda_arch": int(cuda_arch),
                 "grid_rbd": package_version(), "artifact_schema": ARTIFACT_SCHEMA,
+                "numerics": _cache._NUMERICS,
                 "build_seconds": round(time.monotonic() - t0, 1), "build": record,
                 "model_association": record_model_association(gen_dir, artifact_name),
             }
@@ -887,7 +891,7 @@ def load_artifact(consumer: str, name: str, cache_dir: str | Path | None = None,
             reasons.append("python_abi: metadata and identity declarations disagree")
         elif abi is not None and abi != _python_abi_identity():
             reasons.append(f"python_abi: recorded {abi!r} != current {_python_abi_identity()!r}")
-    if recorded.get("numerics") != _cache._NUMERICS:
+    if recorded.get("numerics") != _cache._NUMERICS or meta.get("numerics") != _cache._NUMERICS:
         reasons.append("numerics: incompatible or missing version")
     if recorded.get("key_schema") != _KEY_SCHEMA:
         reasons.append(f"key_schema: recorded {recorded.get('key_schema')!r} != current {_KEY_SCHEMA!r}")

@@ -786,10 +786,14 @@ def _damage(so, how):
         record.write_text(json.dumps({k: v for k, v in json.loads(record.read_text()).items() if k != "library_sha256"}))
     elif how == "no record":
         record.unlink()
+    elif how == "older pair":  # library and meta.json of an older build that already recorded digests
+        so.write_bytes(b"\x7fELF-older")
+        record.write_text(json.dumps({**json.loads(record.read_text()), "numerics": "workspace-slots-1",
+                                      "library_sha256": _cache.library_sha256(so)}))
 
 
 @pytest.mark.parametrize("backend", ["numpy", "jax", "torch"])
-@pytest.mark.parametrize("how", ["swapped", "cut", "empty", "no digest", "no record"])
+@pytest.mark.parametrize("how", ["swapped", "cut", "empty", "no digest", "no record", "older pair"])
 def test_library_that_does_not_match_its_record_is_refused_and_rebuilt(stubs, monkeypatch, how, backend):
     from importlib import import_module
     opened = []
@@ -819,10 +823,11 @@ def test_library_that_does_not_match_its_record_is_refused_and_rebuilt(stubs, mo
     assert register().so_path == str(so) and stubs.compile_calls == 2
 
 
-def test_damaged_library_is_rebuilt_when_only_the_content_key_finds_it(stubs, monkeypatch):
+@pytest.mark.parametrize("how", ["swapped", "older pair"])
+def test_damaged_library_is_rebuilt_when_only_the_content_key_finds_it(stubs, monkeypatch, how):
     """A codegen edit with identical output reaches the entry without the fast pointer."""
     key, so, _ = _warm(stubs)
-    _damage(so, "swapped")
+    _damage(so, how)
     monkeypatch.setattr(_cache, "_codegen_source_hash", lambda: "edited-tree")
     assert _warm(stubs)[0] == key and stubs.compile_calls == 2
     assert so.read_bytes() == b"\x7fELF-stub"

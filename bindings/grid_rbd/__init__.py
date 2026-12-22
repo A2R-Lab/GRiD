@@ -770,7 +770,8 @@ def warm_robot(
             _build_notice_end(name, time.monotonic() - t_build, cache_dir, untracked_inputs)
             check_build_inputs()
             write_build_inputs(gen_dir, identity)  # published with the entry
-            meta = dict(meta, library_sha256=library_sha256(gen_dir / "robot.so"))
+            meta = dict(meta, numerics=identity["numerics"],
+                        library_sha256=library_sha256(gen_dir / "robot.so"))
             atomic_write_text(gen_dir / "meta.json", json.dumps(meta, indent=2))
             meta = publish_entry(gen_dir, entry_dir, "robot.so", force=replace)
     finally:

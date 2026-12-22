@@ -432,6 +432,31 @@ def test_prepared_artifact_rejects_stale_numerics_and_rebuilds(consumer, value):
     assert artifacts.load_artifact("cpu-probe", "robot", **opts).path == first.path
 
 
+@pytest.mark.parametrize("value", [None, "workspace-slots-1"])
+def test_older_artifact_copied_beside_a_current_identity_record_is_refused(consumer, value):
+    """The artifact, header and meta.json agree with each other; only build_inputs.json is current."""
+    first = consumer.build()
+    record = first.store_dir / "meta.json"
+    data = {**json.loads(record.read_text()), "numerics": value}
+    record.write_text(json.dumps({k: v for k, v in data.items() if v is not None}))
+    opts = dict(cache_dir=consumer.urdf.parent / "cache", cuda_arch=120)
+    with pytest.raises(artifacts.ArtifactIncompatibleError, match="numerics.*build_artifact"):
+        artifacts.load_artifact("cpu-probe", "robot", **opts)
+    assert not consumer.build(plan_only=True)["cached"]
+    assert consumer.build().compiled
+    assert artifacts.load_artifact("cpu-probe", "robot", **opts).path == first.path
+    assert not consumer.build().compiled
+
+
+def test_older_artifact_is_refused_when_only_the_content_key_finds_it(consumer, monkeypatch):
+    first = consumer.build()
+    record = first.store_dir / "meta.json"
+    record.write_text(json.dumps({**json.loads(record.read_text()), "numerics": "workspace-slots-1"}))
+    monkeypatch.setattr(artifacts, "keymap_lookup", lambda *a: None)
+    assert consumer.build().compiled
+    assert json.loads(record.read_text())["numerics"] == artifacts._cache._NUMERICS
+
+
 def test_numerics_changes_consumer_pointer_content_and_object(consumer, monkeypatch):
     def unit_key():
         return artifacts._unit_object_key(consumer.source, first.store_dir, [], ["nvcc"],

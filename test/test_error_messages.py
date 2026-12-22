@@ -84,6 +84,7 @@ def _fake_entry(cache_dir, name, key="deadbeefcafe", *, with_so=True, identity=N
     meta = {"NUM_JOINTS": 1, "NUM_VEL": 1, "NUM_EES": 0, "cuda_arch": ARCH, "max_batch": 8}
     if with_so:
         (entry / "robot.so").write_bytes(b"\x7fELF-stub")
+        meta["numerics"] = _cache._NUMERICS
         meta["library_sha256"] = _cache.library_sha256(entry / "robot.so")
     (entry / "meta.json").write_text(json.dumps(meta))
     if identity is not None:

@@ -732,16 +732,20 @@ def library_sha256(path: Path) -> str:
 
 def library_reasons(entry_dir: Path) -> list[str]:
     """Why the robot.so under `entry_dir` is not the one its meta.json was published with:
-    [] = same bytes. A partial copy or another entry's library loads as valid ELF and can
-    return wrong numbers or stop the process, so every lookup reads the file once."""
+    [] = same bytes and numerical version. A partial copy or another entry's library loads as
+    valid ELF and can return wrong numbers or stop the process, so every lookup reads the file
+    once. The version is here too: an older library and meta.json copied in together agree."""
     try:
-        recorded = json.loads((entry_dir / "meta.json").read_text()).get("library_sha256")
+        meta = json.loads((entry_dir / "meta.json").read_text())
+        recorded = meta.get("library_sha256")
     except (FileNotFoundError, ValueError, AttributeError):
         return ["robot.so: its record (meta.json) is missing or damaged"]
     if not isinstance(recorded, str):
         return ["robot.so: no digest was recorded for it"]
     if library_sha256(entry_dir / "robot.so") != recorded:
         return ["robot.so: the file does not match its recorded digest (damaged, or copied from another build)"]
+    if meta.get("numerics") != _NUMERICS:
+        return ["robot.so: its record (meta.json) is from a build with a different numerical version"]
     return []
 
 
