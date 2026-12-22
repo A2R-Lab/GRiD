@@ -125,9 +125,64 @@ wrapper's argument list. A tier is an ``int``: ``0``, ``grid::TIER_LITE`` and
 ``grid::launch_cfg<grid::GRID_ALGO_*>::TIER`` are accepted, ``1u`` and ``1L``
 are not.
 
-The kernels (``*_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>``) take the tier
-first. A kernel without a MuJoCo convention has no third parameter, so a flag
-passed to it is a compile error.
+Template arguments of a kernel
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The kernels have another order than the host wrappers. A kernel takes the
+tier first and the flag last: ``*_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>``,
+with ``IntegratorType IT`` after ``T`` in the integrator kernels. The cost
+and step kernels of ``grid_plant`` and ``ee_pose_fk_batched_kernel`` each
+have their own list, given where they are defined in the header. Both
+parameters are a plain ``int`` and ``bool`` here, so the type check of the
+wrappers does not apply: write the two arguments in the kernel's order.
+
+A program that launches a kernel itself, or registers it with
+``cudaFuncSetAttribute``, gets the same rule as through the wrapper:
+``MUJOCO_OUTPUT=true`` returns the MuJoCo convention or does not compile.
+
+.. list-table:: ``MUJOCO_OUTPUT=true`` on a kernel
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Kernel
+     - Result
+   * - Floating base, a kernel with a conversion
+     - The MuJoCo kernel.
+   * - Floating base, a kernel that declares the flag without a conversion
+     - Does not compile. These are the overloads of
+       ``inverse_dynamics_kernel`` and ``inverse_dynamics_gradient_kernel``
+       without ``d_qdd``, the overload of ``forward_dynamics_gradient_kernel``
+       that is given ``d_qdd`` and ``d_Minv``, the ``_single_timing`` kernels
+       whose wrappers refuse the flag, and for a robot with a mimic joint the
+       kernels of ``inverse_dynamics_gradient``, ``forward_dynamics_gradient``,
+       ``idsva_so_world_frame`` and ``fdsva_so``.
+   * - A robot with a ball joint, floating or fixed
+     - Does not compile, in every kernel that declares the flag.
+   * - Fixed base without a ball joint
+     - Accepted, and it is the same kernel: nothing in it depends on the flag.
+   * - ``grid_plant::quadratic_input_cost_kernel``
+     - Accepted on every robot. The cost of an input is the same numbers in
+       both conventions.
+   * - A kernel whose template has no ``MUJOCO_OUTPUT``
+     - A third argument is a compile error. ``f_ext_gradient``,
+       ``f_ext_gradient_dq``, ``inverse_dynamics_regressor_gradient``,
+       ``forward_dynamics_armature_gradient`` and the multi-target kernels
+       are ``*_kernel<T, RESOURCE_TIER>``. The world-wrench and joint-barrier
+       kernels are ``*_kernel<T>``.
+
+The ``static_assert`` is the first statement of the kernel and names it. A
+launch that passes ``false``, or leaves the flag out, compiles as before.
+``init_grid_kernel_attrs`` registers the MuJoCo kernels that convert on the
+robot and no other. ``init_grid_kernel_attr_<algorithm>_mjx`` exists for
+every algorithm with a MuJoCo kernel on some robot, and asking for one that
+this robot does not have is the same compile error.
+
+.. note::
+
+   Through 0.7.7, and in the first 0.7.8 development builds, the kernels of
+   the second row and the kernels of a robot with a ball joint compiled with
+   ``true``. Most were the Pinocchio kernel under another name, and with a
+   ball joint a kernel reordered the quaternion of the root only.
 
 .. _memory-hierarchy-shared-versus-global-spills-and-l2-pinning:
 
