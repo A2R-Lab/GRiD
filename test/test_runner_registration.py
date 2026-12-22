@@ -65,6 +65,7 @@ CONVERTED = {
     # one macro row per family names the kernel it registers and launches, so the two cannot disagree
     "cuda_single_timing_feedback_runner.cu": set(),
     "cuda_mujoco_gradient_runner.cu": set(),
+    "cuda_mujoco_frame_gradient_runner.cu": set(),
 }
 # a launched host wrapper that dispatches to frame-specific kernels
 _DISPATCH = {"idsva_so": {"idsva_so_world_frame", "idsva_so_body_frame"},

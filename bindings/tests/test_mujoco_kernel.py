@@ -212,30 +212,25 @@ def test_native_mjx_frame_velocity_acceleration_match_host_oracle(go2_floating):
 
 @pytest.mark.skipif(not _has_cuda(), reason="needs nvcc + CUDA GPU")
 @pytest.mark.skipif(not _GO2.exists(), reason="go2.urdf asset missing")
-def test_native_mjx_frame_kinematics_gradients_match_host_oracle(go2_floating):
-    """input-convert + column-reframe class: every 6 x NV block of the frame
-    velocity / acceleration gradients is the pin block on the converted inputs
-    with its base-linear columns reframed (J G^{-1}), like the frame Jacobian."""
-    from grid_rbd import _mujoco as bm
+def test_native_mjx_frame_kinematics_gradients_are_mujoco_derivatives(go2_floating):
+    """Every 6 x NV block is the derivative of frame_velocity / frame_acceleration in
+    MuJoCo coordinates, by finite differences of the numpy reference. Holding qvel and
+    qacc fixed while the base turns adds terms to rotated Pinocchio columns."""
+    from test.mujoco_tangent import FRAMES, frame_gradient, states
     h = go2_floating
     assert h._runner.has_frame_velocity_gradient_mujoco and h._runner.has_frame_acceleration_gradient_mujoco
-    rng = np.random.default_rng(6)
     nv = h.num_vel
-    for B in (1, 3):
-        qpos, qvel, _ = _rand_state(h, rng, B, with_qd=True)
-        qacc = rng.standard_normal((B, nv))
-        q_pin, qd_pin, qdd_pin, _, R = h._mjx_inputs(qpos, qvel, qacc)
-        for rf in (0, 1, 2):
-            nat = np.asarray(h.frame_velocity_gradient(qpos, qvel, reference_frame=rf, _convention="mujoco"), np.float64)
-            pin_g = np.asarray(h.frame_velocity_gradient(q_pin, qd_pin, reference_frame=rf), np.float64)
-            exp = np.concatenate([bm.jacobian_pin_to_mjx(pin_g[:, :, b * nv:(b + 1) * nv], R, True) for b in range(2)], axis=2)
-            assert np.allclose(nat, exp, rtol=2e-3, atol=5e-3), \
-                f"frame_velocity_gradient mjx != oracle (B={B}, rf={rf}): max|d|={np.abs(nat-exp).max():.3e}"
-            nat = np.asarray(h.frame_acceleration_gradient(qpos, qvel, qacc, reference_frame=rf, _convention="mujoco"), np.float64)
-            pin_g = np.asarray(h.frame_acceleration_gradient(q_pin, qd_pin, qdd_pin, reference_frame=rf), np.float64)
-            exp = np.concatenate([bm.jacobian_pin_to_mjx(pin_g[:, :, b * nv:(b + 1) * nv], R, True) for b in range(3)], axis=2)
-            assert np.allclose(nat, exp, rtol=2e-3, atol=2e-2), \
-                f"frame_acceleration_gradient mjx != oracle (B={B}, rf={rf}): max|d|={np.abs(nat-exp).max():.3e}"
+    reference, rows = states("go2", 3)
+    qpos, qvel, qacc = rows[:, 0], rows[:, 1, :nv], rows[:, 2, :nv]
+    for rf, frame in enumerate(FRAMES):
+        for B in (1, 3):
+            velocity = h.frame_velocity_gradient(qpos[:B], qvel[:B], reference_frame=rf, _convention="mujoco")
+            acceleration = h.frame_acceleration_gradient(qpos[:B], qvel[:B], qacc[:B], reference_frame=rf, _convention="mujoco")
+            for got, order in ((velocity, 1), (acceleration, 2)):
+                for b in range(B):
+                    for k, want in enumerate(frame_gradient(reference, rows[b], frame, order == 2)):
+                        error = np.abs(np.asarray(got, np.float64)[b, :, k * nv:(k + 1) * nv] - want).max() / np.abs(want).max()
+                        assert error < 2e-4, f"derivative order {order}, block {k}, {frame}, B={B}: {error:.3e}"
 
 
 @pytest.mark.skipif(not _has_cuda(), reason="needs nvcc + CUDA GPU")
