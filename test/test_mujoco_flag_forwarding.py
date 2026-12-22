@@ -15,7 +15,7 @@ from URDFParser import URDFParser
 
 from grid_assets import robot_urdf
 from grid_codegen import GRiDCodeGenerator
-from test.mujoco_launches import Header, split
+from test.mujoco_launches import _ASSERT, Header, split
 
 ROOT = Path(__file__).resolve().parents[1]
 FRAMES = ["frame_jacobian", "frame_jacobian_dot", "osc_inertia", "frame_velocity", "frame_acceleration",
@@ -123,6 +123,24 @@ def test_a_wrapper_without_a_mujoco_kernel_refuses_the_flag(go2, floating):
             assert all(floating.refusal(name, values) for values in floating.calls(name)), name
 
 
+def test_a_wrapper_checks_the_type_of_its_flag_and_of_its_tier(floating):
+    """``bool`` and ``int`` parameters convert a tier to a flag and a flag to a tier without
+    a diagnostic. Declared ``auto``, each argument keeps its type for a static_assert."""
+    for name in tiered(floating):
+        host = floating.hosts[name]
+        assert host.types["MUJOCO_OUTPUT"] == host.types["RESOURCE_TIER"] == "auto", name
+        checks = [message for condition, message in _ASSERT.findall(host.body) if "grid_template_argument_is<decltype(" in condition]
+        assert len(checks) == 2 and all(message.startswith(name + ": ") for message in checks), (name, checks)
+        order = f"{name}<{', '.join(p for p, _ in host.template)}>"
+        assert "decltype(MUJOCO_OUTPUT), bool>" in host.body and order in checks[0] and "write false before it" in checks[0], checks[0]
+        assert "decltype(RESOURCE_TIER), int>" in host.body and order in checks[1], checks[1]
+        # The first statements of the body, so that they are the first errors of a wrong call.
+        assert host.body.lstrip().startswith("static_assert(grid_template_argument_is<decltype(MUJOCO_OUTPUT), bool>"), name
+    untiered = [name for name in flagged(floating) if name not in tiered(floating) and floating.hosts[name].types["MUJOCO_OUTPUT"] == "auto"]
+    for name in untiered:
+        assert "decltype(MUJOCO_OUTPUT), bool>" in floating.hosts[name].body, name
+
+
 def test_no_wrapper_drops_the_convention(floating):
     assert not dropped(floating), "\n".join(dropped(floating))
 
@@ -158,8 +176,12 @@ def test_a_floating_robot_with_a_ball_joint_refuses_the_flag(tmp_path):
 
 
 def test_a_fixed_base_wrapper_has_no_flag(tmp_path):
+    """Its tier refuses a Boolean all the same."""
     header = generate(tmp_path, robot_urdf("iiwa14"), False)
     assert len(header.hosts) > 50 and not flagged(header) and not misforwarded(header)
+    assert len(tiered(header)) > 50
+    for name in tiered(header):
+        assert header.hosts[name].types["RESOURCE_TIER"] == "auto" and "decltype(RESOURCE_TIER), int>" in header.hosts[name].body, name
 
 
 # ── the benchmark's *_mjx rows ───────────────────────────────────────────────

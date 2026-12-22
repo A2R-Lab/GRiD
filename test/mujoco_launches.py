@@ -26,6 +26,7 @@ class Function:
         self.kernel = "__global__" in match[2]
         self.host = "__host__" in match[2] and "__device__" not in match[2]
         self.template = [(p.split("=")[0].split()[-1], (p.split("=", 1)[1:] or [None])[0]) for p in split(match[1])]
+        self.types = {p.split("=")[0].split()[-1]: " ".join(p.split("=")[0].split()[:-1]) for p in split(match[1])}
         self.parameters = split(code[opened + 1:closed - 1])
         self.body = code[start + 1:_close(code, start) - 1]
 
@@ -58,7 +59,7 @@ class Header:
     def refusal(self, name, values):
         """The message that stops this instantiation from compiling, if there is one."""
         for condition, message in _ASSERT.findall(self.hosts[name].body):
-            if "MUJOCO_OUTPUT" in condition:
+            if "MUJOCO_OUTPUT" in condition and "decltype" not in condition:  # not the check of the argument's type
                 holds = evaluate(condition, values)
                 assert holds is not None, (name, condition)
                 if not holds:

@@ -16,7 +16,7 @@ from URDFParser import URDFParser
 
 from grid_assets import robot_urdf
 from grid_codegen import GRiDCodeGenerator
-from grid_codegen.nvcc_flags import kernel_flags
+from grid_codegen.nvcc_flags import CXX_STANDARD_FLAG, kernel_flags
 from test.cuda_equivalents.command_cache import cached_nvcc_run
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 
@@ -56,12 +56,13 @@ def header(tmp_path_factory):
     return make
 
 
-def compile_probe(folder, probes, name):
+def compile_probe(folder, probes, name, standard=CXX_STANDARD_FLAG):
     nvcc = shutil.which("nvcc")
     if nvcc is None:
         pytest.skip("nvcc was not found; install CUDA Toolkit to run CUDA tests.")
-    return cached_nvcc_run([nvcc, *kernel_flags(), f"-arch=sm_{_detect_cuda_arch()}", f"-I{folder}",
-                            *[f"-DPROBE_{p}_MUJOCO" for p in probes], "-c", str(PROBE), "-o", str(folder / f"{name}.o")],
+    flags = [standard if flag == CXX_STANDARD_FLAG else flag for flag in kernel_flags()]
+    return cached_nvcc_run([nvcc, *flags, f"-arch=sm_{_detect_cuda_arch()}", f"-I{folder}",
+                            *[f"-DPROBE_{p}" for p in probes], "-c", str(PROBE), "-o", str(folder / f"{name}.o")],
                            capture_output=True, text=True)
 
 
@@ -74,7 +75,7 @@ def instantiated(obj):
 @pytest.mark.parametrize("robot", REFUSED)
 def test_a_wrapper_without_a_mujoco_kernel_does_not_compile_with_the_flag(header, robot):
     """One error per call and form, which names the wrapper. Nothing else stops the compilation."""
-    ran = compile_probe(header(robot), REFUSED[robot], "refused")
+    ran = compile_probe(header(robot), [f"{p}_MUJOCO" for p in REFUSED[robot]], "refused")
     log = ran.stdout + ran.stderr
     assert ran.returncode != 0, "the calls compiled"
     expected = [(name + form, why) for names, why in REFUSED[robot].values() for name in names for form in FORMS]
@@ -90,7 +91,7 @@ def test_go2_compiles_the_same_calls_to_the_mujoco_kernels(header):
     """The positive control: where the kernels convert, the last ``true`` is MUJOCO_OUTPUT and
     the tier keeps its default."""
     folder = header("go2")
-    ran = compile_probe(folder, ["FIRST_ORDER", "FORWARD", "SECOND_ORDER"], "accepted")
+    ran = compile_probe(folder, ["FIRST_ORDER_MUJOCO", "FORWARD_MUJOCO", "SECOND_ORDER_MUJOCO"], "accepted")
     assert ran.returncode == 0, (ran.stdout + ran.stderr)[-3000:]
     found = instantiated(folder / "accepted.o")
     for form in FORMS:
@@ -105,3 +106,46 @@ def test_go2_compiles_the_same_calls_to_the_mujoco_kernels(header):
     # The defect instantiated the LITE tier (1) without the flag. A wrapper's untaken branch
     # still instantiates its Pinocchio kernel, at this tier.
     assert not [f for f in found if re.search(r"_kernel(_single_timing)?<float, [12]\b", f)], sorted(found)
+
+
+# The wrappers also build as C++20, the standard a recent PyTorch requires of the bindings.
+STANDARDS = [CXX_STANDARD_FLAG, "-std=c++20"]
+ID = "grid::inverse_dynamics{}<float, {}, false, (grid::gridDataKind)0, {}>"
+
+
+@pytest.mark.parametrize("standard", STANDARDS)
+def test_a_tier_after_the_flag_selects_that_tier(header, standard):
+    """As an integer, as a named constant, as a launch profile's constant, by default, and
+    through the address of the wrapper."""
+    folder = header("go2")
+    ran = compile_probe(folder, ["TIERS"], "tiers" + standard[-2:], standard)
+    assert ran.returncode == 0, (ran.stdout + ran.stderr)[-3000:]
+    found = instantiated(folder / f"tiers{standard[-2:]}.o")
+    wanted = [ID.format(form, "true", "false, 1") for form in FORMS]
+    wanted += [ID.format("", "true", "true, 2"), ID.format("", "false", "false, 0"), ID.format("", "true", "true, 0"),
+               ID.format("", "false", "false, 2")]
+    assert not set(wanted) - found, (sorted(set(wanted) - found), sorted(found))
+    profile = [f for f in found if re.fullmatch(re.escape(ID.format("_compute_only", "true", "true, N")).replace("N", "[012]"), f)]
+    assert len(profile) == 1, sorted(found)
+    hosts = {f for f in found if "gridDataKind" in f}
+    assert len(hosts) == len(wanted) + 1, sorted(hosts)
+    # Each instantiation launches the kernel of its own tier and convention.
+    for tier, flag in ((1, "false"), (2, "true"), (0, "false"), (0, "true"), (2, "false")):
+        assert f"grid::inverse_dynamics_kernel<float, {tier}, {flag}>" in found, (tier, flag, sorted(found))
+
+
+@pytest.mark.parametrize("standard", STANDARDS)
+def test_an_argument_of_the_wrong_type_does_not_compile(header, standard):
+    """An integer is not a flag and a Boolean is not a tier. As ``bool`` and ``int`` parameters
+    each took the other: ``wrapper<..., KIND, 1>`` was the MuJoCo convention at the default tier."""
+    ran = compile_probe(header("go2"), ["WRONG_KIND"], "wrong", standard)
+    log = ran.stdout + ran.stderr
+    assert ran.returncode != 0, "the calls compiled"
+    flag = "MUJOCO_OUTPUT takes true or false, and was given a value of another type"
+    tier = "RESOURCE_TIER takes an int \\(TIER_SHARED, TIER_LITE or TIER_MINIMAL\\), and was given a value of another type"
+    for call, why in (("inverse_dynamics", flag), ("inverse_dynamics_compute_only", flag), ("f_ext_gradient", flag),
+                      ("idsva_so_single_timing", flag), ("forward_dynamics_gradient", tier), ("fdsva_so_compute_only", tier)):
+        assert re.search(rf'static assertion failed with "{call}: {why}\. The template arguments are {call}<T, ', log), (call, log[-3000:])
+    # Only the slot that got the wrong type complains.
+    assert len(re.findall(r'static assertion failed with "\w+: MUJOCO_OUTPUT takes', log)) == 4, log[-3000:]
+    assert len(re.findall(r'static assertion failed with "\w+: RESOURCE_TIER takes', log)) == 2, log[-3000:]

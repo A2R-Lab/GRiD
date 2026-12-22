@@ -37,6 +37,30 @@ void probe(grid::gridData<T> *d, const grid::robotModel<T> *m, cudaStream_t *s) 
     FORCE(idsva_so, ALL, true)
     FORCE(fdsva_so, ALL, true)
 #endif
+#ifdef PROBE_TIERS
+    // Every way to name a tier, each after the flag, and the default of both.
+    FORCE(inverse_dynamics, true, false, ALL, false, 1)
+    keep(&grid::inverse_dynamics<T, true, false, ALL, true, grid::TIER_MINIMAL>);
+    keep(&grid::inverse_dynamics_compute_only<T, true, false, ALL, true, grid::launch_cfg<grid::GRID_ALGO_INVERSE_DYNAMICS>::TIER>);
+    keep(&grid::inverse_dynamics<T>);
+    keep(&grid::inverse_dynamics<T, true, false, ALL, true>);
+    grid::inverse_dynamics<T, true, false, ALL, true>(d, m, nullptr, g, 1, blocks, threads, s);
+    void (*address)(grid::gridData<T> *, const grid::robotModel<T> *, T *, const T, const int, const dim3, const dim3, cudaStream_t *)
+        = &grid::inverse_dynamics<T, false, false, ALL, false, 2>;
+    keep(address);
+    address(d, m, nullptr, g, 1, blocks, threads, s);
+#endif
+#ifdef PROBE_WRONG_KIND
+    // An integer where the flag goes. Before 0.7.8 this is how a tier was passed to a wrapper
+    // that left the flag out, and a 1 there selected the MuJoCo convention where the flag was.
+    keep(&grid::inverse_dynamics<T, true, false, ALL, 1>);
+    keep(&grid::inverse_dynamics_compute_only<T, true, false, ALL, grid::TIER_LITE>);
+    keep(&grid::f_ext_gradient<T, false, ALL, grid::TIER_MINIMAL>);
+    keep(&grid::idsva_so_single_timing<T, ALL, grid::launch_cfg<grid::GRID_ALGO_IDSVA_SO>::TIER>);
+    // A Boolean where the tier goes.
+    keep(&grid::forward_dynamics_gradient<T, false, ALL, false, true>);
+    keep(&grid::fdsva_so_compute_only<T, ALL, false, false>);
+#endif
 #ifdef PROBE_UNCONVERTED_MUJOCO
     // No robot has a MuJoCo kernel for these.
     PLAIN(f_ext_gradient, false, ALL, true)

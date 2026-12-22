@@ -709,14 +709,27 @@ def gen_host_wrapper_head(self, name, func_def_start, func_def_end, kind_rule="d
     if compressed:
         params += "bool USE_COMPRESSED_MEM = false, "
     params += "gridDataKind KIND = GRID_DATA_ALL"
+    # `auto` keeps the type the caller wrote, so that the body can refuse an integer in the
+    # flag's place and a Boolean in the tier's: as `bool` and `int` each converts to the other
+    # without a diagnostic. The cast gives the default the type int (nvcc reads the bare
+    # constant as a reference to it).
     if declared:
-        params += ", bool MUJOCO_OUTPUT = false"
+        params += ", auto MUJOCO_OUTPUT = false"
     if tier:
-        params += ", int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER"
+        params += ", auto RESOURCE_TIER = int(GRID_DEFAULT_RESOURCE_TIER)"
     self.gen_add_code_line(f"template <{params}>")
     self.gen_add_code_line("__host__")
     self.gen_add_code_line(func_def_start)
     self.gen_add_code_line(func_def_end, True)
+    host = func_def_start.split("(")[0].split()[-1]
+    order = f'{host}<{", ".join(p.split("=")[0].split()[-1] for p in params.split(", "))}>'
+    if declared:
+        self.gen_add_code_line(f'static_assert(grid_template_argument_is<decltype(MUJOCO_OUTPUT), bool>::value, "{host}: MUJOCO_OUTPUT takes '
+                               f'true or false, and was given a value of another type. The template arguments are {order}'
+                               + ('. A tier comes after the flag: write false before it to keep the Pinocchio convention.");' if tier else '.");'))
+    if tier:
+        self.gen_add_code_line(f'static_assert(grid_template_argument_is<decltype(RESOURCE_TIER), int>::value, "{host}: RESOURCE_TIER takes '
+                               f'an int (TIER_SHARED, TIER_LITE or TIER_MINIMAL), and was given a value of another type. The template arguments are {order}.");')
     if kind_rule is not None:
         kind = {"dynamics": "GRID_DATA_DYNAMICS", "kinematics": "GRID_DATA_KINEMATICS"}[kind_rule]
         self.gen_add_code_line(f'static_assert(KIND == GRID_DATA_ALL || KIND == {kind}, "{name} requires all-data or {kind_rule} gridData");')
@@ -1354,6 +1367,14 @@ def gen_add_shared_memory_helpers(self):
         "    }",
         "    return cudaSuccess;",
         "}",
+        "",
+        "// Whether a host wrapper's template argument has the type its parameter is for. The wrappers",
+        "// declare MUJOCO_OUTPUT and RESOURCE_TIER `auto` and check them with this, because a Boolean",
+        "// converts to a tier and a tier to a Boolean without a diagnostic.",
+        "template <typename GIVEN, typename WANTED> struct grid_template_argument_is { static constexpr bool value = false; };",
+        "template <typename WANTED> struct grid_template_argument_is<WANTED, WANTED> { static constexpr bool value = true; };",
+        "template <typename WANTED> struct grid_template_argument_is<const WANTED, WANTED> { static constexpr bool value = true; };",
+        "template <typename WANTED> struct grid_template_argument_is<const WANTED &, WANTED> { static constexpr bool value = true; };",
         "",
         "// Launch shapes. A kernel numbers its blocks blockIdx.x + blockIdx.y*gridDim.x and strides over the",
         "// states by gridDim.x*gridDim.y, so x and y may be anything but every z layer repeats all states.",

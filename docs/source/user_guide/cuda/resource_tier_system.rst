@@ -85,6 +85,14 @@ call. Before 0.7.8 those wrappers left the flag out, so the ``true`` of
 ``wrapper<..., KIND, true>`` was read as ``RESOURCE_TIER`` 1 (``TIER_LITE``)
 and the call returned the Pinocchio convention without an error.
 
+A wrapper also checks the type of these two arguments, because C++ converts a
+Boolean to a tier and a tier to a Boolean without a diagnostic. An integer in
+the flag's place, such as ``wrapper<..., KIND, grid::TIER_LITE>``, and a
+Boolean in the tier's place do not compile. The ``static_assert`` gives the
+wrapper's argument list. A tier is an ``int``: ``0``, ``grid::TIER_LITE`` and
+``grid::launch_cfg<grid::GRID_ALGO_*>::TIER`` are accepted, ``1u`` and ``1L``
+are not.
+
 The kernels (``*_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>``) take the tier
 first. A kernel without a MuJoCo convention has no third parameter, so a flag
 passed to it is a compile error.
