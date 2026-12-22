@@ -1,4 +1,5 @@
-"""Six messages, each raised through the call a user makes and read as the user receives it.
+"""Messages, each raised through the call a user makes and read as the user receives it.
+Sections 1 to 6 are the six of the first pass; section 7 is the launches a GPU refuses.
 
 CPU only. A test that looks for a quoted string in the source passes whether or not the
 product ever raises it, so every case here goes through the real call:
@@ -55,21 +56,26 @@ _ALWAYS_OK = {"grid_rbd_init", "grid_rbd_close", "grid_rbd_ctx_close", "grid_rbd
               "grid_rbd_set_threads_per_block", "grid_rbd_kernel_max_threads"}
 
 
-@pytest.fixture(scope="module")
-def library(tmp_path_factory):
+def _stand_in(folder, optional=()):
     """(path, set_rc): every other exported call returns the code given to set_rc."""
-    required = sorted(set(re.findall(r'require_sym\("(\w+)"\)', (ROOT / "bindings/src/_core.cpp").read_text())))
+    core = (ROOT / "bindings/src/_core.cpp").read_text()
+    required = sorted(set(re.findall(r'require_sym\("(\w+)"\)', core)))
     assert len(required) > 40 and set(_SIZES) | _ALWAYS_OK <= set(required)
+    assert set(optional) <= set(re.findall(r'opt_sym\("(\w+)"\)', core)), "not a symbol the loader looks for"
     lines = ["static int code = 0;", "void stand_in_set_rc(int rc) { code = rc; }"]
-    for name in required:
+    for name in [*required, *optional]:
         value = str(_SIZES[name]) if name in _SIZES else "0" if name in _ALWAYS_OK else "code"
         lines.append(f"long long {name}(void) {{ return {value}; }}")
-    folder = tmp_path_factory.mktemp("stand_in_robot")
     (folder / "robot.c").write_text("\n".join(lines) + "\n")
     subprocess.run([shutil.which("cc") or shutil.which("gcc"), "-shared", "-fPIC", str(folder / "robot.c"),
                     "-o", str(folder / "robot.so")], check=True)
-    set_rc = ctypes.CDLL(str(folder / "robot.so")).stand_in_set_rc
-    yield folder / "robot.so", set_rc
+    return folder / "robot.so", ctypes.CDLL(str(folder / "robot.so")).stand_in_set_rc
+
+
+@pytest.fixture(scope="module")
+def library(tmp_path_factory):
+    path, set_rc = _stand_in(tmp_path_factory.mktemp("stand_in_robot"))
+    yield path, set_rc
     set_rc(0)
 
 
@@ -280,3 +286,57 @@ def test_a_wrong_end_effector_name_is_reported_under_the_argument_that_carried_i
     message = _wrong_name(tmp_path, ee_joint_names=["j1"], cost_frames=["l1"])
     assert message == "cost frame 'l1' is neither a joint nor a fixed joint of this URDF"
     assert not list((tmp_path / "cache").glob("store/*/robot.so"))
+
+
+# ─── 7. launches the GPU refuses ─────────────────────────────────────────────
+# What each code can mean is read from bindings/grid_rbd/wrapper_template.cu and wrapper_common.cuh:
+# 100 + e comes from context creation, from the error a generated host wrapper recorded at its
+# launch, or from the sync; 200 + e from a launch the library makes itself. The decoder cannot
+# tell the stages of 100 + e apart, so its text gives the line on stderr that does.
+
+@pytest.fixture(scope="module")
+def plant_library(tmp_path_factory):
+    """The stand-in with the plant step entries, which the loader treats as optional."""
+    path, set_rc = _stand_in(tmp_path_factory.mktemp("stand_in_plant_robot"),
+                             optional=("grid_plant_step", "grid_plant_step_gradient", "grid_plant_step_hessian"))
+    yield path, set_rc
+    set_rc(0)
+
+
+X = np.zeros((4, 4), np.float32)   # (batch, nq + nv) of the stand-in
+
+
+def test_error_2_from_a_call_names_both_stages_and_the_line_that_tells_them_apart(library):
+    """rc 102 from a kernel call: context creation on a first call, or the launch itself."""
+    message = _failure(library, 102, lambda h: h.crba(STATE))
+    assert message.startswith("crba failed: rc=102 (CUDA error 2 = cudaErrorMemoryAllocation: ")
+    assert "usually at context creation" not in message
+    assert "'grid_rbd context create:'" in message and "'GPUassert: out of memory'" in message
+    assert "kernel launch" in message and "thread stacks" in message
+    assert "set_threads_per_block(n) does not help" in message
+    assert "free device memory" in message
+    assert "tier" not in message, "no tier is a remedy in general: the stack of a deeper tier can be larger"
+
+
+def test_error_2_from_context_names_only_context_creation(library):
+    message = _failure(library, 102, lambda h: h.context())
+    assert message.startswith("ctx_create failed: rc=102 (CUDA error 2 = cudaErrorMemoryAllocation at context creation: ")
+    assert "'grid_rbd context create:'" in message and "free device memory" in message
+    assert "launch" not in message and "thread stacks" not in message
+
+
+def test_error_2_at_a_direct_launch_does_not_say_to_lower_the_threads(plant_library):
+    message = _failure(plant_library, 202, lambda h: h.plant_step(X, STATE, 0.01))
+    assert message.startswith("plant_step failed: rc=202 (CUDA error 2 = cudaErrorMemoryAllocation at kernel LAUNCH: ")
+    assert "thread stacks" in message and "set_threads_per_block(n) does not help" in message
+    assert "lower the threads" not in message and "smaller resource tier" not in message
+    assert "free device memory" in message
+
+
+def test_the_lines_on_stderr_that_the_messages_name_are_the_ones_the_library_prints():
+    """The decoder has neither the request nor the limit; it sends the reader to stderr for them."""
+    printed = "\n".join(path.read_text() for path in (ROOT / "bindings/grid_rbd/wrapper_template.cu",
+                                                      *(ROOT / "grid_codegen/helpers").glob("*.py"),
+                                                      *(ROOT / "grid_codegen/algorithms").glob("_plant*.py")))
+    assert 'fprintf(stderr, "grid_rbd context create: %s failed: %s\\n"' in printed
+    assert "GPUassert: %s %s %d" in printed

@@ -137,10 +137,14 @@ results are the same. Fewer states run at the same time.
 
 The call fails if the arena does not fit even with one slot. The NumPy handle
 then raises ``CUDA error 2 = cudaErrorMemoryAllocation: a device memory
-allocation failed, usually at context creation``, and the line
+allocation failed``, and the line
 ``grid_rbd context create: ... failed: out of memory`` on the standard error
-output names the buffer. After you free memory, the same handle works. To use
-less memory, in order of effort:
+output names the buffer. After you free memory, the same handle works.
+
+The same error without that line comes from a kernel launch: see
+:ref:`the table below <troubleshooting-calls-and-launches>`. The steps here
+free memory for a launch, but they do not reduce what the launch itself
+reserves. To use less memory, in order of effort:
 
 #. Close handles and contexts that you no longer need, and look for other
    processes in ``nvidia-smi``. JAX reserves most of the GPU when it starts. Its
@@ -158,6 +162,8 @@ less memory, in order of effort:
 
 :doc:`../python/runtime_contexts` has the rules for several contexts, and
 :ref:`gpu-memory-and-the-framework-allocator-pool` those of the framework pool.
+
+.. _troubleshooting-calls-and-launches:
 
 Calls and launches
 ------------------
@@ -183,16 +189,24 @@ Calls and launches
    * - ``CUDA error ... at kernel LAUNCH`` from NumPy, or ``<kernel> launch
        failed: ...`` on JAX and PyTorch
      - The GPU refused the launch and nothing was computed. NumPy says this for
-       error 701, and ``at context creation, kernel launch or sync`` for other
-       errors. The handles already
+       a launch that the library makes itself and for error 701, and
+       ``at context creation, kernel launch or sync`` for the other errors of a
+       launch inside a generated host function. The handles already
        limit the thread count to what the kernel accepts, so look at the
-       shared memory: see the next row, and :doc:`../performance/tuning` to
-       build with a smaller tier. ``set_threads_per_block(n)`` lowers the
-       thread count of every kernel of a handle.
+       shared memory and at the free device memory: see the next two rows.
+       ``set_threads_per_block(n)`` lowers the thread count of every kernel of
+       a handle; it changes neither of the two.
    * - ``GRID shared-memory request for ... is N bytes, but this device supports
        M bytes per block``
      - Use a smaller resource tier for that kernel, ``TIER_LITE`` or
        ``TIER_MINIMAL`` (:doc:`../cuda/resource_tier_system`).
+   * - ``cudaErrorMemoryAllocation`` with ``GPUassert: out of memory`` on the
+       standard error output and no ``grid_rbd context create:`` line
+     - A kernel launch found too little free device memory, usually for the
+       thread stacks of the kernel. The driver sizes them for every thread
+       the GPU can run, not for the block, so ``set_threads_per_block(n)``
+       does not help. Free device memory
+       (:ref:`troubleshooting-gpu-memory`, step 1) and call again.
    * - ``GRID ... takes a grid of blocks in x and y, got ...: z must be 1``
      - In C++, launch ``dim3(num_timesteps, 1, 1)`` blocks. GRiD reduces a grid
        that has more blocks than states or slots.

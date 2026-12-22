@@ -2100,6 +2100,18 @@ public:
     // 6 cudaMalloc failure; 100+e cudaError_t e from context creation, a copy
     // or the sync (2000+e for e >= 100, which would otherwise read as a launch error);
     // 200+e cudaError_t e at kernel LAUNCH time.
+    // 100+e is also what a launch refused INSIDE a generated host wrapper returns: the
+    // wrapper records the error (its shared-memory check, or the launch) and the sync
+    // reports it. This decoder cannot tell those stages apart and has neither the
+    // shared-memory request nor the device limit, so the text names the line on stderr
+    // that does. A remedy is named only where it holds for every robot that can raise
+    // the code: the driver sizes a kernel's thread stacks for every thread the GPU can
+    // run, and a kernel's shared-memory request is a constant of its tier and precision,
+    // so the block size changes neither.
+    static constexpr const char* kThreadStacks =
+        "the driver could not reserve memory for the launch, usually the kernel's thread "
+        "stacks, which it sizes for every thread the GPU can run and not for the block, so "
+        "set_threads_per_block(n) does not help";
     std::string rc_message(int rc, const char* fn, const char* rc3_hint) const {
         if (rc == 3)
             return rc3_hint ? std::string(rc3_hint)
@@ -2136,16 +2148,24 @@ public:
                  " at kernel LAUNCH: dynamic shared memory above the device cap, or too "
                  "many registers for the thread count — lower the threads or build with "
                  "a smaller resource tier)" : ")");
+        else if (rc == 202)
+            m += " (CUDA error " + cuda_err(2) + " at kernel LAUNCH: " + kThreadStacks
+                 + " — free device memory and call again)";
         else if (rc >= 200)
             m += " (CUDA error " + cuda_err(rc - 200) + " at kernel LAUNCH: "
                  "usually threads above the kernel's __launch_bounds__ or dynamic "
                  "shared memory above the device cap — lower the threads with "
                  "set_threads_per_block(n) or build with a smaller resource tier)";
+        else if (rc == 102 && std::strcmp(fn, "ctx_create") == 0)
+            m += " (CUDA error " + cuda_err(2) + " at context creation: a device memory "
+                 "allocation failed, and the 'grid_rbd context create:' line on stderr names "
+                 "the buffer — free device memory and call again)";
         else if (rc == 102)
-            m += " (CUDA error " + cuda_err(2) + ": a device memory allocation failed, "
-                 "usually at context creation — a handle allocates its device memory on "
-                 "its first call and in context(), and the 'grid_rbd context create:' "
-                 "line on stderr names the buffer)";
+            m += " (CUDA error " + cuda_err(2) + ": a device memory allocation failed, at "
+                 "one of two stages. At context creation — a handle's first call — the "
+                 "'grid_rbd context create:' line on stderr names the buffer. At the kernel "
+                 "launch there is no such line and stderr has 'GPUassert: out of memory': "
+                 + kThreadStacks + ". In both cases free device memory and call again)";
         else if (rc >= 100)
             m += " (CUDA error " + cuda_err(rc - 100) + " at context creation, kernel launch or sync)";
         return m;
