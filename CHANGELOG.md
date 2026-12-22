@@ -32,9 +32,9 @@ repository. Everything below describes the packaged A2R-Lab releases.
   that takes the acceleration and inverse mass matrix from the caller. On a
   floating base every state after the first read the wrong matrix, so its
   gradient was wrong. At a tier that spills the matrix to the workspace, the
-  kernel copied the input through an unset pointer. Version 0.7.7 has both
-  errors. The Python handles do not use this option. Regenerate headers and
-  rebuild.
+  kernel copied the input through an unset pointer. Versions 0.5.0 to 0.7.7
+  have both errors. The Python handles do not use this option. Regenerate
+  headers and rebuild.
 
 - Fixed the `*_single_timing` kernels, which are only used for benchmarking.
   They read and wrote a fixed 1,024 element window of the output, past the end
