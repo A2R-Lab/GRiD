@@ -1,0 +1,72 @@
+"""Every kernel launch limits its width to what the kernel allows and is followed by an
+error check, in the generated header and in the bindings (text checks, no GPU).
+
+A sync does not report a refused launch, so a site that skips the check returns the
+previous contents of its output. Batched forward kinematics did.
+"""
+import contextlib
+import io
+import re
+from pathlib import Path
+
+import pytest
+from URDFParser import URDFParser
+
+from grid_assets import robot_urdf
+from grid_codegen import GRiDCodeGenerator
+
+GRID_RBD = Path(__file__).resolve().parents[1] / "bindings/grid_rbd"
+CHECK = re.compile(r"gpuErrchkKernel\(\)|cudaGetLastError\(\)|cudaPeekAtLastError\(\)|CHECK_LAUNCH\(|grid_torch_check_launch\(")
+WINDOW = 1500    # characters after the launch or the call; a check further away is not trusted
+
+
+def functions(text):
+    """(name, body) of every top-level or namespace-level function, comments removed."""
+    text = re.sub(r"/\*.*?\*/", "", re.sub(r"//[^\n]*", "", text), flags=re.S)
+    for match in re.finditer(r"\b(\w+)\s*\([^;{}]*\)\s*(?:const\s*)?\{", text):
+        if match.group(1) in ("if", "constexpr", "for", "while", "switch", "catch"):
+            continue
+        depth, end = 1, match.end()
+        while depth and end < len(text):
+            depth += {"{": 1, "}": -1}.get(text[end], 0)
+            end += 1
+        yield match.group(1), text[match.end():end]
+
+
+def problems(text):
+    found, launches, bodies = [], 0, list(functions(text))
+    for name, body in bodies:
+        for launch in re.finditer(r"<<<(.*?)>>>", body, re.S):
+            launches += 1
+            width = launch.group(1)
+            local = [w for w in re.findall(r"\b\w+\b", width) if re.search(rf"\b{w}\b\s*=\s*[^;]*clamp_threads", body)]
+            if not ("clamp_threads" in width or local or re.fullmatch(r"\s*1\s*,\s*1\s*,\s*0\s*,\s*stream\s*", width)):
+                found.append(f"{name}: width is not clamped: {' '.join(width.split())[:80]}")
+            if CHECK.search(body[launch.end():][:WINDOW]):
+                continue
+            # a helper that only launches: each caller checks
+            callers = [(n, b[m.end():][:WINDOW]) for n, b in bodies if n != name for m in re.finditer(rf"\b{name}\b", b)]
+            if not callers or not all(CHECK.search(rest) for _, rest in callers):
+                found.append(f"{name}: launch is not checked")
+    return launches, found
+
+
+@pytest.mark.parametrize("robot", ["iiwa14", "go2"])
+def test_generated_host_launches(robot, tmp_path):
+    with contextlib.redirect_stdout(io.StringIO()):
+        GRiDCodeGenerator(URDFParser().parse(str(robot_urdf(robot)))).gen_all_code(output_path=str(tmp_path / "grid.cuh"))
+    launches, found = problems((tmp_path / "grid.cuh").read_text())
+    assert launches > 100 and found == []
+
+
+@pytest.mark.parametrize("name, least", [("wrapper_template.cu", 100), ("wrapper_common.cuh", 1)])
+def test_binding_launches(name, least):
+    launches, found = problems((GRID_RBD / name).read_text())
+    assert launches >= least and found == []
+
+
+def test_the_scan_sees_the_defects():
+    good = "void f(){ dim3 t = grid_clamp_threads_for(k, w); k<<<1, t>>>(a); gpuErrchkKernel(); }"
+    assert problems(good) == (1, [])
+    assert len(problems(good.replace("gpuErrchkKernel();", "cudaDeviceSynchronize();"))[1]) == 1
+    assert len(problems(good.replace("grid_clamp_threads_for(k, w)", "w"))[1]) == 1
