@@ -198,6 +198,37 @@ includes iiwa14 and go2 through ``grid_rbd.example_urdf()``. The rest of
 the checkout's robot collection and the optional foam checkout are separate.
 For your own model, supply its URDF and the meshes it references.
 
+.. _upgrading-from-0-7-7:
+
+Upgrading from 0.7.7
+~~~~~~~~~~~~~~~~~~~~
+
+Rebuild every robot and every prepared artifact once. 0.7.8 refuses a library
+compiled by 0.7.7 or earlier: ``get_robot`` raises ``StaleRobotError`` and
+``load_artifact`` raises ``ArtifactIncompatibleError`` before anything is
+loaded, and ``register_robot`` rebuilds. Nothing in the store is deleted.
+:ref:`troubleshooting-rebuild` gives the calls, and what to do on a machine
+without a compiler or with a store that an older release still uses.
+
+Regenerate every standalone ``grid.cuh`` and recompile the code that includes
+it. In C++, a host wrapper now takes ``MUJOCO_OUTPUT`` between ``KIND`` and
+``RESOURCE_TIER`` on every robot. A call that passes a tier to a wrapper that
+had no flag before, which is every wrapper of a fixed base, adds ``false``
+before the tier:
+
+.. code-block:: cuda
+
+   // 0.7.7, fixed base
+   grid::inverse_dynamics_gradient<float, true, false, grid::GRID_DATA_ALL, grid::TIER_LITE>(d, m, nullptr, g, N, blocks, threads, streams);
+   // 0.7.8, every robot
+   grid::inverse_dynamics_gradient<float, true, false, grid::GRID_DATA_ALL, false, grid::TIER_LITE>(d, m, nullptr, g, N, blocks, threads, streams);
+
+The old spelling does not compile. :ref:`host-wrapper-template-arguments` lists
+the wrappers concerned and what the flag does on each kind of robot.
+
+In Python, a call on a closed handle raises ``RuntimeError``. Code that caught
+``AttributeError`` for this case must catch ``RuntimeError``.
+
 .. _upgrading-from-0-7-6:
 
 Upgrading from 0.7.6

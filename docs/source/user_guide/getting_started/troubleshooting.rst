@@ -110,7 +110,8 @@ own when it is needed. Then:
 
 ``build_plan`` shows whether a call would rebuild and why
 (:ref:`build-inspection-build-plan`). For the changes you must make in your own
-code, see :ref:`upgrading-from-0-7-6` and :doc:`migrating_to_0_7_6`.
+code, see :ref:`upgrading-from-0-7-7`, :ref:`upgrading-from-0-7-6` and
+:doc:`migrating_to_0_7_6`.
 
 .. _troubleshooting-gpu-memory:
 
