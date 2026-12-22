@@ -1,0 +1,39 @@
+{
+  "about": "GRiD 0.7.7 on one RTX 5090, December 21, 2026. Read by verify_archive.py.",
+  "files": {
+    "campaign": {
+      "observations.tar.zst": "36e5eb430fa45dcbf9e4f339ac3ec6eb0a5b9a8b76ad85d5562ba860a8e7c788",
+      "all-cases.csv": "aaa1e68d945a9ddce726c4d2dd90e74c5933c687d1581b85445a2674d1535159",
+      "matched.csv": "47409b7b234466d2d34b52d327fb726a3a1803c315f77d02e850d9a45d1831da",
+      "main/cases.csv": "31830a35bbe2eff44e9ed0c2a09365cbe2bd2ef6fc6bb4f2b97ce670d8956eaa",
+      "main/pairs.csv": "da2be8baaf2a4607eb68baa27b151a19f237e9fe2cb71286f6f5953796bab253",
+      "main/by_operation.csv": "6d9cd21a1578f309008d0fa289719fbdf0bd5db3986c6ecb4e561fee234f45b6",
+      "fp64/cases.csv": "dfda922705219990d0bf8bdc5fa966428d9bbe6ec2d6d090efa2f9d4c29f0e18",
+      "fp64/pairs.csv": "7c697ed2e86ded53e285519f5063c5218af6634d520a264585146cf69ec2d51c",
+      "fp64/by_operation.csv": "b4825c2f645b25754143012f0ea921d0276ee8081d3c81085ad19fa9f46c09b4",
+      "main/coverage.csv": "1a1908b117f6ddde762490bf5823f67dc8fef4d690765ccc9b96eb093f9b6318",
+      "fp64/coverage.csv": "3fff4e2c04b7f875501424152782a0fef369ce08b3c42c89cb11e4c26aab8885"
+    },
+    "packet": {
+      "verifier/conditioning.json": "45ccd86199948eca4beac4f90a9d6942630a502d032403f8a1eabb6688085ca2"
+    }
+  },
+  "expected": {
+    "main": {
+      "rows": 2334,
+      "accepted": 2019,
+      "noisy": 240,
+      "coverage_excluded": 64,
+      "rejected": 11,
+      "excluded": 0
+    },
+    "fp64": {
+      "rows": 168,
+      "accepted": 141,
+      "noisy": 26,
+      "coverage_excluded": 0,
+      "rejected": 0,
+      "excluded": 1
+    }
+  }
+}
