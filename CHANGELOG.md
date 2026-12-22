@@ -28,6 +28,13 @@ repository. Everything below describes the packaged A2R-Lab releases.
   `glass::pcg_checked` solver. Generated plant code now compiles when a
   consumer includes the top-level `glass.cuh` before a vendored `grid.cuh`.
 
+- Fixed the `*_single_timing` kernels, which are only used for benchmarking.
+  They read and wrote a fixed 1,024 element window of the output, past the end
+  of a small buffer, read values they had never written and could overflow to
+  NaN. Some returned a result with a few overwritten entries. Batched kernels
+  are unchanged. Regenerate headers, rebuild benchmarks and measure single-call
+  times again.
+
 - Sized the optional armature gradient output in 64 bits. Past 2,115,748
   states on g1 the 32-bit product overflowed, and the requested buffer could
   be far too small. Only builds that select
