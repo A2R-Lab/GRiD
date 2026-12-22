@@ -71,8 +71,10 @@ builds that succeed. Use ``list_registered()`` to inspect named builds.
      - The name is absent.
    * - ``StaleRobotError``
      - The record is missing, the build has incompatible numerics, wrapper,
-       framework ABI or GPU architecture, or ``robot.so`` does not match its
-       recorded digest. Run ``register_robot`` or ``precompile`` again with the
+       framework ABI or GPU architecture, ``robot.so`` does not match its
+       recorded digest, or the library and its ``meta.json`` were not built
+       for the store entry they sit in or are not the build registered under
+       the name. Run ``register_robot`` or ``precompile`` again with the
        original source and options.
 
 A named lookup can load a compatible shipped cache without discovering a
@@ -151,6 +153,12 @@ content-key inputs are unchanged, the build reuses the library. See
   to ``grid.cuh`` recompiles every unit.
 * To use a shipped library without rebuilding, call ``get_robot(name)``.
   Registering from source checks the local build environment again.
+* Ship or move a cache as a whole directory, to any path: ``meta.json``
+  names the content key of its entry, and ``manifest.json`` the digest of the
+  library registered under each name. Files copied from one entry into
+  another are refused, even when they agree with each other. So is an entry
+  written before the entry was recorded; registering it again links it from
+  the cached objects.
 
 These environment variables are part of the input key (the list is
 ``grid_codegen/env_knobs.py``):
