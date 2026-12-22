@@ -627,6 +627,30 @@ print(json.dumps(found["totals"]))
     assert not cache.exists()
 
 
+def test_the_standalone_printer_shows_both_slab_outcomes(tmp_path):
+    """``tools/print_memory_report.py`` from another folder, on the Go2 model shipped with the package."""
+    env = {k: v for k, v in os.environ.items() if k != SETTING}
+
+    def run(*args):
+        return subprocess.run([sys.executable, "-W", "ignore", str(REPO / "tools/print_memory_report.py"), *args], check=True, text=True,
+                              capture_output=True, cwd=tmp_path, env=env).stdout
+    request = ["go2", "--backend", "torch", "--max-batch-size", "8", "--slots", "4", "--free-bytes", "7051195"]
+    text = run(*request)
+    for line in ("not public API", "fit on the device with 7,051,195 free bytes: depends_on_allocator, short by 1 byte",
+                 "4 slots         7,021,824 bytes  within the budget, leaves 29,371: the tables are short by 1 byte",
+                 "largest joint fit: 2 slots", "largest grant: 4 slots, which leaves what follows 1 byte short",
+                 "asks for a smaller slab only when the framework refuses one"):
+        assert line in text, (line, text)
+    assert "largest slot count" not in text
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        same = _memory.estimate_memory("go2", grid_rbd.example_urdf("go2"), backend="torch", workspace_slots=4, extra_contexts=(0, 2),
+                                       device_free_bytes=7051195, floating_base=True, dtype="float64", max_batch_size=8)
+    printed = json.loads(run(*request, "--dtype", "float64", "--context", "0", "--context", "2", "--json"))
+    assert printed == json.loads(json.dumps(same)) and printed["fit"]["device"]["slab"]["other_contexts_bytes"] > 0
+    assert "fit on the device: unknown, no budget was given" in run()     # iiwa14, NumPy, nothing else given
+
+
 @pytest.mark.parametrize("bad", [dict(backend="cupy"), dict(max_batch_size=0), dict(workspace_slots=0), dict(extra_contexts=(-1,))])
 def test_invalid_requests_are_refused(bad):
     with pytest.raises(ValueError):
