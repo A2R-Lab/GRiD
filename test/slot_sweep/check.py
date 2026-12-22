@@ -313,8 +313,8 @@ def check_reference(name, spec, values, reference, batch):
             got = values[case, output].astype(np.float64)
             wrong = np.abs(got - want)
             scale = part_scale(want, parts(output, spec))
-            # A part that is zero in the reference must be zero.
-            error = np.divide(wrong, scale, out=np.where(wrong > 0, np.inf, 0.0), where=scale > 0)
+            # A part that is zero in the reference must be zero, and what is not a number is not zero.
+            error = np.divide(wrong, scale, out=np.where(wrong == 0, 0.0, np.inf), where=scale > 0)
             state, entry = np.unravel_index(int(error.argmax()), error.shape)
             worst = max(worst, float(error.max()))
             # "Not within" rather than "over": an error that is not a number is a miss.
