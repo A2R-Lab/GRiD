@@ -147,6 +147,23 @@ def _integrator_code(integrator_type: str) -> int:
 _REFERENCE_FRAME_CODES = {"local": 0, "world": 1, "local_world_aligned": 2}
 
 
+_CLOSED_HANDLE = ("Cannot use a closed robot handle: close() was called on it, or its 'with' block ended. "
+                  "Load the robot again for an open handle.")
+
+
+class _ClosedRunner:
+    """What a closed handle holds in place of its native runner: any use raises."""
+    __slots__ = ()
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        raise RuntimeError(_CLOSED_HANDLE)
+
+
+_CLOSED_RUNNER = _ClosedRunner()
+
+
 def _finalize_context(runner, cid):
     # Called at garbage collection of an owning handle (codex R3). Idempotent
     # against an explicit close (that detaches the finalizer first) and silent
@@ -988,7 +1005,7 @@ class RobotHandle(ConventionMixin):
         Returns a copy in reduced velocity order. This inspection operation may
         synchronize; aliases of a context observe the same native table.
         """
-        if self._runner is None:
+        if self._runner is None or self._runner is _CLOSED_RUNNER:
             raise RuntimeError("Cannot read armature from a closed robot handle.")
         if not self.runtime_armature:
             return self.initial_armature
@@ -1025,7 +1042,7 @@ class RobotHandle(ConventionMixin):
         block must be zero (the kernels never read them); a nonzero one raises. A
         zero vector leaves the effective inertia unchanged. Only on a
         runtime_armature build (raises otherwise)."""
-        if self._runner is None:
+        if self._runner is None or self._runner is _CLOSED_RUNNER:
             raise RuntimeError("Cannot set armature on a closed robot handle.")
         if not self.runtime_armature:
             raise RuntimeError(
@@ -3555,7 +3572,7 @@ class RobotHandle(ConventionMixin):
         """Release the underlying .so handle (and, for a handle made by
         :py:meth:`context`, close its runtime context first: no new admissions,
         drain, free). After close(), method calls will fail. Idempotent."""
-        if self._runner is not None:
+        if self._runner is not None and self._runner is not _CLOSED_RUNNER:
             if self._owns_context:
                 fin = getattr(self, "_ctx_finalizer", None)
                 try:
@@ -3564,7 +3581,7 @@ class RobotHandle(ConventionMixin):
                 finally:
                     self._owns_context = False
             del self._runner
-            self._runner = None
+            self._runner = _CLOSED_RUNNER
 
     # ─── runtime contexts (W04-B B1) ──────────────────────────────────────
     @property

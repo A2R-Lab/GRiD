@@ -192,7 +192,7 @@ Calls and launches
    * - ``GRID ... times one state in one block``
      - A ``*_single_timing`` function takes ``dim3(1, 1, 1)`` blocks. Use the
        function without that suffix for a batch.
-   * - ``'NoneType' object has no attribute 'num_joints'``
+   * - ``Cannot use a closed robot handle``
      - The handle was closed with ``close()`` or at the end of a ``with`` block.
        Load the robot again or create a new context
        (:doc:`../python/runtime_contexts`).

@@ -176,6 +176,39 @@ def test_torch_and_jax_views_dispatch_to_an_explicit_context(iiwa):
         ctx.close()
 
 
+def test_a_closed_handle_says_that_it_is_closed_on_numpy_torch_and_jax(iiwa):
+    """A closed handle used to answer "'NoneType' object has no attribute ..." on every surface."""
+    q, qd, u = _state(iiwa)
+    ref = iiwa.forward_dynamics(q, qd, u)
+    ctx = iiwa.context()
+    torch = pytest.importorskip("torch")
+    import grid_rbd.torch as gt
+    tv = gt.TorchRobotHandle(ctx, _cache_key(iiwa), ctx._so_path)
+    tq, tqd, tu = (torch.as_tensor(x, device="cuda") for x in (q, qd, u))
+    jax = pytest.importorskip("jax")
+    import jax.numpy as jnp, grid_rbd.jax as gj
+    jv = gj.JaxRobotHandle(ctx, _cache_key(iiwa), ctx._so_path)
+    jq, jqd, ju = (jnp.asarray(x) for x in (q, qd, u))
+    assert np.allclose(tv.forward_dynamics(tq, tqd, tu).cpu().numpy(), ref, atol=1e-5)
+    assert np.allclose(np.asarray(jv.forward_dynamics(jq, jqd, ju)), ref, atol=1e-5)
+    jv.close()   # a view closes the handle it was made from
+    uses = {"numpy call": lambda: ctx.forward_dynamics(q, qd, u), "numpy nq": lambda: ctx.nq,
+            "numpy version": lambda: ctx.model_version, "numpy profile": lambda: ctx.device_profile,
+            "torch call": lambda: tv.forward_dynamics(tq, tqd, tu), "torch nq": lambda: tv.nq,
+            "torch ctx_id": lambda: tv.ctx_id,
+            "jax call": lambda: jv.forward_dynamics(jq, jqd, ju), "jax nq": lambda: jv.nq,
+            "jax jit": lambda: jax.jit(jv.inverse_dynamics)(jq, jqd, ju)}
+    messages = set()
+    for what, use in uses.items():
+        with pytest.raises(RuntimeError) as raised:
+            use()
+        messages.add(str(raised.value))
+        assert "closed robot handle" in str(raised.value) and "NoneType" not in str(raised.value), what
+    assert len(messages) == 1
+    ctx.close(); tv.close()                      # still idempotent, from any of the three
+    np.testing.assert_array_equal(iiwa.forward_dynamics(q, qd, u), ref)   # the artifact's other handle is open
+
+
 # ─── W04-B B2: admission lock, model version, execution-time stamps (K4) ───────
 
 def _scaled_inertia(h, factor):

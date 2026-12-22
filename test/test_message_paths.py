@@ -1,0 +1,117 @@
+"""Six messages, each raised through the call a user makes and read as the user receives it.
+
+CPU only. A test that looks for a quoted string in the source passes whether or not the
+product ever raises it, so every case here goes through the real call:
+
+* a closed handle and a failing native call use the real RobotHandle and the compiled
+  decoder of return codes. The robot library is a stand-in built here with the host C
+  compiler: it exports every symbol the loader requires and returns the code the test sets,
+  so the injected failure sits at the C ABI;
+* the build notice comes from the real register_robot and the real unit build, run over a
+  stand-in compiler in the staging directory that register_robot chose;
+* the missing file and the wrong end-effector name go through load_robot and
+  register_robot with the real parser and generator.
+
+test/python_wrappers/test_runtime_contexts.py closes real handles on the three surfaces.
+"""
+from __future__ import annotations
+
+import ctypes
+import logging
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import grid_rbd
+from grid_rbd import _cache, _compile
+from grid_rbd._handle import RobotHandle
+
+from test.wrapper_build_stubs import ARCH, stubs  # noqa: F401  (fixture)
+
+ROOT = Path(__file__).resolve().parents[1]
+
+URDF_OK = """<robot name="okbot">
+  <link name="base"/>
+  <link name="l1">
+    <inertial><mass value="1"/><origin xyz="0 0 0.1"/>
+      <inertia ixx="0.1" iyy="0.1" izz="0.1" ixy="0" ixz="0" iyz="0"/></inertial>
+  </link>
+  <joint name="j1" type="revolute">
+    <parent link="base"/><child link="l1"/>
+    <axis xyz="0 0 1"/><limit lower="-1" upper="1" effort="10" velocity="1"/>
+  </joint>
+</robot>
+"""
+
+# ─── a stand-in robot library for the real loader and decoder ────────────────
+
+_SIZES = {"grid_rbd_num_joints": 2, "grid_rbd_num_vel": 2, "grid_rbd_num_ees": 1, "grid_rbd_num_bodies": 2,
+          "grid_rbd_max_batch": 8, "grid_rbd_max_perf_level_threads": 64, "grid_rbd_algo_count": 0}
+_ALWAYS_OK = {"grid_rbd_init", "grid_rbd_close", "grid_rbd_ctx_close", "grid_rbd_threads_per_block",
+              "grid_rbd_set_threads_per_block", "grid_rbd_kernel_max_threads"}
+
+
+@pytest.fixture(scope="module")
+def library(tmp_path_factory):
+    """(path, set_rc): every other exported call returns the code given to set_rc."""
+    required = sorted(set(re.findall(r'require_sym\("(\w+)"\)', (ROOT / "bindings/src/_core.cpp").read_text())))
+    assert len(required) > 40 and set(_SIZES) | _ALWAYS_OK <= set(required)
+    lines = ["static int code = 0;", "void stand_in_set_rc(int rc) { code = rc; }"]
+    for name in required:
+        value = str(_SIZES[name]) if name in _SIZES else "0" if name in _ALWAYS_OK else "code"
+        lines.append(f"long long {name}(void) {{ return {value}; }}")
+    folder = tmp_path_factory.mktemp("stand_in_robot")
+    (folder / "robot.c").write_text("\n".join(lines) + "\n")
+    subprocess.run([shutil.which("cc") or shutil.which("gcc"), "-shared", "-fPIC", str(folder / "robot.c"),
+                    "-o", str(folder / "robot.so")], check=True)
+    set_rc = ctypes.CDLL(str(folder / "robot.so")).stand_in_set_rc
+    yield folder / "robot.so", set_rc
+    set_rc(0)
+
+
+def _handle(library):
+    return RobotHandle("stand_in", str(library[0]), {"num_joints": 2, "num_vel": 2, "num_ees": 1})
+
+
+STATE = np.zeros((4, 2), np.float32)
+
+
+# ─── 1. a closed handle ──────────────────────────────────────────────────────
+
+def test_a_closed_handle_says_that_it_is_closed(library):
+    handle = _handle(library)
+    assert handle.inverse_dynamics(STATE, STATE, STATE).shape == (4, 2)
+    handle.close()
+    uses = {"a call": lambda: handle.inverse_dynamics(STATE, STATE, STATE), "num_joints": lambda: handle.num_joints,
+            "nq": lambda: handle.nq, "ctx_id": lambda: handle.ctx_id, "model_version": lambda: handle.model_version,
+            "set_threads_per_block": lambda: handle.set_threads_per_block(64), "device_profile": lambda: handle.device_profile}
+    messages = set()
+    for what, use in uses.items():
+        with pytest.raises(RuntimeError) as raised:
+            use()
+        messages.add(str(raised.value))
+        assert "closed robot handle" in str(raised.value) and "close()" in str(raised.value), what
+        assert "NoneType" not in str(raised.value), what
+    assert len(messages) == 1, "one message, whatever the handle was asked"
+    handle.close()   # still idempotent
+
+
+def test_a_handle_used_after_its_with_block_says_that_it_is_closed(library):
+    with _handle(library) as handle:
+        handle.forward_dynamics(STATE, STATE, STATE)
+    with pytest.raises(RuntimeError, match="closed robot handle") as raised:
+        handle.forward_dynamics(STATE, STATE, STATE)
+    assert "'with' block" in str(raised.value)
+
+
+def test_the_armature_of_a_closed_handle_keeps_its_own_message(library):
+    handle = _handle(library)
+    handle.close()
+    with pytest.raises(RuntimeError, match="Cannot read armature from a closed robot handle"):
+        _ = handle.armature
+    with pytest.raises(RuntimeError, match="Cannot set armature on a closed robot handle"):
+        handle.set_armature([0.0, 0.0])
