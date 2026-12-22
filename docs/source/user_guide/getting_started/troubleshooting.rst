@@ -174,10 +174,11 @@ Calls and launches
    * - ``... must be (batch, nv=N)``
      - ``qd``, ``qdd`` and ``u`` have ``handle.nv`` columns, not ``handle.nq``
        (:doc:`../python/coordinate_conventions`).
-   * - ``CUDA error 701 ... at kernel LAUNCH`` from NumPy, or ``<kernel> launch
+   * - ``CUDA error ... at kernel LAUNCH`` from NumPy, or ``<kernel> launch
        failed: ...`` on JAX and PyTorch
-     - The GPU refused the launch and nothing was computed. NumPy reports other
-       CUDA errors as ``at kernel launch or sync``. The handles already
+     - The GPU refused the launch and nothing was computed. NumPy says this for
+       error 701, and ``at kernel launch or sync`` for other errors. The handles
+       already
        limit the thread count to what the kernel accepts, so look at the
        shared memory: see the next row, and :doc:`../performance/tuning` to
        build with a smaller tier.

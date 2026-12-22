@@ -54,7 +54,7 @@ def test_sensitivity_is_one_admitted_native_operation():
     assert source.count("grid::forward_dynamics_armature_gradient<T") == 1
     assert "grid::minv<" not in source and "grid::forward_dynamics<" not in source
     assert "apply_f_ext(g_ctx, f_ext, batch)" in source
-    assert "reset_f_ext(g_ctx, f_ext, batch)" in source
+    assert "reset_f_ext(g_ctx, f_ext, batch, e)" in source
 
 
 def test_collective_size_does_not_shrink_with_kernel_spill(tmp_path):
