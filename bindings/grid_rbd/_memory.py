@@ -208,7 +208,29 @@ def estimate_memory(name: str, urdf_path: str | None = None, *, backend: str = "
     A framework is asked for its slab at the setting, or at one slot per state, and again
     with half the slots each time it refuses. Every other context is allocated per buffer
     by the generated code: its own positive ``workspace_slots``, else the setting, and
-    only without both the count that fits the free memory."""
+    only without both the count that fits the free memory.
+
+    The framework decides on the slab alone, at registration. The tables of that context
+    are allocated at its first call and are not part of the slab. So with a budget the
+    verdict of a JAX or PyTorch handle carries ``slab``: every request, the largest that
+    fits together with what follows (``joint_fit``) and the first that is within the
+    budget by itself (``largest_grant``). Which one is installed is the framework's
+    choice. When they differ the status is ``depends_on_allocator`` and ``short_bytes`` is
+    what the larger grant leaves short. Nothing retries with fewer slots after a grant.
+
+    What the verdict assumes about a process with several contexts:
+
+    * One budget. The slab, the tables and every other context draw on the same free bytes
+      and nothing else allocates or frees meanwhile. A pool that JAX reserved earlier, or a
+      PyTorch memory limit, is a second budget that the report does not see.
+    * One order. The slab at registration, the tables of the default context at its first
+      call, then the other contexts as listed. Only the default context can live in a slab.
+    * Every context has its own tables and its own arena. The other contexts count at their
+      smallest for ``joint_fit`` (an auto-fitted one at one slot) and as asked for the status.
+      The slot count that each auto-fitted context ends with is not predicted.
+    * The setting is read twice. ``install_device_pool`` takes digits only, the generated
+      code calls ``atoi``. ``+4`` is therefore no setting for the slab and four slots for
+      every context allocated per buffer, including the fallback after a refused slab."""
     if backend not in ("numpy", "jax", "torch"):
         raise ValueError(f"backend must be 'numpy', 'jax', or 'torch'; got {backend!r}")
     if workspace_slots is not None and workspace_slots < 1 or any(n < 0 for n in extra_contexts):
@@ -308,43 +330,95 @@ def _report(generated, batch, backend="numpy", workspace_slots=None, extra_conte
     }
 
 
-def _device_fit(generator, scope, batch, contexts, sized, budget, per_buffer):
-    """Take the default context down the path the code takes with ``budget`` bytes, then compare the counted bytes.
+def _slab_rows(requests, slab_bytes, batch, tables, later, budget):
+    """Each slab request of ``RobotHandle.install_device_pool`` against ``budget`` free bytes, in the order it asks.
 
-    A framework allocates its slab first, at registration. ``per_buffer`` builds the default context that the
-    generated code allocates when the framework refuses the slab even at one slot."""
+    The framework answers for the slab alone. The tables of the context are allocated with cudaMalloc at its
+    first call and every other context after that (``later`` bytes at their smallest), so a slab can be within
+    the budget and still leave them short. ``request`` is the count asked for, ``slots`` what the context gets."""
+    rows = []
+    for asked in requests:
+        slots = min(asked, batch)
+        row = {"request": asked, "slots": slots, "slab_bytes": slab_bytes(slots)}
+        if row["slab_bytes"] > budget:
+            row.update(within_budget=False, short_bytes=row["slab_bytes"] - budget)
+        else:
+            left = budget - row["slab_bytes"]
+            row.update(within_budget=True, left_bytes=left, tables_short_bytes=max(0, tables - left),
+                       short_bytes=max(0, tables + later - left))
+        rows.append(row)
+    return rows
+
+
+_AFTER_A_GRANT = ("install_device_pool asks for a smaller slab only when the framework refuses one. After a grant nothing "
+                  "is asked again: tables that do not fit beside the slab fail the first call (context creation failed).")
+
+
+def _device_fit(generator, scope, batch, contexts, sized, budget, per_buffer):
+    """Compare the counted bytes with ``budget`` along the path the code takes.
+
+    A framework is asked for its slab at registration and decides on the slab alone, so two answers are given
+    under ``slab``. ``joint_fit`` is the first request that fits together with everything allocated after it.
+    ``largest_grant`` is the first request that is within the budget by itself, which a framework that keeps no
+    room for the tables grants. When they differ the verdict is ``depends_on_allocator`` and ``short_bytes`` is
+    what the larger grant leaves the later allocations short. ``per_buffer`` builds the default context that
+    the generated code allocates when the framework refuses the slab even at one slot."""
     from grid_codegen import memory_plan
 
-    def slab_fits(slots):
-        items = memory_plan.arena_items(generator.arena_plan, scope, batch, slots)[0]
-        return tables + _total([i for i in items if i["storage"] == "device"], "reserved_bytes") <= budget
-
-    default, granted, refused = contexts[0]["device"], None, {}
-    tables = _total(default["tables"])
-    if budget is not None and "slab_requests" in contexts[0]:
-        granted = next((min(slots, batch) for slots in contexts[0]["slab_requests"] if slab_fits(slots)), None)
-        if granted is None:
-            fallback, sized = per_buffer()
-            workspace = next((i for i in fallback["device"]["arena"] if i["name"] == "d_workspace"), {})
-            refused = {"framework_slab": {"status": "refused_at_one_slot", "short_bytes": default["minimum_bytes"] - budget},
-                       "fallback": {"allocator": fallback["allocator"], "slots": workspace.get("slots"),
-                                    "slots_source": workspace.get("slots_source"),
-                                    **{k: fallback["device"][k] for k in ("bytes", "minimum_bytes", "kind")}}}
-            default = fallback["device"]
+    default = contexts[0]["device"]
     others = [c["device"] for c in contexts[1:]]
-    needed, minimum = (default[k] + sum(c[k] for c in others) for k in ("bytes", "minimum_bytes"))
-    verdict = {**_fit(budget, needed, minimum), **refused}
-    workspace = next((i for i in default["arena"] if i["name"] == "d_workspace"), None)
-    if budget is None or others or verdict["status"] == "does_not_fit" or workspace is None or workspace["kind"] == "exact":
+    tables = _total(default["tables"])
+    later, later_least = (sum(c[k] for c in others) for k in ("bytes", "minimum_bytes"))
+
+    def per_buffer_fit(device, sized):
+        """A default context that the generated code allocates per buffer."""
+        verdict = _fit(budget, device["bytes"] + later, device["minimum_bytes"] + later_least)
+        workspace = next((i for i in device["arena"] if i["name"] == "d_workspace"), None)
+        if budget is None or others or verdict["status"] == "does_not_fit" or workspace is None or workspace["kind"] == "exact":
+            return verdict
+        # One context whose slot count the auto-fit lowers: say which count it picks. The auto-fit keeps headroom,
+        # so it can act before the bytes run out. It is an upper limit, because memory under ``not_counted`` lowers it.
+        rest = _total([i for i in device["arena"] if i["name"] != "d_workspace"])
+        fitted = memory_plan.fitted_slots(generator.arena_plan, sized, budget - tables - rest)
+        if fitted < workspace["slots"]:
+            verdict.update(status="needs_fewer_slots", largest_slots=fitted)
         return verdict
-    # One context whose slot count the code lowers: say which count its own rule picks.
-    # It is an upper limit, because memory under ``not_counted`` lowers it further.
-    if granted is None:    # the auto-fit keeps headroom, so it can act before the bytes run out
-        rest = _total([i for i in default["arena"] if i["name"] != "d_workspace"])
-        granted = memory_plan.fitted_slots(generator.arena_plan, sized, budget - tables - rest)
-    if granted < workspace["slots"]:
-        verdict.update(status="needs_fewer_slots", largest_slots=granted)
-    return verdict
+
+    if budget is None or "slab_requests" not in contexts[0]:
+        return per_buffer_fit(default, sized)
+
+    def slab_bytes(slots):
+        items = memory_plan.arena_items(generator.arena_plan, scope, batch, slots)[0]
+        return _total([i for i in items if i["storage"] == "device"], "reserved_bytes")
+
+    rows = _slab_rows(contexts[0]["slab_requests"], slab_bytes, batch, tables, later_least, budget)
+    grant = next((r for r in rows if r["within_budget"]), None)
+    joint = next((r for r in rows if r["within_budget"] and not r["short_bytes"]), None)
+    slab = {"requests": rows, "tables_bytes": tables, "other_contexts_bytes": later_least,
+            "joint_fit": joint, "largest_grant": grant, "after_a_grant": _AFTER_A_GRANT}
+
+    def fallen_back():
+        """The default context after every request was refused: per buffer, with its own verdict."""
+        context, fallback_sized = per_buffer()
+        workspace = next((i for i in context["device"]["arena"] if i["name"] == "d_workspace"), {})
+        return {"allocator": context["allocator"], "slots": workspace.get("slots"), "slots_source": workspace.get("slots_source"),
+                **{k: context["device"][k] for k in ("bytes", "minimum_bytes", "kind")},
+                "fit": per_buffer_fit(context["device"], fallback_sized)}
+
+    # No slab fits with what follows: a handle then works only if every request is refused.
+    fallback = fallen_back() if joint is None else None
+    # The headline still takes the slab as granted only when its tables fit, and names that count.
+    reserved = next((r for r in rows if r["within_budget"] and not r["tables_short_bytes"]), None)
+    if reserved is None:
+        if fallback is None:
+            fallback = fallen_back()
+        return {**fallback["fit"], "framework_slab": {"status": "refused_at_one_slot", "short_bytes": default["minimum_bytes"] - budget},
+                "fallback": fallback, "slab": slab}
+    verdict = _fit(budget, default["bytes"] + later, default["minimum_bytes"] + later_least)
+    workspace = next(i for i in default["arena"] if i["name"] == "d_workspace")
+    if not others and verdict["status"] != "does_not_fit" and reserved["slots"] < workspace["slots"]:
+        verdict.update(status="needs_fewer_slots", largest_slots=reserved["slots"])
+    return {**verdict, "slab": slab}
 
 
 def _largest_call(lazy):
