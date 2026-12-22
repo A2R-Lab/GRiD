@@ -593,7 +593,7 @@ def gen_xfrc_to_link_wrench_body() -> str:
         "    if (e == cudaSuccess) e = grid_rbd_take_error();",
         "    if (e == cudaSuccess) e = cudaMemcpy(out, g_data->d_f_ext, (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T),",
         "                                         cudaMemcpyDeviceToHost);",
-        "    reset_f_ext(g_ctx, xfrc, batch);",
+        "    reset_f_ext(g_ctx, xfrc, batch, e);",
         "    return grid_rbd_rc(e);",
     ] + _ww_tail(spec)
     return "\n".join(L) + "\n"
@@ -699,7 +699,7 @@ def _gen_world_wrench_derivative_body(key: str, out_name: str, out_count: str) -
           "    if (e == cudaSuccess) e = grid_rbd_take_error();",
           f"    if (e == cudaSuccess) e = cudaMemcpy(out, {out_name}, out_bytes, cudaMemcpyDeviceToHost);"]
     if rows:
-        L.append("    reset_f_ext(g_ctx, xfrc, batch);")
+        L.append("    reset_f_ext(g_ctx, xfrc, batch, e);")
     L += [f"    {free}",
           "    return grid_rbd_rc(e);"] + _ww_tail(spec)
     return "\n".join(L) + "\n"
@@ -1426,7 +1426,7 @@ def _reset_force(spec, surface):
         return ["    cudaMemsetAsync(g_data->d_f_ext, 0, "
                 "(size_t)batch * 6 * grid::NUM_BODIES * sizeof(T), stream);"]
     if spec.f_ext_mode == "optional" and surface == "cabi":
-        return ["    reset_f_ext(g_ctx, f_ext, batch);"]
+        return ["    reset_f_ext(g_ctx, f_ext, batch, e);"]
     return []
 
 

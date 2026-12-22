@@ -198,6 +198,10 @@ def test_every_wrapper_allocation_is_found():
     wide = scope.child(NUM_CONTACT_FRAMES=2)
     items = _memory.wrapper_allocations(template, wide, every, CAPACITY)
     assert sum(len(i["allocated_by"]) for i in items) == len(re.findall(r"cudaMalloc\(&", template))
+    # buffers that outlive their call; filed under "call", the report leaves them out of the total
+    _, scope, macros, *_ = generated("iiwa14")
+    fixed = _memory.wrapper_allocations(template, scope, {**macros, "GRID_HAS_FK_BATCHED": "1"}, CAPACITY)
+    assert {i["name"] for i in fixed if i["lifetime"] == "process"} == {"d_q_fk", "d_pose7"}
     broken = template.replace("cudaFree(d_fc);", "", 5)
     with pytest.raises(ValueError, match="d_fc"):
         _memory.wrapper_allocations(broken, wide, every, CAPACITY)

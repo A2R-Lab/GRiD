@@ -34,6 +34,19 @@ def test_c_abi_bodies_do_not_return_success_after_an_unread_copy():
 def test_failing_exits_clear_the_error_records():
     assert re.findall(r"!= cudaSuccess\)[^\n]*return [1-9]\d*;", WRAPPER) == []
     assert re.findall(r"return [12]00 \+ [^\n]*", WRAPPER + COMMON) == []
+    # across lines and ternaries too, and in the shared helpers
+    code = re.sub(r"//[^\n]*", "", WRAPPER + COMMON)
+    assert re.findall(r"cudaSuccess\)*\s*(?:return|\?\s*0\s*:)\s*[1-9]\d*;", code) == []
+
+
+def test_a_failed_force_reset_fails_its_own_call():
+    """The runtime keeps a failed cudaMemset; unread, the next healthy call raised it."""
+    calls = re.findall(r"^ +reset_f_ext\(([^;]*)\);\n(?: *cudaFree[^\n]*\n)? *([^\n]*)", WRAPPER, re.M)
+    assert len(calls) > 15
+    assert [c for c in calls if not c[0].endswith(", batch, e")] == []
+    assert {c[1] for c in calls} == {"return grid_rbd_rc(e);", "if (e != cudaSuccess) return grid_rbd_rc(e);"}
+    code = re.sub(r"//[^\n]*", "", WRAPPER + COMMON)
+    assert re.findall(r"[;{)] *cudaMemset\([^;]*;", code) == [], "a synchronous reset whose result nobody reads"
 
 
 def test_sync_and_launch_codes_do_not_overlap():

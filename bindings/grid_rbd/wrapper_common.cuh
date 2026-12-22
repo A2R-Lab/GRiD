@@ -439,7 +439,8 @@ static inline void unpack_rows(T* dst, const T* src, int batch, int width, int p
 //
 // apply_f_ext(g_ctx) copies the user's wrench into the device buffer; reset_f_ext(g_ctx)
 // re-zeroes it after the launch so a later no-f_ext call sees a clean buffer
-// (the singleton is shared across calls). batch must be <= kMaxBatch.
+// (the singleton is shared across calls). A failed reset is put in `e` when the call has no
+// error yet, so this call reports it and not the next one. batch must be <= kMaxBatch.
 
 static inline int apply_f_ext(GridCtx *ctx, const T* f_ext, int batch) {
     GRID_RBD_CTX_LOCALS(ctx);
@@ -447,16 +448,17 @@ static inline int apply_f_ext(GridCtx *ctx, const T* f_ext, int batch) {
     const size_t n = (size_t)6 * grid::NUM_BODIES * batch;
     std::memcpy(g_data->h_f_ext, f_ext, n * sizeof(T));
     if (cudaMemcpy(g_data->d_f_ext, g_data->h_f_ext, n * sizeof(T),
-                   cudaMemcpyHostToDevice) != cudaSuccess) return 5;
+                   cudaMemcpyHostToDevice) != cudaSuccess) return grid_rbd_fail(5);
     return 0;
 }
 
-static inline void reset_f_ext(GridCtx *ctx, const T* f_ext, int batch) {
+static inline void reset_f_ext(GridCtx *ctx, const T* f_ext, int batch, cudaError_t &e) {
     GRID_RBD_CTX_LOCALS(ctx);
     if (!f_ext) return;
     const size_t n = (size_t)6 * grid::NUM_BODIES * batch;
     std::memset(g_data->h_f_ext, 0, n * sizeof(T));
-    cudaMemset(g_data->d_f_ext, 0, n * sizeof(T));
+    const cudaError_t reset = cudaMemset(g_data->d_f_ext, 0, n * sizeof(T));
+    if (e == cudaSuccess) e = reset;
 }
 
 // Force-producing kernels use the context output buffer on the default stream.
@@ -467,7 +469,9 @@ public:
         : device_(device), bytes_(static_cast<size_t>(batch) * 6 * grid::NUM_BODIES * sizeof(T)) {}
     GridForceOutput(const GridForceOutput&) = delete;
     GridForceOutput& operator=(const GridForceOutput&) = delete;
-    ~GridForceOutput() { if (device_) cudaMemset(device_, 0, bytes_); }
+    ~GridForceOutput() {   // the call has failed already: do not leave a second error for the next one
+        if (device_ && cudaMemset(device_, 0, bytes_) != cudaSuccess) (void)cudaGetLastError();
+    }
     cudaError_t clear() {
         cudaError_t result = cudaMemset(device_, 0, bytes_);
         if (result == cudaSuccess) device_ = nullptr;

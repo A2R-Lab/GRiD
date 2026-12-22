@@ -2132,14 +2132,17 @@ public:
         else if (rc == 15)
             m += " (model mutated between forward and backward; recompute the forward)";
         else if (rc >= 2000)
-            m += " (CUDA error " + cuda_err(rc - 2000) + ")";
+            m += " (CUDA error " + cuda_err(rc - 2000) + (rc == 2701 ?
+                 " at kernel LAUNCH: dynamic shared memory above the device cap, or too "
+                 "many registers for the thread count — lower the threads or build with "
+                 "a smaller resource tier)" : ")");
         else if (rc >= 200)
             m += " (CUDA error " + cuda_err(rc - 200) + " at kernel LAUNCH: "
                  "usually threads above the kernel's __launch_bounds__ or dynamic "
                  "shared memory above the device cap — lower threads or pick a "
                  "smaller tier via set_threads_for)";
         else if (rc >= 100)
-            m += " (CUDA error " + cuda_err(rc - 100) + " at kernel sync)";
+            m += " (CUDA error " + cuda_err(rc - 100) + " at kernel launch or sync)";
         return m;
     }
 

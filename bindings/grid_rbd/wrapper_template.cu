@@ -1187,10 +1187,9 @@ extern "C" int grid_rbd_fk_batched(long long ctx_id,
     static T* d_q_fk = nullptr;
     static T* d_pose7 = nullptr;
     if (!d_q_fk) {
-        T *staged_q = nullptr;
-        if (cudaMalloc(&staged_q, sizeof(T) * kMaxBatch * n) != cudaSuccess) return grid_rbd_fail(4);
-        if (cudaMalloc(&d_pose7, sizeof(T) * kMaxBatch * 7) != cudaSuccess) { cudaFree(staged_q); return grid_rbd_fail(4); }
-        d_q_fk = staged_q;   // last: the guard above must not see half a pair
+        // both or neither: the guard above must not see half a pair
+        if (cudaMalloc(&d_q_fk, sizeof(T) * kMaxBatch * n) != cudaSuccess) { d_q_fk = nullptr; return grid_rbd_fail(4); }
+        if (cudaMalloc(&d_pose7, sizeof(T) * kMaxBatch * 7) != cudaSuccess) { cudaFree(d_q_fk); d_q_fk = nullptr; return grid_rbd_fail(4); }
     }
     cudaMemcpy(d_q_fk, q, sizeof(T) * batch * n, cudaMemcpyHostToDevice);
 
@@ -1402,7 +1401,7 @@ extern "C" int grid_rbd_tool_fext(long long ctx_id, const T* q, const T* wrench,
     if (e != cudaSuccess) return grid_rbd_rc(e);
     if (cudaMemcpy(out, g_data->d_f_ext, (size_t)6 * grid::NUM_BODIES * batch * sizeof(T),
                    cudaMemcpyDeviceToHost) != cudaSuccess) return grid_rbd_fail(5);
-    return force_output.clear() == cudaSuccess ? 0 : 5;
+    return force_output.clear() == cudaSuccess ? 0 : grid_rbd_fail(5);
 }
 #else
 extern "C" int grid_rbd_tool_fext(const T*, const T*, int, const T*, T*, int) { return 3; }
@@ -1485,7 +1484,7 @@ extern "C" int grid_rbd_contact_fext(long long ctx_id, const T* q, const T* f_c,
     if (e != cudaSuccess) return grid_rbd_rc(e);
     if (cudaMemcpy(out, g_data->d_f_ext, (size_t)6 * grid::NUM_BODIES * batch * sizeof(T),
                    cudaMemcpyDeviceToHost) != cudaSuccess) return grid_rbd_fail(5);
-    return force_output.clear() == cudaSuccess ? 0 : 5;
+    return force_output.clear() == cudaSuccess ? 0 : grid_rbd_fail(5);
 }
 #else
 extern "C" int grid_rbd_contact_fext(const T*, const T*, T*, int) { return 3; }
@@ -1531,7 +1530,7 @@ extern "C" int grid_rbd_xfrc_to_link_wrench(long long ctx_id, const T* q, const 
     if (e == cudaSuccess) e = grid_rbd_take_error();
     if (e == cudaSuccess) e = cudaMemcpy(out, g_data->d_f_ext, (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T),
                                          cudaMemcpyDeviceToHost);
-    reset_f_ext(g_ctx, xfrc, batch);
+    reset_f_ext(g_ctx, xfrc, batch, e);
     return grid_rbd_rc(e);
 #else
     (void)ctx_id; (void)q; (void)xfrc; (void)out; (void)batch;
@@ -1567,7 +1566,7 @@ extern "C" int grid_rbd_world_wrench_gradient(long long ctx_id, const T* q, cons
     if (e == cudaSuccess) e = cudaDeviceSynchronize();
     if (e == cudaSuccess) e = grid_rbd_take_error();
     if (e == cudaSuccess) e = cudaMemcpy(out, d_C, out_bytes, cudaMemcpyDeviceToHost);
-    reset_f_ext(g_ctx, xfrc, batch);
+    reset_f_ext(g_ctx, xfrc, batch, e);
     cudaFree(d_C);
     return grid_rbd_rc(e);
 #else
@@ -1604,7 +1603,7 @@ extern "C" int grid_rbd_world_wrench_hessian(long long ctx_id, const T* q, const
     if (e == cudaSuccess) e = cudaDeviceSynchronize();
     if (e == cudaSuccess) e = grid_rbd_take_error();
     if (e == cudaSuccess) e = cudaMemcpy(out, d_H, out_bytes, cudaMemcpyDeviceToHost);
-    reset_f_ext(g_ctx, xfrc, batch);
+    reset_f_ext(g_ctx, xfrc, batch, e);
     cudaFree(d_H);
     return grid_rbd_rc(e);
 #else
@@ -1734,7 +1733,7 @@ extern "C" int grid_rbd_world_wrench_gradient_point(long long ctx_id, const T* q
     if (e == cudaSuccess) e = cudaDeviceSynchronize();
     if (e == cudaSuccess) e = grid_rbd_take_error();
     if (e == cudaSuccess) e = cudaMemcpy(out, d_C, out_bytes, cudaMemcpyDeviceToHost);
-    reset_f_ext(g_ctx, xfrc, batch);
+    reset_f_ext(g_ctx, xfrc, batch, e);
     cudaFree(d_C); cudaFree(d_point);
     return grid_rbd_rc(e);
 #else
@@ -1776,7 +1775,7 @@ extern "C" int grid_rbd_world_wrench_hessian_point(long long ctx_id, const T* q,
     if (e == cudaSuccess) e = cudaDeviceSynchronize();
     if (e == cudaSuccess) e = grid_rbd_take_error();
     if (e == cudaSuccess) e = cudaMemcpy(out, d_H, out_bytes, cudaMemcpyDeviceToHost);
-    reset_f_ext(g_ctx, xfrc, batch);
+    reset_f_ext(g_ctx, xfrc, batch, e);
     cudaFree(d_H); cudaFree(d_point);
     return grid_rbd_rc(e);
 #else
@@ -1883,7 +1882,7 @@ extern "C" int grid_rbd_forward_dynamics_armature_gradient(long long ctx_id, con
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
     if (e == cudaSuccess) e = grid_rbd_take_error();
-    reset_f_ext(g_ctx, f_ext, batch);
+    reset_f_ext(g_ctx, f_ext, batch, e);
     if (e != cudaSuccess) return grid_rbd_rc(e);
 
     std::memcpy(out, g_data->h_dqdd_da, (size_t)batch * grid::NUM_VEL * grid::NUM_ARMATURE_PARAMS * sizeof(T));
@@ -2426,7 +2425,7 @@ extern "C" int grid_rbd_idsva_so(long long ctx_id, const T* q, const T* qd, cons
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
     if (e == cudaSuccess) e = grid_rbd_take_error();
-    reset_f_ext(g_ctx, f_ext, batch);
+    reset_f_ext(g_ctx, f_ext, batch, e);
     if (e != cudaSuccess) return grid_rbd_rc(e);
 
     return 0;
@@ -2467,7 +2466,7 @@ extern "C" int grid_rbd_fdsva_so(long long ctx_id, const T* q, const T* qd, cons
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
     if (e == cudaSuccess) e = grid_rbd_take_error();
-    reset_f_ext(g_ctx, f_ext, batch);
+    reset_f_ext(g_ctx, f_ext, batch, e);
     if (e != cudaSuccess) return grid_rbd_rc(e);
 
     return 0;
@@ -2504,7 +2503,7 @@ extern "C" int grid_rbd_forward_dynamics(long long ctx_id, const T* q, const T* 
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
     if (e == cudaSuccess) e = grid_rbd_take_error();
-    reset_f_ext(g_ctx, f_ext, batch);
+    reset_f_ext(g_ctx, f_ext, batch, e);
     if (e != cudaSuccess) return grid_rbd_rc(e);
 
     unpack_rows(qdd_out, g_data->h_qdd, batch, grid::NUM_VEL, grid::NUM_JOINTS);
@@ -2542,7 +2541,7 @@ extern "C" int grid_rbd_aba(long long ctx_id, const T* q, const T* qd, const T* 
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
     if (e == cudaSuccess) e = grid_rbd_take_error();
-    reset_f_ext(g_ctx, f_ext, batch);
+    reset_f_ext(g_ctx, f_ext, batch, e);
     if (e != cudaSuccess) return grid_rbd_rc(e);
 
     unpack_rows(qdd_out, g_data->h_qdd, batch, grid::NUM_VEL, grid::NUM_JOINTS);
@@ -2591,7 +2590,7 @@ extern "C" int grid_rbd_inverse_dynamics(long long ctx_id, const T* q, const T* 
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
     if (e == cudaSuccess) e = grid_rbd_take_error();
-    reset_f_ext(g_ctx, f_ext, batch);
+    reset_f_ext(g_ctx, f_ext, batch, e);
     if (e != cudaSuccess) return grid_rbd_rc(e);
 
     unpack_rows(c_out, g_data->h_c, batch, grid::NUM_VEL, grid::NUM_JOINTS);
@@ -2643,7 +2642,7 @@ extern "C" int grid_rbd_inverse_dynamics_gradient(long long ctx_id, const T* q, 
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
     if (e == cudaSuccess) e = grid_rbd_take_error();
-    reset_f_ext(g_ctx, f_ext, batch);
+    reset_f_ext(g_ctx, f_ext, batch, e);
     if (e != cudaSuccess) return grid_rbd_rc(e);
 
     return 0;
@@ -2683,7 +2682,7 @@ extern "C" int grid_rbd_forward_dynamics_gradient(long long ctx_id, const T* q, 
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
     if (e == cudaSuccess) e = grid_rbd_take_error();
-    reset_f_ext(g_ctx, f_ext, batch);
+    reset_f_ext(g_ctx, f_ext, batch, e);
     if (e != cudaSuccess) return grid_rbd_rc(e);
 
     return 0;
@@ -2839,7 +2838,7 @@ extern "C" int grid_rbd_nonlinear_effects_mujoco(long long ctx_id, const T* q, c
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
     if (e == cudaSuccess) e = grid_rbd_take_error();
-    reset_f_ext(g_ctx, f_ext, batch);
+    reset_f_ext(g_ctx, f_ext, batch, e);
     if (e != cudaSuccess) return grid_rbd_rc(e);
     std::memcpy(out, g_data->h_c, (size_t)batch * grid::NUM_VEL * sizeof(T));
     return 0;
@@ -3294,7 +3293,7 @@ extern "C" int grid_rbd_idsva_so_mujoco(long long ctx_id, const T* q, const T* q
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
     if (e == cudaSuccess) e = grid_rbd_take_error();
-    reset_f_ext(g_ctx, f_ext, batch);
+    reset_f_ext(g_ctx, f_ext, batch, e);
     if (e != cudaSuccess) return grid_rbd_rc(e);
     return 0;
 }
@@ -3326,7 +3325,7 @@ extern "C" int grid_rbd_fdsva_so_mujoco(long long ctx_id, const T* q, const T* q
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
     if (e == cudaSuccess) e = grid_rbd_take_error();
-    reset_f_ext(g_ctx, f_ext, batch);
+    reset_f_ext(g_ctx, f_ext, batch, e);
     if (e != cudaSuccess) return grid_rbd_rc(e);
     return 0;
 }
@@ -3354,7 +3353,7 @@ extern "C" int grid_rbd_forward_dynamics_mujoco(long long ctx_id, const T* q, co
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
     if (e == cudaSuccess) e = grid_rbd_take_error();
-    reset_f_ext(g_ctx, f_ext, batch);
+    reset_f_ext(g_ctx, f_ext, batch, e);
     if (e != cudaSuccess) return grid_rbd_rc(e);
     unpack_rows(qdd_out, g_data->h_qdd, batch, grid::NUM_VEL, grid::NUM_JOINTS);
     return 0;
@@ -3381,7 +3380,7 @@ extern "C" int grid_rbd_aba_mujoco(long long ctx_id, const T* q, const T* qd, co
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
     if (e == cudaSuccess) e = grid_rbd_take_error();
-    reset_f_ext(g_ctx, f_ext, batch);
+    reset_f_ext(g_ctx, f_ext, batch, e);
     if (e != cudaSuccess) return grid_rbd_rc(e);
     unpack_rows(qdd_out, g_data->h_qdd, batch, grid::NUM_VEL, grid::NUM_JOINTS);
     return 0;
@@ -3421,7 +3420,7 @@ extern "C" int grid_rbd_inverse_dynamics_mujoco(long long ctx_id, const T* q, co
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
     if (e == cudaSuccess) e = grid_rbd_take_error();
-    reset_f_ext(g_ctx, f_ext, batch);
+    reset_f_ext(g_ctx, f_ext, batch, e);
     if (e != cudaSuccess) return grid_rbd_rc(e);
     unpack_rows(c_out, g_data->h_c, batch, grid::NUM_VEL, grid::NUM_JOINTS);
     return 0;
@@ -3456,7 +3455,7 @@ extern "C" int grid_rbd_inverse_dynamics_gradient_mujoco(long long ctx_id, const
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
     if (e == cudaSuccess) e = grid_rbd_take_error();
-    reset_f_ext(g_ctx, f_ext, batch);
+    reset_f_ext(g_ctx, f_ext, batch, e);
     if (e != cudaSuccess) return grid_rbd_rc(e);
     return 0;
 }
@@ -3486,7 +3485,7 @@ extern "C" int grid_rbd_forward_dynamics_gradient_mujoco(long long ctx_id, const
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
     if (e == cudaSuccess) e = grid_rbd_take_error();
-    reset_f_ext(g_ctx, f_ext, batch);
+    reset_f_ext(g_ctx, f_ext, batch, e);
     if (e != cudaSuccess) return grid_rbd_rc(e);
     return 0;
 }
