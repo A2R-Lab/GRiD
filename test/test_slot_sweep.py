@@ -437,6 +437,35 @@ def test_references_have_the_size_of_the_buffers(arm_header):
             f"{c}/{b}": 8 * o["width"] for c in spec["cases"] for b, o in spec["outputs"].items()}
 
 
+def test_a_base_quaternion_off_unit_norm_has_the_reference_of_the_unit_one():
+    """The generated code divides by the squared norm where it reads a quaternion, so a
+    caller's drifted one gives the result of the unit one, and the reference must too.
+
+    Three kinds of drift, in both conventions: longer, shorter, and a unit quaternion
+    rounded to single precision, which is what a float32 caller passes."""
+    from test.slot_sweep.reference import COMPOSED, model, references
+    programs = {s["operation"]: s for p, s in json.loads(MATRIX.read_text())["programs"].items()
+                if p.startswith("go2/float64/") and s["operation"] not in COMPOSED}
+    drifted = np.random.default_rng(22).uniform(-.8, .8, (3, 3, 19))
+    quaternion = drifted[:, 0, 3:7]
+    quaternion /= np.linalg.norm(quaternion, axis=1, keepdims=True)
+    quaternion[2] = quaternion[2].astype("f4")
+    quaternion[:2] *= [[1.25], [.8]]
+    unit = drifted.copy()
+    unit[:, 0, 3:7] /= np.linalg.norm(quaternion, axis=1, keepdims=True)
+    assert 1e-9 < abs(np.linalg.norm(quaternion[2]) - 1) < 1e-6
+    reference, moved = model("go2", True), {}
+    split = lambda values: {tuple(key.rsplit("/", 1)): v for key, v in values.items()}
+    for operation, spec in programs.items():
+        for case in set(spec["cases"]) & {"pin/shared", "mjx/shared"}:
+            one = dict(spec, cases=[case])
+            try:
+                check_reference(operation, one, split(references(one, drifted, reference)), references(one, unit, reference), 3)
+            except Bad as miss:
+                moved[operation, case] = str(miss)
+    assert len(programs) == 40 and not moved, "\n".join(f"{o} {m}" for (o, _), m in sorted(moved.items()))
+
+
 @pytest.mark.parametrize("operation", ["fdsva_so", "idsva_so", "inverse_dynamics_gradient", "forward_dynamics_gradient", "crba", "minv"])
 def test_small_entries_cannot_be_lost_under_large_ones(arm_header, operation):
     from test.slot_sweep.reference import model, references

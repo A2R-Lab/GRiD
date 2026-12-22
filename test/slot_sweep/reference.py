@@ -18,6 +18,23 @@ _G = dict(gravity=GRAVITY)
 _colmajor = lambda m: np.asarray(m).T.reshape(-1)
 
 
+def unit_base(q):
+    """``q`` (Pinocchio layout) with the quaternion of its floating base at unit norm.
+
+    The sweep's headers have the default semantics (``program.generate_header``): the
+    generated code divides by ``grid_quat_norm2`` wherever it reads a quaternion, in
+    ``grid_base_rotation`` and in the joint transforms, so a quaternion that is off unit
+    norm gives the result of the unit one. One rounded to single precision is off by 1e-7.
+    ``mujoco_convention`` and RBDReference's ``integrate`` write the rotation of a unit
+    quaternion and do not divide. A header generated with ``assume_unit_quaternions`` is
+    given unit quaternions by contract, and there this moves nothing by more than the
+    rounding of the caller's precision. The sweep generates none."""
+    q = np.array(q, np.float64)
+    quaternion = mj.FloatingRootLayout().quat_slice
+    q[quaternion] /= np.linalg.norm(q[quaternion])
+    return q
+
+
 class State:
     """One input row ``[q, v, third]`` read in one convention, as Pinocchio-frame values.
 
@@ -30,6 +47,9 @@ class State:
         q, v, third = row[0], row[1, :self.nv], row[2, :self.nv]
         if mujoco:
             q = mj.q_mjx_to_pin(q)
+        if reference.robot.floating_base:
+            q = unit_base(q)
+        if mujoco:
             self.R = mj.base_rotation(q)
             v = mj.v_mjx_to_pin(v, self.R)
         self.q, self.v, self.third = q, v, third
