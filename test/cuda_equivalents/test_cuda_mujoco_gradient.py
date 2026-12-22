@@ -28,6 +28,7 @@ pytestmark = [pytest.mark.cuda_equivalence, pytest.mark.robot_smoke, pytest.mark
 HERE = Path(__file__).parent
 RUNNER = HERE / "cuda_mujoco_gradient_runner.cu"
 STATES = 5
+TOLERANCE = 2e-3
 BUFFER = {"inverse_dynamics": "c", "inverse_dynamics_gradient": "dc_du", "forward_dynamics_gradient": "df_du"}
 
 
@@ -105,7 +106,7 @@ def launched(request, folder, reference):
 def close(got, want):
     assert np.isfinite(got).all()
     error = np.abs(got - want).max() / np.abs(want).max()
-    assert error < 2e-3, error
+    assert error < TOLERANCE, error
 
 
 @pytest.mark.parametrize("name", BUFFER)
@@ -118,9 +119,10 @@ def test_every_state_has_the_mujoco_answer(launched, reference, name, form):
         got = got[:, :nv]
     for row, values in zip(x, got):
         want = expected(reference, name, row)
-        # The answer this wrapper must not give: the same numbers read as Pinocchio's.
+        # The answer this wrapper must not give: the same numbers read as Pinocchio's. It has
+        # to lie well outside the tolerance, or the check below could not tell the two apart.
         other = expected(reference, name, row, mujoco=False)
-        assert np.abs(want - other).max() > 0.05 * np.abs(want).max()
+        assert np.abs(want - other).max() > 10 * TOLERANCE * np.abs(want).max()
         close(values, want)
 
 
