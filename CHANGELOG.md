@@ -26,7 +26,7 @@ repository. Everything below describes the packaged A2R-Lab releases.
   previous call's poses with no error; later NumPy calls on that thread then
   raised. Default settings were correct. The launcher, `ee_pose_fk_batched` in
   C++, now limits the count to what the kernel allows and checks the launch,
-  like the other launchers. Versions 0.6.0 to 0.7.7 are affected.
+  like the other launchers. Versions 0.5.0 to 0.7.7 have the unchecked launch.
   **Behaviour change:** in a default C++ build a refused launch now prints the
   error and exits the process; with `GRID_GPUERRCHK_NO_EXIT` it is recorded for
   `grid_consume_last_error()`. As in the other launchers, a CUDA error left
