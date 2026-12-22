@@ -223,23 +223,20 @@ Inline-CUDA entry points
 
 Every ``*_kernel<T, RESOURCE_TIER>`` takes the tier. The following device
 functions take the tier or a placement and a caller-provided
-``T *d_workspace``:
+``T *d_workspace``. Their full argument lists are in the interface list at the
+top of the generated header. Where a function takes both, ``d_f_ext`` precedes
+``gravity``.
 
-* ``fdsva_so_contract<T, SCRATCH_IN_SMEM>(s_df2, s_idsva_so, s_Minv,
-  s_df_du, s_XImats, s_temp, d_workspace, gravity)``. The 4·nv³ scratch is in
+* ``fdsva_so_contract<T, SCRATCH_IN_SMEM>``. The 4·nv³ scratch is in
   ``s_temp`` or in ``d_workspace``.
-* ``forward_dynamics_gradient_device<T, RESOURCE_TIER>(s_df_du,
-  s_q, s_qd, [s_qdd, s_Minv | s_u], d_robotModel, gravity,
-  d_workspace)``. The whole ``s_temp`` arena follows the tier.
-* ``inverse_dynamics_gradient_device<T, RESOURCE_TIER>(s_dc_du,
-  s_q, s_qd, [s_qdd], d_robotModel, gravity, d_workspace)``. The whole
-  ``s_temp`` arena follows the tier.
-* ``end_effector_pose_hessian_device<T, RESOURCE_TIER>
-  (s_d2eePos, s_deePos, s_q, d_robotModel, d_workspace)``. The
-  ``s_d2eeTemp`` slot (the 2*16*num_ees*n² part) follows the tier; the rest
-  stays in shared memory at every tier.
-* ``idsva_so_device<T, RESOURCE_TIER>(s_idsva_so, s_q, s_qd, s_qdd,
-  d_robotModel, gravity, d_workspace)``. It calls the world-frame inner for a
+* ``forward_dynamics_gradient_device<T, SCRATCH_IN_SMEM, USE_DA_DF_SPILL>`` and
+  ``inverse_dynamics_gradient_device<T, SCRATCH_IN_SMEM, USE_DA_DF_SPILL>``.
+  The whole ``s_temp`` arena follows ``SCRATCH_IN_SMEM``. ``USE_DA_DF_SPILL``
+  moves only the acceleration and force derivative bands, to ``d_temp_spill``.
+* ``end_effector_pose_hessian_device<T, RESOURCE_TIER>``. The part of its
+  scratch that grows with ``num_ees*n²`` follows the tier. The rest stays in
+  shared memory at every tier.
+* ``idsva_so_device<T, RESOURCE_TIER>``. It calls the world-frame inner for a
   floating base, for any robot with a spherical joint and for a fixed base
   with ``nv >= NV_FIXED_WORLD_THRESHOLD`` (20), and the body-frame inner
   otherwise, selected at generation time (:ref:`dynamics-idsva`). The inner scratch follows the tier.

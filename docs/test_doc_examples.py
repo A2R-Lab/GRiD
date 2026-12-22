@@ -423,3 +423,28 @@ def test_inverse_dynamics_trace_matches_the_generated_header(tmp_path):
     for _, mass, distance, product in rows:
         assert float(mass) * sum(map(float, distance.split("+"))) == pytest.approx(float(product), abs=1e-9)
     assert 9.81 * sum(float(row[3]) for row in rows) == pytest.approx(-tau[1], abs=1e-4)
+
+
+def test_documented_placement_parameters_match_the_generated_signatures(tmp_path):
+    """Each device function of the tier page is listed with the template parameters the header gives it."""
+    import contextlib
+    import io
+
+    from grid_codegen.GRiDCodeGenerator import GRiDCodeGenerator
+    from grid_rbd import example_urdf
+    from URDFParser import URDFParser
+
+    page = (ROOT / "docs/source/user_guide/cuda/resource_tier_system.rst").read_text()
+    section = page.split("Inline-CUDA entry points\n---", 1)[1].split("\n.. _", 1)[0]
+    listed = re.findall(r"``(\w+_(?:device|contract))<T, ([\w, ]+)>", section)
+    assert len(listed) == 5
+    with contextlib.redirect_stdout(io.StringIO()):
+        robot = URDFParser().parse(str(example_urdf("iiwa14")))
+        GRiDCodeGenerator(robot).gen_all_code(output_path=str(tmp_path / "grid.cuh"), algorithm_list=[
+            "fdsva_so", "forward_dynamics_gradient", "end_effector_pose_hessian"])
+    header = (tmp_path / "grid.cuh").read_text()
+    for name, parameters in listed:
+        template = re.search(rf"template <typename T, ([^>]*)>\s+__device__[^\n]*\n\s*void {name}\(", header)
+        assert template, name
+        names = [part.split("=")[0].split()[-1] for part in template.group(1).split(",")]
+        assert parameters.split(", ") == names, name

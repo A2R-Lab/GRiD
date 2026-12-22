@@ -261,17 +261,19 @@ addition to the standard inputs:
    template <typename T,
              bool SCRATCH_IN_SMEM = true,        // s_temp pool location
              bool FD_GRAD_USE_SPILL = false,     // selective spill bits
-             bool CONTRACT_IN_SMEM = true>       // (fdsva_so only)
+             bool CONTRACT_IN_SMEM = true,       // (fdsva_so only)
+             bool IDSVA_COLD_IN_SMEM = true>     // (fdsva_so only)
    __device__ __forceinline__
    void fdsva_so_device(
        T *s_df2, T *s_idsva_so, T *s_Minv, T *s_df_du, T *s_qdd,
        const T *s_q, const T *s_qd, const T *s_u,
-       /* XImats helpers */
+       T *s_XImats, int *s_topology_helpers,
        T *s_temp,              // smem pool; ignored when !SCRATCH_IN_SMEM
        T *d_workspace,         // global pool; ignored when SCRATCH_IN_SMEM
        T *d_fd_grad_spill,     // band-spill region; nullptr unless FD_GRAD_USE_SPILL
        T *s_fdsva_temp,        // contraction scratch; per CONTRACT_IN_SMEM
-       const robotModel<T> *d_robotModel, const T gravity);
+       const robotModel<T> *d_robotModel, T *d_f_ext, const T gravity,
+       T *d_idsva_cold_spill = nullptr);
 
 The kernel emitter passes per-tier ``true``/``false`` literals for the
 template flags and threads the right ``d_workspace`` offsets in. Inline-CUDA

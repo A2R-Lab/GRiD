@@ -34,7 +34,7 @@ library and returns a handle bound to it, on the numpy, jax and torch handles.
    * - Isolation
      - The context has its own arena, allocator pool, tables and launch
        overrides. A mutation of one context (``set_inertia_params``,
-       ``attach_tool``, ``set_threads_for``, …) is invisible to the others,
+       ``attach_tool``, ``set_threads_per_block``, …) is invisible to the others,
        and an allocation failure in one leaves the others usable.
    * - Ownership
      - The handle is the one owner of its context. A jax or torch view
@@ -87,7 +87,7 @@ Mutation, model versions and autograd
 Compute calls hold their context's admission lock shared. Every model mutation
 (``set_inertia_params``, ``set_transform_params``, ``set_joint_dynamics``,
 ``attach_tool``, ``detach_tool``) and every launch override
-(``set_threads_per_block``, ``set_threads_for``, …) holds it exclusive. A
+(``set_threads_per_block``, ``apply_batch_overlay``, …) holds it exclusive. A
 mutation is therefore ordered after every admitted call and before every later
 one: a thread calling ``forward_dynamics`` while another swaps the inertia
 table sees the old or the new model, never a torn table.

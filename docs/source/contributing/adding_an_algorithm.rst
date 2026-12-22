@@ -124,8 +124,7 @@ Step-by-step recipe (worked example: ``fdsva_so``)
      robots' tiers are byte-identical; the first body line is the
      ``if constexpr`` repoint.
    - Use the existing block-cooperative GLASS primitives
-     (``glass::gemv``, ``glass::gemm``, ``glass::invertMatrix_dense``,
-     ``glass::cholDecomp_InPlace``, ``glass::trsm``) rather than
+     (``glass::gemv``, ``glass::gemm``, ``glass::trsm``) rather than
      hand-written loops. The codegen helpers (``grid_linalg_gemm`` etc.) wrap
      them with a consistent signature.
 
@@ -239,7 +238,7 @@ Step-by-step recipe (worked example: ``fdsva_so``)
 #. Cross-check shape conventions.
 
    GRiD outputs are typically column-major (Fortran-order) on
-   ``s_temp`` / ``s_M`` / ``s_d2eePos`` etc. The CUDA equivalence
+   ``s_temp`` / ``s_M`` / ``s_end_effector_pose_hessian`` etc. The CUDA equivalence
    runner has shape-aware comparators in
    ``test/cuda_equivalents/test_cuda_executable_equivalence.py``; an
    algorithm with a non-standard output shape adds it there. The
