@@ -5,7 +5,7 @@ The observations never come from the estimator. A preloaded recorder
 handle. ``memory_probe.cu`` compiles the generated constructors against counting
 allocators, which reads the compiled sizes at capacities nobody wants to allocate.
 
-``python -m test.memory_trace handle <robot> <selection> <dtype> <backend> <out.json>``
+``python -m test.python_wrappers.memory_trace handle <robot> <selection> <dtype> <backend> <out.json>``
 runs one handle under the recorder.
 """
 from __future__ import annotations
@@ -75,6 +75,50 @@ def differences(claimed, observed):
     return out
 
 
+def handle_differences(generated, record):
+    """Reconcile a report with one ``run_handle`` record. Returns ``{stage: [disagreement, ...]}``."""
+    from grid_rbd import _memory
+
+    found = {}
+    if record["backend"] != "numpy":
+        report = _memory._report(generated, CAPACITY, backend=record["backend"])
+        device = report["contexts"][0]["device"]
+        claimed = (device["arena_slab_bytes"],) * 2
+        observed = (record["slab_bytes"], record["slab_used"])
+        found["slab"] = [] if claimed == observed else [f"slab reported with {claimed[0]} bytes, sized and used {observed}"]
+        # The framework allocates its own arrays in between, so the tables need only appear in order.
+        sizes = iter(read_events(record["first_call"])[0]["device"])
+        found["tables"] = [f"{t['name']} not allocated" for t in device["tables"] if t["bytes"] not in sizes]
+        return found
+    report = _memory._report(generated, CAPACITY, extra_contexts=(1, 3, 8))
+    default, *extra = report["contexts"]
+    nothing = {kind: [] for kind in ("device", "pinned", "pageable", "other")}
+    found["register"] = differences(nothing, read_events(record["register"])[0])
+    found["default"] = differences(expected_allocations(default), read_events(record["default"])[0])
+    if record["profile"]["arena_bytes"] != default["device"]["arena_slab_bytes"]:
+        found["default"].append(f"the library counts {record['profile']['arena_bytes']} aligned arena bytes")
+    live, released = read_events(record["tail_calls"])
+    found["tail_calls"] = differences(nothing, live) + [f"released {r}" for r in released]
+    for slots, context in zip((1, 3, 8), extra):
+        seen = record["extra"][str(slots)]
+        opened, _ = read_events(seen["opened"])
+        found[f"context_{slots}"] = differences(expected_allocations(context), opened)
+        if seen["arena_bytes"] != context["device"]["arena_slab_bytes"] or seen["workspace_slots"] != min(slots, CAPACITY):
+            found[f"context_{slots}"].append(f"the library counts {seen['arena_bytes']} bytes at {seen['workspace_slots']} slots")
+        left, _ = read_events(seen["opened"] + seen["closed"])
+        found[f"context_{slots}_closed"] = differences(nothing, left)
+    by_call = {"plant_step_hessian": [i for i in report["lazy"] if i["lifetime"] == "context"],
+               "fk_batched": [i for i in report["lazy"] if i["lifetime"] == "process"], "world_wrench_hessian": []}
+    for call, text in record["lazy"].items():
+        live, released = read_events(text)
+        found[call] = differences({**nothing, "device": by_call[call]}, live)
+        if call == "world_wrench_hessian":     # freed before the call returns, sized by its three states
+            bound = next(i["bytes"] for i in report["lazy"] if i["name"] == "grid_rbd_world_wrench_hessian.d_H")
+            if [r[1] for r in released] != [bound * 3 // CAPACITY]:
+                found[call].append(f"call buffers {released}, bound {bound}")
+    return found
+
+
 def build_recorder(folder):
     """Compile the preloaded recorder with the CUPTI package that PyTorch installs."""
     spec = find_spec("nvidia.cuda_cupti")
@@ -94,9 +138,36 @@ def run_handle(recorder, robot, selection, dtype, backend, out):
     """Use one compiled handle in a fresh process under the recorder and return its observations."""
     env = dict(os.environ, LD_PRELOAD=str(recorder), XLA_PYTHON_CLIENT_PREALLOCATE="false")
     env.pop("GRID_WORKSPACE_TIMESTEP_SLOTS", None)
-    subprocess.run([sys.executable, "-W", "ignore", "-m", "test.memory_trace", "handle", robot, selection, dtype,
-                    backend, str(out)], check=True, env=env, cwd=HERE.parent)
+    subprocess.run([sys.executable, "-W", "ignore", "-m", "test.python_wrappers.memory_trace", "handle", robot, selection, dtype,
+                    backend, str(out)], check=True, env=env, cwd=HERE.parents[1])
     return json.loads(Path(out).read_text())
+
+
+def build_probe(folder, robot, selection, dtype):
+    """Compile the generated constructors of one registration against counting allocators."""
+    import grid_rbd
+    from grid_assets import robot_urdf
+    from grid_codegen.nvcc_flags import kernel_flags
+    from grid_rbd._compile import find_nvcc, generate_grid_cuh
+    from test.cuda_equivalents.command_cache import cached_nvcc_run
+
+    folder, urdf = Path(folder), robot_urdf(robot)
+    plan = grid_rbd.warm_robot(robot, str(urdf), plan_only="options", **options(robot, selection, dtype, cuda_arch=120))
+    generate_grid_cuh(Path(urdf), plan["code_options"], folder / "grid.cuh")
+    program = folder / "memory_probe"
+    done = cached_nvcc_run([find_nvcc(), *kernel_flags(), "-arch=sm_120", f"-DPROBE_T={'double' if dtype == 'float64' else 'float'}",
+                            "-I", str(folder), "-o", str(program), str(HERE / "memory_probe.cu")],
+                           cwd=folder, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr[-4000:]
+    return program
+
+
+def run_probe(program, states, slots, free_bytes=0):
+    """The compiled sizes at one capacity: ``(live allocations, fitted slots, slab bytes or None)``."""
+    lines = subprocess.check_output([str(program), str(states), str(slots), str(free_bytes)], text=True).splitlines()
+    rest = {name: int(value) for name, value in (l.split() for l in lines if l.startswith("sl"))}
+    live, _ = read_events("\n".join(l for l in lines if not l.startswith("sl")))
+    return live, rest["slots"], rest.get("slab")
 
 
 def _process_mib():

@@ -17,7 +17,7 @@ import grid_rbd
 from grid_assets import robot_urdf
 from grid_codegen import memory_plan
 from grid_rbd import _memory
-from test.memory_trace import CAPACITY, ROBOTS, SELECTIONS, differences, expected_allocations, options, read_events
+from test.python_wrappers.memory_trace import CAPACITY, ROBOTS, SELECTIONS, differences, expected_allocations, options, read_events
 
 REPO = Path(__file__).resolve().parents[1]
 GIB = 2**30
