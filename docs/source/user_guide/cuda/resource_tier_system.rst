@@ -363,6 +363,8 @@ To call an inner inline:
    everything in shared memory.
 #. Call ``<algo>_inner<T, placement>(..., s_temp, d_workspace, ...)``.
 
+.. _inline-cuda-entry-points:
+
 Inline-CUDA entry points
 ------------------------
 

@@ -30,8 +30,10 @@ the innermost device function. Every layer above it is a thin wrapper.
      - Nothing on the device. The wrapper copies in and out, sets
        shared-memory attributes and launches.
    * - A kernel for your own launch
-     - ``grid::<algo>_kernel<T, TIER>``
-     - Grid and block dimensions, dynamic shared-memory bytes, streams.
+     - ``grid::<algo>_kernel<T, ...>``
+     - Grid and block dimensions, dynamic shared-memory bytes, streams. The
+       template line differs between kernels
+       (:ref:`inline-cuda-entry-points`).
    * - A routine inside your own kernel
      - ``grid::<algo>_inner<T, PLACEMENT>``, ``_device``
      - Shared-memory arenas, scratch placement, syncs.
