@@ -58,8 +58,9 @@ physics, use ``load_robot`` or ``register_robot`` with the source again.
 
 This CPU preview assumes an SM 120 GPU. Set the target architecture to
 match your deployment. A failed build stores nothing: the exception carries the
-compiler output (:doc:`troubleshooting`). ``robot.build.log`` is written for
-builds that succeed. Use ``list_registered()`` to inspect named builds.
+compiler output (:doc:`troubleshooting`). ``robot.build.log`` is kept for
+builds that succeed; while a build runs it is in a temporary directory that the
+build notice names. Use ``list_registered()`` to inspect named builds.
 
 .. list-table::
    :header-rows: 1

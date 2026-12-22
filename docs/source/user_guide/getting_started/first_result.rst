@@ -32,7 +32,8 @@ Run :download:`first_result_iiwa14.py <../../../../examples/first_result_iiwa14.
    :language: python
 
 The first run generates the CUDA code for the KUKA iiwa14 and compiles it,
-which can take several minutes. Watch the build notice for progress. Later runs
+which can take several minutes. The build notice names a log file that receives
+a line for each part as it finishes. Later runs
 reuse the cached build when the inputs match. :doc:`building_and_caching` covers
 where the cache lives and what invalidates it.
 

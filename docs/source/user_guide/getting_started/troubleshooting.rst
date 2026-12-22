@@ -37,7 +37,8 @@ Installation and the first build
        ``GRID_RBD_BUILD_JOBS=1``, or request fewer algorithms with
        ``algorithm_list=``. If the error names a C++ standard or the host
        compiler, see the requirements on :doc:`installation`. A failed build
-       stores nothing, so there is no ``robot.build.log`` to open.
+       stores nothing: the ``robot.build.log`` that the build notice names is
+       removed with it.
    * - ``no FFI-autotuned thread config for ...``
      - A warning, not an error. There is no tuned thread count for this robot,
        so GRiD uses a default. The results are the same
@@ -60,7 +61,9 @@ Installation and the first build
        the cause (:doc:`../python/jax_and_pytorch`).
 
 A first build takes minutes and prints one notice when it starts and one when it
-ends. Later calls with the same inputs load the stored library.
+ends. The first notice gives the path of a ``robot.build.log`` that receives a
+line for each part as it finishes. Later calls with the same inputs load the
+stored library.
 :ref:`Build times <robot-build-costs>` lists what we measured.
 
 .. _troubleshooting-rebuild:

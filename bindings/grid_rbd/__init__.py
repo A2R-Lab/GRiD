@@ -519,7 +519,8 @@ def _build_notice_start(name: str, meta: dict, gen_dir: Path, cache_dir: Path,
         reuse = f"The result is cached under {cache_dir} for every later run"
     _notice(f"grid_rbd: compiling the dynamics of {name!r} ({nv} velocity DOF) — {build} "
             f"of {units} units on up to {_build_jobs()} cores, {size}. "
-            f"{reuse}. See robot.build.log in the cache entry for progress.")
+            f"{reuse}. Each finished unit adds a line to {gen_dir / 'robot.build.log'}; that file moves "
+            f"into the cache entry when the build succeeds and is removed if it fails.")
 
 
 def _build_notice_end(name: str, secs: float, cache_dir: Path, untracked_inputs: tuple[str, ...]) -> None:

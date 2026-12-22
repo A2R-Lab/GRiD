@@ -160,3 +160,88 @@ def test_the_launch_hint_names_a_public_method(library, rc):
     assert len(owners) == 2
     for owner in owners:
         assert callable(getattr(owner, "set_threads_per_block")), owner
+
+
+# ─── 4. the build notice ─────────────────────────────────────────────────────
+
+class _Compiler:
+    """Stands in for nvcc; at every unit it looks for each file the notice named."""
+
+    def __init__(self, notices, fail=False):
+        self.notices, self.fail, self.present = notices, fail, []
+
+    def named(self):
+        (start,) = [n for n in self.notices if "compiling the dynamics" in n]
+        return [Path(p) for p in re.findall(r"(/\S*robot\.build\.log)", start)]
+
+    def __call__(self, cmd, *args, **kwargs):
+        out = Path(cmd[cmd.index("-o") + 1])
+        if "-c" in cmd:
+            self.present.append([p.is_file() for p in self.named()])
+        out.write_bytes(b"stand-in")
+
+        class Result:
+            returncode = 1 if self.fail and "-c" in cmd else 0
+        return Result()
+
+
+@pytest.fixture
+def notices(monkeypatch):
+    seen = []
+
+    class Collect(logging.Handler):
+        def emit(self, record):
+            seen.append(record.getMessage())
+
+    handler = Collect()
+    logging.getLogger("grid_rbd").addHandler(handler)
+    monkeypatch.delenv("GRID_RBD_QUIET", raising=False)
+    yield seen
+    logging.getLogger("grid_rbd").removeHandler(handler)
+
+
+def _unit_build(compiler, monkeypatch, stubs):
+    """Generation stays the stub; the units are built by the real _build_units."""
+    def generate(urdf_path, options, out_dir):
+        meta = stubs.generate_sources(urdf_path, options, out_dir)
+        for unit in ("wrapper_core", "wrapper_kinematics", "wrapper_dyn_values"):
+            (Path(out_dir) / f"{unit}.cu").write_text(f"// {unit}\n")
+        return meta
+
+    def compile_sources(gen_dir, meta, options, *, cuda_arch, max_batch, object_cache_dir=None, reuse_objects=True, **_):
+        _compile._build_units(["/stand-in/nvcc", "-O3"], Path(gen_dir), Path(gen_dir) / "robot.so", f"sm_{cuda_arch}",
+                              object_cache_dir=object_cache_dir, reuse_objects=reuse_objects)
+        return stubs.compile_sources(gen_dir, meta, options, cuda_arch=cuda_arch, max_batch=max_batch,
+                                     torch_op_key=None, build_inputs=None)
+
+    monkeypatch.setattr(_compile.subprocess, "run", compiler)
+    monkeypatch.setattr(_cache, "_host_driver_version", lambda exe: "stand-in compiler")
+    monkeypatch.setattr(grid_rbd, "generate_sources", generate)
+    monkeypatch.setattr(grid_rbd, "compile_sources", compile_sources)
+
+
+def test_the_build_notice_names_a_log_that_exists_while_the_build_runs(stubs, notices, monkeypatch):
+    compiler = _Compiler(notices)
+    _unit_build(compiler, monkeypatch, stubs)
+    _, so_path, _ = grid_rbd.warm_robot("noticed", urdf_string=URDF_OK, cache_dir=stubs.cache_dir, cuda_arch=ARCH)
+    (start,) = [n for n in notices if "compiling the dynamics" in n]
+    assert "robot.build.log" in start
+    assert len(compiler.present) == 3 and all(present == [True] for present in compiler.present), \
+        "the notice names no file that is there to read while the build runs"
+    (log,) = compiler.named()
+    # what the notice says happens to it afterwards
+    assert not log.exists() and "[wrapper_core] rc=0" in (so_path.parent / "robot.build.log").read_text()
+    assert "cache entry" in start and "succe" in start
+
+
+def test_the_log_named_by_the_build_notice_goes_with_a_failed_build(stubs, notices, monkeypatch):
+    compiler = _Compiler(notices, fail=True)
+    _unit_build(compiler, monkeypatch, stubs)
+    with pytest.raises(RuntimeError, match="The CUDA compiler failed"):
+        grid_rbd.warm_robot("noticed", urdf_string=URDF_OK, cache_dir=stubs.cache_dir, cuda_arch=ARCH)
+    assert compiler.present and all(present == [True] for present in compiler.present), \
+        "the notice names no file that is there to read while the build runs"
+    (log,) = compiler.named()
+    assert not log.exists() and not list(stubs.cache_dir.glob("store/*/robot.build.log"))
+    (start,) = [n for n in notices if "compiling the dynamics" in n]
+    assert re.search(r"removed if (the build|it) fails", start)
