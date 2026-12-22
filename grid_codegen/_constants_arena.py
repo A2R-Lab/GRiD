@@ -2046,8 +2046,8 @@ def gen_init_gridData(self):
                   # workspace auto-fit and be counted in the device slab.
                   + ([
                   "#if !defined(GRID_ALLOC_GATE) || GRID_ALLOC_FORWARD_DYNAMICS_ARMATURE_GRADIENT",
-                  "gpuErrchk(cudaMalloc((void**)&hd_data->d_dqdd_da, sizeof(T)*(NUM_ARMATURE_PARAMS ? NUM_VEL*NUM_ARMATURE_PARAMS*NUM_TIMESTEPS : 1)));",
-                  "hd_data->h_dqdd_da = grid_host_alloc<T>(sizeof(T)*(NUM_ARMATURE_PARAMS ? NUM_VEL*NUM_ARMATURE_PARAMS*NUM_TIMESTEPS : 1));",
+                  "gpuErrchk(cudaMalloc((void**)&hd_data->d_dqdd_da, sizeof(T)*(NUM_ARMATURE_PARAMS ? size_t(NUM_VEL)*NUM_ARMATURE_PARAMS*NUM_TIMESTEPS : 1)));",
+                  "hd_data->h_dqdd_da = grid_host_alloc<T>(sizeof(T)*(NUM_ARMATURE_PARAMS ? size_t(NUM_VEL)*NUM_ARMATURE_PARAMS*NUM_TIMESTEPS : 1));",
                   "#endif",
                   ] if "forward_dynamics_armature_gradient" in getattr(self, "generated_algorithms", ()) else [])
                   + [
