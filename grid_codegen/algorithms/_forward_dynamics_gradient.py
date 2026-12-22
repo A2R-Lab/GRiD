@@ -1,6 +1,6 @@
 from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
 from grid_codegen.kernel_sigs import HostSpec, kernel_definition
-from grid_codegen.helpers._code_generation_helpers import gen_emit_host_result_transfer, _gen_mjx_build_R_lines, gen_workspace_cast_expr, gen_workspace_repoint_line, host_mode_flags, host_std_func_params, wrap_host_single_call_timing
+from grid_codegen.helpers._code_generation_helpers import _no_licm_barrier, gen_emit_host_result_transfer, _gen_mjx_build_R_lines, gen_workspace_cast_expr, gen_workspace_repoint_line, host_mode_flags, host_std_func_params, wrap_host_single_call_timing
 
 
 def gen_forward_dynamics_gradient_inner_temp_mem_size(self, use_qdd_Minv_input = False):
@@ -502,16 +502,22 @@ def _emit_forward_dynamics_gradient_kernel_body_for_flags(self, nq, nv, use_sele
             self.gen_add_code_line("T *d_df_du_k = d_df_du;")
         if use_selective_spill:
             self.gen_add_code_line(gen_workspace_repoint_line("d_temp_spill"))
+        def convert_inputs():
+            if mjx_kernel:
+                self.gen_add_code_line("if constexpr (MUJOCO_OUTPUT) {", True)
+                self.gen_mjx_input_convert(q_name="s_q", qd_name="s_qd", u_name="s_u")
+                self.gen_add_end_control_flow()
+        if _no_licm_barrier():
+            convert_inputs()  # the repetitions reload nothing, so once
         self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
         if use_qdd_Minv_input:
             self.gen_anti_licm_input_reload("q_qd", str(2*nq), "qdd", str(nv), "Minv", str(nv*nv))
         else:
             self.gen_anti_licm_input_reload("q_qd_u", str(3*nq))
+        if not _no_licm_barrier():
+            convert_inputs()  # each repetition has just reloaded the caller's inputs
         # device owns s_temp placement (whole-pool global path = SCRATCH_IN_SMEM=false).
-        # Single-timing forwards MUJOCO_OUTPUT (perf only; the input-convert is
-        # omitted here -- the anti-LICM loop reloads raw inputs each rep, so a one-
-        # shot convert would not apply; correctness is validated via the full kernel).
         self.gen_forward_dynamics_gradient_device_function_call(
             use_qdd_Minv_input,
             scratch_in_smem_expr = ("false" if use_global_temp else "true"),
@@ -581,12 +587,13 @@ def gen_forward_dynamics_gradient_host(self, mode = 0):
     # MUJOCO_OUTPUT (floating + non-mimic/skew) host template flag: forwarded ONLY
     # to the u-input kernel launch (the mjx-capable overload). Added LAST so
     # existing positional template args are unaffected; default false -> byte-
-    # identical. The qdd-Minv-input launch never carries it (mjx computes qdd/Minv
-    # internally from u).
+    # identical. The qdd-Minv-input launch has no conversion of either input, so the
+    # flag with USE_QDD_MINV_FLAG does not compile.
     mjx_host = (self.robot.floating_base
                 and not (self.robot_has_mimic_joints() or self.robot.robot_has_skew_axis()))
     gen_host_wrapper(self, host, single_call_timing, compute_only,
-        mujoco=mjx_host, compressed=False, extra_tparams='bool USE_QDD_MINV_FLAG = false, ')
+        mujoco=mjx_host, compressed=False, extra_tparams='bool USE_QDD_MINV_FLAG = false, ', mujoco_needs=("!USE_QDD_MINV_FLAG",
+            "MUJOCO_OUTPUT needs USE_QDD_MINV_FLAG=false, which computes the acceleration and Minv from the applied force."))
     # the u-input launch is the mjx-capable overload: name the tier positionally
     # to reach the trailing MUJOCO_OUTPUT flag.
     u_kernel_tmpl = "forward_dynamics_gradient_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "forward_dynamics_gradient_kernel<T, RESOURCE_TIER>"

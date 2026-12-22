@@ -1063,10 +1063,14 @@ def gen_inverse_dynamics_host(self, mode = 0):
     self.gen_add_func_doc("Compute the RNEA (Recursive Newton-Euler Algorithm)",\
                           func_notes,func_params,None)
     # MUJOCO_OUTPUT (floating only) host template flag: forwarded to the with-qdd
-    # kernel launch (the only mjx-capable overload). Added LAST so existing
-    # positional template args are unaffected; default false -> byte-identical.
+    # kernel launch (the only mjx-capable overload) and refused without USE_QDD_FLAG.
+    # The other kernel is specialised to a zero Pinocchio acceleration, and a zero
+    # qacc is -omega x v in that frame. Added LAST so existing positional template
+    # args are unaffected.
     mjx_host = gen_host_wrapper(self, host, single_call_timing, compute_only,
-        extra_tparams='bool USE_QDD_FLAG = false, ')
+        extra_tparams='bool USE_QDD_FLAG = false, ', mujoco_needs=("USE_QDD_FLAG",
+            "MUJOCO_OUTPUT needs USE_QDD_FLAG=true and the acceleration in h_qdd (d_qdd for _compute_only). "
+            "Zeros there are a zero qacc, which is not a zero Pinocchio acceleration. nonlinear_effects<...> takes none."))
     func_call_start = "inverse_dynamics_kernel<T, RESOURCE_TIER><<<block_dimms,thread_dimms,INVERSE_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T>()>>>(hd_data->d_c,hd_data->d_q_qd,stride_q_qd,"
     # the with-qdd launch is the mjx-capable overload: forward MUJOCO_OUTPUT (and
     # the caller-chosen tier, which it must name positionally to reach the trailing flag).

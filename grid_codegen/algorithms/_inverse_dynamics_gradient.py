@@ -1,7 +1,7 @@
 from grid_codegen.helpers._call_arguments import call_arguments, ordered_arguments
 from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
 from grid_codegen.kernel_sigs import HostSpec, kernel_definition
-from grid_codegen.helpers._code_generation_helpers import _gen_mjx_build_R_lines, gen_launch_pair, gen_emit_host_result_transfer, gen_workspace_cast_expr, gen_workspace_repoint_line, host_mode_flags, host_q_qd_input_transfer_lines, host_std_func_params, wrap_host_single_call_timing
+from grid_codegen.helpers._code_generation_helpers import _no_licm_barrier, _gen_mjx_build_R_lines, gen_launch_pair, gen_emit_host_result_transfer, gen_workspace_cast_expr, gen_workspace_repoint_line, host_mode_flags, host_q_qd_input_transfer_lines, host_std_func_params, wrap_host_single_call_timing
 
 
 from grid_codegen.helpers._topology_helpers import _jd_alpha_fold
@@ -1748,16 +1748,22 @@ def _emit_inverse_dynamics_gradient_kernel_body_for_flags(self, NUM_POS, n, use_
             self.gen_kernel_load_inputs("q_qd",str(n + NUM_POS))
         if use_selective_spill:
             self.gen_add_code_line(gen_workspace_repoint_line("d_temp_spill"))
+        def convert_inputs():
+            if mjx_kernel:
+                self.gen_add_code_line("if constexpr (MUJOCO_OUTPUT) {", True)
+                self.gen_mjx_input_convert(q_name="s_q", qd_name="s_qd", qdd_name="s_qdd")
+                self.gen_add_end_control_flow()
+        if _no_licm_barrier():
+            convert_inputs()  # the repetitions reload nothing, so once
         self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
         if use_qdd_input:
             self.gen_anti_licm_input_reload("q_qd",str(n + NUM_POS),"qdd",str(n),feedback_from="dc_du", feedback_count=n*2*n)
         else:
             self.gen_anti_licm_input_reload("q_qd",str(n + NUM_POS),feedback_from="dc_du", feedback_count=n*2*n)
+        if not _no_licm_barrier():
+            convert_inputs()  # each repetition has just reloaded the caller's inputs
         # device owns s_temp placement (whole-pool global path = SCRATCH_IN_SMEM=false).
-        # Single-timing forwards MUJOCO_OUTPUT (perf only; the input-convert is
-        # omitted here — the anti-LICM loop reloads raw inputs each rep, so a one-
-        # shot convert would not apply; correctness is validated via the full kernel).
         self.gen_inverse_dynamics_gradient_device_function_call(
             use_qdd_input,
             scratch_in_smem_expr = ("false" if use_global_temp else "true"),
@@ -1823,11 +1829,14 @@ def gen_inverse_dynamics_gradient_host(self, mode = 0):
     # MUJOCO_OUTPUT (floating + non-mimic/skew) host template flag: forwarded ONLY
     # to the with-qdd kernel launch (the mjx-capable overload). Added LAST so
     # existing positional template args are unaffected; default false -> byte-
-    # identical. The qdd=0 launch never carries it (mjx needs the with-qdd surface).
+    # identical. The qdd=0 launch cannot serve it (a zero qacc is not a zero
+    # Pinocchio acceleration), so the flag without USE_QDD_FLAG does not compile.
     mjx_host = (self.robot.floating_base
                 and not (self.robot_has_mimic_joints() or self.robot.robot_has_skew_axis() or self.robot.robot_has_spherical()))
     gen_host_wrapper(self, host, single_call_timing, compute_only,
-        mujoco=mjx_host, extra_tparams='bool USE_QDD_FLAG = false, ')
+        mujoco=mjx_host, extra_tparams='bool USE_QDD_FLAG = false, ', mujoco_needs=("USE_QDD_FLAG",
+            "MUJOCO_OUTPUT needs USE_QDD_FLAG=true and the acceleration in h_qdd (d_qdd for _compute_only). "
+            "Zeros there are a zero qacc, which is not a zero Pinocchio acceleration."))
     func_call_start = "inverse_dynamics_gradient_kernel<T, RESOURCE_TIER><<<block_dimms,thread_dimms,INVERSE_DYNAMICS_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_dc_du,hd_data->d_workspace,hd_data->d_q_qd,stride_q_qd,"
     # the with-qdd launch is the mjx-capable overload: name the tier positionally
     # to reach the trailing MUJOCO_OUTPUT flag.
