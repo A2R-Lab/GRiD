@@ -245,3 +245,22 @@ def test_the_log_named_by_the_build_notice_goes_with_a_failed_build(stubs, notic
     assert not log.exists() and not list(stubs.cache_dir.glob("store/*/robot.build.log"))
     (start,) = [n for n in notices if "compiling the dynamics" in n]
     assert re.search(r"removed if (the build|it) fails", start)
+
+
+# ─── 5. load_robot on a missing file ─────────────────────────────────────────
+
+def test_load_robot_explains_a_missing_file_as_register_robot_does(tmp_path, monkeypatch):
+    missing = tmp_path / "nowhere" / "robot.urdf"
+    with pytest.raises(FileNotFoundError) as registered:
+        grid_rbd.register_robot("missing", str(missing), cache_dir=tmp_path / "cache", cuda_arch=ARCH)
+    with pytest.raises(FileNotFoundError) as loaded:
+        grid_rbd.load_robot(str(missing), cache_dir=tmp_path / "untouched", cuda_arch=ARCH)
+    assert type(loaded.value) is FileNotFoundError
+    message = str(loaded.value)
+    assert message == str(registered.value)
+    assert "URDF file not found" in message and str(missing) in message and "urdf_path=" in message
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(FileNotFoundError) as relative:
+        grid_rbd.load_robot("robot.urdf", backend="jax", floating_base=True)
+    assert str(relative.value).startswith(f"URDF file not found: {tmp_path / 'robot.urdf'}. ")
+    assert not (tmp_path / "untouched").exists(), "load_robot creates nothing for a file that is not there"

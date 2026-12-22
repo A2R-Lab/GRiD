@@ -1093,6 +1093,11 @@ def load_robot(
             stem = "inline"
         else:
             up = Path(urdf_path).expanduser()
+            if not up.exists():   # the explanation register_robot gives, before the read below fails bare
+                raise FileNotFoundError(
+                    f"URDF file not found: {up.resolve()}. Check the urdf_path= argument "
+                    f"(a relative path is resolved against the current directory), "
+                    f"or pass the model text as urdf_string=.")
             urdf_bytes = up.read_bytes()
             stem = up.stem or "robot"
         digest = hashlib.sha256(urdf_bytes).hexdigest()[:12]
