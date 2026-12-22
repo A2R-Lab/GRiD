@@ -207,6 +207,8 @@ Calls and launches
        launch table sets the tier at build time
        (:doc:`../performance/tuning`). Where every tier asks for more than M,
        the algorithm does not fit this GPU at this precision.
+       ``plant_step_gradient`` has no tiers: call ``integrator_gradient``,
+       which returns the same matrices from a kernel that has them.
    * - ``cudaErrorMemoryAllocation`` with ``GPUassert: out of memory`` on the
        standard error output and no ``grid_rbd context create:`` line
      - A kernel launch found too little free device memory, usually for the

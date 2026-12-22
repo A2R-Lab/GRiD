@@ -333,6 +333,19 @@ def test_error_2_at_a_direct_launch_does_not_say_to_lower_the_threads(plant_libr
     assert "free device memory" in message
 
 
+def test_a_refused_step_gradient_names_no_remedy_that_its_kernel_lacks(plant_library):
+    message = _failure(plant_library, 209, lambda h: h.plant_step_gradient(X, STATE, 0.01))
+    assert message.startswith("plant_step_gradient failed: rc=209 (CUDA error 9 = cudaErrorInvalidConfiguration "
+                              "at kernel LAUNCH: ")
+    assert "lower the threads" not in message and "build with a smaller resource tier" not in message
+    assert "no resource tiers" in message and "set_threads_per_block(n) does not change" in message
+    assert "'GRID shared-memory request for plant_step_gradient" in message and "bytes per block'" in message
+    assert "integrator_gradient(q, qd, u, dt)" in message and "refused as well" in message
+    # the statement belongs to this kernel: a tiered one launched the same way keeps the general hint
+    tiered = _failure(plant_library, 209, lambda h: h.integrator(STATE, STATE, STATE, 0.01))
+    assert "at kernel LAUNCH" in tiered and "no resource tiers" not in tiered
+
+
 def test_a_request_above_the_device_limit_says_where_the_numbers_are_and_what_cannot_change_them(library):
     """rc 109: the shared-memory check of a generated host wrapper, as h2_plus integrator_gradient."""
     message = _failure(library, 109, lambda h: h.integrator_gradient(STATE, STATE, STATE, 0.01))
@@ -354,3 +367,4 @@ def test_the_lines_on_stderr_that_the_messages_name_are_the_ones_the_library_pri
     assert 'fprintf(stderr, "grid_rbd context create: %s failed: %s\\n"' in printed
     assert "GPUassert: %s %s %d" in printed
     assert "GRID shared-memory request for %s is %zu bytes, but this device supports %zu bytes per block" in printed
+    assert re.search(r'grid_check_dynamic_shared_memory_bytes\(\\?"plant_step_gradient \(', printed)

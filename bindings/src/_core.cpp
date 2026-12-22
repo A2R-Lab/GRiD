@@ -2151,6 +2151,17 @@ public:
         else if (rc == 202)
             m += " (CUDA error " + cuda_err(2) + " at kernel LAUNCH: " + kThreadStacks
                  + " — free device memory and call again)";
+        else if (rc == 209 && std::strncmp(fn, "plant_step_gradient", 19) == 0)
+            // grid_plant::plant_step_gradient_kernel keeps its whole scratch in shared
+            // memory: PLANT_STEP_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>() has no tier.
+            m += " (CUDA error " + cuda_err(9) + " at kernel LAUNCH: nothing was computed. "
+                 "If stderr has 'GRID shared-memory request for plant_step_gradient ... is N "
+                 "bytes, but this device supports M bytes per block', this kernel needs more "
+                 "shared memory per block than this GPU allows. It has no resource tiers and "
+                 "set_threads_per_block(n) does not change the request, which depends only on "
+                 "the robot and the precision. integrator_gradient(q, qd, u, dt) returns the "
+                 "same matrices from a tiered kernel that can keep less in shared memory; if it "
+                 "is refused as well, the step gradient of this robot does not fit this GPU)";
         else if (rc >= 200)
             m += " (CUDA error " + cuda_err(rc - 200) + " at kernel LAUNCH: "
                  "usually threads above the kernel's __launch_bounds__ or dynamic "
