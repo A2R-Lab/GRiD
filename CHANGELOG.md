@@ -41,6 +41,14 @@ repository. Everything below describes the packaged A2R-Lab releases.
   of a robot with a ball joint, refuse the flag. The timing kernels of the two
   gradients now convert their inputs too. Python calls do not use these
   wrappers. Regenerate headers and rebuild.
+- **Compiled robots and prepared consumer artifacts from 0.7.7 and earlier are
+  refused and need one rebuild.** They keep the code they were compiled with,
+  including the integrator gradient and force map defects fixed below, and GRiD
+  cannot tell from a binary whether it uses them. `load_artifact` raises
+  `ArtifactIncompatibleError` and `get_robot` raises `StaleRobotError` before
+  anything is loaded. Call `register_robot` again, or rebuild the artifact from
+  its original inputs, then restart the process. A machine without a compiler
+  needs a newly prepared artifact before it upgrades. No cache is deleted.
 
 - Fixed direct C++ cost accumulation with MuJoCo output. Raw state,
   end-effector position and center-of-mass costs now rotate only the new

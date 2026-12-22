@@ -89,7 +89,10 @@ _SCHEMA_VERSION = 1
 _KEY_SCHEMA = 2
 # Bump only when existing binaries would retain a numerical defect. Shared
 # across wrappers and consumers, including prepared loads without a compiler.
-_NUMERICS = "lie-series-1"
+# workspace-slots-1 (0.7.8): integrator gradients and force maps from 0.7.7 and
+# earlier ("lie-series-1", or no marker) can write past the workspace or leave stale
+# states when it has fewer slots than the batch.
+_NUMERICS = "workspace-slots-1"
 # Build-key epoch only. Registered libraries retain their load ABI. Earlier
 # object and build keys could be populated while implicit includes were active.
 _WRAPPER_BUILD_KEY_EPOCH = b"wrapper-implicit-includes-v1"
