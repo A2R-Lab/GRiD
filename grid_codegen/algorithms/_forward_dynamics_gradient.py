@@ -411,10 +411,9 @@ def _emit_forward_dynamics_gradient_kernel_body_for_flags(self, nq, nv, use_sele
     n = nv
     # Canonical per-timestep packing (mirrors id/crba/aba/forward_dynamics): q, qd,
     # u each occupy a NUM_JOINTS(=nq)-wide slot at stride 3*nq; the qd slot starts
-    # at nq, u at 2*nq. The qdd / Minv inputs (qdd-Minv variant) are stored at the
-    # canonical nq / nq*nq per-timestep strides too (the host transfers them
-    # NUM_JOINTS-wide). The intermediate s_qdd/s_Minv smem buffers hold nv real
-    # values. For a FIXED base nq==nv so every offset below is byte-identical to
+    # at nq, u at 2*nq. The qdd input (qdd-Minv variant) has an nq stride too. Minv is
+    # nv*nv per timestep, as minv writes it and the host allocates and copies it. The
+    # intermediate s_qdd/s_Minv smem buffers hold nv real values. For a FIXED base nq==nv so every offset below is byte-identical to
     # the old nv-strided form; for a FLOATING base nq>nv this reads qd/u from the
     # right slot (was off by nq-nv) and strides batched inputs correctly. The
     # df_du OUTPUT is genuinely tangent-space (nv x 2nv, dense 2*nv*nv-strided; the
@@ -460,7 +459,7 @@ def _emit_forward_dynamics_gradient_kernel_body_for_flags(self, nq, nv, use_sele
             self.gen_add_code_line(gen_workspace_repoint_line("s_dc_du", "GRID_SO_WORKSPACE_TEMP_OFFSET_BYTES<T>()", batch_indexed=True) + " s_Minv = &s_dc_du[" + str(2*nv*nv) + "];")
         self.gen_add_code_line("T *d_f_ext_k = d_f_ext ? d_f_ext + static_cast<size_t>(k) * 6 * NUM_BODIES : nullptr;")
         if use_qdd_Minv_input:
-            self.gen_kernel_load_inputs("q_qd",str(2*nq),"qdd",str(nv),"Minv",str(nv*nv),stride="stride_q_qd",stride2=str(nq),stride3=str(nq*nq))
+            self.gen_kernel_load_inputs("q_qd",str(2*nq),"qdd",str(nv),"Minv",str(nv*nv),stride="stride_q_qd",stride2=str(nq),stride3=str(nv*nv))
         else:
             self.gen_kernel_load_inputs("q_qd_u",str(3*nq),stride="stride_q_qd_u")
         # mjx input convert (before the device fn builds XImats so X[0] uses the

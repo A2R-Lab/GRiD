@@ -28,6 +28,14 @@ repository. Everything below describes the packaged A2R-Lab releases.
   `glass::pcg_checked` solver. Generated plant code now compiles when a
   consumer includes the top-level `glass.cuh` before a vendored `grid.cuh`.
 
+- Fixed `forward_dynamics_gradient` with `USE_QDD_MINV_FLAG`, the C++ option
+  that takes the acceleration and inverse mass matrix from the caller. On a
+  floating base every state after the first read the wrong matrix, so its
+  gradient was wrong. At a tier that spills the matrix to the workspace, the
+  kernel copied the input through an unset pointer. Version 0.7.7 has both
+  errors. The Python handles do not use this option. Regenerate headers and
+  rebuild.
+
 - Fixed the `*_single_timing` kernels, which are only used for benchmarking.
   They read and wrote a fixed 1,024 element window of the output, past the end
   of a small buffer, read values they had never written and could overflow to
