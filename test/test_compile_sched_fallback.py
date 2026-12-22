@@ -39,3 +39,18 @@ def test_launch_failure_resolves_every_job_and_returns(tmp_path, capsys, monkeyp
         assert sched.results[j.name].rc == -1
         assert "scheduler stopped" in sched.results[j.name].stdout_tail
     assert "FATAL: scheduler stopped" in capsys.readouterr().out
+
+
+def test_a_ledger_below_a_regular_file_reports_the_write_and_carries_on(tmp_path, capsys):
+    # The write fails, and so does removing its partial file: unlink(missing_ok=True)
+    # forgives a missing file, not a parent that is no directory. The job keeps the
+    # peak it measured, and the message is the one of the write.
+    blocker = tmp_path / "not_a_directory"
+    blocker.write_text("reserved")
+    for path, reason in ((blocker / "rss.json", f"[Errno 17] File exists: '{blocker}'"),
+                         (blocker / "deeper" / "rss.json", f"[Errno 20] Not a directory: '{blocker / 'deeper'}'")):
+        ledger = compile_sched.Ledger(path)
+        ledger.record("job", 1024, secs=2.0)
+        assert ledger.predict_kb("job", 1, 1) == 1024 and ledger.predict_secs("job") == 2.0
+        assert capsys.readouterr().err == f"[compile ledger] {path}: not stored ({reason})\n"
+    assert blocker.read_text() == "reserved" and [p.name for p in tmp_path.iterdir()] == ["not_a_directory"]

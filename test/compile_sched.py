@@ -194,8 +194,12 @@ class Ledger:
                                               indent=0, sort_keys=True))
                     tmp.replace(self.path)
                 except OSError as exc:
-                    # A prediction that cannot be stored must not fail the job it describes.
-                    tmp.unlink(missing_ok=True)
+                    # A prediction that cannot be stored must not fail the job it describes,
+                    # and neither may clearing up: below a regular file the unlink raises too.
+                    try:
+                        tmp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
                     print(f"[compile ledger] {self.path}: not stored ({exc})", file=sys.stderr)
 
 
