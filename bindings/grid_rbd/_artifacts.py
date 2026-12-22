@@ -19,7 +19,11 @@ consumer:
 The identity covers the URDF bytes, the codegen options, the codegen tree, the consumer's
 sources and headers by content, the defines and flags, the toolchain, the CUDA architecture
 and the package version; a pointer is honoured only when the identity recorded beside the
-artifact equals the current one. `load_artifact` returns a prepared artifact without a
+artifact equals the current one. An entry's meta.json names the content key it was published
+under, and every lookup compares it with the key that led there: a complete entry copied
+from another robot or build agrees with itself, not with its address. The key is never a
+path or a name, so a store moved or copied whole stays valid, and so do two names for one
+entry. `load_artifact` returns a prepared artifact without a
 toolchain, refusing one recorded for incompatible numerics, architecture or key schema. The caller loads the
 artifact itself (dlopen, ctypes, its own binding); GRiD never binds the consumer's symbols.
 """
@@ -28,6 +32,7 @@ from __future__ import annotations
 from ._cache_events import record_cache_event
 
 import concurrent.futures
+import contextlib
 import fcntl
 import hashlib
 import itertools
@@ -481,8 +486,51 @@ def _abi_disagreement(meta: dict[str, Any], recorded: dict[str, Any] | None,
     return None
 
 
+def _binding_reasons(content_key: str, meta: dict[str, Any]) -> list[str]:
+    """Why the record of an entry is not the one published under `content_key`: [] = it is.
+    The descriptor, header and artifact of another robot's entry agree with each other, so
+    the record names the key of its entry. A key, not a path or an artifact name: a store
+    moved or copied whole still agrees, and so do two names registered for one entry."""
+    bound = meta.get("content_key")
+    if not isinstance(bound, str):
+        # Without the key, an entry from before it was recorded cannot be told from a copy.
+        return ["content_key: the record (meta.json) does not say which store entry the artifact was "
+                "built for (written by an earlier grid_rbd)"]
+    if bound != content_key:
+        return ["content_key: the artifact and its record (meta.json) were built for another store entry "
+                "(copied from a different robot or build)"]
+    return []
+
+
+def _registration_reasons(registered: dict[str, Any], meta: dict[str, Any]) -> list[str]:
+    """Why the entry is not the build the manifest registered under a name: [] = the same
+    descriptor, header and artifact. The manifest sits outside the entry, so this also
+    refuses a copied entry whose record was edited to name its new place."""
+    if registered.get("model_association") != meta.get("model_association"):
+        return ["model_association: the entry is not the build that was registered under this name (it was "
+                "replaced or copied in afterwards; building the name again binds it to the entry)"]
+    return []
+
+
 def _manifest_path(root: Path) -> Path:
     return root / "manifest.json"
+
+
+@contextlib.contextmanager
+def _manifest_lock(root: Path, *, shared: bool = False):
+    """The consumer's lock: around every change of the list, and from the publication of an
+    entry to its registration. A reader takes it shared, and only to look a second time."""
+    if shared:
+        stream = (root / "manifest.lock").open("r")    # a prepared store may be read-only
+    else:
+        root.mkdir(parents=True, exist_ok=True)
+        stream = (root / "manifest.lock").open("a+")
+    with stream as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
 def _load_manifest(root: Path, *, for_build: bool = False) -> dict[str, Any]:
@@ -525,21 +573,29 @@ def _keep_older_manifest(path: Path) -> None:
             return
 
 
-def _manifest_register(root: Path, name: str, content_key: str, meta: dict[str, Any]) -> None:
-    root.mkdir(parents=True, exist_ok=True)
+def _manifest_register(root: Path, name: str, content_key: str, meta: dict[str, Any], *,
+                       locked: bool = False) -> None:
+    """Bind `name` to the entry. `locked`: the caller holds `_manifest_lock(root)`."""
     path = _manifest_path(root)
-    with (root / "manifest.lock").open("a+") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    with contextlib.nullcontext() if locked else _manifest_lock(root):
+        manifest = _load_manifest(root, for_build=True)
+        if path.exists() and not _schema_ok(json.loads(path.read_text())):
+            _keep_older_manifest(path)
+        manifest["artifacts"][name] = {**meta, "content_key": content_key}
+        # One content key holds one artifact, and two links of it can differ in bytes. After a
+        # rebuild in place every name bound to the key must record the build that is there:
+        # the other names, and this one when another builder published after this build.
         try:
-            manifest = _load_manifest(root, for_build=True)
-            if path.exists() and not _schema_ok(json.loads(path.read_text())):
-                _keep_older_manifest(path)
-            manifest["artifacts"][name] = {"content_key": content_key, **meta}
-            tmp = path.with_suffix(f".json.{os.getpid()}.tmp")
-            tmp.write_text(json.dumps(manifest, indent=2, sort_keys=True))
-            tmp.replace(path)
-        finally:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            current = json.loads((root / "store" / content_key / "meta.json").read_text()).get("model_association")
+        except (OSError, ValueError, AttributeError):
+            current = None
+        if current is not None:
+            for registered in manifest["artifacts"].values():
+                if isinstance(registered, dict) and registered.get("content_key") == content_key:
+                    registered["model_association"] = current
+        tmp = path.with_suffix(f".json.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(manifest, indent=2, sort_keys=True))
+        tmp.replace(path)
 
 
 # ─── public operations ───────────────────────────────────────────────────────
@@ -703,6 +759,9 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
             return ['artifact_schema: incompatible metadata; rebuild artifact']
         if meta.get("numerics") != _cache._NUMERICS:
             return ["numerics: metadata is from an incompatible numerical version; rebuild artifact"]
+        bound = _binding_reasons(entry_dir.name, meta)
+        if bound:
+            return bound
         try:
             validate_model_association(entry_dir, meta, artifact_name, expected_descriptor_id)
         except ValueError as exc:
@@ -747,6 +806,8 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
             if not stale:
                 meta = json.loads((entry_dir / "meta.json").read_text())
                 validate_model_association(entry_dir, meta, artifact_name, expected_descriptor_id)
+                stale = _binding_reasons(mapped, meta)    # read again: the record returned is the one checked
+            if not stale:
                 _manifest_register(root, name, mapped, meta)
                 record_cache_event("consumer", "hit")
                 return ConsumerArtifact(consumer, name, entry_dir / artifact_name, entry_dir / "grid.cuh",
@@ -756,7 +817,8 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
     store.mkdir(parents=True, exist_ok=True)
     _sweep_dead_staging_dirs(store)
     gen_dir = staging_dir(store, input_key)
-    compiled = False
+    compiled = published = False
+    publication = contextlib.ExitStack()
     try:
         generated = generate_grid_cuh(urdf_p, code_options, gen_dir / "grid.cuh") or {}
         check_inputs_unchanged()
@@ -786,24 +848,31 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
             content_key = _cache.overlap_content_key(content_key, generated["sphere_overlap"],
                                                      exclude_always_overlapping)
         entry_dir = store / content_key
-        cached_meta = entry_metadata(entry_dir, artifact_name)
-        recorded = read_build_inputs(entry_dir) if cached_meta is not None else None
-        # A sidecar can be damaged independently of the content-addressed binary.
-        # Do not return a hit that load_artifact would reject, or relabel an
-        # incompatible declaration. Rebuild and replace under the publication lock.
-        replace = force_rebuild
-        if cached_meta is not None:
-            replace = replace or _abi_disagreement(cached_meta, recorded, python_extension, python_abi) is not None
-            replace = replace or cached_meta.get("dependencies") != dependencies
-            replace = replace or cached_meta.get("sphere_overlap") != generated.get("sphere_overlap")
-            replace = replace or not _schema_ok(cached_meta) or recorded is None or (
-                not _schema_ok(recorded) or recorded.get("key_schema") != _KEY_SCHEMA
-                or recorded.get("numerics") != _cache._NUMERICS
-                or cached_meta.get("numerics") != _cache._NUMERICS)
+
+        def unusable(found: dict[str, Any]) -> bool:
+            """Whether the complete entry found under the content key must be replaced.
+            A sidecar can be damaged independently of the content-addressed binary, and a
+            whole entry can be another build's. Do not return a hit that load_artifact
+            would reject, or relabel an incompatible declaration or another robot."""
+            recorded = read_build_inputs(entry_dir)
+            if (_abi_disagreement(found, recorded, python_extension, python_abi) is not None
+                    or found.get("dependencies") != dependencies
+                    or found.get("sphere_overlap") != generated.get("sphere_overlap")
+                    or not _schema_ok(found) or recorded is None or not _schema_ok(recorded)
+                    or recorded.get("key_schema") != _KEY_SCHEMA
+                    or recorded.get("numerics") != _cache._NUMERICS
+                    or found.get("numerics") != _cache._NUMERICS
+                    or _binding_reasons(content_key, found)):
+                return True
             try:
-                validate_model_association(entry_dir, cached_meta, artifact_name, expected_descriptor_id)
+                validate_model_association(entry_dir, found, artifact_name, expected_descriptor_id)
             except ValueError:
-                replace = True
+                return True
+            return False
+
+        cached_meta = entry_metadata(entry_dir, artifact_name)
+        # Rebuild and replace an unusable entry under the publication lock.
+        replace = force_rebuild or (cached_meta is not None and unusable(cached_meta))
         if cached_meta is not None and not replace:
             record_cache_event("consumer", "hit")
             check_build_inputs()
@@ -831,7 +900,7 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
                 "dependencies": dependencies,
                 "code_options": code_options, "cuda_arch": int(cuda_arch),
                 "grid_rbd": package_version(), "artifact_schema": ARTIFACT_SCHEMA,
-                "numerics": _cache._NUMERICS,
+                "numerics": _cache._NUMERICS, "content_key": content_key,
                 "build_seconds": round(time.monotonic() - t0, 1), "build": record,
                 "model_association": record_model_association(gen_dir, artifact_name),
             }
@@ -843,13 +912,29 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
             (gen_dir / "meta.json").write_text(json.dumps(meta, indent=2, sort_keys=True))
             write_build_inputs(gen_dir, identity)
             check_build_inputs()
+            # From here to the registration the list is locked: a named load that meets the
+            # replaced entry before the list names it waits there instead of refusing it.
+            publication.enter_context(_manifest_lock(root))
+            published = True
+            if not force_rebuild:
+                # What is in the entry now decides, not what was there before the compile:
+                # keep a repair another builder published meanwhile, displace a copy.
+                found = entry_metadata(entry_dir, artifact_name)
+                replace = found is not None and unusable(found)
             meta = publish_entry(gen_dir, entry_dir, artifact_name, force=replace)
+            if (gen_dir / "meta.json").exists() and unusable(meta):
+                # The entry adopted appeared after that look and is not this build.
+                meta = publish_entry(gen_dir, entry_dir, artifact_name, force=True)
         check_inputs_unchanged()
         validate_model_association(entry_dir, meta, artifact_name, expected_descriptor_id)
+        if _binding_reasons(content_key, meta):
+            raise ConsumerArtifactError(f"the store entry {entry_dir} was replaced while {consumer}/{name} "
+                                        "was built; build it again")
+        keymap_record(root, input_key, content_key)
+        _manifest_register(root, name, content_key, meta, locked=published)
     finally:
+        publication.close()
         shutil.rmtree(gen_dir, ignore_errors=True)
-    keymap_record(root, input_key, content_key)
-    _manifest_register(root, name, content_key, meta)
     return ConsumerArtifact(consumer, name, entry_dir / artifact_name, entry_dir / "grid.cuh",
                             entry_dir, content_key, input_key, cuda_arch, meta, compiled)
 
@@ -865,11 +950,27 @@ def load_artifact(consumer: str, name: str, cache_dir: str | Path | None = None,
     check_expected_id(expected_descriptor_id)
     cache_root = Path(cache_dir).expanduser() if cache_dir else default_cache_dir()
     root = consumer_root(cache_root, consumer)
+    try:
+        return _load_registered(root, cache_root, consumer, name, cuda_arch, expected_descriptor_id)
+    except ArtifactIncompatibleError:
+        if not os.access(root / "manifest.lock", os.R_OK):
+            raise    # no build has locked this store (a prepared copy without the file)
+    # A build that replaces an entry holds the consumer's lock until the list names the new
+    # one. Look once more behind it: what is refused then is the store, not a rebuild in flight.
+    with _manifest_lock(root, shared=True):
+        return _load_registered(root, cache_root, consumer, name, cuda_arch, expected_descriptor_id)
+
+
+def _load_registered(root: Path, cache_root: Path, consumer: str, name: str, cuda_arch: int | None,
+                     expected_descriptor_id: str | None) -> ConsumerArtifact:
     entry = _load_manifest(root)["artifacts"].get(name) if _manifest_path(root).exists() else None
     if entry is None:
         older = "".join(f"; {p.name} there is an older grid_rbd's list, whose artifacts need a rebuild"
                         for p in sorted(root.glob("manifest.schema-*.json"))[:1])
         raise ArtifactNotFoundError(f"no artifact {name!r} for consumer {consumer!r} under {cache_root}{older}")
+    if not isinstance(entry, dict) or not isinstance(entry.get("content_key"), str) or not _NAME_RE.match(
+            entry["content_key"]):
+        raise _refusal(f"the list entry for artifact {name!r} of {consumer!r} names no content key")
     entry_dir = root / "store" / entry["content_key"]
     artifact_name = entry.get("artifact", "artifact.so")
     meta = entry_metadata(entry_dir, artifact_name)
@@ -901,12 +1002,19 @@ def load_artifact(consumer: str, name: str, cache_dir: str | Path | None = None,
         reasons.append('artifact_schema: metadata is incompatible')
     if cuda_arch and not _arch_loadable(recorded, int(cuda_arch)):
         reasons.append(f"cuda_arch: recorded {recorded.get('cuda_arch')!r} (archs {recorded.get('cuda_archs')!r}) != current {cuda_arch!r}")
+    # Older versions first, so their refusal names the version. Then the record against the
+    # entry's address, before the artifact itself is read.
+    reasons = reasons or _binding_reasons(entry["content_key"], meta)
     if reasons:
         raise _refusal(f"artifact {name!r} of {consumer!r} cannot be loaded here: " + "; ".join(reasons))
     try:
         validate_model_association(entry_dir, meta, artifact_name, expected_descriptor_id)
     except ValueError as exc:
         raise _refusal(str(exc)) from exc
+    # The files agree with the record. The record must be the one registered under the name.
+    reasons = _registration_reasons(entry, meta)
+    if reasons:
+        raise _refusal(f"artifact {name!r} of {consumer!r} cannot be loaded here: " + "; ".join(reasons))
     return ConsumerArtifact(consumer, name, entry_dir / artifact_name, entry_dir / "grid.cuh", entry_dir,
                             entry["content_key"], None, int(recorded.get("cuda_arch", cuda_arch or 0)), meta, False)
 
