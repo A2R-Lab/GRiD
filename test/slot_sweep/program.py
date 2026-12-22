@@ -222,17 +222,22 @@ static void keep(const char *name, const T *values, size_t n) {{
 // A checked run keeps the header's own allocation, which the checker pads.
 static unsigned char *pool = nullptr;
 static size_t below, inside, above;
-// Which words of its slice a block wrote does not depend on the state, so every
+// Which entries of its slice a block wrote does not depend on the state, so every
 // slice shows the same ones. A state used as an offset inside the slice breaks that
-// even where it hits unused space and changes no result.
+// even where it hits unused space and changes no result. An entry counts as a whole:
+// half of a double just below a power of two looks like the poison.
 static void footprint(const gridData<T> *d) {{
   size_t written = 0, slots = d->d_workspace ? d->workspace_timestep_slots : 0;
   uint64_t first = 0; bool same = true;
   std::vector<uint32_t> slice(slots ? inside/slots/4 : 0);
+  const size_t words = sizeof(T)/4;
   for (size_t i = 0; i < slots; ++i) {{
     gpuErrchk(cudaMemcpy(slice.data(), d->d_workspace + i*(inside/slots), inside/slots, cudaMemcpyDeviceToHost));
     uint64_t hash = 1469598103934665603ull; size_t count = 0;
-    for (size_t w = 0; w < slice.size(); ++w) if (slice[w] != 0xffffffffu) {{ hash = (hash ^ w)*1099511628211ull; ++count; }}
+    for (size_t w = 0; w < slice.size(); w += words) {{
+      if (slice[w] == 0xffffffffu && slice[w + words - 1] == 0xffffffffu) continue;
+      hash = (hash ^ w)*1099511628211ull; ++count;
+    }}
     if (!i) {{ first = hash; written = count; }}
     same = same && hash == first;
   }}
