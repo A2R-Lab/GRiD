@@ -471,3 +471,26 @@ def test_manifest_record_without_a_content_key_is_refused(store):
     with pytest.raises(artifacts.ArtifactIncompatibleError, match="content key.*build_artifact"):
         store.load("iiwa14")
     assert not store.build("iiwa14").compiled and _probe(store.load("iiwa14"))["nv"] == 7
+
+
+@pytest.mark.parametrize("lock", ["absent", "cannot be locked"])
+def test_refused_copy_stays_a_refusal_when_the_stores_lock_cannot_be_taken(store, monkeypatch, lock):
+    """A named load looks a second time behind the consumer's lock. Where there is no lock to
+    take (a prepared store without the file, a filesystem without locks) the caller must get
+    the refusal, not the lock's error."""
+    arm, dog = store.build("iiwa14"), store.build("go2", robot="go2")
+    _copy_over(store, dog, arm)
+    if lock == "absent":
+        (store.root / "manifest.lock").unlink()
+    else:
+        flock = artifacts.fcntl.flock
+
+        def no_shared_locks(fd, operation):
+            if operation == artifacts.fcntl.LOCK_SH:
+                raise OSError(37, "No locks available")
+            return flock(fd, operation)
+
+        monkeypatch.setattr(artifacts.fcntl, "flock", no_shared_locks)
+    with pytest.raises(artifacts.ArtifactIncompatibleError, match="another store entry"):
+        store.load("iiwa14")
+    assert _probe(store.load("go2"))["nv"] == 12

@@ -952,12 +952,18 @@ def load_artifact(consumer: str, name: str, cache_dir: str | Path | None = None,
     root = consumer_root(cache_root, consumer)
     try:
         return _load_registered(root, cache_root, consumer, name, cuda_arch, expected_descriptor_id)
-    except ArtifactIncompatibleError:
-        if not os.access(root / "manifest.lock", os.R_OK):
-            raise    # no build has locked this store (a prepared copy without the file)
+    except ArtifactIncompatibleError as refusal:
+        refused = refusal
     # A build that replaces an entry holds the consumer's lock until the list names the new
     # one. Look once more behind it: what is refused then is the store, not a rebuild in flight.
-    with _manifest_lock(root, shared=True):
+    behind = contextlib.ExitStack()
+    try:
+        behind.enter_context(_manifest_lock(root, shared=True))
+    except OSError:
+        # Nothing to wait behind: no build has locked this store (a prepared copy without the
+        # file), or it cannot be locked here. The refusal stands.
+        raise refused from None
+    with behind:
         return _load_registered(root, cache_root, consumer, name, cuda_arch, expected_descriptor_id)
 
 
