@@ -19,7 +19,7 @@ from pathlib import Path
 
 class MemoryAdmission:
     def __init__(self, *, floor_kb, available, rss, log_path=None, cap_kb=None,
-                 latch=True, patience_s=1800.0, clock=time.monotonic):
+                 latch=True, patience_s=1800.0, clock=time.monotonic, total_kb=None):
         self.floor_kb = floor_kb
         self.latch = latch
         self.patience_s = patience_s
@@ -29,6 +29,10 @@ class MemoryAdmission:
         # Optional operator ceiling on the sum of allowances held at once. It
         # is an extra refusal only: the floor and live headroom still apply.
         self.cap_kb = cap_kb
+        # Physical memory, for the wording of a refusal only. never_fits says the
+        # last refusal would stand with the machine idle: waiting cannot help.
+        self.total_kb = total_kb
+        self.never_fits = False
         self.available = available
         self.rss = rss
         self.log_path = Path(log_path) if log_path else None
@@ -113,10 +117,16 @@ class MemoryAdmission:
             if token in self._jobs:
                 raise ValueError(f"Duplicate memory reservation: {token}")
             available, outstanding, held = self._sample()
+            self.never_fits = False
             if self.blocked or available - outstanding - predicted_kb < self.floor_kb:
                 self.refusal = self.blocked or (
                     f"{token}: available {available} KiB, unspent reservations {outstanding} KiB, "
                     f"new allowance {predicted_kb} KiB, reserve {self.floor_kb} KiB")
+                need = predicted_kb + self.floor_kb
+                if self.total_kb is not None and need > self.total_kb:
+                    self.never_fits = True
+                    self.refusal += (f"; it needs {need / 1024**2:.1f} GiB with the reserve; this machine "
+                                     f"has {self.total_kb / 1024**2:.1f} GiB in all")
                 self._record_refusal(token, "blocked" if self.blocked else "reserve",
                                      predicted_kb, available, outstanding, held)
                 return False
@@ -124,6 +134,9 @@ class MemoryAdmission:
                 self.refusal = (
                     f"{token}: held allowances {held} KiB, new allowance {predicted_kb} KiB, "
                     f"memory cap {self.cap_kb} KiB")
+                if predicted_kb > self.cap_kb:
+                    self.never_fits = True
+                    self.refusal += "; the allowance is larger than the cap"
                 self._record_refusal(token, "cap", predicted_kb, available, outstanding, held)
                 return False
             self._idle_refused_since = None

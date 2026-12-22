@@ -327,3 +327,38 @@ def test_record_budget_and_failures_never_hide_outcomes(tmp_path, monkeypatch, m
         if mode == 'failed_optional': assert launched == ['smoke', 'extra']
         if mode == 'no_memory': assert not launched
     assert not (root / 'receipts').exists()
+
+
+@pytest.mark.parametrize('reason', ['memory', 'time'])
+def test_record_says_why_optional_groups_were_left_out(tmp_path, monkeypatch, capsys, reason):
+    from test import resource_admission, run_validation
+    root = tmp_path / 'candidate'; (root / 'test').mkdir(parents=True)
+    (root / 'test/gpu-proof-provisional-smoke.txt').write_text('smoke\n')
+    (root / 'test/gpu-proof-tests.txt').write_text('extra\nother\nsmoke\n')
+    (root / 'gpu-proof.json').write_text(json.dumps({'tests': []}))
+    monkeypatch.setattr(p, 'ROOT', root)
+    monkeypatch.setattr(p, 'optional_units', lambda *args: [['extra'], ['other']])
+    monkeypatch.setattr(run_validation, 'validation_env', lambda: {})
+    monkeypatch.setattr(p.subprocess, 'check_output', lambda cmd, **kw: '' if cmd[1] == 'status' else 'a' * 40)
+    times = iter([0, 1900 if reason == 'time' else 0])
+    monkeypatch.setattr(p.time, 'monotonic', lambda: next(times))
+    class Admission:
+        blocked, refusal = None, 'available 8 GiB is too little'
+        def __init__(self, **kw): self.asked = 0
+        def reserve(self, *args): self.asked += 1; return self.asked == 1
+        def attach(self, *args): pass
+        def release(self, *args): pass
+    monkeypatch.setattr(resource_admission, 'MemoryAdmission', Admission)
+    class Process:
+        pid, returncode = 123, 0
+        def __init__(self, command, **kw):
+            out = next(x.split('=', 1)[1] for x in command if x.startswith('--gpu-proof-out='))
+            Path(out).write_text(json.dumps(receipt((command[-1],))))
+        def poll(self): return 0
+    monkeypatch.setattr(p.subprocess, 'Popen', Process)
+    monkeypatch.setattr(p.subprocess, 'run', lambda command, **kw: Path(
+        command[command.index('--out') + 1]).write_text(json.dumps(receipt(('smoke',)))))
+    p.record(tmp_path / 'evidence', 30, 'contributor')
+    text = capsys.readouterr().out
+    assert '2 of 2 optional groups not run' in text
+    assert ('available 8 GiB is too little' if reason == 'memory' else '30-minute budget') in text

@@ -1690,6 +1690,10 @@ def resource_report(cap_kb: int | None = None, reserve_kb: int | None = None) ->
     import resource_history
     history, cores = class_history(), os.cpu_count() or 1
     total = compile_sched.meminfo_kb("MemTotal")
+    if fixed_profile_need_kb() > total:
+        lines.append(f"  serial and bounded-overlap cannot run here: their smallest job needs "
+                     f"{fixed_profile_need_kb() / gib:.1f} GiB with the reserve, "
+                     f"this machine has {total / gib:.1f} GiB in all")
     reserve = reserve_kb or resource_history.adaptive_reserve_kb(total)
     plan_budget = min(total - reserve, cap_kb or total)
     slots, units, largest = resource_history.plan_width(
@@ -1699,6 +1703,9 @@ def resource_report(cap_kb: int | None = None, reserve_kb: int | None = None) ->
                  f"({live / gib:.1f} GiB free of it now), {units} units per build, up to {slots} "
                  f"pool jobs, largest single charge {largest / gib:.1f} GiB "
                  f"({len(history.rows)} measured classes)")
+    if largest > plan_budget:
+        lines.append("  a job charged that much can never be admitted here: the run would "
+                     "do what fits, wait and pause")
     return "\n".join(lines)
 
 
@@ -1749,12 +1756,25 @@ def shard_class(spec) -> tuple[str, str, str, int]:
             positive_int_env('GRID_RBD_BUILD_JOBS', 2))
 
 
-def pause_for_resources(out_dir: Path, reason: str) -> None:
+def fixed_profile_need_kb() -> int:
+    """Memory the smallest job of the serial and bounded-overlap profiles needs."""
+    import resource_history
+    return int(resource_history.compile_floor_kb('native', 'iiwa14', 2) * SERIAL_MARGIN) + GPU_PHASE_FLOOR_KB
+
+
+def pause_for_resources(out_dir: Path, reason: str, admission=None) -> None:
     """Persist a non-successful, resumable stop; never manufacture test rows."""
     (out_dir / "resource-blocked.json").write_text(json.dumps({"reason": reason}, indent=2) + "\n")
     (out_dir / "PAUSE").touch()
-    print(f"RESOURCE BLOCKED: {reason}; inspect memory, remove {out_dir / 'PAUSE'} "
-          "and resume (no scope change)", flush=True)
+    import compile_sched
+    fixed = admitted_profile() and not adaptive_profile()
+    if getattr(admission, "never_fits", False) or (
+            fixed and fixed_profile_need_kb() > compile_sched.meminfo_kb("MemTotal")):
+        advice = ("freeing memory will not help. Finished work is kept. "
+                  "test/run_validation.py --print-resources shows what each profile needs")
+    else:
+        advice = f"inspect memory, remove {out_dir / 'PAUSE'} and resume (no scope change)"
+    print(f"RESOURCE BLOCKED: {reason}; {advice}", flush=True)
 
 
 def finish_compile_phase(pool, thread, out_dir: Path) -> bool:
@@ -1770,7 +1790,7 @@ def finish_compile_phase(pool, thread, out_dir: Path) -> bool:
             pool.stop()
         thread.join(timeout=.25)
     if pool.resource_blocked:
-        pause_for_resources(out_dir, pool.resource_blocked)
+        pause_for_resources(out_dir, pool.resource_blocked, pool.admission)
         paused = True
     return paused or (out_dir / "PAUSE").exists()
 
@@ -1795,7 +1815,7 @@ def run_phases(shards, out_dir, receipts, extra_args, prior, pool, pool_jobs, pr
         admission = MemoryAdmission(floor_kb=host_reserve_kb(),
             available=compile_sched.mem_available_kb, rss=compile_sched.session_tree_rss_kb,
             log_path=out_dir / "memory-admission.jsonl", cap_kb=cap_kb,
-            latch=not adaptive_profile(),
+            latch=not adaptive_profile(), total_kb=compile_sched.meminfo_kb("MemTotal"),
             patience_s=60.0 * positive_int_env(PRESSURE_WAIT_ENV, 30))
         if adaptive_profile():
             print(f"Resource profile: adaptive; reserve {host_reserve_kb() / (1024 * 1024):.1f} GiB"
@@ -2229,7 +2249,7 @@ def phase_run(shards: list[ShardSpec], out_dir: Path, receipts: bool,
             if admission is not None and not paused:
                 if admission.pressure() or (pool is not None and pool.resource_blocked):
                     reason = admission.blocked or pool.resource_blocked
-                    pause_for_resources(out_dir, reason)
+                    pause_for_resources(out_dir, reason, admission)
                     if pool is not None:
                         pool.stop()
                     paused = True
@@ -2265,7 +2285,7 @@ def phase_run(shards: list[ShardSpec], out_dir: Path, receipts: bool,
                 if admission is not None:
                     if not admission.reserve(token, predicted):
                         if not admission.active and admission.give_up():
-                            pause_for_resources(out_dir, admission.refusal)
+                            pause_for_resources(out_dir, admission.refusal, admission)
                             paused = True
                             if pool is not None:
                                 pool.stop()

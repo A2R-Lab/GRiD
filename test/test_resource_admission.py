@@ -321,3 +321,17 @@ def test_admission_reports_overlapping_waits_without_changing_idle_patience(tmp_
     assert [(e["refusals"], e["wait_s"]) for e in events if e["event"] == "admit"] == [
         (0, 0), (5, 68), (0, 0)]
     assert b.waits == 0
+
+
+def test_refusal_says_when_freeing_memory_cannot_help():
+    gib = 1024 * 1024
+    b = MemoryAdmission(floor_kb=4 * gib, available=lambda: 8 * gib, rss=lambda pid: 0,
+                        total_kb=16 * gib, cap_kb=11 * gib, latch=False)
+    assert not b.reserve("later", 6 * gib) and not b.never_fits      # 10 of 16 GiB: a wait
+    assert "in all" not in b.refusal
+    assert not b.reserve("huge", 13 * gib) and b.never_fits          # 17 of 16 GiB: never
+    assert "needs 17.0 GiB with the reserve; this machine has 16.0 GiB in all" in b.refusal
+    assert not b.reserve("later", 6 * gib) and not b.never_fits      # the answer is per refusal
+    b.available = lambda: 16 * gib
+    assert not b.reserve("over cap", 12 * gib) and b.never_fits
+    assert "larger than the cap" in b.refusal
