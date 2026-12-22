@@ -35,7 +35,7 @@ ACTIVATIONS = (("GRID_PLANT_ACTIVATION_NONE", -1), ("GRID_PLANT_ACTIVATION_QUADR
 MENU_TERMS = ("FRAME_POS", "STATE", "INPUT", "LINEAR_X", "LINEAR_U", "ORIENTATION", "VELOCITY", "FRAME_POS_2")
 
 
-def _resolve_cost_frame(robot, nm):
+def _resolve_cost_frame(robot, nm, what="cost frame"):
     """(jid, X_offset[16] column-major) of a named frame, or None when the name is
     a fixed joint attached to the world root (no joint moves it). An articulated
     joint resolves to its own id with an identity offset; a fixed joint to its
@@ -45,7 +45,7 @@ def _resolve_cost_frame(robot, nm):
         return int(joint.get_id()), [float(v) for v in np.eye(4).flatten(order="F")]
     fixed = robot.get_fixed_joint_by_name(nm)
     if fixed is None:
-        raise ValueError(f"cost frame '{nm}' is neither a joint nor a fixed joint of this URDF")
+        raise ValueError(f"{what} '{nm}' is neither a joint nor a fixed joint of this URDF")
     parent_name = fixed.get_parent()
     parent = robot.get_joint_by_name(parent_name) if parent_name else None
     if parent is None:
@@ -63,7 +63,8 @@ def resolve_cost_frames(self, names):
     robot = self.robot
     default = getattr(self, "_ee_target_name", "") or robot.get_joint_by_id(robot.get_leaf_nodes()[0]).get_name()
     frames = []
-    resolved = _resolve_cost_frame(robot, default)
+    # a default that does not resolve is the caller's end-effector name, not one of cost_frames
+    resolved = _resolve_cost_frame(robot, default, "ee_joint_names entry")
     if resolved is not None:
         frames.append((default, resolved[0], resolved[1]))
     for nm in (names or []):

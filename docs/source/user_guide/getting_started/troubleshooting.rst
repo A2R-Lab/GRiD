@@ -46,8 +46,10 @@ Installation and the first build
    * - ``Unknown GRiD algorithm selection: ...``
      - ``algorithm_list`` takes the method names of the handle, for example
        ``inverse_dynamics``.
-   * - ``cost frame '...' is neither a joint nor a fixed joint of this URDF``
-     - A name in ``ee_joint_names`` or ``cost_frames`` is not a joint of the
+   * - ``ee_joint_names entry '...' is neither a joint nor a fixed joint of
+       this URDF``, or ``cost frame '...' is neither a joint nor a fixed joint
+       of this URDF``
+     - A name in ``ee_joint_names`` or in ``cost_frames`` is not a joint of the
        URDF. End effectors are named by joint, not by link.
    * - ``grid_rbd.jax requires JAX`` or ``grid_rbd.torch requires PyTorch``
      - Install the extra and a CUDA build of the framework

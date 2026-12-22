@@ -264,3 +264,19 @@ def test_load_robot_explains_a_missing_file_as_register_robot_does(tmp_path, mon
         grid_rbd.load_robot("robot.urdf", backend="jax", floating_base=True)
     assert str(relative.value).startswith(f"URDF file not found: {tmp_path / 'robot.urdf'}. ")
     assert not (tmp_path / "untouched").exists(), "load_robot creates nothing for a file that is not there"
+
+
+# ─── 6. a wrong ee_joint_names entry ─────────────────────────────────────────
+
+def _wrong_name(tmp_path, **names):
+    with pytest.raises(ValueError) as raised:
+        grid_rbd.register_robot("wrong_name", urdf_string=URDF_OK, cache_dir=tmp_path / "cache", cuda_arch=ARCH, **names)
+    return str(raised.value)
+
+
+def test_a_wrong_end_effector_name_is_reported_under_the_argument_that_carried_it(tmp_path):
+    message = _wrong_name(tmp_path, ee_joint_names=["l1"])          # a link, not a joint
+    assert message == "ee_joint_names entry 'l1' is neither a joint nor a fixed joint of this URDF"
+    message = _wrong_name(tmp_path, ee_joint_names=["j1"], cost_frames=["l1"])
+    assert message == "cost frame 'l1' is neither a joint nor a fixed joint of this URDF"
+    assert not list((tmp_path / "cache").glob("store/*/robot.so"))
