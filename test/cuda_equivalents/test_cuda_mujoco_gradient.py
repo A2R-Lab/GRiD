@@ -1,6 +1,7 @@
 """The first-order dynamics wrappers called for the MuJoCo convention, on a floating robot.
 
-Every form (batched, compute-only, timing) must return the MuJoCo-convention answer of an
+Every form (batched, compute-only, timing), with its scratch in shared memory and in the
+workspace, must return the MuJoCo-convention answer of an
 independent numpy reference, and nvcc must reject each call that has no MuJoCo kernel.
 test/test_mujoco_flag_forwarding.py reads the same rules from the generated text, for every
 wrapper; this module launches the kernels."""
@@ -77,20 +78,22 @@ def repeated(name, row, repetition, first):
     return row
 
 
-@pytest.fixture(scope="module", params=["plain", "memcheck"])
+@pytest.fixture(scope="module", params=["SHARED-plain", "SHARED-memcheck", "MINIMAL-plain", "MINIMAL-memcheck"])
 def launched(request, folder, reference):
+    tier, mode = request.param.split("-")
     exe, _ = cached_nvcc_executable(
-        [RUNNER], [*kernel_flags(), "-lineinfo", f"-arch=sm_{_detect_cuda_arch()}", "-DGRID_GPUERRCHK_NO_EXIT"],
+        [RUNNER], [*kernel_flags(), "-lineinfo", f"-arch=sm_{_detect_cuda_arch()}", "-DGRID_GPUERRCHK_NO_EXIT",
+                   f"-DGRID_DEFAULT_RESOURCE_TIER=TIER_{tier}"],
         exe_name="mujoco_gradient", fallback_dir=folder, include_dirs=[folder], what="MuJoCo gradient runner")
     x = inputs(reference.robot.get_num_pos())
     (folder / "in.bin").write_bytes(x.tobytes())
     command = [str(exe), str(folder / "in.bin"), str(folder / "out.bin"), str(STATES)]
-    if request.param == "memcheck":
+    if mode == "memcheck":
         command = [*sanitizer_command("memcheck"), *command]
     ran = subprocess.run(command, capture_output=True, text=True)
     log = ran.stdout + ran.stderr
     assert ran.returncode == 0 and re.search(r"^OK$", ran.stdout, re.M), log[-3000:]
-    assert request.param == "plain" or clean_summary("memcheck") in log, log[-3000:]
+    assert mode == "plain" or clean_summary("memcheck") in log, log[-3000:]
     values, at, out = np.fromfile(folder / "out.bin", np.float32), 0, {}
     for name, count in re.findall(r"^launched (\w+) (\d+)$", ran.stdout, re.M):
         out.setdefault(name, []).append(values[at:at + int(count)])
