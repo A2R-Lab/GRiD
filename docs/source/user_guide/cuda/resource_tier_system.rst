@@ -136,9 +136,14 @@ The kernels have another order than the host wrappers. A kernel takes the
 tier first and the flag last: ``*_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>``,
 with ``IntegratorType IT`` after ``T`` in the integrator kernels. The cost
 and step kernels of ``grid_plant`` and ``ee_pose_fk_batched_kernel`` each
-have their own list, given where they are defined in the header. Both
-parameters are a plain ``int`` and ``bool`` here, so the type check of the
-wrappers does not apply: write the two arguments in the kernel's order.
+have their own list, given where they are defined in the header: most have
+no tier, and ``momentum_cost_kernel<T, MUJOCO_OUTPUT, RESOURCE_TIER>`` takes
+the flag before it. Those kernels check the type of the two arguments as the
+wrappers do, so a tier written in the flag's place
+(``momentum_cost_kernel<T, grid::TIER_LITE>``) and a Boolean in the tier's do
+not compile. In the other kernels both parameters are a plain ``int`` and
+``bool`` and there is no such check: ``kernel<T, true>`` is ``TIER_LITE`` with
+the Pinocchio convention. Write the two arguments in the kernel's order.
 
 A program that launches a kernel itself, or registers it with
 ``cudaFuncSetAttribute``, gets the same rule as through the wrapper:
