@@ -156,13 +156,14 @@ gpuErrchk(cudaDeviceSynchronize());   // catches in-kernel faults
 
 Register the opt-in dynamic shared memory before launching, or the launch fails
 with `cudaErrorInvalidValue`. Always check `cudaGetLastError`
-(`cudaPeekAtLastError`) after the launch: a silent launch failure zeros the
-output, which reads as a wrong answer. This is the most common error when
-writing against GRiD kernels.
+(`cudaPeekAtLastError`) after the launch: a refused launch computes nothing and
+leaves the output buffer as it was, zeros in a fresh buffer, which reads as a
+wrong answer. This is the most common error when writing against GRiD kernels.
 
-Keep `threads <= grid::MAX_PERF_LEVEL_THREADS`; the kernels carry
-`__launch_bounds__` at that cap, and launching wider is an invalid config. One
-warp (32) is sufficient for a 7-DoF arm.
+Keep `threads <= grid::MAX_PERF_LEVEL_THREADS`; at the default tier the kernels
+carry `__launch_bounds__` at that cap (`grid::tier_max_threads<TIER>()` for
+another tier), and launching wider is an invalid config. One warp (32) is
+sufficient for a 7-DoF arm.
 
 ### 5. Batched: one block per robot/timestep
 
