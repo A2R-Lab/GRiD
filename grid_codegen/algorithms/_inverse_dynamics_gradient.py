@@ -1748,9 +1748,9 @@ def _emit_inverse_dynamics_gradient_kernel_body_for_flags(self, NUM_POS, n, use_
         self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
         if use_qdd_input:
-            self.gen_anti_licm_input_reload("q_qd",str(n + NUM_POS),"qdd",str(n),feedback_from="dc_du")
+            self.gen_anti_licm_input_reload("q_qd",str(n + NUM_POS),"qdd",str(n),feedback_from="dc_du", feedback_count=n*2*n)
         else:
-            self.gen_anti_licm_input_reload("q_qd",str(n + NUM_POS),feedback_from="dc_du")
+            self.gen_anti_licm_input_reload("q_qd",str(n + NUM_POS),feedback_from="dc_du", feedback_count=n*2*n)
         # device owns s_temp placement (whole-pool global path = SCRATCH_IN_SMEM=false).
         # Single-timing forwards MUJOCO_OUTPUT (perf only; the input-convert is
         # omitted here — the anti-LICM loop reloads raw inputs each rep, so a one-
@@ -1762,7 +1762,7 @@ def _emit_inverse_dynamics_gradient_kernel_body_for_flags(self, NUM_POS, n, use_
             d_workspace_pool_name = (gen_workspace_cast_expr() if use_global_temp else "nullptr"),
             d_temp_spill_name = ("d_temp_spill" if use_selective_spill else "nullptr"),
             mujoco_output_expr = ("MUJOCO_OUTPUT" if mjx_kernel else None))
-        self.gen_anti_licm_output_write("dc_du")
+        self.gen_anti_licm_output_write("dc_du", n*2*n)
         self.gen_add_end_control_flow()
         self.gen_kernel_save_result("dc_du",str(n*2*n))
 

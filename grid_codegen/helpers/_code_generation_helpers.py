@@ -1068,16 +1068,16 @@ def gen_kernel_save_result(self, store_to_name, amount, load_from_name=None, str
 
 def gen_anti_licm_input_reload(self, name, amount, \
                                      name2 = None, amount2 = 1, name3 = None, amount3 = 1, \
-                                     feedback_from = None):
+                                     feedback_from = None, feedback_count = None):
     """Inside a `for (rep ...)` single_timing loop, reload all inputs from
     device memory via a `const volatile T *` cast, stomp one slot of each
     input with `static_cast<T>(rep)`, and (when `feedback_from` is given)
-    inject the previous rep's output back into the input. This creates a
+    add earlier reps' outputs to the first input. This creates a
     true loop-carried data dependency that no LICM pass can hoist.
 
     The feedback chain is the strongest defense: input[N] := f(d_input,
-    rep, d_output[(rep-k) & 0x3FF])  with output[N] written by the rep N
-    body. Because input N depends on output N-1, output N depends on input
+    rep, d_output[(rep-k) % count]) with that output slot written by rep N-k.
+    Because input N depends on output N-1, output N depends on input
     N, and so on, ptxas would need to symbolically execute every iteration
     to find a fixed point — far beyond any LICM pass's budget.
 
@@ -1089,12 +1089,16 @@ def gen_anti_licm_input_reload(self, name, amount, \
          prove subsets of work loop-invariant via partial value-range analysis
          (observed for end_effector_pose_gradient on sm_86 / CUDA 12.6).
 
-    Joint-position values are safe across all GRiD algos: sin/cos are
-    well-defined for any float; the algos don't assert ranges on q/qd/u.
-    `feedback_from` is the name of the output buffer
-    (matching `gen_anti_licm_output_write`'s `store_to_name`), so the read
-    is `d_<feedback_from>[(rep - k) & 0x3FF]`. The output buffer is sized
-    NUM_TIMESTEPS * output_per_step which is comfortably > 1024.
+    `feedback_from` is the name of the output buffer (matching
+    `gen_anti_licm_output_write`'s `store_to_name`) and `feedback_count` the
+    number of elements the kernel writes for ONE state. A caller may allocate
+    exactly that much, so it bounds every index. Rep r stores element
+    r % count. The first k reps have no k-th predecessor and add zero, so no
+    rep reads a slot this launch has not written.
+
+    The fed back value y enters as y/(1+|y|). Added unscaled, an acceleration
+    that is quadratic in the velocity it is fed into overflows to NaN within
+    tens of reps. The map is not constant anywhere, and a NaN stays a NaN.
     """
     if _no_licm_barrier():
         # Opt-out path: emit nothing. Inputs were loaded before the rep loop;
@@ -1159,49 +1163,39 @@ def gen_anti_licm_input_reload(self, name, amount, \
     # beyond any LICM budget. Reading 3 staggered slots ensures even
     # aggressive cycle analysis can't collapse the chain.
     if feedback_from is not None:
+        assert feedback_count is not None, "feedback needs the length of one state's output"
         self.gen_add_code_line(
-            "// anti-LICM (2/2): feedback prev rep's d_" + feedback_from
+            "// anti-LICM (2/2): feedback prev reps' d_" + feedback_from
             + " into s_" + name + " (true loop-carried dep)"
         )
         self.gen_add_code_line("if ((threadIdx.x | threadIdx.y | threadIdx.z) == 0) {")
-        self.gen_add_code_line(
-            "    T _aopt_fb1 = reinterpret_cast<const volatile T *>(d_"
-            + feedback_from + ")[(rep + 0x3FF) & 0x3FF];"
-        )
-        self.gen_add_code_line(
-            "    T _aopt_fb2 = reinterpret_cast<const volatile T *>(d_"
-            + feedback_from + ")[(rep + 0x3FE) & 0x3FF];"
-        )
-        self.gen_add_code_line(
-            "    T _aopt_fb3 = reinterpret_cast<const volatile T *>(d_"
-            + feedback_from + ")[(rep + 0x3FD) & 0x3FF];"
-        )
-        self.gen_add_code_line(
-            "    reinterpret_cast<volatile T *>(s_" + name
-            + ")[(rep + 1) % (" + str(amount) + ")] += _aopt_fb1;"
-        )
-        self.gen_add_code_line(
-            "    reinterpret_cast<volatile T *>(s_" + name
-            + ")[(rep + 2) % (" + str(amount) + ")] += _aopt_fb2;"
-        )
-        self.gen_add_code_line(
-            "    reinterpret_cast<volatile T *>(s_" + name
-            + ")[(rep + 3) % (" + str(amount) + ")] += _aopt_fb3;"
-        )
+        for back in ("1", "2", "3"):
+            self.gen_add_code_line(
+                "    T _aopt_fb" + back + " = rep < " + back + " ? static_cast<T>(0) : "
+                "reinterpret_cast<const volatile T *>(d_" + feedback_from
+                + ")[(rep - " + back + ") % (" + str(feedback_count) + ")];"
+            )
+        for back in ("1", "2", "3"):
+            fb = "_aopt_fb" + back
+            self.gen_add_code_line(
+                "    reinterpret_cast<volatile T *>(s_" + name + ")[(rep + " + back + ") % (" + str(amount) + ")] += "
+                + fb + " / (static_cast<T>(1) + (" + fb + " < static_cast<T>(0) ? -" + fb + " : " + fb + "));"
+            )
         self.gen_add_code_line("}")
     self.gen_add_sync()
 
-def gen_anti_licm_output_write(self, store_to_name, load_from_name = None):
-    """Inside a `for (rep ...)` single_timing loop, write the per-iter output's
-    first element to a varying global address. Companion to
+def gen_anti_licm_output_write(self, store_to_name, count, load_from_name = None):
+    """Inside a `for (rep ...)` single_timing loop, write one element of the
+    per-iter output to a varying global address. Companion to
     `gen_anti_licm_input_reload`: the input reload prevents LICM in the SIMT
     path, but aggressively optimized paths can still prove invariance (this
     originally bit the since-removed cuBLASDx backend) unless we also force
     a per-iter side effect that depends on the iter's work.
 
-    The destination cycles through 1024 slots of d_<store_to_name>, well
-    within the MAX_TIMESTEPS=256 × output_size_per_step allocation any
-    kernel's output buffer gets in init_gridData.
+    `count` is the number of elements both buffers hold for one state. Rep r
+    copies element r % count to its own place, so a kernel that computes
+    straight into d_<store_to_name> (`load_from_name` names it or an alias)
+    keeps its result.
     """
     if load_from_name is None:
         load_from_name = "s_" + store_to_name
@@ -1212,14 +1206,18 @@ def gen_anti_licm_output_write(self, store_to_name, load_from_name = None):
         return
     # __syncthreads() so thread 0 sees other threads' writes to s_<output>.
     # Without this, thread 0 only sees its own writes (or stale init-load values),
-    # and if the inner algo doesn't have thread 0 personally write s_<output>[rep & 7],
-    # the value is invariant across reps and LICM elides the entire algo.
+    # and if the inner algo doesn't have thread 0 personally write the element read,
+    # the value is invariant across reps and LICM elides the entire algo. The second
+    # one orders the store before any other thread's write to the same element: the
+    # next rep's in a kernel that computes in place, the final save in the others.
+    slot = ")[rep % (" + str(count) + ")]"
     self.gen_add_code_line("__syncthreads();")
     self.gen_add_code_line(
         "if ((threadIdx.x | threadIdx.y | threadIdx.z) == 0) { "
-        "reinterpret_cast<volatile T *>(d_" + store_to_name + ")[rep & 1023] = "
-        "reinterpret_cast<const volatile T *>(" + load_from_name + ")[rep & 7]; }"
+        "reinterpret_cast<volatile T *>(d_" + store_to_name + slot + " = "
+        "reinterpret_cast<const volatile T *>(" + load_from_name + slot + "; }"
     )
+    self.gen_add_code_line("__syncthreads();")
 
 
 def gen_add_shared_memory_helpers(self):

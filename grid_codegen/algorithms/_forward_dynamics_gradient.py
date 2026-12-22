@@ -521,12 +521,8 @@ def _emit_forward_dynamics_gradient_kernel_body_for_flags(self, nq, nv, use_sele
             d_workspace_pool_name = (gen_workspace_cast_expr() if use_global_temp else "nullptr"),
             d_temp_spill_name = ("d_temp_spill" if use_selective_spill else "nullptr"),
             mujoco_output_expr = ("MUJOCO_OUTPUT" if mjx_kernel else None))
-        self.gen_add_code_line(
-            "if ((threadIdx.x | threadIdx.y | threadIdx.z) == 0) { "
-            "reinterpret_cast<volatile T *>(d_df_du)[rep & 63] = "
-            + ("d_df_du_k[rep & 63];" if (use_global_temp or use_selective_spill) else "s_temp[rep & 63];")
-            + " }"
-        )
+        self.gen_anti_licm_output_write("df_du", nv*2*nv,
+            load_from_name = ("d_df_du_k" if (use_global_temp or use_selective_spill) else "s_temp"))
         self.gen_add_end_control_flow()
         if not (use_global_temp or use_selective_spill):
             self.gen_kernel_save_result("df_du",str(nv*2*nv),"s_temp")

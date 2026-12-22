@@ -1465,9 +1465,9 @@ def gen_integrator_gradient_kernel(self, compute_x_kp1=False, single_call_timing
             _emit_spill_pointers("0")
             self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
             self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
-            self.gen_anti_licm_input_reload("q_qd_u", str(input_count), feedback_from="dAB")
+            self.gen_anti_licm_input_reload("q_qd_u", str(input_count), feedback_from="dAB", feedback_count=2 * n * 3 * n)
             _emit_device_call("0")
-            self.gen_anti_licm_output_write("dAB")
+            self.gen_anti_licm_output_write("dAB", 2 * n * 3 * n)
             self.gen_add_end_control_flow()
             self.gen_kernel_save_result("dAB",str(2 * n * 3 * n), sync=not compute_x_kp1)
             if compute_x_kp1:

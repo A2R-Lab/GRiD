@@ -188,9 +188,9 @@ def _emit_id_bias_kernel_body(self, gravity_only, single_call_timing, mjx_kernel
         if use_qdd:
             _zero_qdd()
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
-        self.gen_anti_licm_input_reload("q_qd", str(input_count), feedback_from="out")
+        self.gen_anti_licm_input_reload("q_qd", str(input_count), feedback_from="out", feedback_count=nv)
         _compute("nullptr" if gravity_only else "d_f_ext")
-        self.gen_anti_licm_output_write("out")
+        self.gen_anti_licm_output_write("out", nv)
         self.gen_add_end_control_flow()
         self.gen_kernel_save_result("out", str(nv))
 
@@ -832,9 +832,9 @@ def _gen_kin_centroidal_kernel(self, name, out_size, has_qd, has_gravity, single
         self.gen_kernel_load_inputs(in_name, str(input_count))
         _repoint(in_loop=False)
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
-        self.gen_anti_licm_input_reload(in_name, str(input_count), feedback_from="out")
+        self.gen_anti_licm_input_reload(in_name, str(input_count), feedback_from="out", feedback_count=out_size)
         _compute()
-        self.gen_anti_licm_output_write("out")
+        self.gen_anti_licm_output_write("out", out_size)
         self.gen_add_end_control_flow()
         self.gen_kernel_save_result("out", str(out_size))
     self.gen_add_end_function()

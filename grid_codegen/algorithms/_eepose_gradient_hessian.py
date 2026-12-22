@@ -308,11 +308,11 @@ def gen_end_effector_pose_kernel(self, single_call_timing = False, fixed_target_
         # then compute in loop for timing
         self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
-        self.gen_anti_licm_input_reload("q",str(n),feedback_from="end_effector_pose")
+        self.gen_anti_licm_input_reload("q",str(n),feedback_from="end_effector_pose", feedback_count=6*num_ees)
         # then load/update X and run the algo
         self.gen_load_update_XmatsHom_helpers_function_call()
         self.gen_end_effector_pose_inner_function_call(fixed_target_name = fixed_target_name)
-        self.gen_anti_licm_output_write("end_effector_pose")
+        self.gen_anti_licm_output_write("end_effector_pose", 6*num_ees)
         self.gen_add_end_control_flow()
         # save to global
         self.gen_kernel_save_result("end_effector_pose",str(6*num_ees))
@@ -984,7 +984,7 @@ def _emit_eepose_grad_kernel_body_for_flags(self, n, num_ees, fixed_target_name,
         self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
         # TODO(licm-eepose-grad): sm_86-specific, deprioritized. See pre-Phase-3d note in git history.
-        self.gen_anti_licm_input_reload("q",str(n),feedback_from="end_effector_pose_gradient")
+        self.gen_anti_licm_input_reload("q",str(n),feedback_from="end_effector_pose_gradient", feedback_count=6*nv*num_ees)
         self.gen_load_update_XmatsHom_helpers_function_call(include_gradients = False)
         updated = {"d_workspace_name": "s_eegrad_temp"} if use_workspace_temp else {}
         updated["s_dXhom_name"] = "nullptr"
@@ -995,7 +995,7 @@ def _emit_eepose_grad_kernel_body_for_flags(self, n, num_ees, fixed_target_name,
             self.gen_add_code_line("if constexpr (MUJOCO_OUTPUT) {", True)
             _emit_eepose_grad_mjx_reframe(self, "s_end_effector_pose_gradient", nv, num_ees)
             self.gen_add_end_control_flow()
-        self.gen_anti_licm_output_write("end_effector_pose_gradient")
+        self.gen_anti_licm_output_write("end_effector_pose_gradient", 6*nv*num_ees)
         self.gen_add_end_control_flow()
         if not use_workspace_temp:
             self.gen_kernel_save_result("end_effector_pose_gradient",str(6*nv*num_ees))
@@ -2521,7 +2521,7 @@ def _emit_d2ee_kernel_body_for_flags(self, n, num_ees, use_workspace_output,
             self.gen_add_code_line("(void)d_workspace;")
         self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
-        self.gen_anti_licm_input_reload("q",str(n),feedback_from="end_effector_pose_hessian")
+        self.gen_anti_licm_input_reload("q",str(n),feedback_from="end_effector_pose_hessian", feedback_count=output_count)
         self.gen_load_update_XmatsHom_helpers_function_call(include_gradients = False, include_hessians = False)
         updated = {"s_Xhom_name": "s_XmatsHom", "d_robotModel_name": "d_robotModel"}
         if use_workspace_output:
@@ -2529,7 +2529,7 @@ def _emit_d2ee_kernel_body_for_flags(self, n, num_ees, use_workspace_output,
         self.gen_end_effector_pose_hessian_inner_function_call(
             updated_var_names = updated, out_in_smem_expr = out_in_smem_expr,
             fixed_target_name = fixed_target_name)
-        self.gen_anti_licm_output_write("end_effector_pose_hessian")
+        self.gen_anti_licm_output_write("end_effector_pose_hessian", output_count, load_from_name=hess_buf)
         self.gen_add_end_control_flow()
         if not use_workspace_output:
             self.gen_kernel_save_result("end_effector_pose_hessian",str(output_count), sync=False)

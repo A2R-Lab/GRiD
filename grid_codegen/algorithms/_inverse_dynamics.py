@@ -1038,13 +1038,14 @@ def gen_inverse_dynamics_kernel(self, use_qdd_input = False, single_call_timing 
         # then compute in loop for timing
         self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
+        nv = self.robot.get_num_vel()  # the save copies NUM_POS elements, the inner writes NUM_VEL
         if use_qdd_input:
-            self.gen_anti_licm_input_reload("q_qd",str(2*n),"qdd",str(n),feedback_from="c")
+            self.gen_anti_licm_input_reload("q_qd",str(2*n),"qdd",str(n),feedback_from="c", feedback_count=nv)
         else:
-            self.gen_anti_licm_input_reload("q_qd",str(2*n),feedback_from="c")
+            self.gen_anti_licm_input_reload("q_qd",str(2*n),feedback_from="c", feedback_count=nv)
         self.gen_load_update_XImats_helpers_function_call()
         self.gen_inverse_dynamics_inner_function_call(compute_c,use_qdd_input)
-        self.gen_anti_licm_output_write("c")
+        self.gen_anti_licm_output_write("c", nv)
         self.gen_add_end_control_flow()
         # save to global
         self.gen_kernel_save_result("c",str(n))

@@ -1457,14 +1457,14 @@ def _emit_aba_kernel_body_for_flags(self, nq, nv, n, input_count, level, single_
     else:
         self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
-        self.gen_anti_licm_input_reload("q_qd_tau",str(input_count),feedback_from="qdd")
+        self.gen_anti_licm_input_reload("q_qd_tau",str(input_count),feedback_from="qdd", feedback_count=nv)
         self.gen_load_update_XImats_helpers_function_call()
         self.gen_aba_inner_function_call(
             updated_var_names = (dict(d_workspace_name = "aba_d_workspace") if use_workspace_temp else
                                  (dict(d_workspace_name = "aba_d_cold") if use_cold_spill else None)),
             temp_in_smem_expr = ("false" if use_workspace_temp else "true"),
             cold_in_smem_expr = ("false" if use_cold_spill else "true"))
-        self.gen_anti_licm_output_write("qdd")
+        self.gen_anti_licm_output_write("qdd", nv)
         self.gen_add_end_control_flow()
         self.gen_kernel_save_result("qdd",str(nv))
 

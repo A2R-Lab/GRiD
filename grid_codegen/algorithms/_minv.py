@@ -762,12 +762,12 @@ def _emit_minv_kernel_body_for_flags(self, n, NV, spill_F, single_call_timing):
             self.gen_add_code_line("(void)d_workspace;")
         self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
-        self.gen_anti_licm_input_reload("q",str(n_pos),feedback_from="Minv")
+        self.gen_anti_licm_input_reload("q",str(n_pos),feedback_from="Minv", feedback_count=n*n)
         self.gen_load_update_XImats_helpers_function_call()
         self.gen_minv_inner_function_call(
             updated_var_names = (dict(d_workspace_name = "minv_d_workspace") if spill_F else None),
             f_in_smem_expr = ("false" if spill_F else "true"))
-        self.gen_anti_licm_output_write("Minv")
+        self.gen_anti_licm_output_write("Minv", n*n)
         self.gen_add_end_control_flow()
         self.gen_kernel_save_result("Minv",str(n*n))
 

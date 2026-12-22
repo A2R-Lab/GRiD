@@ -449,10 +449,10 @@ def _emit_idrg_kernel_body_for_flags(self, NUM_POS, nv, use_selective_spill, use
             self.gen_add_code_line(gen_workspace_repoint_line("d_temp_spill"))
         self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
-        self.gen_anti_licm_input_reload("q_qd_qdd", str(in_size), feedback_from="dY_dx")
+        self.gen_anti_licm_input_reload("q_qd_qdd", str(in_size), feedback_from="dY_dx", feedback_count=out_size)
         _device_call("d_dY_dx")
         self.gen_add_sync()
-        self.gen_anti_licm_output_write("dY_dx", load_from_name="d_dY_dx")
+        self.gen_anti_licm_output_write("dY_dx", out_size, load_from_name="d_dY_dx")
         self.gen_add_end_control_flow()
 
 
