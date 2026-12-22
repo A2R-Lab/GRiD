@@ -1,7 +1,9 @@
 // Runs the generated constructors with every allocator replaced by a recorder, so the
 // compiled size arithmetic can be read at any capacity without memory or a GPU.
-// usage: probe <states> <workspace slots, 0 = auto-fit> <free device bytes>
-// One "kind bytes address" line per allocation, in order.
+// usage: probe <states> <workspace slots, 0 = auto-fit> <free device bytes> [<bytes cudaMalloc may hand out> [<slab bytes>]]
+// One "kind bytes address" line per allocation, in order. With the fourth argument cudaMalloc refuses a request
+// above what is left of that many bytes, as a device that has no more would. With the fifth the arena is carved
+// from a slab of that size, which the caller was granted before, and only the tables go through cudaMalloc.
 #include <cuda_runtime.h>
 #include <cstdio>
 #include <cstdlib>
@@ -14,10 +16,14 @@
 #endif
 
 namespace probe {
-size_t free_bytes = 0;
-bool arena = false;
+size_t free_bytes = 0, left = 0;
+bool arena = false, limited = false;
 char *next = (char *)(size_t(1) << 40);   // distinct addresses that nothing reads or writes
 template <typename P> cudaError_t take(const char *kind, P **out, size_t bytes) {
+    if (limited && kind[0] == 'd') {
+        if (bytes > left) { std::printf("refused %zu %zu\n", bytes, left); return cudaErrorMemoryAllocation; }
+        left -= bytes;
+    }
     std::printf("%s %zu %p\n", kind, bytes, (void *)next);
     *out = (P *)next; next += 4096;
     return cudaSuccess;
@@ -44,16 +50,23 @@ bool allocates(const char *call) {
 #undef calloc
 
 int main(int argc, char **argv) {
-    if (argc != 4) { return 2; }
+    if (argc < 4 || argc > 6) { return 2; }
     const int states = std::atoi(argv[1]);
     probe::free_bytes = std::strtoull(argv[3], nullptr, 10);
-    grid::grid_device_pool_t pool = {nullptr, 0, 0, std::atoi(argv[2])};
+    if (argc > 4) { probe::limited = true; probe::left = std::strtoull(argv[4], nullptr, 10); }
+    const size_t slab = argc > 5 ? std::strtoull(argv[5], nullptr, 10) : 0;
+    // the same order as a runtime context: the tables, then the arena
+    grid::grid_device_pool_t pool = {slab ? (void *)(size_t(1) << 41) : nullptr, slab, 0, std::atoi(argv[2])};
     grid::robotModel<PROBE_T> *robot = nullptr;
     grid::gridData<PROBE_T> *data = nullptr;
-    if (grid::init_robotModel_checked<PROBE_T>(&robot) != cudaSuccess) { return 3; }
+    const char *failed = nullptr;
+    if (grid::init_robotModel_checked<PROBE_T>(&robot, &failed) != cudaSuccess) { std::printf("failed %s\n", failed ? failed : "?"); return 3; }
     probe::arena = true;
-    if (grid::init_gridData_checked<PROBE_T>(states, &data, nullptr, &pool) != cudaSuccess) { return 4; }
+    if (grid::init_gridData_checked<PROBE_T>(states, &data, &failed, &pool) != cudaSuccess) { return 4; }
     std::printf("slots %d\n", data->workspace_timestep_slots);
+    if (probe::limited) { std::printf("left %zu\n", probe::left); }
+    if (slab) { std::printf("used %zu\n", pool.used); }
+    if (states == 8) { std::printf("slab %zu\n", grid::gridData_device_bytes<PROBE_T, 8>(data->workspace_timestep_slots)); }
     if (states == 4096) { std::printf("slab %zu\n", grid::gridData_device_bytes<PROBE_T, 4096>(data->workspace_timestep_slots)); }
     if (states == 16384) { std::printf("slab %zu\n", grid::gridData_device_bytes<PROBE_T, 16384>(data->workspace_timestep_slots)); }
     return 0;

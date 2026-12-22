@@ -6,7 +6,7 @@ handle. ``memory_probe.cu`` compiles the generated constructors against counting
 allocators, which reads the compiled sizes at capacities nobody wants to allocate.
 
 ``python -m test.python_wrappers.memory_trace handle <robot> <selection> <dtype> <backend> <out.json>``
-runs one handle under the recorder. ``... slots <robot> <selection> <dtype> <out.json> <slab limit or ->``
+runs one handle under the recorder. ``... slots <robot> <selection> <dtype> <out.json> <slab limit or -> [capacity]``
 reads back the workspace slot counts one handle chooses under the caller's slot setting.
 """
 from __future__ import annotations
@@ -31,7 +31,7 @@ SETTING = "GRID_WORKSPACE_TIMESTEP_SLOTS"
 
 
 def options(robot, selection, dtype, **more):
-    return dict(floating_base=ROBOTS[robot], algorithm_list=SELECTIONS[selection], dtype=dtype, max_batch_size=CAPACITY, **more)
+    return dict(floating_base=ROBOTS[robot], algorithm_list=SELECTIONS[selection], dtype=dtype, **{"max_batch_size": CAPACITY, **more})
 
 
 def read_events(text):
@@ -165,16 +165,18 @@ def build_probe(folder, robot, selection, dtype):
     return program
 
 
-def run_slots(robot, selection, dtype, out, setting=None, slab_limit=None):
+def run_slots(robot, selection, dtype, out, setting=None, slab_limit=None, capacity=CAPACITY):
     """Slot counts of one compiled handle in a fresh process whose slot setting is ``setting`` (None: not set).
 
     With ``slab_limit`` the default context first goes through the real ``install_device_pool``, with PyTorch
-    as the framework and an allocator that refuses every slab above that many bytes."""
+    as the framework and an allocator that refuses every slab above that many bytes. The granted slab is a real
+    tensor on the device, and the record carries the pool the library then reports for it."""
     env = {k: v for k, v in os.environ.items() if k != SETTING}
     if setting is not None:
         env[SETTING] = setting
     subprocess.run([sys.executable, "-W", "ignore", "-m", "test.python_wrappers.memory_trace", "slots", robot, selection, dtype,
-                    str(out), "-" if slab_limit is None else str(slab_limit)], check=True, env=env, cwd=HERE.parents[1], timeout=600)
+                    str(out), "-" if slab_limit is None else str(slab_limit), str(capacity)], check=True, env=env, cwd=HERE.parents[1],
+                   timeout=600)
     return json.loads(Path(out).read_text())
 
 
@@ -189,6 +191,31 @@ def run_probe(program, states, slots, free_bytes=0, setting=None):
     rest = {name: int(value) for name, value in (l.split() for l in lines if l.startswith("sl"))}
     live, _ = read_events("\n".join(l for l in lines if not l.startswith("sl")))
     return live, rest["slots"], rest.get("slab")
+
+
+def run_probe_limited(program, states, slots, limit, slab=0, setting=None):
+    """The compiled constructors when cudaMalloc has ``limit`` bytes to hand out and no more.
+
+    With ``slab`` the arena is carved from a slab of that many bytes that was granted before, as after
+    ``install_device_pool``, and only the tables go through cudaMalloc. Returns the exit code (3: the tables
+    failed), the failed operation, the refused ``(bytes asked, bytes left)``, the device sizes handed out, and
+    what the constructors report when they succeed: ``slots``, ``left``, ``used`` (of the slab) and ``slab``."""
+    env = {k: v for k, v in os.environ.items() if k != SETTING}
+    if setting is not None:
+        env[SETTING] = setting
+    done = subprocess.run([str(program), str(states), str(slots), "0", str(limit), *([str(slab)] if slab else [])],
+                          text=True, env=env, capture_output=True)
+    seen = {"code": done.returncode, "failed": None, "refused": None, "device": []}
+    for name, *rest in (l.split() for l in done.stdout.splitlines()):
+        if name == "failed":
+            seen["failed"] = " ".join(rest)
+        elif name == "refused":
+            seen["refused"] = (int(rest[0]), int(rest[1]))
+        elif name == "device":
+            seen["device"].append(int(rest[0]))
+        elif name in ("slots", "left", "used", "slab"):
+            seen[name] = int(rest[0])
+    return seen
 
 
 def name_runtime_arrays(text, symbols):
@@ -284,7 +311,7 @@ def _observe_handle(robot, selection, dtype, backend, out):
     Path(out).write_text(json.dumps(record))
 
 
-def _observe_slots(robot, selection, dtype, out, slab_limit):
+def _observe_slots(robot, selection, dtype, out, slab_limit, capacity=CAPACITY):
     import warnings
 
     import grid_rbd
@@ -294,7 +321,9 @@ def _observe_slots(robot, selection, dtype, out, slab_limit):
         profile = handle.device_profile
         return {k: int(profile[k]) for k in ("workspace_slots", "arena_bytes", "slab_installed")}
 
-    h = grid_rbd.register_robot(f"{robot}_{selection}_{dtype}", str(robot_urdf(robot)), **options(robot, selection, dtype))
+    capacity = int(capacity)
+    name = f"{robot}_{selection}_{dtype}" + ("" if capacity == CAPACITY else f"_{capacity}")
+    h = grid_rbd.register_robot(name, str(robot_urdf(robot)), **options(robot, selection, dtype, max_batch_size=capacity))
     record = {}
     if slab_limit != "-":
         import torch
@@ -310,11 +339,13 @@ def _observe_slots(robot, selection, dtype, out, slab_limit):
             warnings.simplefilter("always")
             size = h.install_device_pool(allocate)
         record["install"] = {"asked_bytes": asked, "slab_bytes": int(size), "warnings": [str(w.message) for w in caught]}
+        # What PyTorch itself holds for the granted slab: it rounds a request up and takes whole blocks from the driver.
+        record["framework"] = {"allocated_bytes": int(torch.cuda.memory_allocated()), "reserved_bytes": int(torch.cuda.memory_reserved())}
     kind = np.float64 if dtype == "float64" else np.float32
-    q = np.zeros((CAPACITY, h.num_joints), kind)
+    q = np.zeros((capacity, h.num_joints), kind)
     if ROBOTS[robot]:
         q[:, 6] = 1.0
-    h.inverse_dynamics(q, np.zeros((CAPACITY, h.num_vel), kind))
+    h.inverse_dynamics(q, np.zeros((capacity, h.num_vel), kind))
     record["default"] = dict(chosen(h), slab_used=int(h._runner.device_pool_used()))
     record["extra"] = {}
     for cap in (0, 2, 8):
