@@ -158,7 +158,7 @@ def _jax_step_block(key: str) -> list[str]:
         *op["launcher_decls"],
         "    dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);",
         f"    const size_t smem = {op.get('smem_ns', 'grid')}::{smem}<T>();",
-        f"    cudaFuncSetAttribute(grid_plant::{kern}<T, IT, MUJOCO>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);",
+        f"    grid_rbd_allow_smem(grid_plant::{kern}<T, IT, MUJOCO>, smem);",
         f"    dim3 thr = grid_clamp_threads_for(grid_plant::{kern}<T, IT, MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));",
         f"    grid_plant::{kern}<T, IT, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_dim, thr,",
         "        smem, stream>>>(",
@@ -293,7 +293,7 @@ def _jax_cost_block(key: str) -> list[str]:
     L.append(f"    size_t smem = {_smem_expr(op)};")
     L.append("    dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);")
     if op.get("setattr_smem"):
-        L.append(f"    cudaFuncSetAttribute(grid_plant::{op['clamp_sym']}, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);")
+        L.append(f"    grid_rbd_allow_smem(grid_plant::{op['clamp_sym']}, smem);")
     if "clamp_comment" in op:
         L.append(op["clamp_comment"])
     L.append(f"    dim3 thr = grid_clamp_threads_for(grid_plant::{op['clamp_sym']}, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));")
@@ -344,7 +344,7 @@ def _jax_cost_block(key: str) -> list[str]:
             L += [
                 "XLA_FFI_DEFINE_HANDLER_SYMBOL(",
                 f"    grid_rbd_jax_plant_{key}{suffix},",
-                f"    grid_rbd_jax_plant_{key}_impl<{flag}>,",
+                f"    GRID_RBD_FFI_HANDLER(grid_rbd_jax_plant_{key}_impl<{flag}>),",
                 "    ffi::Ffi::Bind()",
                 "        .Ctx<ffi::PlatformStream<cudaStream_t>>()",
                 "        .Arg<ffi::Buffer<GRID_FFI_T>>().Arg<ffi::Buffer<GRID_FFI_T>>()",
@@ -396,7 +396,7 @@ def _torch_step_block(key: str) -> list[str]:
     L += [
         "    dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);",
         f"    const size_t smem = {op.get('smem_ns', 'grid')}::{smem}<T>();",
-        f"    cudaFuncSetAttribute(grid_plant::{kern}<T, IT, MUJOCO>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);",
+        f"    grid_rbd_allow_smem(grid_plant::{kern}<T, IT, MUJOCO>, smem);",
         f"    dim3 thr = grid_clamp_threads_for(grid_plant::{kern}<T, IT, MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));",
         f"    grid_plant::{kern}<T, IT, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_dim, thr,",
         "        smem, stream>>>(",
@@ -492,7 +492,7 @@ def _torch_cost_block(key: str) -> list[str]:
         "    dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);",
     ]
     if op.get("setattr_smem"):
-        L.append(f"    cudaFuncSetAttribute(grid_plant::{op['clamp_sym']}, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);")
+        L.append(f"    grid_rbd_allow_smem(grid_plant::{op['clamp_sym']}, smem);")
     if "clamp_comment" in op:
         L.append(op["clamp_comment"])
     L.append(f"    dim3 thr = grid_clamp_threads_for(grid_plant::{op['clamp_sym']}, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));")

@@ -85,7 +85,7 @@ static int grid_ctx_create_locked(GridCtx **out, const grid::grid_device_pool_t 
     // every stage publishes only on success; a later failure rolls the earlier
     // stages back through the checked teardown.
     *out = nullptr;
-    grid_consume_last_error();
+    grid_rbd_take_error();
     int dev = 0; cudaGetDevice(&dev);
     int cc_major = 0, cc_minor = 0;
     cudaDeviceGetAttribute(&cc_major, cudaDevAttrComputeCapabilityMajor, dev);
@@ -134,7 +134,7 @@ static int grid_ctx_create_locked(GridCtx **out, const grid::grid_device_pool_t 
         fprintf(stderr, "grid_rbd context create: %s failed: %s\n", failed_op ? failed_op : "init", cudaGetErrorString(e));
         grid::close_grid_checked<T>(c->streams, c->robot, c->data);  // null stages are no-ops
         delete c->plant; delete c;
-        return 100 + (int)e;
+        return grid_rbd_rc(e);
     }
     c->id = grid_ctx_salt() | (g_ctx_next_serial++);
     c->profile.device_cc = device_cc; c->profile.artifact_cc = (int)GRID_RBD_ARCH;
@@ -165,14 +165,14 @@ static int grid_ctx_close_by_id(long long real_id) {
     // drain admitted calls (their guards release on return), then complete the
     // device — framework streams may still reference slab-carved scratch.
     while (c->inflight.load(std::memory_order_acquire) > 0) std::this_thread::sleep_for(std::chrono::microseconds(50));
-    grid_consume_last_error();
+    grid_rbd_take_error();
     cudaError_t pending = cudaDeviceSynchronize();
     const char *failed_op = nullptr;
     cudaError_t e = grid::close_grid_checked<T>(c->streams, c->robot, c->data, &failed_op);
     plant_free(c->plant); delete c->plant; c->plant = nullptr;
     delete c;
     if (e != cudaSuccess) fprintf(stderr, "grid_rbd context close: %s failed: %s\n", failed_op ? failed_op : "close_grid", cudaGetErrorString(e));
-    return (pending != cudaSuccess) ? 100 + (int)pending : ((e != cudaSuccess) ? 100 + (int)e : 0);
+    return grid_rbd_rc(pending != cudaSuccess ? pending : e);
 }
 // Legacy lifecycle = the DEFAULT context (alias id 0): init creates it if absent,
 // close closes it; the next call re-creates it lazily (historical behavior).
@@ -350,10 +350,8 @@ extern "C" int grid_rbd_set_threads_per_block(long long ctx_id, int n) {
     //   * n == 0  -> reset to the per-algo autotuned defaults.
     //   * n >= 1  -> force that many threads for EVERY algo (overrides the autotune).
     //   * n <  0  -> invalid (returns 1, no change).
-    // Values larger than a kernel's register-limited max will fail at launch time
-    // with cudaErrorInvalidConfiguration; the codegen no longer pins launch_bounds,
-    // so any block size with enough threads to cover the parallel work is valid (the
-    // SIMT helpers use block-stride loops, so smaller block sizes are correct but slower).
+    // A value above a kernel's own maximum is clamped to it at launch. Every width gives
+    // the same output (the SIMT helpers use block-stride loops).
     if (n < 0) return 1;
     {
         std::lock_guard<std::mutex> lk(grid_ctx_mutex());
@@ -1070,7 +1068,7 @@ extern "C" int grid_rbd_set_##NAME##_params(long long ctx_id, const T* h_params)
     cudaDeviceSynchronize(); /* drain framework streams reading the table */   \
     grid::set_##NAME##_params<T>(g_robot, h_params);                            \
     cudaError_t err = cudaDeviceSynchronize();                                  \
-    if (err == cudaSuccess) err = grid_consume_last_error(); /* NO_EXIT sticky */\
+    if (err == cudaSuccess) err = grid_rbd_take_error(); /* NO_EXIT sticky */\
     return (err == cudaSuccess) ? 0 : (int)err;                                 \
 }                                                                               \
 extern "C" int grid_rbd_##NAME##_params_size() { return (SIZE_EXPR); }
@@ -1189,8 +1187,10 @@ extern "C" int grid_rbd_fk_batched(long long ctx_id,
     static T* d_q_fk = nullptr;
     static T* d_pose7 = nullptr;
     if (!d_q_fk) {
-        if (cudaMalloc(&d_q_fk, sizeof(T) * kMaxBatch * n) != cudaSuccess) return 4;
-        if (cudaMalloc(&d_pose7, sizeof(T) * kMaxBatch * 7) != cudaSuccess) return 4;
+        T *staged_q = nullptr;
+        if (cudaMalloc(&staged_q, sizeof(T) * kMaxBatch * n) != cudaSuccess) return grid_rbd_fail(4);
+        if (cudaMalloc(&d_pose7, sizeof(T) * kMaxBatch * 7) != cudaSuccess) { cudaFree(staged_q); return grid_rbd_fail(4); }
+        d_q_fk = staged_q;   // last: the guard above must not see half a pair
     }
     cudaMemcpy(d_q_fk, q, sizeof(T) * batch * n, cudaMemcpyHostToDevice);
 
@@ -1204,7 +1204,7 @@ extern "C" int grid_rbd_fk_batched(long long ctx_id,
     if (int rc = grid_rbd_sync_consume()) return rc;
 
     cudaMemcpy(pose7_out, d_pose7, sizeof(T) * batch * 7, cudaMemcpyDeviceToHost);
-    return 0;
+    return grid_rbd_copy_consume();
 #else
     (void)q; (void)pose7_out; (void)batch; (void)use_warp;
     return 3;  // not supported for this robot (floating-base / spherical; mimic supported since 2026-08-01)
@@ -1369,32 +1369,32 @@ extern "C" int grid_rbd_tool_fext(long long ctx_id, const T* q, const T* wrench,
     pack_q_qd_u(g_ctx, q, q, nullptr, batch, nj, grid::NUM_VEL);   // q at offset 0, stride 3*nj (qd slot: dummy)
     const int stride_q = 3 * nj;
     if (cudaMemcpy(g_data->d_q_qd_u, g_data->h_q_qd_u,
-                   (size_t)batch * stride_q * sizeof(T), cudaMemcpyHostToDevice) != cudaSuccess) return 5;
+                   (size_t)batch * stride_q * sizeof(T), cudaMemcpyHostToDevice) != cudaSuccess) return grid_rbd_fail(5);
     T *d_wrench = nullptr, *d_rc = nullptr;
-    if (cudaMalloc(&d_wrench, (size_t)6 * batch * sizeof(T)) != cudaSuccess) return 6;
-    if (cudaMalloc(&d_rc, 3 * sizeof(T)) != cudaSuccess) { cudaFree(d_wrench); return 6; }
+    if (cudaMalloc(&d_wrench, (size_t)6 * batch * sizeof(T)) != cudaSuccess) return grid_rbd_fail(6);
+    if (cudaMalloc(&d_rc, 3 * sizeof(T)) != cudaSuccess) { cudaFree(d_wrench); return grid_rbd_fail(6); }
     cudaMemcpy(d_wrench, wrench, (size_t)6 * batch * sizeof(T), cudaMemcpyHostToDevice);
     cudaMemcpy(d_rc, rc, 3 * sizeof(T), cudaMemcpyHostToDevice);
     // Sized by the contact family's OWN arena constant (emitted next to
     // GRID_HAS_CONTACT_RUNTIME). It used max(F_EXT_GRADIENT, EE_POSE)+4096 —
     // constants of families a dynamics-only subset does not build.
     size_t smem = grid::F_EXT_CONTACT_RUNTIME_DYNAMIC_SHARED_MEM_BYTES<T>();
-    cudaFuncSetAttribute(grid_rbd_tool_fext_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    grid_rbd_allow_smem(grid_rbd_tool_fext_kernel, smem);
     GridForceOutput force_output(g_data->d_f_ext, batch);
     grid_rbd_tool_fext_kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(grid_rbd_tool_fext_kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem>>>(
         g_data->d_q_qd_u, stride_q, jid, d_rc, d_wrench, g_robot,
         g_data->d_workspace, g_data->d_f_ext, batch);
-    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) { cudaFree(d_wrench); cudaFree(d_rc); return 200 + (int)_le; } }
+    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) { cudaFree(d_wrench); cudaFree(d_rc); return grid_rbd_fail(200 + (int)_le); } }
     cudaError_t e = cudaDeviceSynchronize();
     // NO_EXIT builds: a LAUNCH-time failure inside a generated host wrapper is
     // recorded in the sticky slot (the stream stays empty, so the sync above
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
-    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = grid_rbd_take_error();
     cudaFree(d_wrench); cudaFree(d_rc);
-    if (e != cudaSuccess) return 100 + (int)e;
+    if (e != cudaSuccess) return grid_rbd_rc(e);
     if (cudaMemcpy(out, g_data->d_f_ext, (size_t)6 * grid::NUM_BODIES * batch * sizeof(T),
-                   cudaMemcpyDeviceToHost) != cudaSuccess) return 5;
+                   cudaMemcpyDeviceToHost) != cudaSuccess) return grid_rbd_fail(5);
     return force_output.clear() == cudaSuccess ? 0 : 5;
 }
 #else
@@ -1453,25 +1453,25 @@ extern "C" int grid_rbd_contact_fext(long long ctx_id, const T* q, const T* f_c,
     pack_q_qd_u(g_ctx, q, q, nullptr, batch, nj, grid::NUM_VEL);   // q at offset 0, stride 3*nj (qd slot: dummy)
     const int stride_q = 3 * nj;
     if (cudaMemcpy(g_data->d_q_qd_u, g_data->h_q_qd_u,
-                   (size_t)batch * stride_q * sizeof(T), cudaMemcpyHostToDevice) != cudaSuccess) return 5;
+                   (size_t)batch * stride_q * sizeof(T), cudaMemcpyHostToDevice) != cudaSuccess) return grid_rbd_fail(5);
     T *d_fc = nullptr;
-    if (cudaMalloc(&d_fc, (size_t)fc_stride * batch * sizeof(T)) != cudaSuccess) return 6;
+    if (cudaMalloc(&d_fc, (size_t)fc_stride * batch * sizeof(T)) != cudaSuccess) return grid_rbd_fail(6);
     cudaMemcpy(d_fc, f_c, (size_t)fc_stride * batch * sizeof(T), cudaMemcpyHostToDevice);
     // Sized by the contact family's OWN arena constant (emitted next to
     // NUM_CONTACT_FRAMES) — see the note on grid_rbd_tool_fext above.
     size_t smem = grid::F_EXT_CONTACT_DYNAMIC_SHARED_MEM_BYTES<T>();
-    cudaFuncSetAttribute(grid_rbd_contact_fext_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    grid_rbd_allow_smem(grid_rbd_contact_fext_kernel, smem);
     GridForceOutput force_output(g_data->d_f_ext, batch);
     grid_rbd_contact_fext_kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(grid_rbd_contact_fext_kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem>>>(
         g_data->d_q_qd_u, stride_q, d_fc, g_robot,
         g_data->d_workspace, g_data->d_f_ext, batch);
-    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) { cudaFree(d_fc); return 200 + (int)_le; } }
+    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) { cudaFree(d_fc); return grid_rbd_fail(200 + (int)_le); } }
     cudaError_t e = cudaDeviceSynchronize();
-    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = grid_rbd_take_error();
     cudaFree(d_fc);
-    if (e != cudaSuccess) return 100 + (int)e;
+    if (e != cudaSuccess) return grid_rbd_rc(e);
     if (cudaMemcpy(out, g_data->d_f_ext, (size_t)6 * grid::NUM_BODIES * batch * sizeof(T),
-                   cudaMemcpyDeviceToHost) != cudaSuccess) return 5;
+                   cudaMemcpyDeviceToHost) != cudaSuccess) return grid_rbd_fail(5);
     return force_output.clear() == cudaSuccess ? 0 : 5;
 }
 #else
@@ -1503,23 +1503,23 @@ extern "C" int grid_rbd_xfrc_to_link_wrench(long long ctx_id, const T* q, const 
     pack_q_qd_u(g_ctx, q, /*qd=*/q, /*u=*/nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);
     const int stride_q = 3 * grid::NUM_JOINTS;
     if (cudaMemcpy(g_data->d_q_qd_u, g_data->h_q_qd_u, (size_t)batch * stride_q * sizeof(T),
-                   cudaMemcpyHostToDevice) != cudaSuccess) return 5;
+                   cudaMemcpyHostToDevice) != cudaSuccess) return grid_rbd_fail(5);
     // the world rows are staged into the force buffer and converted there, in place
     if (int rc = apply_f_ext(g_ctx, xfrc, batch)) return rc;
     auto kernel = static_cast<void (*)(T *, const T *, const int, const grid::robotModel<T> *, const int)>(&grid::xfrc_to_link_wrench_kernel<T>);
     const size_t smem = grid::XFRC_TO_LINK_WRENCH_DYNAMIC_SHARED_MEM_BYTES<T>();
-    cudaError_t e = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    cudaError_t e = grid_rbd_allow_smem(kernel, smem);
     if (e == cudaSuccess) {
         kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem>>>(
             g_data->d_f_ext, g_data->d_q_qd_u, stride_q, g_robot, batch);
         e = cudaGetLastError();
     }
     if (e == cudaSuccess) e = cudaDeviceSynchronize();
-    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = grid_rbd_take_error();
     if (e == cudaSuccess) e = cudaMemcpy(out, g_data->d_f_ext, (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T),
                                          cudaMemcpyDeviceToHost);
     reset_f_ext(g_ctx, xfrc, batch);
-    return e == cudaSuccess ? 0 : 100 + (int)e;
+    return grid_rbd_rc(e);
 #else
     (void)ctx_id; (void)q; (void)xfrc; (void)out; (void)batch;
     return 3;  // xfrc_to_link_wrench not built into this .so
@@ -1538,25 +1538,25 @@ extern "C" int grid_rbd_world_wrench_gradient(long long ctx_id, const T* q, cons
     const int stride_q = 3 * grid::NUM_JOINTS;
     const size_t out_bytes = (size_t)batch * grid::NUM_VEL * grid::NUM_VEL * sizeof(T);
     if (cudaMemcpy(g_data->d_q_qd_u, g_data->h_q_qd_u, (size_t)batch * stride_q * sizeof(T),
-                   cudaMemcpyHostToDevice) != cudaSuccess) return 5;
+                   cudaMemcpyHostToDevice) != cudaSuccess) return grid_rbd_fail(5);
     T *d_C = nullptr;
-    if (cudaMalloc(&d_C, out_bytes) != cudaSuccess) return 6;
+    if (cudaMalloc(&d_C, out_bytes) != cudaSuccess) return grid_rbd_fail(6);
     // the world rows ride the force buffer as a read-only input
     if (int rc = apply_f_ext(g_ctx, xfrc, batch)) { cudaFree(d_C); return rc; }
     auto kernel = static_cast<void (*)(T *, const T *, const int, const T *, const grid::robotModel<T> *, const int)>(&grid::world_wrench_gradient_kernel<T>);
     const size_t smem = grid::WORLD_WRENCH_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>();
-    cudaError_t e = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    cudaError_t e = grid_rbd_allow_smem(kernel, smem);
     if (e == cudaSuccess) {
         kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem>>>(
             d_C, g_data->d_q_qd_u, stride_q, g_data->d_f_ext, g_robot, batch);
         e = cudaGetLastError();
     }
     if (e == cudaSuccess) e = cudaDeviceSynchronize();
-    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = grid_rbd_take_error();
     if (e == cudaSuccess) e = cudaMemcpy(out, d_C, out_bytes, cudaMemcpyDeviceToHost);
     reset_f_ext(g_ctx, xfrc, batch);
     cudaFree(d_C);
-    return e == cudaSuccess ? 0 : 100 + (int)e;
+    return grid_rbd_rc(e);
 #else
     (void)ctx_id; (void)q; (void)xfrc; (void)out; (void)batch;
     return 3;  // world_wrench_gradient not built into this .so
@@ -1575,25 +1575,25 @@ extern "C" int grid_rbd_world_wrench_hessian(long long ctx_id, const T* q, const
     const int stride_q = 3 * grid::NUM_JOINTS;
     const size_t out_bytes = (size_t)batch * grid::NUM_VEL * grid::NUM_VEL * grid::NUM_VEL * sizeof(T);
     if (cudaMemcpy(g_data->d_q_qd_u, g_data->h_q_qd_u, (size_t)batch * stride_q * sizeof(T),
-                   cudaMemcpyHostToDevice) != cudaSuccess) return 5;
+                   cudaMemcpyHostToDevice) != cudaSuccess) return grid_rbd_fail(5);
     T *d_H = nullptr;
-    if (cudaMalloc(&d_H, out_bytes) != cudaSuccess) return 6;
+    if (cudaMalloc(&d_H, out_bytes) != cudaSuccess) return grid_rbd_fail(6);
     // the world rows ride the force buffer as a read-only input
     if (int rc = apply_f_ext(g_ctx, xfrc, batch)) { cudaFree(d_H); return rc; }
     auto kernel = static_cast<void (*)(T *, const T *, const int, const T *, const grid::robotModel<T> *, const int)>(&grid::world_wrench_hessian_kernel<T>);
     const size_t smem = grid::WORLD_WRENCH_HESSIAN_DYNAMIC_SHARED_MEM_BYTES<T>();
-    cudaError_t e = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    cudaError_t e = grid_rbd_allow_smem(kernel, smem);
     if (e == cudaSuccess) {
         kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem>>>(
             d_H, g_data->d_q_qd_u, stride_q, g_data->d_f_ext, g_robot, batch);
         e = cudaGetLastError();
     }
     if (e == cudaSuccess) e = cudaDeviceSynchronize();
-    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = grid_rbd_take_error();
     if (e == cudaSuccess) e = cudaMemcpy(out, d_H, out_bytes, cudaMemcpyDeviceToHost);
     reset_f_ext(g_ctx, xfrc, batch);
     cudaFree(d_H);
-    return e == cudaSuccess ? 0 : 100 + (int)e;
+    return grid_rbd_rc(e);
 #else
     (void)ctx_id; (void)q; (void)xfrc; (void)out; (void)batch;
     return 3;  // world_wrench_hessian not built into this .so
@@ -1610,7 +1610,7 @@ static void launch_integrator_world_wrench(GridCtx *ctx, cudaStream_t stream, in
     GRID_RBD_CTX_LOCALS(ctx);
     auto kernel = static_cast<void (*)(T *, unsigned char *, const T *, const int, const grid::robotModel<T> *, T *, const T *, const T, const T, const int)>(&grid::integrator_world_wrench_kernel<T, IT, grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR>::TIER>);
     const size_t smem = grid::INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR>::TIER>();
-    *status = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    *status = grid_rbd_allow_smem(kernel, smem);
     if (*status != cudaSuccess) return;
     kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_INTEGRATOR>(g_ctx, batch)), smem, stream>>>(
         g_data->d_x_kp1, g_data->d_workspace, g_data->d_q_qd_u, 3 * grid::NUM_JOINTS, g_robot,
@@ -1627,9 +1627,9 @@ extern "C" int grid_rbd_integrator_world_wrench(long long ctx_id, const T* q, co
     pack_q_qd_u(g_ctx, q, qd, u, batch, grid::NUM_JOINTS, grid::NUM_VEL);
     const size_t force_bytes = (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T);
     if (cudaMemcpy(g_data->d_q_qd_u, g_data->h_q_qd_u, (size_t)batch * 3 * grid::NUM_JOINTS * sizeof(T),
-                   cudaMemcpyHostToDevice) != cudaSuccess) return 5;
+                   cudaMemcpyHostToDevice) != cudaSuccess) return grid_rbd_fail(5);
     T *d_xfrc = nullptr;
-    if (cudaMalloc(&d_xfrc, force_bytes) != cudaSuccess) return 6;
+    if (cudaMalloc(&d_xfrc, force_bytes) != cudaSuccess) return grid_rbd_fail(6);
     // the force buffer is the per-stage link-frame scratch; leave it zero for later calls
     GridForceOutput restore(g_data->d_f_ext, batch);
     cudaError_t e = cudaMemcpy(d_xfrc, xfrc, force_bytes, cudaMemcpyHostToDevice);
@@ -1639,11 +1639,11 @@ extern "C" int grid_rbd_integrator_world_wrench(long long ctx_id, const T* q, co
         e = attribute != cudaSuccess ? attribute : cudaGetLastError();
     }
     if (e == cudaSuccess) e = cudaDeviceSynchronize();
-    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = grid_rbd_take_error();
     if (e == cudaSuccess) e = cudaMemcpy(x_kp1_out, g_data->d_x_kp1,
                                          (size_t)batch * (grid::NUM_POS + grid::NUM_VEL) * sizeof(T), cudaMemcpyDeviceToHost);
     cudaFree(d_xfrc);
-    return e == cudaSuccess ? 0 : 100 + (int)e;
+    return grid_rbd_rc(e);
 #else
     (void)ctx_id; (void)q; (void)qd; (void)u; (void)x_kp1_out; (void)batch; (void)xfrc; (void)gravity; (void)dt; (void)it;
     return 3;  // integrator_world_wrench not built into this .so
@@ -1661,16 +1661,16 @@ extern "C" int grid_rbd_world_wrench_jacobian(long long ctx_id, const T* q, cons
     const int stride_q = 3 * grid::NUM_JOINTS;
     const size_t out_bytes = (size_t)batch * grid::NUM_VEL * 6 * grid::NUM_BODIES * sizeof(T);
     if (cudaMemcpy(g_data->d_q_qd_u, g_data->h_q_qd_u, (size_t)batch * stride_q * sizeof(T),
-                   cudaMemcpyHostToDevice) != cudaSuccess) return 5;
+                   cudaMemcpyHostToDevice) != cudaSuccess) return grid_rbd_fail(5);
     T *d_G = nullptr;
-    if (cudaMalloc(&d_G, out_bytes) != cudaSuccess) return 6;
+    if (cudaMalloc(&d_G, out_bytes) != cudaSuccess) return grid_rbd_fail(6);
     // a caller's application points, one table per sample; null keeps the baked ones
     T *d_point = nullptr;
     const size_t point_bytes = (size_t)batch * 3 * grid::NUM_BODIES * sizeof(T);
-    if (point && cudaMalloc(&d_point, point_bytes) != cudaSuccess) { cudaFree(d_G); return 6; }
+    if (point && cudaMalloc(&d_point, point_bytes) != cudaSuccess) { cudaFree(d_G); return grid_rbd_fail(6); }
     auto kernel = static_cast<void (*)(T *, const T *, const int, const T *, const grid::robotModel<T> *, const int)>(&grid::world_wrench_jacobian_kernel<T>);
     const size_t smem = grid::WORLD_WRENCH_JACOBIAN_DYNAMIC_SHARED_MEM_BYTES<T>();
-    cudaError_t e = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    cudaError_t e = grid_rbd_allow_smem(kernel, smem);
     if (e == cudaSuccess && point) e = cudaMemcpy(d_point, point, point_bytes, cudaMemcpyHostToDevice);
     if (e == cudaSuccess) {
         kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem>>>(
@@ -1678,10 +1678,10 @@ extern "C" int grid_rbd_world_wrench_jacobian(long long ctx_id, const T* q, cons
         e = cudaGetLastError();
     }
     if (e == cudaSuccess) e = cudaDeviceSynchronize();
-    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = grid_rbd_take_error();
     if (e == cudaSuccess) e = cudaMemcpy(out, d_G, out_bytes, cudaMemcpyDeviceToHost);
     cudaFree(d_G); cudaFree(d_point);
-    return e == cudaSuccess ? 0 : 100 + (int)e;
+    return grid_rbd_rc(e);
 #else
     (void)ctx_id; (void)q; (void)point; (void)out; (void)batch;
     return 3;  // world_wrench_jacobian not built into this .so
@@ -1700,18 +1700,18 @@ extern "C" int grid_rbd_world_wrench_gradient_point(long long ctx_id, const T* q
     const int stride_q = 3 * grid::NUM_JOINTS;
     const size_t out_bytes = (size_t)batch * grid::NUM_VEL * grid::NUM_VEL * sizeof(T);
     if (cudaMemcpy(g_data->d_q_qd_u, g_data->h_q_qd_u, (size_t)batch * stride_q * sizeof(T),
-                   cudaMemcpyHostToDevice) != cudaSuccess) return 5;
+                   cudaMemcpyHostToDevice) != cudaSuccess) return grid_rbd_fail(5);
     T *d_C = nullptr;
-    if (cudaMalloc(&d_C, out_bytes) != cudaSuccess) return 6;
+    if (cudaMalloc(&d_C, out_bytes) != cudaSuccess) return grid_rbd_fail(6);
     // a caller's application points, one table per sample; null keeps the baked ones
     T *d_point = nullptr;
     const size_t point_bytes = (size_t)batch * 3 * grid::NUM_BODIES * sizeof(T);
-    if (point && cudaMalloc(&d_point, point_bytes) != cudaSuccess) { cudaFree(d_C); return 6; }
+    if (point && cudaMalloc(&d_point, point_bytes) != cudaSuccess) { cudaFree(d_C); return grid_rbd_fail(6); }
     // the world rows ride the force buffer as a read-only input
     if (int rc = apply_f_ext(g_ctx, xfrc, batch)) { cudaFree(d_C); cudaFree(d_point); return rc; }
     auto kernel = static_cast<void (*)(T *, const T *, const int, const T *, const T *, const grid::robotModel<T> *, const int)>(&grid::world_wrench_gradient_point_kernel<T>);
     const size_t smem = grid::WORLD_WRENCH_GRADIENT_POINT_DYNAMIC_SHARED_MEM_BYTES<T>();
-    cudaError_t e = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    cudaError_t e = grid_rbd_allow_smem(kernel, smem);
     if (e == cudaSuccess && point) e = cudaMemcpy(d_point, point, point_bytes, cudaMemcpyHostToDevice);
     if (e == cudaSuccess) {
         kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem>>>(
@@ -1719,11 +1719,11 @@ extern "C" int grid_rbd_world_wrench_gradient_point(long long ctx_id, const T* q
         e = cudaGetLastError();
     }
     if (e == cudaSuccess) e = cudaDeviceSynchronize();
-    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = grid_rbd_take_error();
     if (e == cudaSuccess) e = cudaMemcpy(out, d_C, out_bytes, cudaMemcpyDeviceToHost);
     reset_f_ext(g_ctx, xfrc, batch);
     cudaFree(d_C); cudaFree(d_point);
-    return e == cudaSuccess ? 0 : 100 + (int)e;
+    return grid_rbd_rc(e);
 #else
     (void)ctx_id; (void)q; (void)xfrc; (void)point; (void)out; (void)batch;
     return 3;  // world_wrench_gradient_point not built into this .so
@@ -1742,18 +1742,18 @@ extern "C" int grid_rbd_world_wrench_hessian_point(long long ctx_id, const T* q,
     const int stride_q = 3 * grid::NUM_JOINTS;
     const size_t out_bytes = (size_t)batch * grid::NUM_VEL * grid::NUM_VEL * grid::NUM_VEL * sizeof(T);
     if (cudaMemcpy(g_data->d_q_qd_u, g_data->h_q_qd_u, (size_t)batch * stride_q * sizeof(T),
-                   cudaMemcpyHostToDevice) != cudaSuccess) return 5;
+                   cudaMemcpyHostToDevice) != cudaSuccess) return grid_rbd_fail(5);
     T *d_H = nullptr;
-    if (cudaMalloc(&d_H, out_bytes) != cudaSuccess) return 6;
+    if (cudaMalloc(&d_H, out_bytes) != cudaSuccess) return grid_rbd_fail(6);
     // a caller's application points, one table per sample; null keeps the baked ones
     T *d_point = nullptr;
     const size_t point_bytes = (size_t)batch * 3 * grid::NUM_BODIES * sizeof(T);
-    if (point && cudaMalloc(&d_point, point_bytes) != cudaSuccess) { cudaFree(d_H); return 6; }
+    if (point && cudaMalloc(&d_point, point_bytes) != cudaSuccess) { cudaFree(d_H); return grid_rbd_fail(6); }
     // the world rows ride the force buffer as a read-only input
     if (int rc = apply_f_ext(g_ctx, xfrc, batch)) { cudaFree(d_H); cudaFree(d_point); return rc; }
     auto kernel = static_cast<void (*)(T *, const T *, const int, const T *, const T *, const grid::robotModel<T> *, const int)>(&grid::world_wrench_hessian_point_kernel<T>);
     const size_t smem = grid::WORLD_WRENCH_HESSIAN_POINT_DYNAMIC_SHARED_MEM_BYTES<T>();
-    cudaError_t e = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    cudaError_t e = grid_rbd_allow_smem(kernel, smem);
     if (e == cudaSuccess && point) e = cudaMemcpy(d_point, point, point_bytes, cudaMemcpyHostToDevice);
     if (e == cudaSuccess) {
         kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem>>>(
@@ -1761,11 +1761,11 @@ extern "C" int grid_rbd_world_wrench_hessian_point(long long ctx_id, const T* q,
         e = cudaGetLastError();
     }
     if (e == cudaSuccess) e = cudaDeviceSynchronize();
-    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = grid_rbd_take_error();
     if (e == cudaSuccess) e = cudaMemcpy(out, d_H, out_bytes, cudaMemcpyDeviceToHost);
     reset_f_ext(g_ctx, xfrc, batch);
     cudaFree(d_H); cudaFree(d_point);
-    return e == cudaSuccess ? 0 : 100 + (int)e;
+    return grid_rbd_rc(e);
 #else
     (void)ctx_id; (void)q; (void)xfrc; (void)point; (void)out; (void)batch;
     return 3;  // world_wrench_hessian_point not built into this .so
@@ -1869,9 +1869,9 @@ extern "C" int grid_rbd_forward_dynamics_armature_gradient(long long ctx_id, con
     // recorded in the sticky slot (the stream stays empty, so the sync above
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
-    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = grid_rbd_take_error();
     reset_f_ext(g_ctx, f_ext, batch);
-    if (e != cudaSuccess) return 100 + (int)e;
+    if (e != cudaSuccess) return grid_rbd_rc(e);
 
     std::memcpy(out, g_data->h_dqdd_da, (size_t)batch * grid::NUM_VEL * grid::NUM_ARMATURE_PARAMS * sizeof(T));
     return 0;
@@ -2412,9 +2412,9 @@ extern "C" int grid_rbd_idsva_so(long long ctx_id, const T* q, const T* qd, cons
     // recorded in the sticky slot (the stream stays empty, so the sync above
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
-    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = grid_rbd_take_error();
     reset_f_ext(g_ctx, f_ext, batch);
-    if (e != cudaSuccess) return 100 + (int)e;
+    if (e != cudaSuccess) return grid_rbd_rc(e);
 
     return 0;
 #else
@@ -2453,9 +2453,9 @@ extern "C" int grid_rbd_fdsva_so(long long ctx_id, const T* q, const T* qd, cons
     // recorded in the sticky slot (the stream stays empty, so the sync above
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
-    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = grid_rbd_take_error();
     reset_f_ext(g_ctx, f_ext, batch);
-    if (e != cudaSuccess) return 100 + (int)e;
+    if (e != cudaSuccess) return grid_rbd_rc(e);
 
     return 0;
 #else
@@ -2490,9 +2490,9 @@ extern "C" int grid_rbd_forward_dynamics(long long ctx_id, const T* q, const T* 
     // recorded in the sticky slot (the stream stays empty, so the sync above
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
-    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = grid_rbd_take_error();
     reset_f_ext(g_ctx, f_ext, batch);
-    if (e != cudaSuccess) return 100 + (int)e;
+    if (e != cudaSuccess) return grid_rbd_rc(e);
 
     unpack_rows(qdd_out, g_data->h_qdd, batch, grid::NUM_VEL, grid::NUM_JOINTS);
     return 0;
@@ -2528,9 +2528,9 @@ extern "C" int grid_rbd_aba(long long ctx_id, const T* q, const T* qd, const T* 
     // recorded in the sticky slot (the stream stays empty, so the sync above
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
-    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = grid_rbd_take_error();
     reset_f_ext(g_ctx, f_ext, batch);
-    if (e != cudaSuccess) return 100 + (int)e;
+    if (e != cudaSuccess) return grid_rbd_rc(e);
 
     unpack_rows(qdd_out, g_data->h_qdd, batch, grid::NUM_VEL, grid::NUM_JOINTS);
     return 0;
@@ -2577,9 +2577,9 @@ extern "C" int grid_rbd_inverse_dynamics(long long ctx_id, const T* q, const T* 
     // recorded in the sticky slot (the stream stays empty, so the sync above
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
-    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = grid_rbd_take_error();
     reset_f_ext(g_ctx, f_ext, batch);
-    if (e != cudaSuccess) return 100 + (int)e;
+    if (e != cudaSuccess) return grid_rbd_rc(e);
 
     unpack_rows(c_out, g_data->h_c, batch, grid::NUM_VEL, grid::NUM_JOINTS);
     return 0;
@@ -2629,9 +2629,9 @@ extern "C" int grid_rbd_inverse_dynamics_gradient(long long ctx_id, const T* q, 
     // recorded in the sticky slot (the stream stays empty, so the sync above
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
-    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = grid_rbd_take_error();
     reset_f_ext(g_ctx, f_ext, batch);
-    if (e != cudaSuccess) return 100 + (int)e;
+    if (e != cudaSuccess) return grid_rbd_rc(e);
 
     return 0;
 #else
@@ -2669,9 +2669,9 @@ extern "C" int grid_rbd_forward_dynamics_gradient(long long ctx_id, const T* q, 
     // recorded in the sticky slot (the stream stays empty, so the sync above
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
-    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = grid_rbd_take_error();
     reset_f_ext(g_ctx, f_ext, batch);
-    if (e != cudaSuccess) return 100 + (int)e;
+    if (e != cudaSuccess) return grid_rbd_rc(e);
 
     return 0;
 #else
@@ -2695,7 +2695,7 @@ extern "C" int grid_rbd_integrator(long long ctx_id, const T* q, const T* qd, co
     GridForceOutput restore(force, batch);
     if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;
     GRID_RBD_IT_DISPATCH(it, launch_integrator_host, batch, force, gravity, dt);
-    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
+    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return grid_rbd_fail(200 + (int)_le); }
     if (int rc = grid_rbd_sync_consume()) return rc;
     return 0;
 #else
@@ -2716,7 +2716,7 @@ extern "C" int grid_rbd_integrator_gradient(long long ctx_id, const T* q, const 
     GridForceOutput restore(force, batch);
     if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;
     GRID_RBD_IT_DISPATCH_GRAD(it, launch_integrator_grad_host, batch, force, gravity, dt);
-    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
+    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return grid_rbd_fail(200 + (int)_le); }
     if (int rc = grid_rbd_sync_consume()) return rc;
     std::memcpy(dAB_out, g_data->h_dAB, (size_t)batch * (2 * grid::NUM_VEL) * (3 * grid::NUM_VEL) * sizeof(T));
     return 0;
@@ -2761,7 +2761,7 @@ extern "C" int grid_rbd_end_effector_pose_runtime(long long ctx_id, const T* q, 
                    0,0,static_cast<T>(1),0, 0,0,0,static_cast<T>(1)};
     if (offset) { for (int i = 0; i < 16; ++i) Xtool[i] = offset[i]; }
     if (cudaMemcpy(g_data->d_eepose_runtime_offset, Xtool, 16*sizeof(T),
-                   cudaMemcpyHostToDevice) != cudaSuccess) return 101;
+                   cudaMemcpyHostToDevice) != cudaSuccess) return grid_rbd_fail(101);
     grid::end_effector_pose_runtime<T>(g_data, g_robot, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch), g_streams, target_jid);
     if (int rc = grid_rbd_sync_consume()) return rc;
     std::memcpy(out, g_data->h_eePose, (size_t)batch * 6 * sizeof(T));
@@ -2787,7 +2787,7 @@ extern "C" int grid_rbd_end_effector_pose_gradient_runtime(long long ctx_id, con
                    0,0,static_cast<T>(1),0, 0,0,0,static_cast<T>(1)};
     if (offset) { for (int i = 0; i < 16; ++i) Xtool[i] = offset[i]; }
     if (cudaMemcpy(g_data->d_eepose_runtime_offset, Xtool, 16*sizeof(T),
-                   cudaMemcpyHostToDevice) != cudaSuccess) return 101;
+                   cudaMemcpyHostToDevice) != cudaSuccess) return grid_rbd_fail(101);
     grid::end_effector_pose_gradient_runtime<T>(g_data, g_robot, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch), g_streams, target_jid);
     if (int rc = grid_rbd_sync_consume()) return rc;
     std::memcpy(out, g_data->h_eePoseGrad, (size_t)batch * 6*grid::NUM_VEL * sizeof(T));
@@ -2825,9 +2825,9 @@ extern "C" int grid_rbd_nonlinear_effects_mujoco(long long ctx_id, const T* q, c
     // recorded in the sticky slot (the stream stays empty, so the sync above
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
-    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = grid_rbd_take_error();
     reset_f_ext(g_ctx, f_ext, batch);
-    if (e != cudaSuccess) return 100 + (int)e;
+    if (e != cudaSuccess) return grid_rbd_rc(e);
     std::memcpy(out, g_data->h_c, (size_t)batch * grid::NUM_VEL * sizeof(T));
     return 0;
 }
@@ -3274,15 +3274,15 @@ extern "C" int grid_rbd_idsva_so_mujoco(long long ctx_id, const T* q, const T* q
     GridMirrorRetarget _retarget_h_idsva_so(&g_data->h_idsva_so, out);  // (size_t)batch * grid::SECOND_ORDER_TENSOR_SIZE elements
     grid::idsva_so<T, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/true, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_IDSVA_SO>::TIER>(
         g_data, g_robot, f_ext ? g_data->d_f_ext : nullptr, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_IDSVA_SO>(g_ctx, batch), g_streams);
-    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
+    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return grid_rbd_fail(200 + (int)_le); }
     cudaError_t e = cudaDeviceSynchronize();
     // NO_EXIT builds: a LAUNCH-time failure inside a generated host wrapper is
     // recorded in the sticky slot (the stream stays empty, so the sync above
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
-    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = grid_rbd_take_error();
     reset_f_ext(g_ctx, f_ext, batch);
-    if (e != cudaSuccess) return 100 + (int)e;
+    if (e != cudaSuccess) return grid_rbd_rc(e);
     return 0;
 }
 #endif  // GRID_RBD_WITH_MUJOCO && GRID_HAS_IDSVA_SO
@@ -3306,15 +3306,15 @@ extern "C" int grid_rbd_fdsva_so_mujoco(long long ctx_id, const T* q, const T* q
     GridMirrorRetarget _retarget_h_df2(&g_data->h_df2, out);  // (size_t)batch * grid::SECOND_ORDER_TENSOR_SIZE elements
     grid::fdsva_so<T, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/true, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_FDSVA_SO>::TIER>(
         g_data, g_robot, f_ext ? g_data->d_f_ext : nullptr, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_FDSVA_SO>(g_ctx, batch), g_streams);
-    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
+    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return grid_rbd_fail(200 + (int)_le); }
     cudaError_t e = cudaDeviceSynchronize();
     // NO_EXIT builds: a LAUNCH-time failure inside a generated host wrapper is
     // recorded in the sticky slot (the stream stays empty, so the sync above
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
-    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = grid_rbd_take_error();
     reset_f_ext(g_ctx, f_ext, batch);
-    if (e != cudaSuccess) return 100 + (int)e;
+    if (e != cudaSuccess) return grid_rbd_rc(e);
     return 0;
 }
 #endif  // GRID_RBD_WITH_MUJOCO && GRID_HAS_FDSVA_SO
@@ -3340,9 +3340,9 @@ extern "C" int grid_rbd_forward_dynamics_mujoco(long long ctx_id, const T* q, co
     // recorded in the sticky slot (the stream stays empty, so the sync above
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
-    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = grid_rbd_take_error();
     reset_f_ext(g_ctx, f_ext, batch);
-    if (e != cudaSuccess) return 100 + (int)e;
+    if (e != cudaSuccess) return grid_rbd_rc(e);
     unpack_rows(qdd_out, g_data->h_qdd, batch, grid::NUM_VEL, grid::NUM_JOINTS);
     return 0;
 }
@@ -3367,9 +3367,9 @@ extern "C" int grid_rbd_aba_mujoco(long long ctx_id, const T* q, const T* qd, co
     // recorded in the sticky slot (the stream stays empty, so the sync above
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
-    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = grid_rbd_take_error();
     reset_f_ext(g_ctx, f_ext, batch);
-    if (e != cudaSuccess) return 100 + (int)e;
+    if (e != cudaSuccess) return grid_rbd_rc(e);
     unpack_rows(qdd_out, g_data->h_qdd, batch, grid::NUM_VEL, grid::NUM_JOINTS);
     return 0;
 }
@@ -3407,9 +3407,9 @@ extern "C" int grid_rbd_inverse_dynamics_mujoco(long long ctx_id, const T* q, co
     // recorded in the sticky slot (the stream stays empty, so the sync above
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
-    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = grid_rbd_take_error();
     reset_f_ext(g_ctx, f_ext, batch);
-    if (e != cudaSuccess) return 100 + (int)e;
+    if (e != cudaSuccess) return grid_rbd_rc(e);
     unpack_rows(c_out, g_data->h_c, batch, grid::NUM_VEL, grid::NUM_JOINTS);
     return 0;
 }
@@ -3442,9 +3442,9 @@ extern "C" int grid_rbd_inverse_dynamics_gradient_mujoco(long long ctx_id, const
     // recorded in the sticky slot (the stream stays empty, so the sync above
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
-    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = grid_rbd_take_error();
     reset_f_ext(g_ctx, f_ext, batch);
-    if (e != cudaSuccess) return 100 + (int)e;
+    if (e != cudaSuccess) return grid_rbd_rc(e);
     return 0;
 }
 #endif  // GRID_RBD_WITH_MUJOCO && GRID_HAS_INVERSE_DYNAMICS_GRADIENT
@@ -3472,9 +3472,9 @@ extern "C" int grid_rbd_forward_dynamics_gradient_mujoco(long long ctx_id, const
     // recorded in the sticky slot (the stream stays empty, so the sync above
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
-    if (e == cudaSuccess) e = grid_consume_last_error();
+    if (e == cudaSuccess) e = grid_rbd_take_error();
     reset_f_ext(g_ctx, f_ext, batch);
-    if (e != cudaSuccess) return 100 + (int)e;
+    if (e != cudaSuccess) return grid_rbd_rc(e);
     return 0;
 }
 #endif  // GRID_RBD_WITH_MUJOCO && GRID_HAS_FORWARD_DYNAMICS_GRADIENT
@@ -3498,7 +3498,7 @@ extern "C" int grid_rbd_integrator_mujoco(long long ctx_id, const T* q, const T*
     T *force = f_ext ? g_data->d_f_ext : nullptr;
     GridForceOutput restore(force, batch);
     GRID_RBD_IT_DISPATCH_SS(it, launch_integrator_host_mujoco, batch, force, gravity, dt);   // MuJoCo: Euler / SI only
-    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
+    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return grid_rbd_fail(200 + (int)_le); }
     if (int rc = grid_rbd_sync_consume()) return rc;
     return 0;
 }
@@ -3521,7 +3521,7 @@ extern "C" int grid_rbd_integrator_gradient_mujoco(long long ctx_id, const T* q,
     T *force = f_ext ? g_data->d_f_ext : nullptr;
     GridForceOutput restore(force, batch);
     GRID_RBD_IT_DISPATCH_SS(it, launch_integrator_grad_host_mujoco, batch, force, gravity, dt);   // MuJoCo: Euler / SI only
-    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
+    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return grid_rbd_fail(200 + (int)_le); }
     if (int rc = grid_rbd_sync_consume()) return rc;
     std::memcpy(dAB_out, g_data->h_dAB, (size_t)batch * (2 * grid::NUM_VEL) * (3 * grid::NUM_VEL) * sizeof(T));
     return 0;
@@ -3545,7 +3545,7 @@ extern "C" int grid_rbd_inverse_dynamics_regressor_mujoco(long long ctx_id, cons
     GridMirrorRetarget _retarget_h_Y(&g_data->h_Y, out);  // (size_t)batch * grid::NUM_VEL * 10 * grid::NUM_BODIES elements
     grid::inverse_dynamics_regressor<T, /*USE_COMPRESSED_MEM=*/false, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/true>(
         g_data, g_robot, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_INVERSE_DYNAMICS_REGRESSOR>(g_ctx, batch), g_streams);
-    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
+    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return grid_rbd_fail(200 + (int)_le); }
     if (int rc = grid_rbd_sync_consume()) return rc;
     return 0;
 }
@@ -3571,7 +3571,7 @@ extern "C" int grid_rbd_end_effector_pose_runtime_mujoco(long long ctx_id, const
                    0,0,static_cast<T>(1),0, 0,0,0,static_cast<T>(1)};
     if (offset) { for (int i = 0; i < 16; ++i) Xtool[i] = offset[i]; }
     if (cudaMemcpy(g_data->d_eepose_runtime_offset, Xtool, 16*sizeof(T),
-                   cudaMemcpyHostToDevice) != cudaSuccess) return 101;
+                   cudaMemcpyHostToDevice) != cudaSuccess) return grid_rbd_fail(101);
     grid::end_effector_pose_runtime<T, /*USE_COMPRESSED_MEM=*/false, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/true>(
         g_data, g_robot, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch), g_streams, target_jid);
     if (int rc = grid_rbd_sync_consume()) return rc;
@@ -3604,7 +3604,7 @@ extern "C" int grid_rbd_end_effector_pose_gradient_runtime_mujoco(long long ctx_
                    0,0,static_cast<T>(1),0, 0,0,0,static_cast<T>(1)};
     if (offset) { for (int i = 0; i < 16; ++i) Xtool[i] = offset[i]; }
     if (cudaMemcpy(g_data->d_eepose_runtime_offset, Xtool, 16*sizeof(T),
-                   cudaMemcpyHostToDevice) != cudaSuccess) return 101;
+                   cudaMemcpyHostToDevice) != cudaSuccess) return grid_rbd_fail(101);
     grid::end_effector_pose_gradient_runtime<T, /*USE_COMPRESSED_MEM=*/false, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/true>(
         g_data, g_robot, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch), g_streams, target_jid);
     if (int rc = grid_rbd_sync_consume()) return rc;
@@ -3673,7 +3673,7 @@ int plant_alloc(GridCtx *ctx) {  // core; declared in wrapper_common.cuh for the
              && ok(cudaMalloc(&tmp.d_hess,  B * mat * sizeof(T)))
              && ok(cudaMalloc(&tmp.d_end_effector_pose, B * kin_scratch * sizeof(T)))
              && ok(cudaMalloc(&tmp.d_end_effector_pose_gradient, B * (size_t)(6 * nv * nee) * sizeof(T)));
-    if (!good) { grid_consume_last_error(); plant_free(&tmp); return 1; }
+    if (!good) { grid_rbd_take_error(); plant_free(&tmp); return 1; }
     tmp.allocated = true;
     g_plant = tmp;
     return 0;
@@ -3701,18 +3701,18 @@ static int plant_quadratic_cost_impl(GridCtx *ctx,
         grid_plant::quadratic_state_cost_kernel<T><<<grid_dim, grid_clamp_threads_for(grid_plant::quadratic_state_cost_kernel<T>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), 0, g_streams[0]>>>(
             g_plant.d_out, g_plant.d_grad, g_plant.d_hess,
             g_plant.d_in_a, g_plant.d_in_b, g_plant.d_in_c, batch);
-        { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
+        { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return grid_rbd_fail(200 + (int)_le); }
     } else {
         grid_plant::quadratic_input_cost_kernel<T><<<grid_dim, grid_clamp_threads_for(grid_plant::quadratic_input_cost_kernel<T>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), 0, g_streams[0]>>>(
             g_plant.d_out, g_plant.d_grad, g_plant.d_hess,
             g_plant.d_in_a, g_plant.d_in_b, g_plant.d_in_c, batch);
-        { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
+        { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return grid_rbd_fail(200 + (int)_le); }
     }
     if (int rc = grid_rbd_sync_consume()) return rc;
     cudaMemcpy(out,  g_plant.d_out,  batch * sizeof(T), cudaMemcpyDeviceToHost);
     cudaMemcpy(grad, g_plant.d_grad, (size_t)batch * N * sizeof(T), cudaMemcpyDeviceToHost);
     cudaMemcpy(hess, g_plant.d_hess, (size_t)batch * N * N * sizeof(T), cudaMemcpyDeviceToHost);
-    return 0;
+    return grid_rbd_copy_consume();
 }
 
 extern "C" int grid_plant_quadratic_state_cost(long long ctx_id,
@@ -3749,12 +3749,12 @@ extern "C" int grid_rbd_quadratic_state_cost_mujoco(long long ctx_id,
         g_plant.d_out, g_plant.d_grad, g_plant.d_hess,
         g_plant.d_in_a, g_plant.d_in_b, g_plant.d_in_c, batch);
     cudaError_t le = cudaGetLastError();
-    if (le != cudaSuccess) return 200 + (int)le;
+    if (le != cudaSuccess) return grid_rbd_fail(200 + (int)le);
     if (int rc = grid_rbd_sync_consume()) return rc;
     cudaMemcpy(out,  g_plant.d_out,  batch * sizeof(T), cudaMemcpyDeviceToHost);
     cudaMemcpy(grad, g_plant.d_grad, (size_t)batch * N * sizeof(T), cudaMemcpyDeviceToHost);
     cudaMemcpy(hess, g_plant.d_hess, (size_t)batch * N * N * sizeof(T), cudaMemcpyDeviceToHost);
-    return 0;
+    return grid_rbd_copy_consume();
 }
 #endif  // GRID_RBD_WITH_MUJOCO
 
@@ -3790,12 +3790,12 @@ static int plant_barrier_impl(GridCtx *ctx,
                 g_plant.d_out, g_plant.d_grad, g_plant.d_hess,
                 g_plant.d_in_a, g_plant.d_in_b, g_plant.d_in_c, (T)mu, batch); break;
     }
-    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
+    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return grid_rbd_fail(200 + (int)_le); }
     if (int rc = grid_rbd_sync_consume()) return rc;
     cudaMemcpy(out,       g_plant.d_out,  batch * sizeof(T), cudaMemcpyDeviceToHost);
     cudaMemcpy(grad,      g_plant.d_grad, (size_t)batch * N * sizeof(T), cudaMemcpyDeviceToHost);
     cudaMemcpy(hess_diag, g_plant.d_hess, (size_t)batch * N * sizeof(T), cudaMemcpyDeviceToHost);
-    return 0;
+    return grid_rbd_copy_consume();
 }
 
 extern "C" int grid_plant_joint_position_barrier(long long ctx_id,
@@ -3832,7 +3832,7 @@ static void launch_plant_step(GridCtx *ctx, int batch, T *force, T gravity, T dt
     // leaves the stale d_grad buffer -> looks like a no-op step). Mirrors the mjx twin.
     // smem opt-in too (arena can exceed 48 KB on a big floating robot -> rc=201).
     const size_t smem = grid::INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T>();
-    cudaFuncSetAttribute(grid_plant::plant_step_kernel<T, IT>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    grid_rbd_allow_smem(grid_plant::plant_step_kernel<T, IT>, smem);
     dim3 thr = grid_clamp_threads_for(grid_plant::plant_step_kernel<T, IT>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));
     grid_plant::plant_step_kernel<T, IT><<<grid_dim, thr,
         smem, g_streams[0]>>>(
@@ -3854,10 +3854,10 @@ extern "C" int grid_plant_step(long long ctx_id,
     GridForceOutput restore(force, batch);
     if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;
     GRID_RBD_IT_DISPATCH(it, launch_plant_step, batch, force, (T)gravity, (T)dt);
-    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
+    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return grid_rbd_fail(200 + (int)_le); }
     if (int rc = grid_rbd_sync_consume()) return rc;
     cudaMemcpy(x_kp1, g_plant.d_grad, (size_t)batch * nx * sizeof(T), cudaMemcpyDeviceToHost);
-    return 0;
+    return grid_rbd_copy_consume();
 }
 
 #ifdef GRID_RBD_WITH_MUJOCO
@@ -3870,7 +3870,7 @@ static void launch_plant_step_mujoco(GridCtx *ctx, int batch, T *force, T gravit
     const int nx = grid::NUM_POS + grid::NUM_VEL;
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
     const size_t smem = grid::INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T>();
-    cudaFuncSetAttribute(grid_plant::plant_step_kernel<T, IT, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    grid_rbd_allow_smem(grid_plant::plant_step_kernel<T, IT, true>, smem);
     dim3 thr = grid_clamp_threads_for(grid_plant::plant_step_kernel<T, IT, true>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));
     grid_plant::plant_step_kernel<T, IT, /*MUJOCO_OUTPUT=*/true><<<grid_dim, thr,
         smem, g_streams[0]>>>(
@@ -3890,10 +3890,10 @@ extern "C" int grid_plant_step_mujoco(long long ctx_id,
     GridForceOutput restore(force, batch);
     if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;
     GRID_RBD_IT_DISPATCH_HESSIAN(it, launch_plant_step_mujoco, batch, force, (T)gravity, (T)dt);
-    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
+    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return grid_rbd_fail(200 + (int)_le); }
     if (int rc = grid_rbd_sync_consume()) return rc;
     cudaMemcpy(x_kp1, g_plant.d_grad, (size_t)batch * nx * sizeof(T), cudaMemcpyDeviceToHost);
-    return 0;
+    return grid_rbd_copy_consume();
 }
 #endif  // GRID_RBD_WITH_MUJOCO
 #endif  // GRID_PLANT_HAS_STEP
@@ -3929,12 +3929,12 @@ extern "C" int grid_plant_ee_pos_cost(long long ctx_id,
         g_plant.d_in_a, g_plant.d_in_b, g_plant.d_in_c,
         g_plant.d_end_effector_pose, g_plant.d_end_effector_pose_gradient, g_robot, batch);
     cudaError_t le = cudaGetLastError();
-    if (le != cudaSuccess) return 200 + (int)le;
+    if (le != cudaSuccess) return grid_rbd_fail(200 + (int)le);
     if (int rc = grid_rbd_sync_consume()) return rc;
     cudaMemcpy(out,  g_plant.d_out,  batch * sizeof(T), cudaMemcpyDeviceToHost);
     cudaMemcpy(grad, g_plant.d_grad, (size_t)batch * nx * sizeof(T), cudaMemcpyDeviceToHost);
     cudaMemcpy(hess, g_plant.d_hess, (size_t)batch * nx * nx * sizeof(T), cudaMemcpyDeviceToHost);
-    return 0;
+    return grid_rbd_copy_consume();
 }
 #endif  // GRID_PLANT_HAS_EE_COST
 
@@ -3965,12 +3965,12 @@ extern "C" int grid_plant_com_cost(long long ctx_id,
         g_plant.d_in_a, g_plant.d_in_b, g_plant.d_in_c,
         g_robot, batch);
     cudaError_t le = cudaGetLastError();
-    if (le != cudaSuccess) return 200 + (int)le;
+    if (le != cudaSuccess) return grid_rbd_fail(200 + (int)le);
     if (int rc = grid_rbd_sync_consume()) return rc;
     cudaMemcpy(out,  g_plant.d_out,  batch * sizeof(T), cudaMemcpyDeviceToHost);
     cudaMemcpy(grad, g_plant.d_grad, (size_t)batch * nx * sizeof(T), cudaMemcpyDeviceToHost);
     cudaMemcpy(hess, g_plant.d_hess, (size_t)batch * nx * nx * sizeof(T), cudaMemcpyDeviceToHost);
-    return 0;
+    return grid_rbd_copy_consume();
 }
 #endif  // GRID_PLANT_HAS_COM_COST
 
@@ -3999,7 +3999,7 @@ extern "C" int grid_plant_momentum_cost(long long ctx_id,
     cudaMemcpy(g_plant.d_in_c + (size_t)batch * 6, W, (size_t)batch * 6 * sizeof(T), cudaMemcpyHostToDevice);
     size_t smem = grid::DCCRBA_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>();
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);   // clamped to the workspace slots
-    cudaFuncSetAttribute(grid_plant::momentum_cost_kernel<T, false, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    grid_rbd_allow_smem(grid_plant::momentum_cost_kernel<T, false, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>, smem);
     // momentum_cost is register-heavy: clamp to its launch cap.
     dim3 thr = grid_clamp_threads_for(grid_plant::momentum_cost_kernel<T, false, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));
     grid_plant::momentum_cost_kernel<T, /*MUJOCO_OUTPUT=*/false, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER><<<grid_dim, thr, smem, g_streams[0]>>>(
@@ -4008,13 +4008,13 @@ extern "C" int grid_plant_momentum_cost(long long ctx_id,
         g_plant.d_in_c, g_plant.d_in_c + (size_t)batch * 6,
         g_robot, batch);
     cudaError_t le = cudaGetLastError();
-    if (le != cudaSuccess) return 200 + (int)le;
+    if (le != cudaSuccess) return grid_rbd_fail(200 + (int)le);
     if (int rc = grid_rbd_sync_consume()) return rc;
     const int nt = 2 * nv;   // tangent state [dq | dv]
     cudaMemcpy(out,  g_plant.d_out,  batch * sizeof(T), cudaMemcpyDeviceToHost);
     cudaMemcpy(grad, g_plant.d_grad, (size_t)batch * nt * sizeof(T), cudaMemcpyDeviceToHost);
     cudaMemcpy(hess, g_plant.d_hess, (size_t)batch * nt * nt * sizeof(T), cudaMemcpyDeviceToHost);
-    return 0;
+    return grid_rbd_copy_consume();
 }
 #endif  // GRID_PLANT_HAS_MOMENTUM_COST
 
@@ -4043,12 +4043,12 @@ extern "C" int grid_rbd_ee_pos_cost_mujoco(long long ctx_id,
         g_plant.d_in_a, g_plant.d_in_b, g_plant.d_in_c,
         g_plant.d_end_effector_pose, g_plant.d_end_effector_pose_gradient, g_robot, batch);
     cudaError_t le = cudaGetLastError();
-    if (le != cudaSuccess) return 200 + (int)le;
+    if (le != cudaSuccess) return grid_rbd_fail(200 + (int)le);
     if (int rc = grid_rbd_sync_consume()) return rc;
     cudaMemcpy(out,  g_plant.d_out,  batch * sizeof(T), cudaMemcpyDeviceToHost);
     cudaMemcpy(grad, g_plant.d_grad, (size_t)batch * nx * sizeof(T), cudaMemcpyDeviceToHost);
     cudaMemcpy(hess, g_plant.d_hess, (size_t)batch * nx * nx * sizeof(T), cudaMemcpyDeviceToHost);
-    return 0;
+    return grid_rbd_copy_consume();
 }
 #endif  // GRID_RBD_WITH_MUJOCO && GRID_PLANT_HAS_EE_COST
 
@@ -4076,12 +4076,12 @@ extern "C" int grid_rbd_com_cost_mujoco(long long ctx_id,
         g_plant.d_in_a, g_plant.d_in_b, g_plant.d_in_c,
         g_robot, batch);
     cudaError_t le = cudaGetLastError();
-    if (le != cudaSuccess) return 200 + (int)le;
+    if (le != cudaSuccess) return grid_rbd_fail(200 + (int)le);
     if (int rc = grid_rbd_sync_consume()) return rc;
     cudaMemcpy(out,  g_plant.d_out,  batch * sizeof(T), cudaMemcpyDeviceToHost);
     cudaMemcpy(grad, g_plant.d_grad, (size_t)batch * nx * sizeof(T), cudaMemcpyDeviceToHost);
     cudaMemcpy(hess, g_plant.d_hess, (size_t)batch * nx * nx * sizeof(T), cudaMemcpyDeviceToHost);
-    return 0;
+    return grid_rbd_copy_consume();
 }
 #endif  // GRID_RBD_WITH_MUJOCO && GRID_PLANT_HAS_COM_COST
 
@@ -4105,7 +4105,7 @@ extern "C" int grid_rbd_momentum_cost_mujoco(long long ctx_id,
     cudaMemcpy(g_plant.d_in_c + (size_t)batch * 6, W, (size_t)batch * 6 * sizeof(T), cudaMemcpyHostToDevice);
     size_t smem = grid::DCCRBA_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>();
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);   // clamped to the workspace slots
-    cudaFuncSetAttribute(grid_plant::momentum_cost_kernel<T, true, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    grid_rbd_allow_smem(grid_plant::momentum_cost_kernel<T, true, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>, smem);
     // momentum_cost is register-heavy: clamp to its launch cap.
     dim3 thr = grid_clamp_threads_for(grid_plant::momentum_cost_kernel<T, true, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));
     grid_plant::momentum_cost_kernel<T, /*MUJOCO_OUTPUT=*/true, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER><<<grid_dim, thr, smem, g_streams[0]>>>(
@@ -4114,13 +4114,13 @@ extern "C" int grid_rbd_momentum_cost_mujoco(long long ctx_id,
         g_plant.d_in_c, g_plant.d_in_c + (size_t)batch * 6,
         g_robot, batch);
     cudaError_t le = cudaGetLastError();
-    if (le != cudaSuccess) return 200 + (int)le;
+    if (le != cudaSuccess) return grid_rbd_fail(200 + (int)le);
     if (int rc = grid_rbd_sync_consume()) return rc;
     const int nt = 2 * nv;   // tangent state [dq | dv]
     cudaMemcpy(out,  g_plant.d_out,  batch * sizeof(T), cudaMemcpyDeviceToHost);
     cudaMemcpy(grad, g_plant.d_grad, (size_t)batch * nt * sizeof(T), cudaMemcpyDeviceToHost);
     cudaMemcpy(hess, g_plant.d_hess, (size_t)batch * nt * nt * sizeof(T), cudaMemcpyDeviceToHost);
-    return 0;
+    return grid_rbd_copy_consume();
 }
 #endif  // GRID_RBD_WITH_MUJOCO && GRID_PLANT_HAS_MOMENTUM_COST
 // [[unit: end]]
@@ -4143,8 +4143,7 @@ static void launch_plant_step_gradient(GridCtx *ctx, int batch, T *force, T grav
     // the dAB output band + fdsva-grad scratch arena exceeds the 48 KB static-smem
     // default -> raise the per-kernel dynamic-smem cap (else cudaErrorInvalidValue/rc=201).
     const size_t smem = grid_plant::PLANT_STEP_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>();
-    cudaFuncSetAttribute(grid_plant::plant_step_gradient_kernel<T, IT>,
-                         cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    grid_rbd_allow_smem(grid_plant::plant_step_gradient_kernel<T, IT>, smem);
     grid_plant::plant_step_gradient_kernel<T, IT><<<grid_dim, thr,
         smem, g_streams[0]>>>(
             g_plant.d_grad /*reuse as d_dAB, size 2*NV*3*NV*/, g_plant.d_in_a, g_plant.d_in_b,
@@ -4156,7 +4155,7 @@ extern "C" int grid_plant_step_gradient(long long ctx_id,
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
-    if (cudaError_t err = grid_plant::plant_step_gradient_check_shared_memory<T>(); err != cudaSuccess) return 200 + (int)err;
+    if (cudaError_t err = grid_plant::plant_step_gradient_check_shared_memory<T>(); err != cudaSuccess) return grid_rbd_fail(200 + (int)err);
     if (plant_alloc(g_ctx)) return 4;
     const int nx = grid::NUM_POS + grid::NUM_VEL;
     const int nv = grid::NUM_VEL;
@@ -4167,10 +4166,10 @@ extern "C" int grid_plant_step_gradient(long long ctx_id,
     GridForceOutput restore(force, batch);
     if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;
     GRID_RBD_IT_DISPATCH_GRAD(it, launch_plant_step_gradient, batch, force, (T)gravity, (T)dt);
-    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
+    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return grid_rbd_fail(200 + (int)_le); }
     if (int rc = grid_rbd_sync_consume()) return rc;
     cudaMemcpy(dAB, g_plant.d_grad, (size_t)batch * dab * sizeof(T), cudaMemcpyDeviceToHost);
-    return 0;
+    return grid_rbd_copy_consume();
 }
 
 #ifdef GRID_RBD_WITH_MUJOCO
@@ -4186,8 +4185,7 @@ static void launch_plant_step_gradient_mujoco(GridCtx *ctx, int batch, T *force,
     dim3 thr = grid_clamp_threads_for(grid_plant::plant_step_gradient_kernel<T, IT, true>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));
     // raise the per-kernel dynamic-smem cap (arena > 48 KB; else rc=201).
     const size_t smem = grid_plant::PLANT_STEP_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>();
-    cudaFuncSetAttribute(grid_plant::plant_step_gradient_kernel<T, IT, true>,
-                         cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    grid_rbd_allow_smem(grid_plant::plant_step_gradient_kernel<T, IT, true>, smem);
     grid_plant::plant_step_gradient_kernel<T, IT, /*MUJOCO_OUTPUT=*/true><<<grid_dim, thr,
         smem, g_streams[0]>>>(
             g_plant.d_grad, g_plant.d_in_a, g_plant.d_in_b,
@@ -4198,7 +4196,7 @@ extern "C" int grid_plant_step_gradient_mujoco(long long ctx_id,
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
-    if (cudaError_t err = grid_plant::plant_step_gradient_check_shared_memory<T>(); err != cudaSuccess) return 200 + (int)err;
+    if (cudaError_t err = grid_plant::plant_step_gradient_check_shared_memory<T>(); err != cudaSuccess) return grid_rbd_fail(200 + (int)err);
     if (plant_alloc(g_ctx)) return 4;
     const int nx = grid::NUM_POS + grid::NUM_VEL;
     const int nv = grid::NUM_VEL;
@@ -4208,10 +4206,10 @@ extern "C" int grid_plant_step_gradient_mujoco(long long ctx_id,
     GridForceOutput restore(force, batch);
     if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;
     GRID_RBD_IT_DISPATCH_HESSIAN(it, launch_plant_step_gradient_mujoco, batch, force, (T)gravity, (T)dt);
-    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
+    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return grid_rbd_fail(200 + (int)_le); }
     if (int rc = grid_rbd_sync_consume()) return rc;
     cudaMemcpy(dAB, g_plant.d_grad, (size_t)batch * (2 * nv * 3 * nv) * sizeof(T), cudaMemcpyDeviceToHost);
-    return 0;
+    return grid_rbd_copy_consume();
 }
 #endif  // GRID_RBD_WITH_MUJOCO
 #endif  // GRID_PLANT_HAS_STEP_GRADIENT
@@ -4239,8 +4237,7 @@ static void launch_plant_step_hessian(GridCtx *ctx, int batch, T *force, T gravi
     // RESOURCE_TIER defaults to GRID_DEFAULT_RESOURCE_TIER (set by codegen from the
     // smem target), so the smem macro + the kernel use the same tier.
     const size_t smem = grid_plant::INTEGRATOR_HESSIAN_DYNAMIC_SHARED_MEM_BYTES<T>();
-    cudaFuncSetAttribute(grid_plant::plant_step_hessian_kernel<T, IT>,
-                         cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    grid_rbd_allow_smem(grid_plant::plant_step_hessian_kernel<T, IT>, smem);
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
     grid_plant::plant_step_hessian_kernel<T, IT><<<grid_dim, grid_clamp_threads_for(grid_plant::plant_step_hessian_kernel<T, IT>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem, g_streams[0]>>>(
         g_plant.d_d2AB, g_plant.d_d2AB_workspace, g_plant.d_in_a, g_plant.d_in_b, nx, nv, g_robot, force, gravity, dt, batch);
@@ -4260,7 +4257,7 @@ extern "C" int grid_plant_step_hessian(long long ctx_id,
     // (6*NV^2), so it gets its own lazily-allocated band (allocated on first use).
     if (g_plant.d_d2AB == nullptr) {   // R4: publish only on success
         T *p = nullptr;
-        if (cudaMalloc(&p, (size_t)kMaxBatch * d2ab * sizeof(T)) != cudaSuccess) { grid_consume_last_error(); return 4; }
+        if (cudaMalloc(&p, (size_t)kMaxBatch * d2ab * sizeof(T)) != cudaSuccess) return grid_rbd_fail(4);
         g_plant.d_d2AB = p;
     }
     // Spill workspace: only allocated when some tier spills (big robots). One
@@ -4269,7 +4266,7 @@ extern "C" int grid_plant_step_hessian(long long ctx_id,
     if (grid_plant::GRID_PLANT_HESSIAN_USES_WORKSPACE_ANY_TIER && g_plant.d_d2AB_workspace == nullptr) {
         const size_t ws = grid_plant::PLANT_HESSIAN_WORKSPACE_BYTES_PER_TIMESTEP<T>();
         unsigned char *p = nullptr;
-        if (cudaMalloc(&p, (size_t)kMaxBatch * ws) != cudaSuccess) { grid_consume_last_error(); return 4; }
+        if (cudaMalloc(&p, (size_t)kMaxBatch * ws) != cudaSuccess) return grid_rbd_fail(4);
         g_plant.d_d2AB_workspace = p;
     }
     cudaMemcpy(g_plant.d_in_a, x, (size_t)batch * nx * sizeof(T), cudaMemcpyHostToDevice);
@@ -4278,10 +4275,10 @@ extern "C" int grid_plant_step_hessian(long long ctx_id,
     GridForceOutput restore(force, batch);
     if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;
     GRID_RBD_IT_DISPATCH_HESSIAN(it, launch_plant_step_hessian, batch, force, (T)gravity, (T)dt);
-    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
+    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return grid_rbd_fail(200 + (int)_le); }
     if (int rc = grid_rbd_sync_consume()) return rc;
     cudaMemcpy(d2AB, g_plant.d_d2AB, batch * d2ab * sizeof(T), cudaMemcpyDeviceToHost);
-    return 0;
+    return grid_rbd_copy_consume();
 }
 
 #ifdef GRID_RBD_WITH_MUJOCO
@@ -4295,8 +4292,7 @@ static void launch_plant_step_hessian_mujoco(GridCtx *ctx, int batch, T *force, 
     const int nx = grid::NUM_POS + grid::NUM_VEL;
     const int nv = grid::NUM_VEL;
     const size_t smem = grid_plant::INTEGRATOR_HESSIAN_DYNAMIC_SHARED_MEM_BYTES<T>();
-    cudaFuncSetAttribute(grid_plant::plant_step_hessian_kernel<T, IT, grid::GRID_DEFAULT_RESOURCE_TIER, true>,
-                         cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    grid_rbd_allow_smem(grid_plant::plant_step_hessian_kernel<T, IT, grid::GRID_DEFAULT_RESOURCE_TIER, true>, smem);
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
     dim3 thr = grid_clamp_threads_for(
         grid_plant::plant_step_hessian_kernel<T, IT, grid::GRID_DEFAULT_RESOURCE_TIER, true>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));
@@ -4315,13 +4311,13 @@ extern "C" int grid_plant_step_hessian_mujoco(long long ctx_id,
     const size_t d2ab = (size_t)(2 * nv) * (size_t)nz * (size_t)nz;
     if (g_plant.d_d2AB == nullptr) {   // R4: publish only on success
         T *p = nullptr;
-        if (cudaMalloc(&p, (size_t)kMaxBatch * d2ab * sizeof(T)) != cudaSuccess) { grid_consume_last_error(); return 4; }
+        if (cudaMalloc(&p, (size_t)kMaxBatch * d2ab * sizeof(T)) != cudaSuccess) return grid_rbd_fail(4);
         g_plant.d_d2AB = p;
     }
     if (grid_plant::GRID_PLANT_HESSIAN_USES_WORKSPACE_ANY_TIER && g_plant.d_d2AB_workspace == nullptr) {
         const size_t ws = grid_plant::PLANT_HESSIAN_WORKSPACE_BYTES_PER_TIMESTEP<T>();
         unsigned char *p = nullptr;
-        if (cudaMalloc(&p, (size_t)kMaxBatch * ws) != cudaSuccess) { grid_consume_last_error(); return 4; }
+        if (cudaMalloc(&p, (size_t)kMaxBatch * ws) != cudaSuccess) return grid_rbd_fail(4);
         g_plant.d_d2AB_workspace = p;
     }
     cudaMemcpy(g_plant.d_in_a, x, (size_t)batch * nx * sizeof(T), cudaMemcpyHostToDevice);
@@ -4330,10 +4326,10 @@ extern "C" int grid_plant_step_hessian_mujoco(long long ctx_id,
     GridForceOutput restore(force, batch);
     if (int rc = apply_f_ext(g_ctx, f_ext, batch)) return rc;
     GRID_RBD_IT_DISPATCH_HESSIAN(it, launch_plant_step_hessian_mujoco, batch, force, (T)gravity, (T)dt);
-    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }
+    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return grid_rbd_fail(200 + (int)_le); }
     if (int rc = grid_rbd_sync_consume()) return rc;
     cudaMemcpy(d2AB, g_plant.d_d2AB, batch * d2ab * sizeof(T), cudaMemcpyDeviceToHost);
-    return 0;
+    return grid_rbd_copy_consume();
 }
 #endif  // GRID_RBD_WITH_MUJOCO
 #endif  // GRID_PLANT_HAS_STEP_HESSIAN
@@ -4378,6 +4374,23 @@ namespace ffi = xla::ffi;
 #define GRID_FFI_T ffi::F32
 #endif
 
+// Every registered handler runs through this adapter. The launch check inside a handler
+// cannot see the copies it enqueues afterwards; unread, a failed output copy returned
+// success with whatever the result buffer held and failed the next call instead.
+template <auto Impl> struct GridFfiChecked;
+template <typename... Args, ffi::Error (*Impl)(Args...)>
+struct GridFfiChecked<Impl> {
+    static ffi::Error call(Args... args) {
+        GridCallScope scope;
+        ffi::Error result = Impl(args...);
+        const cudaError_t late = grid_rbd_thread_error();
+        if (result.success() && late != cudaSuccess)
+            return ffi::Error::Internal(std::string("GRiD: a copy after the kernel launch failed: ") + cudaGetErrorName(late));
+        return result;
+    }
+};
+#define GRID_RBD_FFI_HANDLER(...) GridFfiChecked<&__VA_ARGS__>::call
+
 // ── shared handler-registration shapes ───────────────────────────────────────
 // The bulk of the XLA_FFI_DEFINE_HANDLER_SYMBOL registrations bind one of a
 // few (N buffer args, 1 buffer ret, attr tail) shapes; these macros fold the
@@ -4397,35 +4410,35 @@ namespace ffi = xla::ffi;
       if (_src == 15) return ffi::Error::Internal(grid_ctx_stamp_message(_seen, g_ctx)); \
       if (_src != 0) return ffi::Error::Internal("stamp check: cuda error"); }
 #define GRID_RBD_JAX_BIND_1IN(name, impl) \
-    XLA_FFI_DEFINE_HANDLER_SYMBOL(name, impl, ffi::Ffi::Bind() \
+    XLA_FFI_DEFINE_HANDLER_SYMBOL(name, GRID_RBD_FFI_HANDLER(impl), ffi::Ffi::Bind() \
         GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_.Attr<int64_t>("ctx_id"))
 #define GRID_RBD_JAX_BIND_2IN(name, impl) \
-    XLA_FFI_DEFINE_HANDLER_SYMBOL(name, impl, ffi::Ffi::Bind() \
+    XLA_FFI_DEFINE_HANDLER_SYMBOL(name, GRID_RBD_FFI_HANDLER(impl), ffi::Ffi::Bind() \
         GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_.Attr<int64_t>("ctx_id"))
 #define GRID_RBD_JAX_BIND_1IN_GRAV(name, impl) \
-    XLA_FFI_DEFINE_HANDLER_SYMBOL(name, impl, ffi::Ffi::Bind() \
+    XLA_FFI_DEFINE_HANDLER_SYMBOL(name, GRID_RBD_FFI_HANDLER(impl), ffi::Ffi::Bind() \
         GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_ .Attr<T>("gravity").Attr<int64_t>("ctx_id"))
 #define GRID_RBD_JAX_BIND_2IN_GRAV(name, impl) \
-    XLA_FFI_DEFINE_HANDLER_SYMBOL(name, impl, ffi::Ffi::Bind() \
+    XLA_FFI_DEFINE_HANDLER_SYMBOL(name, GRID_RBD_FFI_HANDLER(impl), ffi::Ffi::Bind() \
         GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_ .Attr<T>("gravity").Attr<int64_t>("ctx_id"))
 #define GRID_RBD_JAX_BIND_3IN_GRAV(name, impl) \
-    XLA_FFI_DEFINE_HANDLER_SYMBOL(name, impl, ffi::Ffi::Bind() \
+    XLA_FFI_DEFINE_HANDLER_SYMBOL(name, GRID_RBD_FFI_HANDLER(impl), ffi::Ffi::Bind() \
         GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ \
         GRID_RBD_JAX_RET_ .Attr<T>("gravity").Attr<int64_t>("ctx_id"))
 #define GRID_RBD_JAX_BIND_4IN_GRAV(name, impl) \
-    XLA_FFI_DEFINE_HANDLER_SYMBOL(name, impl, ffi::Ffi::Bind() \
+    XLA_FFI_DEFINE_HANDLER_SYMBOL(name, GRID_RBD_FFI_HANDLER(impl), ffi::Ffi::Bind() \
         GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ \
         GRID_RBD_JAX_RET_ .Attr<T>("gravity").Attr<int64_t>("ctx_id"))
 #define GRID_RBD_JAX_BIND_2IN_DT_IT_GRAV(name, impl) \
-    XLA_FFI_DEFINE_HANDLER_SYMBOL(name, impl, ffi::Ffi::Bind() \
+    XLA_FFI_DEFINE_HANDLER_SYMBOL(name, GRID_RBD_FFI_HANDLER(impl), ffi::Ffi::Bind() \
         GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_ \
         .Attr<T>("dt").Attr<int64_t>("it").Attr<T>("gravity").Attr<int64_t>("ctx_id"))
 #define GRID_RBD_JAX_BIND_4IN_DT_IT_GRAV(name, impl) \
-    XLA_FFI_DEFINE_HANDLER_SYMBOL(name, impl, ffi::Ffi::Bind() \
+    XLA_FFI_DEFINE_HANDLER_SYMBOL(name, GRID_RBD_FFI_HANDLER(impl), ffi::Ffi::Bind() \
         GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_ \
         .Attr<T>("dt").Attr<int64_t>("it").Attr<T>("gravity").Attr<int64_t>("ctx_id"))
 #define GRID_RBD_JAX_BIND_3IN_DT_IT_GRAV(name, impl) \
-    XLA_FFI_DEFINE_HANDLER_SYMBOL(name, impl, ffi::Ffi::Bind() \
+    XLA_FFI_DEFINE_HANDLER_SYMBOL(name, GRID_RBD_FFI_HANDLER(impl), ffi::Ffi::Bind() \
         GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_ \
         .Attr<T>("dt").Attr<int64_t>("it").Attr<T>("gravity").Attr<int64_t>("ctx_id"))
 
@@ -4601,7 +4614,7 @@ static ffi::Error grid_rbd_jax_inverse_dynamics_stamped_impl(
 GRID_RBD_JAX_BIND_4IN_GRAV(grid_rbd_jax_inverse_dynamics, grid_rbd_jax_inverse_dynamics_impl<false>);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_inverse_dynamics_stamped,
-    grid_rbd_jax_inverse_dynamics_stamped_impl<false>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_inverse_dynamics_stamped_impl<false>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<GRID_FFI_T>>()
@@ -4619,7 +4632,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
 GRID_RBD_JAX_BIND_4IN_GRAV(grid_rbd_jax_inverse_dynamics_mujoco, grid_rbd_jax_inverse_dynamics_impl<true>);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_inverse_dynamics_mujoco_stamped,
-    grid_rbd_jax_inverse_dynamics_stamped_impl<true>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_inverse_dynamics_stamped_impl<true>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<GRID_FFI_T>>()
@@ -4688,7 +4701,7 @@ static ffi::Error grid_rbd_jax_minv_checked_impl(
 GRID_RBD_JAX_BIND_1IN(grid_rbd_jax_minv, grid_rbd_jax_minv_impl<false>);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_minv_checked,
-    grid_rbd_jax_minv_checked_impl<false>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_minv_checked_impl<false>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<ffi::S32>>()
@@ -4702,7 +4715,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
 GRID_RBD_JAX_BIND_1IN(grid_rbd_jax_minv_mujoco, grid_rbd_jax_minv_impl<true>);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_minv_mujoco_checked,
-    grid_rbd_jax_minv_checked_impl<true>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_minv_checked_impl<true>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<ffi::S32>>()
@@ -4789,7 +4802,7 @@ static ffi::Error grid_rbd_jax_forward_dynamics_stamped_impl(
 GRID_RBD_JAX_BIND_4IN_GRAV(grid_rbd_jax_forward_dynamics, grid_rbd_jax_forward_dynamics_impl<false>);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_forward_dynamics_stamped,
-    grid_rbd_jax_forward_dynamics_stamped_impl<false>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_forward_dynamics_stamped_impl<false>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<GRID_FFI_T>>()
@@ -4807,7 +4820,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
 GRID_RBD_JAX_BIND_4IN_GRAV(grid_rbd_jax_forward_dynamics_mujoco, grid_rbd_jax_forward_dynamics_impl<true>);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_forward_dynamics_mujoco_stamped,
-    grid_rbd_jax_forward_dynamics_stamped_impl<true>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_forward_dynamics_stamped_impl<true>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<GRID_FFI_T>>()
@@ -4898,7 +4911,7 @@ static ffi::Error grid_rbd_jax_aba_stamped_impl(
 GRID_RBD_JAX_BIND_4IN_GRAV(grid_rbd_jax_aba, grid_rbd_jax_aba_impl<false>);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_aba_stamped,
-    grid_rbd_jax_aba_stamped_impl<false>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_aba_stamped_impl<false>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<GRID_FFI_T>>()
@@ -4916,7 +4929,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
 GRID_RBD_JAX_BIND_4IN_GRAV(grid_rbd_jax_aba_mujoco, grid_rbd_jax_aba_impl<true>);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_aba_mujoco_stamped,
-    grid_rbd_jax_aba_stamped_impl<true>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_aba_stamped_impl<true>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<GRID_FFI_T>>()
@@ -4985,7 +4998,7 @@ static ffi::Error grid_rbd_jax_crba_checked_impl(
 GRID_RBD_JAX_BIND_1IN(grid_rbd_jax_crba, grid_rbd_jax_crba_impl<false>);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_crba_checked,
-    grid_rbd_jax_crba_checked_impl<false>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_crba_checked_impl<false>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<ffi::S32>>()
@@ -4999,7 +5012,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
 GRID_RBD_JAX_BIND_1IN(grid_rbd_jax_crba_mujoco, grid_rbd_jax_crba_impl<true>);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_crba_mujoco_checked,
-    grid_rbd_jax_crba_checked_impl<true>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_crba_checked_impl<true>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<ffi::S32>>()
@@ -5066,7 +5079,7 @@ static ffi::Error grid_rbd_jax_end_effector_pose_stamped_impl(
 GRID_RBD_JAX_BIND_1IN(grid_rbd_jax_end_effector_pose, grid_rbd_jax_end_effector_pose_impl<false>);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_end_effector_pose_stamped,
-    grid_rbd_jax_end_effector_pose_stamped_impl<false>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_end_effector_pose_stamped_impl<false>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<GRID_FFI_T>>()
@@ -5080,7 +5093,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
 GRID_RBD_JAX_BIND_1IN(grid_rbd_jax_end_effector_pose_mujoco, grid_rbd_jax_end_effector_pose_impl<true>);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_end_effector_pose_mujoco_stamped,
-    grid_rbd_jax_end_effector_pose_stamped_impl<true>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_end_effector_pose_stamped_impl<true>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<GRID_FFI_T>>()
@@ -5148,7 +5161,7 @@ static ffi::Error grid_rbd_jax_end_effector_pose_gradient_checked_impl(
 GRID_RBD_JAX_BIND_1IN(grid_rbd_jax_end_effector_pose_gradient, grid_rbd_jax_end_effector_pose_gradient_impl<false>);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_end_effector_pose_gradient_checked,
-    grid_rbd_jax_end_effector_pose_gradient_checked_impl<false>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_end_effector_pose_gradient_checked_impl<false>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<ffi::S32>>()
@@ -5162,7 +5175,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
 GRID_RBD_JAX_BIND_1IN(grid_rbd_jax_end_effector_pose_gradient_mujoco, grid_rbd_jax_end_effector_pose_gradient_impl<true>);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_end_effector_pose_gradient_mujoco_checked,
-    grid_rbd_jax_end_effector_pose_gradient_checked_impl<true>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_end_effector_pose_gradient_checked_impl<true>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<ffi::S32>>()
@@ -5295,7 +5308,7 @@ static ffi::Error grid_rbd_jax_inverse_dynamics_gradient_checked_impl(
 GRID_RBD_JAX_BIND_4IN_GRAV(grid_rbd_jax_inverse_dynamics_gradient, grid_rbd_jax_inverse_dynamics_gradient_impl<false>);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_inverse_dynamics_gradient_checked,
-    grid_rbd_jax_inverse_dynamics_gradient_checked_impl<false>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_inverse_dynamics_gradient_checked_impl<false>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<ffi::S32>>()
@@ -5313,7 +5326,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
 GRID_RBD_JAX_BIND_4IN_GRAV(grid_rbd_jax_inverse_dynamics_gradient_mujoco, grid_rbd_jax_inverse_dynamics_gradient_impl<true>);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_inverse_dynamics_gradient_mujoco_checked,
-    grid_rbd_jax_inverse_dynamics_gradient_checked_impl<true>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_inverse_dynamics_gradient_checked_impl<true>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<ffi::S32>>()
@@ -5404,7 +5417,7 @@ static ffi::Error grid_rbd_jax_forward_dynamics_gradient_checked_impl(
 GRID_RBD_JAX_BIND_4IN_GRAV(grid_rbd_jax_forward_dynamics_gradient, grid_rbd_jax_forward_dynamics_gradient_impl<false>);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_forward_dynamics_gradient_checked,
-    grid_rbd_jax_forward_dynamics_gradient_checked_impl<false>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_forward_dynamics_gradient_checked_impl<false>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<ffi::S32>>()
@@ -5422,7 +5435,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
 GRID_RBD_JAX_BIND_4IN_GRAV(grid_rbd_jax_forward_dynamics_gradient_mujoco, grid_rbd_jax_forward_dynamics_gradient_impl<true>);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_forward_dynamics_gradient_mujoco_checked,
-    grid_rbd_jax_forward_dynamics_gradient_checked_impl<true>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_forward_dynamics_gradient_checked_impl<true>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<ffi::S32>>()
@@ -5569,7 +5582,7 @@ static ffi::Error grid_rbd_jax_inverse_dynamics_regressor_checked_impl(
 GRID_RBD_JAX_BIND_3IN_GRAV(grid_rbd_jax_inverse_dynamics_regressor, grid_rbd_jax_inverse_dynamics_regressor_impl<false>);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_inverse_dynamics_regressor_checked,
-    grid_rbd_jax_inverse_dynamics_regressor_checked_impl<false>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_inverse_dynamics_regressor_checked_impl<false>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<ffi::S32>>()
@@ -5586,7 +5599,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
 GRID_RBD_JAX_BIND_3IN_GRAV(grid_rbd_jax_inverse_dynamics_regressor_mujoco, grid_rbd_jax_inverse_dynamics_regressor_impl<true>);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_inverse_dynamics_regressor_mujoco_checked,
-    grid_rbd_jax_inverse_dynamics_regressor_checked_impl<true>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_inverse_dynamics_regressor_checked_impl<true>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<ffi::S32>>()
@@ -5675,7 +5688,7 @@ static ffi::Error grid_rbd_jax_forward_dynamics_parameter_gradient_checked_impl(
 GRID_RBD_JAX_BIND_4IN_GRAV(grid_rbd_jax_forward_dynamics_parameter_gradient, grid_rbd_jax_forward_dynamics_parameter_gradient_impl);
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_forward_dynamics_parameter_gradient_checked,
-    grid_rbd_jax_forward_dynamics_parameter_gradient_checked_impl,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_forward_dynamics_parameter_gradient_checked_impl),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<ffi::S32>>()
@@ -6146,7 +6159,7 @@ static ffi::Error grid_rbd_jax_frame_jacobian_impl(
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_frame_jacobian,
-    grid_rbd_jax_frame_jacobian_impl<false>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_frame_jacobian_impl<false>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<GRID_FFI_T>>()
@@ -6159,7 +6172,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
 #ifdef GRID_RBD_WITH_MUJOCO
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_frame_jacobian_mujoco,
-    grid_rbd_jax_frame_jacobian_impl<true>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_frame_jacobian_impl<true>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<GRID_FFI_T>>()
@@ -6207,7 +6220,7 @@ static ffi::Error grid_rbd_jax_frame_jacobian_dot_impl(
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_frame_jacobian_dot,
-    grid_rbd_jax_frame_jacobian_dot_impl<false>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_frame_jacobian_dot_impl<false>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<GRID_FFI_T>>()
@@ -6221,7 +6234,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
 #ifdef GRID_RBD_WITH_MUJOCO
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_frame_jacobian_dot_mujoco,
-    grid_rbd_jax_frame_jacobian_dot_impl<true>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_frame_jacobian_dot_impl<true>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<GRID_FFI_T>>()
@@ -6305,7 +6318,7 @@ static ffi::Error grid_rbd_jax_frame_velocity_impl(
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_frame_velocity,
-    grid_rbd_jax_frame_velocity_impl<false>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_frame_velocity_impl<false>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<GRID_FFI_T>>()
@@ -6319,7 +6332,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
 #ifdef GRID_RBD_WITH_MUJOCO
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_frame_velocity_mujoco,
-    grid_rbd_jax_frame_velocity_impl<true>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_frame_velocity_impl<true>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<GRID_FFI_T>>()
@@ -6370,7 +6383,7 @@ static ffi::Error grid_rbd_jax_frame_acceleration_impl(
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_frame_acceleration,
-    grid_rbd_jax_frame_acceleration_impl<false>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_frame_acceleration_impl<false>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<GRID_FFI_T>>()
@@ -6385,7 +6398,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
 #ifdef GRID_RBD_WITH_MUJOCO
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_frame_acceleration_mujoco,
-    grid_rbd_jax_frame_acceleration_impl<true>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_frame_acceleration_impl<true>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<GRID_FFI_T>>()
@@ -6434,7 +6447,7 @@ static ffi::Error grid_rbd_jax_frame_velocity_gradient_impl(
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_frame_velocity_gradient,
-    grid_rbd_jax_frame_velocity_gradient_impl<false>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_frame_velocity_gradient_impl<false>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<GRID_FFI_T>>()
@@ -6448,7 +6461,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
 #ifdef GRID_RBD_WITH_MUJOCO
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_frame_velocity_gradient_mujoco,
-    grid_rbd_jax_frame_velocity_gradient_impl<true>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_frame_velocity_gradient_impl<true>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<GRID_FFI_T>>()
@@ -6499,7 +6512,7 @@ static ffi::Error grid_rbd_jax_frame_acceleration_gradient_impl(
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_frame_acceleration_gradient,
-    grid_rbd_jax_frame_acceleration_gradient_impl<false>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_frame_acceleration_gradient_impl<false>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<GRID_FFI_T>>()
@@ -6514,7 +6527,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
 #ifdef GRID_RBD_WITH_MUJOCO
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_frame_acceleration_gradient_mujoco,
-    grid_rbd_jax_frame_acceleration_gradient_impl<true>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_frame_acceleration_gradient_impl<true>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<GRID_FFI_T>>()
@@ -6593,7 +6606,7 @@ static ffi::Error grid_rbd_jax_end_effector_pose_runtime_impl(
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_end_effector_pose_runtime,
-    grid_rbd_jax_end_effector_pose_runtime_impl<false>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_end_effector_pose_runtime_impl<false>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<GRID_FFI_T>>()
@@ -6604,7 +6617,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
 #ifdef GRID_RBD_WITH_MUJOCO
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_end_effector_pose_runtime_mujoco,
-    grid_rbd_jax_end_effector_pose_runtime_impl<true>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_end_effector_pose_runtime_impl<true>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<GRID_FFI_T>>()
@@ -6667,7 +6680,7 @@ static ffi::Error grid_rbd_jax_end_effector_pose_gradient_runtime_impl(
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_end_effector_pose_gradient_runtime,
-    grid_rbd_jax_end_effector_pose_gradient_runtime_impl<false>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_end_effector_pose_gradient_runtime_impl<false>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<GRID_FFI_T>>()
@@ -6678,7 +6691,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
 #ifdef GRID_RBD_WITH_MUJOCO
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_end_effector_pose_gradient_runtime_mujoco,
-    grid_rbd_jax_end_effector_pose_gradient_runtime_impl<true>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_end_effector_pose_gradient_runtime_impl<true>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<GRID_FFI_T>>()
@@ -6934,14 +6947,14 @@ static ffi::Error grid_rbd_jax_integrator_stamped_impl(
 }
 
 GRID_RBD_JAX_BIND_4IN_DT_IT_GRAV(grid_rbd_jax_integrator, grid_rbd_jax_integrator_impl<false>);
-XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_integrator_stamped, grid_rbd_jax_integrator_stamped_impl<false>, ffi::Ffi::Bind()
+XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_integrator_stamped, GRID_RBD_FFI_HANDLER(grid_rbd_jax_integrator_stamped_impl<false>), ffi::Ffi::Bind()
     GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_ GRID_RBD_JAX_STAMP_RET_
     .Attr<T>("dt").Attr<int64_t>("it").Attr<T>("gravity").Attr<int64_t>("ctx_id"));
 
 #ifdef GRID_RBD_WITH_MUJOCO
 // MuJoCo-convention integrator (floating only): identical plumbing, kernel launched with MUJOCO_OUTPUT=true.
 GRID_RBD_JAX_BIND_4IN_DT_IT_GRAV(grid_rbd_jax_integrator_mujoco, grid_rbd_jax_integrator_impl<true>);
-XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_integrator_mujoco_stamped, grid_rbd_jax_integrator_stamped_impl<true>, ffi::Ffi::Bind()
+XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_integrator_mujoco_stamped, GRID_RBD_FFI_HANDLER(grid_rbd_jax_integrator_stamped_impl<true>), ffi::Ffi::Bind()
     GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_ GRID_RBD_JAX_STAMP_RET_
     .Attr<T>("dt").Attr<int64_t>("it").Attr<T>("gravity").Attr<int64_t>("ctx_id"));
 #endif  // GRID_RBD_WITH_MUJOCO
@@ -7008,14 +7021,14 @@ static ffi::Error grid_rbd_jax_integrator_gradient_checked_impl(
 }
 
 GRID_RBD_JAX_BIND_4IN_DT_IT_GRAV(grid_rbd_jax_integrator_gradient, grid_rbd_jax_integrator_gradient_impl<false>);
-XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_integrator_gradient_checked, grid_rbd_jax_integrator_gradient_checked_impl<false>, ffi::Ffi::Bind()
+XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_integrator_gradient_checked, GRID_RBD_FFI_HANDLER(grid_rbd_jax_integrator_gradient_checked_impl<false>), ffi::Ffi::Bind()
     GRID_RBD_JAX_CTX_ GRID_RBD_JAX_STAMP_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_
     .Attr<T>("dt").Attr<int64_t>("it").Attr<T>("gravity").Attr<int64_t>("ctx_id"));
 
 #ifdef GRID_RBD_WITH_MUJOCO
 // MuJoCo-convention integrator_gradient (floating only): identical plumbing, kernel launched with MUJOCO_OUTPUT=true.
 GRID_RBD_JAX_BIND_4IN_DT_IT_GRAV(grid_rbd_jax_integrator_gradient_mujoco, grid_rbd_jax_integrator_gradient_impl<true>);
-XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_integrator_gradient_mujoco_checked, grid_rbd_jax_integrator_gradient_checked_impl<true>, ffi::Ffi::Bind()
+XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_integrator_gradient_mujoco_checked, GRID_RBD_FFI_HANDLER(grid_rbd_jax_integrator_gradient_checked_impl<true>), ffi::Ffi::Bind()
     GRID_RBD_JAX_CTX_ GRID_RBD_JAX_STAMP_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_
     .Attr<T>("dt").Attr<int64_t>("it").Attr<T>("gravity").Attr<int64_t>("ctx_id"));
 #endif  // GRID_RBD_WITH_MUJOCO
@@ -7094,7 +7107,7 @@ static ffi::Error grid_rbd_jax_plant_quadratic_input_cost_impl(
 }
 
 #define GRID_RBD_JAX_PLANT_COST_BIND(name, impl)                                  \
-    XLA_FFI_DEFINE_HANDLER_SYMBOL(name, impl,                                      \
+    XLA_FFI_DEFINE_HANDLER_SYMBOL(name, GRID_RBD_FFI_HANDLER(impl),                                      \
         ffi::Ffi::Bind()                                                          \
             .Ctx<ffi::PlatformStream<cudaStream_t>>()                            \
             .Arg<ffi::Buffer<GRID_FFI_T>>().Arg<ffi::Buffer<GRID_FFI_T>>().Arg<ffi::Buffer<GRID_FFI_T>>() \
@@ -7178,7 +7191,7 @@ static ffi::Error grid_rbd_jax_plant_joint_torque_barrier_impl(
 }
 
 #define GRID_RBD_JAX_PLANT_BARRIER_BIND(name, impl)                               \
-    XLA_FFI_DEFINE_HANDLER_SYMBOL(name, impl,                                      \
+    XLA_FFI_DEFINE_HANDLER_SYMBOL(name, GRID_RBD_FFI_HANDLER(impl),                                      \
         ffi::Ffi::Bind()                                                          \
             .Ctx<ffi::PlatformStream<cudaStream_t>>()                            \
             .Arg<ffi::Buffer<GRID_FFI_T>>().Arg<ffi::Buffer<GRID_FFI_T>>().Arg<ffi::Buffer<GRID_FFI_T>>() \
@@ -7204,7 +7217,7 @@ static void launch_plant_step_jax(GridCtx *ctx, cudaStream_t stream, int batch, 
     const int nx = grid::NUM_POS + grid::NUM_VEL;
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
     const size_t smem = grid::INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T>();
-    cudaFuncSetAttribute(grid_plant::plant_step_kernel<T, IT, MUJOCO>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    grid_rbd_allow_smem(grid_plant::plant_step_kernel<T, IT, MUJOCO>, smem);
     dim3 thr = grid_clamp_threads_for(grid_plant::plant_step_kernel<T, IT, MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));
     grid_plant::plant_step_kernel<T, IT, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_dim, thr,
         smem, stream>>>(
@@ -7263,7 +7276,7 @@ static void launch_plant_step_gradient_jax(GridCtx *ctx, cudaStream_t stream, in
     const int nv = grid::NUM_VEL;
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
     const size_t smem = grid_plant::PLANT_STEP_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>();
-    cudaFuncSetAttribute(grid_plant::plant_step_gradient_kernel<T, IT, MUJOCO>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    grid_rbd_allow_smem(grid_plant::plant_step_gradient_kernel<T, IT, MUJOCO>, smem);
     dim3 thr = grid_clamp_threads_for(grid_plant::plant_step_gradient_kernel<T, IT, MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));
     grid_plant::plant_step_gradient_kernel<T, IT, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_dim, thr,
         smem, stream>>>(
@@ -7445,7 +7458,7 @@ static ffi::Error grid_rbd_jax_plant_momentum_cost_impl(
     cudaMemcpyAsync(g_plant.d_in_c + (size_t)batch * 6, W.typed_data(),  (size_t)batch * 6 * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     size_t smem = grid::DCCRBA_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>();
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
-    cudaFuncSetAttribute(grid_plant::momentum_cost_kernel<T, MUJOCO, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    grid_rbd_allow_smem(grid_plant::momentum_cost_kernel<T, MUJOCO, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>, smem);
     // momentum_cost is register-heavy: clamp to its launch cap (blocks are already clamped to the workspace slots).
     dim3 thr = grid_clamp_threads_for(grid_plant::momentum_cost_kernel<T, MUJOCO, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));
     grid_plant::momentum_cost_kernel<T, /*MUJOCO_OUTPUT=*/MUJOCO, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER><<<grid_dim, thr, smem, stream>>>(
@@ -7462,7 +7475,7 @@ static ffi::Error grid_rbd_jax_plant_momentum_cost_impl(
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_plant_momentum_cost,
-    grid_rbd_jax_plant_momentum_cost_impl<false>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_plant_momentum_cost_impl<false>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<GRID_FFI_T>>().Arg<ffi::Buffer<GRID_FFI_T>>()
@@ -7473,7 +7486,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
 #ifdef GRID_RBD_WITH_MUJOCO
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     grid_rbd_jax_plant_momentum_cost_mujoco,
-    grid_rbd_jax_plant_momentum_cost_impl<true>,
+    GRID_RBD_FFI_HANDLER(grid_rbd_jax_plant_momentum_cost_impl<true>),
     ffi::Ffi::Bind()
         .Ctx<ffi::PlatformStream<cudaStream_t>>()
         .Arg<ffi::Buffer<GRID_FFI_T>>().Arg<ffi::Buffer<GRID_FFI_T>>()
@@ -7507,7 +7520,7 @@ static ffi::Error grid_rbd_jax_xfrc_to_link_wrench_body(
     GRID_RBD_FFI_VALIDATE_ROWS(xfrc, "xfrc_to_link_wrench: xfrc", 6 * grid::NUM_BODIES, batch);
     auto kernel = static_cast<void (*)(T *, const T *, const int, const grid::robotModel<T> *, const int)>(&grid::xfrc_to_link_wrench_kernel<T>);
     const size_t smem = grid::XFRC_TO_LINK_WRENCH_DYNAMIC_SHARED_MEM_BYTES<T>();
-    if (cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem) != cudaSuccess)
+    if (grid_rbd_allow_smem(kernel, smem) != cudaSuccess)
         return ffi::Error::Internal("xfrc_to_link_wrench: could not set the shared memory size");
     cudaMemcpyAsync(out->typed_data(), xfrc.typed_data(), (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T),
                     cudaMemcpyDeviceToDevice, stream);
@@ -7526,7 +7539,7 @@ static ffi::Error grid_rbd_jax_xfrc_to_link_wrench_impl(
     GRID_RBD_CTX_OR_FFI(ctx_id);
     return grid_rbd_jax_xfrc_to_link_wrench_body(g_ctx, stream, q, xfrc, out);
 }
-XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_xfrc_to_link_wrench, grid_rbd_jax_xfrc_to_link_wrench_impl, ffi::Ffi::Bind()
+XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_xfrc_to_link_wrench, GRID_RBD_FFI_HANDLER(grid_rbd_jax_xfrc_to_link_wrench_impl), ffi::Ffi::Bind()
     GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_
     .Attr<int64_t>("ctx_id"));
 // B2 `_checked` twin (a backward): refuses a stale forward stamp.
@@ -7542,7 +7555,7 @@ static ffi::Error grid_rbd_jax_xfrc_to_link_wrench_checked_impl(
     GRID_RBD_FFI_STAMP_CHECK(stamp);
     return grid_rbd_jax_xfrc_to_link_wrench_body(g_ctx, stream, q, xfrc, out);
 }
-XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_xfrc_to_link_wrench_checked, grid_rbd_jax_xfrc_to_link_wrench_checked_impl, ffi::Ffi::Bind()
+XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_xfrc_to_link_wrench_checked, GRID_RBD_FFI_HANDLER(grid_rbd_jax_xfrc_to_link_wrench_checked_impl), ffi::Ffi::Bind()
     GRID_RBD_JAX_CTX_ GRID_RBD_JAX_STAMP_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_
     .Attr<int64_t>("ctx_id"));
 #endif  // GRID_HAS_WORLD_WRENCH
@@ -7567,7 +7580,7 @@ static ffi::Error grid_rbd_jax_world_wrench_jacobian_body(
     GRID_RBD_FFI_VALIDATE_ROWS(point, "world_wrench_jacobian: point", 3 * grid::NUM_BODIES, batch);
     auto kernel = static_cast<void (*)(T *, const T *, const int, const T *, const grid::robotModel<T> *, const int)>(&grid::world_wrench_jacobian_kernel<T>);
     const size_t smem = grid::WORLD_WRENCH_JACOBIAN_DYNAMIC_SHARED_MEM_BYTES<T>();
-    if (cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem) != cudaSuccess)
+    if (grid_rbd_allow_smem(kernel, smem) != cudaSuccess)
         return ffi::Error::Internal("world_wrench_jacobian: could not set the shared memory size");
     kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem, stream>>>(
         out->typed_data(), q.typed_data(), grid::NUM_JOINTS, use_point ? point.typed_data() : nullptr, g_robot, batch);
@@ -7585,7 +7598,7 @@ static ffi::Error grid_rbd_jax_world_wrench_jacobian_impl(
     GRID_RBD_CTX_OR_FFI(ctx_id);
     return grid_rbd_jax_world_wrench_jacobian_body(g_ctx, stream, q, point, out, use_point);
 }
-XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_world_wrench_jacobian, grid_rbd_jax_world_wrench_jacobian_impl, ffi::Ffi::Bind()
+XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_world_wrench_jacobian, GRID_RBD_FFI_HANDLER(grid_rbd_jax_world_wrench_jacobian_impl), ffi::Ffi::Bind()
     GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_
     .Attr<int64_t>("use_point").Attr<int64_t>("ctx_id"));
 // B2 `_stamped` twin (a differentiable forward): value + int32 version stamp.
@@ -7604,7 +7617,7 @@ static ffi::Error grid_rbd_jax_world_wrench_jacobian_stamped_impl(
     if (grid_rbd_stamp_write(g_ctx, stream, stamp->typed_data()) != cudaSuccess) return ffi::Error::Internal("world_wrench_jacobian: stamp launch failed");
     return ffi::Error::Success();
 }
-XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_world_wrench_jacobian_stamped, grid_rbd_jax_world_wrench_jacobian_stamped_impl, ffi::Ffi::Bind()
+XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_world_wrench_jacobian_stamped, GRID_RBD_FFI_HANDLER(grid_rbd_jax_world_wrench_jacobian_stamped_impl), ffi::Ffi::Bind()
     GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_ GRID_RBD_JAX_STAMP_RET_
     .Attr<int64_t>("use_point").Attr<int64_t>("ctx_id"));
 // B2 `_checked` twin (a backward): refuses a stale forward stamp.
@@ -7621,7 +7634,7 @@ static ffi::Error grid_rbd_jax_world_wrench_jacobian_checked_impl(
     GRID_RBD_FFI_STAMP_CHECK(stamp);
     return grid_rbd_jax_world_wrench_jacobian_body(g_ctx, stream, q, point, out, use_point);
 }
-XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_world_wrench_jacobian_checked, grid_rbd_jax_world_wrench_jacobian_checked_impl, ffi::Ffi::Bind()
+XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_world_wrench_jacobian_checked, GRID_RBD_FFI_HANDLER(grid_rbd_jax_world_wrench_jacobian_checked_impl), ffi::Ffi::Bind()
     GRID_RBD_JAX_CTX_ GRID_RBD_JAX_STAMP_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_
     .Attr<int64_t>("use_point").Attr<int64_t>("ctx_id"));
 #endif  // GRID_HAS_WORLD_WRENCH_JACOBIAN
@@ -7648,7 +7661,7 @@ static ffi::Error grid_rbd_jax_world_wrench_gradient_body(
     GRID_RBD_FFI_VALIDATE_ROWS(point, "world_wrench_gradient: point", 3 * grid::NUM_BODIES, batch);
     auto kernel = static_cast<void (*)(T *, const T *, const int, const T *, const T *, const grid::robotModel<T> *, const int)>(&grid::world_wrench_gradient_point_kernel<T>);
     const size_t smem = grid::WORLD_WRENCH_GRADIENT_POINT_DYNAMIC_SHARED_MEM_BYTES<T>();
-    if (cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem) != cudaSuccess)
+    if (grid_rbd_allow_smem(kernel, smem) != cudaSuccess)
         return ffi::Error::Internal("world_wrench_gradient: could not set the shared memory size");
     kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem, stream>>>(
         out->typed_data(), q.typed_data(), grid::NUM_JOINTS, xfrc.typed_data(), use_point ? point.typed_data() : nullptr, g_robot, batch);
@@ -7667,7 +7680,7 @@ static ffi::Error grid_rbd_jax_world_wrench_gradient_impl(
     GRID_RBD_CTX_OR_FFI(ctx_id);
     return grid_rbd_jax_world_wrench_gradient_body(g_ctx, stream, q, xfrc, point, out, use_point);
 }
-XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_world_wrench_gradient, grid_rbd_jax_world_wrench_gradient_impl, ffi::Ffi::Bind()
+XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_world_wrench_gradient, GRID_RBD_FFI_HANDLER(grid_rbd_jax_world_wrench_gradient_impl), ffi::Ffi::Bind()
     GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_
     .Attr<int64_t>("use_point").Attr<int64_t>("ctx_id"));
 // B2 `_checked` twin (a backward): refuses a stale forward stamp.
@@ -7685,7 +7698,7 @@ static ffi::Error grid_rbd_jax_world_wrench_gradient_checked_impl(
     GRID_RBD_FFI_STAMP_CHECK(stamp);
     return grid_rbd_jax_world_wrench_gradient_body(g_ctx, stream, q, xfrc, point, out, use_point);
 }
-XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_world_wrench_gradient_checked, grid_rbd_jax_world_wrench_gradient_checked_impl, ffi::Ffi::Bind()
+XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_world_wrench_gradient_checked, GRID_RBD_FFI_HANDLER(grid_rbd_jax_world_wrench_gradient_checked_impl), ffi::Ffi::Bind()
     GRID_RBD_JAX_CTX_ GRID_RBD_JAX_STAMP_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_
     .Attr<int64_t>("use_point").Attr<int64_t>("ctx_id"));
 #endif  // GRID_HAS_WORLD_WRENCH_JACOBIAN
@@ -7713,14 +7726,14 @@ static ffi::Error grid_rbd_jax_world_wrench_hessian_impl(
     GRID_RBD_FFI_VALIDATE_ROWS(point, "world_wrench_hessian: point", 3 * grid::NUM_BODIES, batch);
     auto kernel = static_cast<void (*)(T *, const T *, const int, const T *, const T *, const grid::robotModel<T> *, const int)>(&grid::world_wrench_hessian_point_kernel<T>);
     const size_t smem = grid::WORLD_WRENCH_HESSIAN_POINT_DYNAMIC_SHARED_MEM_BYTES<T>();
-    if (cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem) != cudaSuccess)
+    if (grid_rbd_allow_smem(kernel, smem) != cudaSuccess)
         return ffi::Error::Internal("world_wrench_hessian: could not set the shared memory size");
     kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem, stream>>>(
         out->typed_data(), q.typed_data(), grid::NUM_JOINTS, xfrc.typed_data(), use_point ? point.typed_data() : nullptr, g_robot, batch);
     GRID_RBD_FFI_CHECK_LAUNCH("world_wrench_hessian_point_kernel");
     return ffi::Error::Success();
 }
-XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_world_wrench_hessian, grid_rbd_jax_world_wrench_hessian_impl, ffi::Ffi::Bind()
+XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_world_wrench_hessian, GRID_RBD_FFI_HANDLER(grid_rbd_jax_world_wrench_hessian_impl), ffi::Ffi::Bind()
     GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_
     .Attr<int64_t>("use_point").Attr<int64_t>("ctx_id"));
 #endif  // GRID_HAS_WORLD_WRENCH_JACOBIAN
@@ -7782,7 +7795,7 @@ static ffi::Error grid_rbd_jax_integrator_world_wrench_impl(
     GRID_RBD_CTX_OR_FFI(ctx_id);
     return grid_rbd_jax_integrator_world_wrench_body(g_ctx, stream, q, qd, u, xfrc, x_kp1_out, dt, it, gravity);
 }
-XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_integrator_world_wrench, grid_rbd_jax_integrator_world_wrench_impl, ffi::Ffi::Bind()
+XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_integrator_world_wrench, GRID_RBD_FFI_HANDLER(grid_rbd_jax_integrator_world_wrench_impl), ffi::Ffi::Bind()
     GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_
     .Attr<T>("dt").Attr<int64_t>("it").Attr<T>("gravity").Attr<int64_t>("ctx_id"));
 // B2 `_stamped` twin (a differentiable forward): value + int32 version stamp.
@@ -7805,7 +7818,7 @@ static ffi::Error grid_rbd_jax_integrator_world_wrench_stamped_impl(
     if (grid_rbd_stamp_write(g_ctx, stream, stamp->typed_data()) != cudaSuccess) return ffi::Error::Internal("integrator_world_wrench: stamp launch failed");
     return ffi::Error::Success();
 }
-XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_integrator_world_wrench_stamped, grid_rbd_jax_integrator_world_wrench_stamped_impl, ffi::Ffi::Bind()
+XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_integrator_world_wrench_stamped, GRID_RBD_FFI_HANDLER(grid_rbd_jax_integrator_world_wrench_stamped_impl), ffi::Ffi::Bind()
     GRID_RBD_JAX_CTX_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_ARG_ GRID_RBD_JAX_RET_ GRID_RBD_JAX_STAMP_RET_
     .Attr<T>("dt").Attr<int64_t>("it").Attr<T>("gravity").Attr<int64_t>("ctx_id"));
 #endif  // GRID_HAS_INTEGRATOR_WORLD_WRENCH
@@ -7886,6 +7899,22 @@ static inline void grid_torch_stamp_check(GridCtx *ctx, cudaStream_t stream, con
     TORCH_CHECK(rc != 15, "grid_rbd: ", grid_ctx_stamp_message(seen, ctx));
     TORCH_CHECK(rc == 0, "grid_rbd: stamp check failed: ", cudaGetErrorName((cudaError_t)rc));
 }
+
+// Every registered op runs through this adapter (the FFI twin says why).
+template <auto Impl> struct GridTorchChecked;
+template <typename R, typename... Args, R (*Impl)(Args...)>
+struct GridTorchChecked<Impl> {
+    static R call(Args... args) {
+        GridCallScope scope;
+        // an op that throws has reported its error: do not leave it for the next one
+        struct Drain { ~Drain() { (void)grid_rbd_thread_error(); } } drain;
+        R result = Impl(std::forward<Args>(args)...);
+        const cudaError_t late = grid_rbd_thread_error();
+        TORCH_CHECK(late == cudaSuccess, "GRiD: a copy after the kernel launch failed: ", cudaGetErrorName(late));
+        return result;
+    }
+};
+#define GRID_TORCH_OP(...) GridTorchChecked<&__VA_ARGS__>::call
 
 static inline int grid_torch_batch(const torch::Tensor& q) {
     int batch = (int)q.size(0);
@@ -9062,7 +9091,7 @@ static void torch_launch_plant_step(GridCtx *ctx, cudaStream_t stream, int batch
     const int nx = grid::NUM_POS + grid::NUM_VEL;
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
     const size_t smem = grid::INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T>();
-    cudaFuncSetAttribute(grid_plant::plant_step_kernel<T, IT, MUJOCO>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    grid_rbd_allow_smem(grid_plant::plant_step_kernel<T, IT, MUJOCO>, smem);
     dim3 thr = grid_clamp_threads_for(grid_plant::plant_step_kernel<T, IT, MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));
     grid_plant::plant_step_kernel<T, IT, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_dim, thr,
         smem, stream>>>(
@@ -9105,7 +9134,7 @@ static void torch_launch_plant_step_gradient(GridCtx *ctx, cudaStream_t stream, 
     const int nx = grid::NUM_POS + grid::NUM_VEL, nv = grid::NUM_VEL;
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
     const size_t smem = grid_plant::PLANT_STEP_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>();
-    cudaFuncSetAttribute(grid_plant::plant_step_gradient_kernel<T, IT, MUJOCO>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    grid_rbd_allow_smem(grid_plant::plant_step_gradient_kernel<T, IT, MUJOCO>, smem);
     dim3 thr = grid_clamp_threads_for(grid_plant::plant_step_gradient_kernel<T, IT, MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));
     grid_plant::plant_step_gradient_kernel<T, IT, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_dim, thr,
         smem, stream>>>(
@@ -9237,7 +9266,7 @@ static std::vector<torch::Tensor> torch_momentum_cost(torch::Tensor q, torch::Te
     auto hess = grid_torch_empty(batch, (2 * nv) * (2 * nv), q);
     size_t smem = grid::DCCRBA_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>();
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
-    cudaFuncSetAttribute(grid_plant::momentum_cost_kernel<T, MUJOCO, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    grid_rbd_allow_smem(grid_plant::momentum_cost_kernel<T, MUJOCO, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>, smem);
     // momentum_cost is register-heavy: clamp to its launch cap (blocks are already clamped to the workspace slots).
     dim3 thr = grid_clamp_threads_for(grid_plant::momentum_cost_kernel<T, MUJOCO, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));
     grid_plant::momentum_cost_kernel<T, /*MUJOCO_OUTPUT=*/MUJOCO, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER><<<grid_dim, thr, smem, stream>>>(
@@ -9270,7 +9299,7 @@ static torch::Tensor torch_xfrc_to_link_wrench(torch::Tensor q, torch::Tensor xf
     auto out = grid_torch_empty(batch, 6 * nb, q);
     auto kernel = static_cast<void (*)(T *, const T *, const int, const grid::robotModel<T> *, const int)>(&grid::xfrc_to_link_wrench_kernel<T>);
     const size_t smem = grid::XFRC_TO_LINK_WRENCH_DYNAMIC_SHARED_MEM_BYTES<T>();
-    cudaError_t attribute = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    cudaError_t attribute = grid_rbd_allow_smem(kernel, smem);
     TORCH_CHECK(attribute == cudaSuccess, "xfrc_to_link_wrench: could not set the shared memory size: ", cudaGetErrorName(attribute));
     cudaMemcpyAsync(out.data_ptr<T>(), xfrc.data_ptr<T>(), (size_t)batch * 6 * nb * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem, stream>>>(
@@ -9299,7 +9328,7 @@ static torch::Tensor torch_world_wrench_jacobian(torch::Tensor q, c10::optional<
     auto out = grid_torch_empty(batch, nv * 6 * nb, q);
     auto kernel = static_cast<void (*)(T *, const T *, const int, const T *, const grid::robotModel<T> *, const int)>(&grid::world_wrench_jacobian_kernel<T>);
     const size_t smem = grid::WORLD_WRENCH_JACOBIAN_DYNAMIC_SHARED_MEM_BYTES<T>();
-    cudaError_t attribute = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    cudaError_t attribute = grid_rbd_allow_smem(kernel, smem);
     TORCH_CHECK(attribute == cudaSuccess, "world_wrench_jacobian: could not set the shared memory size: ", cudaGetErrorName(attribute));
     kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem, stream>>>(
         out.data_ptr<T>(), q.data_ptr<T>(), nj, d_point, g_robot, batch);
@@ -9330,7 +9359,7 @@ static torch::Tensor torch_world_wrench_gradient(torch::Tensor q, torch::Tensor 
     auto out = grid_torch_empty(batch, nv * nv, q);
     auto kernel = static_cast<void (*)(T *, const T *, const int, const T *, const T *, const grid::robotModel<T> *, const int)>(&grid::world_wrench_gradient_point_kernel<T>);
     const size_t smem = grid::WORLD_WRENCH_GRADIENT_POINT_DYNAMIC_SHARED_MEM_BYTES<T>();
-    cudaError_t attribute = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    cudaError_t attribute = grid_rbd_allow_smem(kernel, smem);
     TORCH_CHECK(attribute == cudaSuccess, "world_wrench_gradient: could not set the shared memory size: ", cudaGetErrorName(attribute));
     kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem, stream>>>(
         out.data_ptr<T>(), q.data_ptr<T>(), nj, xfrc.data_ptr<T>(), d_point, g_robot, batch);
@@ -9359,7 +9388,7 @@ static torch::Tensor torch_world_wrench_hessian(torch::Tensor q, torch::Tensor x
     auto out = grid_torch_empty(batch, nv * nv * nv, q);
     auto kernel = static_cast<void (*)(T *, const T *, const int, const T *, const T *, const grid::robotModel<T> *, const int)>(&grid::world_wrench_hessian_point_kernel<T>);
     const size_t smem = grid::WORLD_WRENCH_HESSIAN_POINT_DYNAMIC_SHARED_MEM_BYTES<T>();
-    cudaError_t attribute = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    cudaError_t attribute = grid_rbd_allow_smem(kernel, smem);
     TORCH_CHECK(attribute == cudaSuccess, "world_wrench_hessian: could not set the shared memory size: ", cudaGetErrorName(attribute));
     kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem, stream>>>(
         out.data_ptr<T>(), q.data_ptr<T>(), nj, xfrc.data_ptr<T>(), d_point, g_robot, batch);
@@ -9681,11 +9710,11 @@ void grid_rbd_torch_def_integrator_gradient(torch::Library &m) {
 #endif  // GRID_RBD_WITH_MUJOCO
 }
 void grid_rbd_torch_impl_integrator_gradient(torch::Library &m) {
-#define GRID_TORCH_X_IMPL(name, sig) m.impl(#name, torch_##name<false>);
+#define GRID_TORCH_X_IMPL(name, sig) m.impl(#name, GRID_TORCH_OP(torch_##name<false>));
     GRID_RBD_TORCH_OPS_INTEGRATOR_GRADIENT(GRID_TORCH_X_IMPL)
 #undef GRID_TORCH_X_IMPL
 #ifdef GRID_RBD_WITH_MUJOCO
-#define GRID_TORCH_X_IMPL_MJX(name, sig) m.impl(#name "_mujoco", torch_##name<true>);
+#define GRID_TORCH_X_IMPL_MJX(name, sig) m.impl(#name "_mujoco", GRID_TORCH_OP(torch_##name<true>));
     GRID_RBD_TORCH_OPS_INTEGRATOR_GRADIENT(GRID_TORCH_X_IMPL_MJX)
 #undef GRID_TORCH_X_IMPL_MJX
 #endif  // GRID_RBD_WITH_MUJOCO
@@ -9708,14 +9737,14 @@ void grid_rbd_torch_def_integrator(torch::Library &m) {
 #endif  // GRID_RBD_WITH_MUJOCO
 }
 void grid_rbd_torch_impl_integrator(torch::Library &m) {
-#define GRID_TORCH_X_IMPL(name, sig) m.impl(#name, torch_##name<false>);
+#define GRID_TORCH_X_IMPL(name, sig) m.impl(#name, GRID_TORCH_OP(torch_##name<false>));
     GRID_RBD_TORCH_OPS_INTEGRATOR(GRID_TORCH_X_IMPL)
 #undef GRID_TORCH_X_IMPL
 #if defined(GRID_HAS_INTEGRATOR_WORLD_WRENCH)
-    m.impl("integrator_world_wrench", torch_integrator_world_wrench);
+    m.impl("integrator_world_wrench", GRID_TORCH_OP(torch_integrator_world_wrench));
 #endif  // defined(GRID_HAS_INTEGRATOR_WORLD_WRENCH)
 #ifdef GRID_RBD_WITH_MUJOCO
-#define GRID_TORCH_X_IMPL_MJX(name, sig) m.impl(#name "_mujoco", torch_##name<true>);
+#define GRID_TORCH_X_IMPL_MJX(name, sig) m.impl(#name "_mujoco", GRID_TORCH_OP(torch_##name<true>));
     GRID_RBD_TORCH_OPS_INTEGRATOR(GRID_TORCH_X_IMPL_MJX)
 #undef GRID_TORCH_X_IMPL_MJX
 #endif  // GRID_RBD_WITH_MUJOCO
@@ -9735,11 +9764,11 @@ void grid_rbd_torch_def_plant_step_gradient(torch::Library &m) {
 #endif  // GRID_RBD_WITH_MUJOCO
 }
 void grid_rbd_torch_impl_plant_step_gradient(torch::Library &m) {
-#define GRID_TORCH_X_IMPL(name, sig) m.impl(#name, torch_##name<false>);
+#define GRID_TORCH_X_IMPL(name, sig) m.impl(#name, GRID_TORCH_OP(torch_##name<false>));
     GRID_RBD_TORCH_OPS_PLANT_STEP_GRADIENT(GRID_TORCH_X_IMPL)
 #undef GRID_TORCH_X_IMPL
 #ifdef GRID_RBD_WITH_MUJOCO
-#define GRID_TORCH_X_IMPL_MJX(name, sig) m.impl(#name "_mujoco", torch_##name<true>);
+#define GRID_TORCH_X_IMPL_MJX(name, sig) m.impl(#name "_mujoco", GRID_TORCH_OP(torch_##name<true>));
     GRID_RBD_TORCH_OPS_PLANT_STEP_GRADIENT(GRID_TORCH_X_IMPL_MJX)
 #undef GRID_TORCH_X_IMPL_MJX
 #endif  // GRID_RBD_WITH_MUJOCO
@@ -9759,11 +9788,11 @@ void grid_rbd_torch_def_plant_step(torch::Library &m) {
 #endif  // GRID_RBD_WITH_MUJOCO
 }
 void grid_rbd_torch_impl_plant_step(torch::Library &m) {
-#define GRID_TORCH_X_IMPL(name, sig) m.impl(#name, torch_##name<false>);
+#define GRID_TORCH_X_IMPL(name, sig) m.impl(#name, GRID_TORCH_OP(torch_##name<false>));
     GRID_RBD_TORCH_OPS_PLANT_STEP(GRID_TORCH_X_IMPL)
 #undef GRID_TORCH_X_IMPL
 #ifdef GRID_RBD_WITH_MUJOCO
-#define GRID_TORCH_X_IMPL_MJX(name, sig) m.impl(#name "_mujoco", torch_##name<true>);
+#define GRID_TORCH_X_IMPL_MJX(name, sig) m.impl(#name "_mujoco", GRID_TORCH_OP(torch_##name<true>));
     GRID_RBD_TORCH_OPS_PLANT_STEP(GRID_TORCH_X_IMPL_MJX)
 #undef GRID_TORCH_X_IMPL_MJX
 #endif  // GRID_RBD_WITH_MUJOCO
@@ -9783,11 +9812,11 @@ void grid_rbd_torch_def_fdsva_so(torch::Library &m) {
 #endif  // GRID_RBD_WITH_MUJOCO
 }
 void grid_rbd_torch_impl_fdsva_so(torch::Library &m) {
-#define GRID_TORCH_X_IMPL(name, sig) m.impl(#name, torch_##name<false>);
+#define GRID_TORCH_X_IMPL(name, sig) m.impl(#name, GRID_TORCH_OP(torch_##name<false>));
     GRID_RBD_TORCH_OPS_FDSVA_SO(GRID_TORCH_X_IMPL)
 #undef GRID_TORCH_X_IMPL
 #ifdef GRID_RBD_WITH_MUJOCO
-#define GRID_TORCH_X_IMPL_MJX(name, sig) m.impl(#name "_mujoco", torch_##name<true>);
+#define GRID_TORCH_X_IMPL_MJX(name, sig) m.impl(#name "_mujoco", GRID_TORCH_OP(torch_##name<true>));
     GRID_RBD_TORCH_OPS_FDSVA_SO(GRID_TORCH_X_IMPL_MJX)
 #undef GRID_TORCH_X_IMPL_MJX
 #endif  // GRID_RBD_WITH_MUJOCO
@@ -9807,11 +9836,11 @@ void grid_rbd_torch_def_idsva_so(torch::Library &m) {
 #endif  // GRID_RBD_WITH_MUJOCO
 }
 void grid_rbd_torch_impl_idsva_so(torch::Library &m) {
-#define GRID_TORCH_X_IMPL(name, sig) m.impl(#name, torch_##name<false>);
+#define GRID_TORCH_X_IMPL(name, sig) m.impl(#name, GRID_TORCH_OP(torch_##name<false>));
     GRID_RBD_TORCH_OPS_IDSVA_SO(GRID_TORCH_X_IMPL)
 #undef GRID_TORCH_X_IMPL
 #ifdef GRID_RBD_WITH_MUJOCO
-#define GRID_TORCH_X_IMPL_MJX(name, sig) m.impl(#name "_mujoco", torch_##name<true>);
+#define GRID_TORCH_X_IMPL_MJX(name, sig) m.impl(#name "_mujoco", GRID_TORCH_OP(torch_##name<true>));
     GRID_RBD_TORCH_OPS_IDSVA_SO(GRID_TORCH_X_IMPL_MJX)
 #undef GRID_TORCH_X_IMPL_MJX
 #endif  // GRID_RBD_WITH_MUJOCO
@@ -9842,14 +9871,14 @@ void grid_rbd_torch_def_dyn_values(torch::Library &m) {
 #endif  // GRID_RBD_WITH_MUJOCO
 }
 void grid_rbd_torch_impl_dyn_values(torch::Library &m) {
-#define GRID_TORCH_X_IMPL(name, sig) m.impl(#name, torch_##name<false>);
+#define GRID_TORCH_X_IMPL(name, sig) m.impl(#name, GRID_TORCH_OP(torch_##name<false>));
     GRID_RBD_TORCH_OPS_DYN_VALUES(GRID_TORCH_X_IMPL)
 #undef GRID_TORCH_X_IMPL
 #if defined(GRID_HAS_WORLD_WRENCH)
-    m.impl("xfrc_to_link_wrench", torch_xfrc_to_link_wrench);
+    m.impl("xfrc_to_link_wrench", GRID_TORCH_OP(torch_xfrc_to_link_wrench));
 #endif  // defined(GRID_HAS_WORLD_WRENCH)
 #ifdef GRID_RBD_WITH_MUJOCO
-#define GRID_TORCH_X_IMPL_MJX(name, sig) m.impl(#name "_mujoco", torch_##name<true>);
+#define GRID_TORCH_X_IMPL_MJX(name, sig) m.impl(#name "_mujoco", GRID_TORCH_OP(torch_##name<true>));
     GRID_RBD_TORCH_OPS_DYN_VALUES(GRID_TORCH_X_IMPL_MJX)
 #undef GRID_TORCH_X_IMPL_MJX
 #endif  // GRID_RBD_WITH_MUJOCO
@@ -9879,20 +9908,20 @@ void grid_rbd_torch_def_dyn_gradients(torch::Library &m) {
 #endif  // GRID_RBD_WITH_MUJOCO
 }
 void grid_rbd_torch_impl_dyn_gradients(torch::Library &m) {
-#define GRID_TORCH_X_IMPL(name, sig) m.impl(#name, torch_##name<false>);
+#define GRID_TORCH_X_IMPL(name, sig) m.impl(#name, GRID_TORCH_OP(torch_##name<false>));
     GRID_RBD_TORCH_OPS_DYN_GRADIENTS(GRID_TORCH_X_IMPL)
 #undef GRID_TORCH_X_IMPL
 #if defined(GRID_HAS_WORLD_WRENCH_JACOBIAN)
-    m.impl("world_wrench_jacobian", torch_world_wrench_jacobian);
+    m.impl("world_wrench_jacobian", GRID_TORCH_OP(torch_world_wrench_jacobian));
 #endif  // defined(GRID_HAS_WORLD_WRENCH_JACOBIAN)
 #if defined(GRID_HAS_WORLD_WRENCH_JACOBIAN)
-    m.impl("world_wrench_gradient", torch_world_wrench_gradient);
+    m.impl("world_wrench_gradient", GRID_TORCH_OP(torch_world_wrench_gradient));
 #endif  // defined(GRID_HAS_WORLD_WRENCH_JACOBIAN)
 #if defined(GRID_HAS_WORLD_WRENCH_JACOBIAN)
-    m.impl("world_wrench_hessian", torch_world_wrench_hessian);
+    m.impl("world_wrench_hessian", GRID_TORCH_OP(torch_world_wrench_hessian));
 #endif  // defined(GRID_HAS_WORLD_WRENCH_JACOBIAN)
 #ifdef GRID_RBD_WITH_MUJOCO
-#define GRID_TORCH_X_IMPL_MJX(name, sig) m.impl(#name "_mujoco", torch_##name<true>);
+#define GRID_TORCH_X_IMPL_MJX(name, sig) m.impl(#name "_mujoco", GRID_TORCH_OP(torch_##name<true>));
     GRID_RBD_TORCH_OPS_DYN_GRADIENTS(GRID_TORCH_X_IMPL_MJX)
 #undef GRID_TORCH_X_IMPL_MJX
 #endif  // GRID_RBD_WITH_MUJOCO
@@ -9920,17 +9949,17 @@ void grid_rbd_torch_def_regressors(torch::Library &m) {
 #endif  // GRID_RBD_WITH_MUJOCO
 }
 void grid_rbd_torch_impl_regressors(torch::Library &m) {
-#define GRID_TORCH_X_IMPL(name, sig) m.impl(#name, torch_##name<false>);
+#define GRID_TORCH_X_IMPL(name, sig) m.impl(#name, GRID_TORCH_OP(torch_##name<false>));
     GRID_RBD_TORCH_OPS_REGRESSORS(GRID_TORCH_X_IMPL)
 #undef GRID_TORCH_X_IMPL
 #if GRID_HAS_FORWARD_DYNAMICS_ARMATURE_GRADIENT
-    m.impl("forward_dynamics_armature_gradient", torch_forward_dynamics_armature_gradient);
+    m.impl("forward_dynamics_armature_gradient", GRID_TORCH_OP(torch_forward_dynamics_armature_gradient));
 #endif  // GRID_HAS_FORWARD_DYNAMICS_ARMATURE_GRADIENT
 #if GRID_HAS_FORWARD_DYNAMICS_PARAMETER_GRADIENT
-    m.impl("forward_dynamics_parameter_gradient", torch_forward_dynamics_parameter_gradient);
+    m.impl("forward_dynamics_parameter_gradient", GRID_TORCH_OP(torch_forward_dynamics_parameter_gradient));
 #endif  // GRID_HAS_FORWARD_DYNAMICS_PARAMETER_GRADIENT
 #ifdef GRID_RBD_WITH_MUJOCO
-#define GRID_TORCH_X_IMPL_MJX(name, sig) m.impl(#name "_mujoco", torch_##name<true>);
+#define GRID_TORCH_X_IMPL_MJX(name, sig) m.impl(#name "_mujoco", GRID_TORCH_OP(torch_##name<true>));
     GRID_RBD_TORCH_OPS_REGRESSORS(GRID_TORCH_X_IMPL_MJX)
 #undef GRID_TORCH_X_IMPL_MJX
 #endif  // GRID_RBD_WITH_MUJOCO
@@ -9961,11 +9990,11 @@ void grid_rbd_torch_def_kinematics(torch::Library &m) {
 #endif  // GRID_RBD_WITH_MUJOCO
 }
 void grid_rbd_torch_impl_kinematics(torch::Library &m) {
-#define GRID_TORCH_X_IMPL(name, sig) m.impl(#name, torch_##name<false>);
+#define GRID_TORCH_X_IMPL(name, sig) m.impl(#name, GRID_TORCH_OP(torch_##name<false>));
     GRID_RBD_TORCH_OPS_KINEMATICS(GRID_TORCH_X_IMPL)
 #undef GRID_TORCH_X_IMPL
 #ifdef GRID_RBD_WITH_MUJOCO
-#define GRID_TORCH_X_IMPL_MJX(name, sig) m.impl(#name "_mujoco", torch_##name<true>);
+#define GRID_TORCH_X_IMPL_MJX(name, sig) m.impl(#name "_mujoco", GRID_TORCH_OP(torch_##name<true>));
     GRID_RBD_TORCH_OPS_KINEMATICS(GRID_TORCH_X_IMPL_MJX)
 #undef GRID_TORCH_X_IMPL_MJX
 #endif  // GRID_RBD_WITH_MUJOCO
@@ -9988,11 +10017,11 @@ void grid_rbd_torch_def_centroidal(torch::Library &m) {
 #endif  // GRID_RBD_WITH_MUJOCO
 }
 void grid_rbd_torch_impl_centroidal(torch::Library &m) {
-#define GRID_TORCH_X_IMPL(name, sig) m.impl(#name, torch_##name<false>);
+#define GRID_TORCH_X_IMPL(name, sig) m.impl(#name, GRID_TORCH_OP(torch_##name<false>));
     GRID_RBD_TORCH_OPS_CENTROIDAL(GRID_TORCH_X_IMPL)
 #undef GRID_TORCH_X_IMPL
 #ifdef GRID_RBD_WITH_MUJOCO
-#define GRID_TORCH_X_IMPL_MJX(name, sig) m.impl(#name "_mujoco", torch_##name<true>);
+#define GRID_TORCH_X_IMPL_MJX(name, sig) m.impl(#name "_mujoco", GRID_TORCH_OP(torch_##name<true>));
     GRID_RBD_TORCH_OPS_CENTROIDAL(GRID_TORCH_X_IMPL_MJX)
 #undef GRID_TORCH_X_IMPL_MJX
 #endif  // GRID_RBD_WITH_MUJOCO
@@ -10019,15 +10048,15 @@ void grid_rbd_torch_def_plant_costs(torch::Library &m) {
 #endif  // GRID_RBD_WITH_MUJOCO
 }
 void grid_rbd_torch_impl_plant_costs(torch::Library &m) {
-#define GRID_TORCH_X_IMPL(name, sig) m.impl(#name, torch_##name<false>);
+#define GRID_TORCH_X_IMPL(name, sig) m.impl(#name, GRID_TORCH_OP(torch_##name<false>));
     GRID_RBD_TORCH_OPS_PLANT_COSTS(GRID_TORCH_X_IMPL)
 #undef GRID_TORCH_X_IMPL
-    m.impl("quadratic_input_cost", torch_quadratic_input_cost);
-    m.impl("joint_position_barrier", torch_joint_position_barrier);
-    m.impl("joint_velocity_barrier", torch_joint_velocity_barrier);
-    m.impl("joint_torque_barrier", torch_joint_torque_barrier);
+    m.impl("quadratic_input_cost", GRID_TORCH_OP(torch_quadratic_input_cost));
+    m.impl("joint_position_barrier", GRID_TORCH_OP(torch_joint_position_barrier));
+    m.impl("joint_velocity_barrier", GRID_TORCH_OP(torch_joint_velocity_barrier));
+    m.impl("joint_torque_barrier", GRID_TORCH_OP(torch_joint_torque_barrier));
 #ifdef GRID_RBD_WITH_MUJOCO
-#define GRID_TORCH_X_IMPL_MJX(name, sig) m.impl(#name "_mujoco", torch_##name<true>);
+#define GRID_TORCH_X_IMPL_MJX(name, sig) m.impl(#name "_mujoco", GRID_TORCH_OP(torch_##name<true>));
     GRID_RBD_TORCH_OPS_PLANT_COSTS(GRID_TORCH_X_IMPL_MJX)
 #undef GRID_TORCH_X_IMPL_MJX
 #endif  // GRID_RBD_WITH_MUJOCO

@@ -2097,7 +2097,8 @@ public:
     // wording, with no "failed: rc=" prefix, per the wrapper subset tests);
     // 4 missing required input (the mjx derivative surfaces need an explicit
     // qdd) or a device scratch alloc failure; 5 cudaMemcpy failure;
-    // 6 cudaMalloc failure; 100+e cudaError_t e surfaced at sync;
+    // 6 cudaMalloc failure; 100+e cudaError_t e surfaced at sync (2000+e for
+    // e >= 100, which would otherwise read as a launch error);
     // 200+e cudaError_t e at kernel LAUNCH time.
     std::string rc_message(int rc, const char* fn, const char* rc3_hint) const {
         if (rc == 3)
@@ -2130,6 +2131,8 @@ public:
             m += " (this robot artifact was compiled for another GPU architecture)";
         else if (rc == 15)
             m += " (model mutated between forward and backward; recompute the forward)";
+        else if (rc >= 2000)
+            m += " (CUDA error " + cuda_err(rc - 2000) + ")";
         else if (rc >= 200)
             m += " (CUDA error " + cuda_err(rc - 200) + " at kernel LAUNCH: "
                  "usually threads above the kernel's __launch_bounds__ or dynamic "
