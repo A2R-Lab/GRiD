@@ -29,10 +29,16 @@ from test.cuda_equivalents.sanitizer import ERROR_EXIT_CODE, MEMCHECK_PADDING, c
 SCHEMA = 1
 MODES = ("plain", "memcheck")
 TOKEN_BYTES = 32
-# Error allowed against the numpy reference, per state, relative to the largest
-# reference entry of that state (at least SCALE_FLOOR).
-TOLERANCE = {"float32": 2e-3, "float64": 1e-9}
-SCALE_FLOOR = 1e-2
+# Error allowed against the numpy reference, per state and per part of an output (see
+# :func:`parts`), relative to the largest reference entry of that part.
+#
+# float32: a kernel that chains n rounded operations returns every entry to within about
+# n * 2**-24 of the size of the numbers it adds up, and the largest entry of the part stands
+# for that size. Two passes over a chain of ten joints with some fifty operations each make
+# n = 1000. Nothing here allows for a badly conditioned solve: a kernel that loses more
+# digits in one fails, and someone has to look at it.
+# float64: far above what rounding explains, and still far below any entry that matters.
+TOLERANCE = {"float32": 1000 * 2.0 ** -24, "float64": 1e-9}
 
 
 class Bad(Exception):
@@ -211,8 +217,61 @@ def check_execution(folder, start, finish, spec, slots, mode, batch):
     return footprints, read_outputs(folder / "output.bin", start["token"], cases, spec, batch)
 
 
+def parts(output, spec):
+    """A part number for each entry of one state's ``output``.
+
+    Entries of different units, or of different derivative blocks, have no common scale: an
+    error in the small ones would hide under the large ones. A part is not cut into columns,
+    because a column that is zero by cancellation holds nothing but rounding of the others."""
+    width = spec["outputs"][output]["width"]
+    at = np.arange(width)
+    equal = lambda count: at * count // max(width, 1)
+    linear = at % 6 // 3  # two kinds of rows: three angular, three linear, or the reverse
+    inertial = np.array([0, 1, 1, 1, 2, 2, 2, 2, 2, 2])[at % 10]  # mass, first moment, inertia
+    if output in ("dc_du", "df_du"):  # d/dq, d/dv
+        return equal(2)
+    if output in ("idsva_so", "df2"):
+        return equal(4)
+    if output in ("Y", "dqdd_dpi", "ke_regressor", "pe_regressor"):
+        return inertial
+    if output == "dY_dx":
+        return 3 * equal(2) + inertial
+    if output == "dAB":  # columns d/dq, d/dv, d/du of rows q, v
+        nv = round((width / 6) ** .5)
+        return 2 * equal(3) + at // nv % 2
+    if output == "x_kp1":
+        return (at >= (width + 1) // 2).astype(int)
+    if output == "com":  # the position, then its Jacobian
+        return (at >= 3).astype(int)
+    if output == "ccrba":  # the matrix, then the momentum
+        return linear + 2 * (at >= width - 6)
+    if output == "osc_inertia":
+        return 2 * (at // 6 % 6 // 3) + linear
+    if output == "frame_velocity_gradient":
+        return 2 * equal(2) + linear
+    if output == "frame_acceleration_gradient":
+        return 2 * equal(3) + linear
+    if output == "end_effector_pose_hessian":
+        nv = width // spec["outputs"]["end_effector_pose_gradient"]["width"]
+        return at // nv ** 2 % 6 // 3
+    if output in ("end_effector_pose", "end_effector_pose_gradient", "eePose", "eePoseGrad", "frame_jacobian", "frame_jacobian_dot",
+                  "frame_velocity", "frame_acceleration", "cmm_time_variation", "dccrba"):
+        return linear
+    return np.zeros(width, int)
+
+
+def part_scale(want, part):
+    """The largest entry of its part, for each entry of each state."""
+    largest = np.zeros((len(want), int(part.max(initial=0)) + 1))
+    for row, entries in zip(largest, np.abs(want)):
+        np.maximum.at(row, part, entries)
+    return largest[:, part]
+
+
 def check_reference(name, spec, values, reference, batch):
-    """Every output of every case against the numpy reference, state by state."""
+    """Every output of every case against the numpy reference, state by state.
+
+    Returns the largest error as a share of the size of its part."""
     worst = 0.0
     for case in spec["cases"]:
         for output, layout in spec["outputs"].items():
@@ -224,11 +283,15 @@ def check_reference(name, spec, values, reference, batch):
             need(len({row.tobytes() for row in want}) == batch or want.shape[1] == 0 or not _depends_on_state(want),
                  f"{key}: two states have the same reference, so a mix-up would not show")
             got = values[case, output].astype(np.float64)
-            scale = np.maximum(np.abs(want).max(axis=1), SCALE_FLOOR)
-            error = np.abs(got - want).max(axis=1) / scale
+            wrong = np.abs(got - want)
+            scale = part_scale(want, parts(output, spec))
+            # A part that is zero in the reference must be zero.
+            error = np.divide(wrong, scale, out=np.where(wrong > 0, np.inf, 0.0), where=scale > 0)
+            state, entry = np.unravel_index(int(error.argmax()), error.shape)
             worst = max(worst, float(error.max()))
             need(error.max() <= TOLERANCE[spec["dtype"]],
-                 f"{key}: state {int(error.argmax())} differs from the reference by {error.max():.3g} of its scale")
+                 f"{key}: state {state} entry {entry} differs from the reference by {error.max():.3g} of the largest entry of its part, "
+                 f"allowed {TOLERANCE[spec['dtype']]:.3g}")
     return worst
 
 

@@ -14,7 +14,7 @@ import pytest
 
 from test.cuda_equivalents import sanitizer
 from test.slot_sweep.__main__ import main
-from test.slot_sweep.check import MODES, SCHEMA, TOLERANCE, Bad, case_ids, checksum, sha256, validate_matrix
+from test.slot_sweep.check import MODES, SCHEMA, TOLERANCE, Bad, case_ids, check_reference, checksum, part_scale, parts, sha256, validate_matrix
 from test.slot_sweep.program import Header, Run, inputs, make_matrix, select, source
 
 BATCH, SLOTS = 4, [4, 3, 1]
@@ -357,6 +357,54 @@ def test_references_have_the_size_of_the_buffers(arm_header):
         values = references(spec, state, reference)
         assert {k: v.size for k, v in values.items()} == {
             f"{c}/{b}": 8 * o["width"] for c in spec["cases"] for b, o in spec["outputs"].items()}
+
+
+@pytest.mark.parametrize("operation", ["fdsva_so", "idsva_so", "inverse_dynamics_gradient", "forward_dynamics_gradient", "crba", "minv"])
+def test_small_entries_cannot_be_lost_under_large_ones(arm_header, operation):
+    from test.slot_sweep.reference import model, references
+    header = Header(arm_header)
+    spec = header.spec("iiwa14", "float32", operation)
+    want = references(spec, inputs("iiwa14", "float32", header), model("iiwa14", False))
+    split = lambda values: {tuple(key.rsplit("/", 1)): v.astype("f4") for key, v in values.items()}
+    assert check_reference(operation, spec, split(want), want, 8) < 2 ** -23
+    lost = {k: np.where(np.abs(v) <= 1.9e-3 * np.abs(v).max(axis=1, keepdims=True), 0, v) for k, v in want.items()}
+    with pytest.raises(Bad, match="of the largest entry of its part"):
+        check_reference(operation, spec, split(lost), want, 8)
+
+
+def test_a_part_that_is_zero_must_be_zero():
+    spec = dict(cases=["pin/shared"], dtype="float32", outputs={"dc_du": dict(width=4)})
+    want = np.array([[1., 2, 0, 0], [2, 1, 0, 0]])
+    assert check_reference("x", spec, {("pin/shared", "dc_du"): want}, {"pin/shared/dc_du": want}, 2) == 0
+    with pytest.raises(Bad):
+        check_reference("x", spec, {("pin/shared", "dc_du"): want + [0, 0, 0, 1e-12]}, {"pin/shared/dc_du": want}, 2)
+
+
+def test_parts_follow_the_layout_of_the_outputs():
+    """Against the shapes the reference writes, for a floating base."""
+    outputs = {b: o for p, s in json.loads(MATRIX.read_text())["programs"].items() if p.startswith("go2/float32") for b, o in s["outputs"].items()}
+    spec, nv, feet = dict(outputs=outputs), 18, 4
+    place = lambda *shape: [axis.reshape(-1) for axis in np.indices(shape)]
+    def same(output, *labels):
+        part = parts(output, spec)
+        groups = {}
+        for number, label in zip(part, zip(*labels), strict=True):
+            assert groups.setdefault(label, number) == number, output
+        assert len(set(groups.values())) == len(groups) == part.max() + 1, output
+    block, column, side, row = place(3, nv, 2, nv)
+    same("dAB", block, side)
+    foot, row, i, j = place(feet, 6, nv, nv)
+    same("end_effector_pose_hessian", row // 3)
+    half, dof, body, parameter = place(2, nv * nv, 13, 10)
+    same("dY_dx", half, np.array([0, 1, 1, 1, 2, 2, 2, 2, 2, 2])[parameter])
+    same("df2", place(4, nv ** 3)[0])
+    same("dc_du", place(2, nv * nv)[0])
+    same("x_kp1", np.arange(37) >= 19)
+    same("com", np.arange(57) >= 3)
+    same("osc_inertia", *(axis // 3 for axis in place(6, 6)))
+    block, column, row = place(3, nv, 6)
+    same("frame_acceleration_gradient", block, row // 3)
+    assert part_scale(np.array([[1., -4, 2, 0]]), np.array([0, 0, 1, 1])).tolist() == [[4, 4, 2, 2]]
 
 
 def test_programs_poison_everything_they_report(arm_header):
