@@ -94,7 +94,9 @@ _KEY_SCHEMA = 2
 # states when it has fewer slots than the batch.
 # workspace-slots-2 (0.7.8): unreleased 0.7.8 builds already wrote -1 before the
 # later fixes, so it does not tell a corrected binary from an earlier one.
-_NUMERICS = "workspace-slots-2"
+# workspace-slots-3 (0.7.8): unreleased 0.7.8 builds already wrote -2 before the
+# MuJoCo gradient fixes.
+_NUMERICS = "workspace-slots-3"
 # Build-key epoch only. Registered libraries retain their load ABI. Earlier
 # object and build keys could be populated while implicit includes were active.
 _WRAPPER_BUILD_KEY_EPOCH = b"wrapper-implicit-includes-v1"
