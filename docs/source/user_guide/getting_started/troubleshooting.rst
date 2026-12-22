@@ -182,7 +182,8 @@ Calls and launches
        errors. The handles already
        limit the thread count to what the kernel accepts, so look at the
        shared memory: see the next row, and :doc:`../performance/tuning` to
-       build with a smaller tier.
+       build with a smaller tier. ``set_threads_per_block(n)`` lowers the
+       thread count of every kernel of a handle.
    * - ``GRID shared-memory request for ... is N bytes, but this device supports
        M bytes per block``
      - Use a smaller resource tier for that kernel, ``TIER_LITE`` or

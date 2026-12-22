@@ -2139,8 +2139,8 @@ public:
         else if (rc >= 200)
             m += " (CUDA error " + cuda_err(rc - 200) + " at kernel LAUNCH: "
                  "usually threads above the kernel's __launch_bounds__ or dynamic "
-                 "shared memory above the device cap — lower threads or pick a "
-                 "smaller tier via set_threads_for)";
+                 "shared memory above the device cap — lower the threads with "
+                 "set_threads_per_block(n) or build with a smaller resource tier)";
         else if (rc == 102)
             m += " (CUDA error " + cuda_err(2) + ": a device memory allocation failed, "
                  "usually at context creation — a handle allocates its device memory on "

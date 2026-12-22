@@ -145,3 +145,18 @@ def test_a_failed_allocation_names_context_creation(library, call, name):
 def test_other_errors_of_that_range_list_context_creation_as_a_stage(library):
     message = _failure(library, 101, lambda h: h.inverse_dynamics(STATE, STATE, STATE))
     assert message.endswith("(CUDA error 1 = cudaErrorInvalidValue at context creation, kernel launch or sync)")
+
+
+# ─── 3. the hint after a refused launch ──────────────────────────────────────
+
+@pytest.mark.parametrize("rc", [201, 901])
+def test_the_launch_hint_names_a_public_method(library, rc):
+    message = _failure(library, rc, lambda h: h.integrator(STATE, STATE, STATE, 0.01))
+    assert "at kernel LAUNCH" in message
+    named = set(re.findall(r"\b(?:handle\.)?(set_\w+)", message))
+    assert named == {"set_threads_per_block"}
+    import grid_rbd._surface_common as surfaces
+    owners = [RobotHandle] + [cls for cls in vars(surfaces).values() if isinstance(cls, type) and "close" in vars(cls)]
+    assert len(owners) == 2
+    for owner in owners:
+        assert callable(getattr(owner, "set_threads_per_block")), owner
