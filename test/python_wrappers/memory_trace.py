@@ -139,7 +139,7 @@ def run_handle(recorder, robot, selection, dtype, backend, out):
     env = dict(os.environ, LD_PRELOAD=str(recorder), XLA_PYTHON_CLIENT_PREALLOCATE="false")
     env.pop("GRID_WORKSPACE_TIMESTEP_SLOTS", None)
     subprocess.run([sys.executable, "-W", "ignore", "-m", "test.python_wrappers.memory_trace", "handle", robot, selection, dtype,
-                    backend, str(out)], check=True, env=env, cwd=HERE.parents[1])
+                    backend, str(out)], check=True, env=env, cwd=HERE.parents[1], timeout=600)
     return json.loads(Path(out).read_text())
 
 
