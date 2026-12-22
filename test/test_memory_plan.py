@@ -211,7 +211,8 @@ def check_the_rest(found, runner, size, caught, capacity):
     assert verdict["status"] == ("counted_bytes_fit" if slots == context["device"]["arena"][-1]["slots"] else "needs_fewer_slots")
 
 
-@pytest.mark.parametrize("slots, change, installed", [(4, 0, 4), (4, -1, 2), (2, 1, 2), (2, 0, 2), (2, -1, 1), (1, 0, 1), (1, -1, None)])
+@pytest.mark.parametrize("slots, change, installed", [(4, 0, 4), (4, -1, 2), (2, 1, 2), (2, 0, 2), (2, -1, 1), (1, 0, 1), (1, -1, None)],
+                         ids=["four", "four_less1", "two_plus1", "two", "two_less1", "one", "one_less1"])
 def test_framework_slab_is_lowered_from_the_slot_setting_as_the_handle_lowers_it(monkeypatch, slots, change, installed):
     """The review's case: Go2, float32, capacity 8, PyTorch and a setting of four slots.
 
@@ -236,7 +237,8 @@ def test_framework_slab_is_lowered_from_the_slot_setting_as_the_handle_lowers_it
 
 
 @pytest.mark.parametrize("backend", ["torch", "jax"])
-@pytest.mark.parametrize("setting", [None, "1", "3", "5", "7", "16", " 4 ", "+4", "4.0", "0", "many"])
+@pytest.mark.parametrize("setting", [None, "1", "3", "5", "7", "16", " 4 ", "+4", "4.0", "0", "many"],
+                         ids=["unset", "1", "3", "5", "7", "16", "4_in_spaces", "plus4", "4_point_0", "0", "text"])
 def test_every_slab_budget_boundary_matches_the_real_install(monkeypatch, setting, backend):
     """Each slot count of the capacity, one byte under it and one byte over, for well-formed and other settings."""
     capacity = 7

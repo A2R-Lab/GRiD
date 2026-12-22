@@ -76,7 +76,12 @@ def with_setting(monkeypatch, setting):
         monkeypatch.setenv(SETTING, setting)
 
 
-@pytest.mark.parametrize("setting", [None, "4", "9", "+3", "3 slots", " 2", "0", "-2", "many"])
+def named(setting):
+    """A test id without the spaces and signs that a slot setting may carry."""
+    return "unset" if setting is None else "".join(c if c.isalnum() else {"+": "plus", "-": "minus", " ": "space"}[c] for c in setting)
+
+
+@pytest.mark.parametrize("setting", [None, "4", "9", "+3", "3 slots", " 2", "0", "-2", "many"], ids=named)
 def test_compiled_initialization_reads_the_cap_then_the_setting_then_fits(tmp_path_factory, monkeypatch, setting):
     """The generated constructor itself: the slot count and every size, for each cap under each setting."""
     program = _probe(tmp_path_factory)
@@ -103,7 +108,7 @@ SLOTS = [(None, None), ("4", None), ("9", None), ("+4", None),
          ("4", (2, 0)), ("4", (2, -1)), ("4", (1, -1)), (None, (3, 0)), (None, (1, -1)), ("+4", (7, 0))]
 
 
-@pytest.mark.parametrize("setting, slab", SLOTS, ids=[f"{setting}-{'numpy' if slab is None else 'slab%d%+d' % slab}" for setting, slab in SLOTS])
+@pytest.mark.parametrize("setting, slab", SLOTS, ids=[f"{named(setting)}-{'numpy' if slab is None else 'slab%d' % slab[0] + 'less1' * -slab[1]}" for setting, slab in SLOTS])
 def test_slot_counts_a_real_handle_chooses_match_the_report(tmp_path, monkeypatch, setting, slab):
     """Under a slot setting: the default context, a context without a cap and two with one, on the GPU.
 
