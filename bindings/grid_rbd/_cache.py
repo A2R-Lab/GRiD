@@ -718,6 +718,29 @@ def load_incompat_reasons(entry_dir: Path, identity: dict[str, Any]) -> list[str
     return reasons
 
 
+def library_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as stream:
+        while block := stream.read(1 << 20):
+            h.update(block)
+    return h.hexdigest()
+
+
+def library_reasons(entry_dir: Path) -> list[str]:
+    """Why the robot.so under `entry_dir` is not the one its meta.json was published with:
+    [] = same bytes. A partial copy or another entry's library loads as valid ELF and can
+    return wrong numbers or stop the process, so every lookup reads the file once."""
+    try:
+        recorded = json.loads((entry_dir / "meta.json").read_text()).get("library_sha256")
+    except (FileNotFoundError, ValueError, AttributeError):
+        return ["robot.so: its record (meta.json) is missing or damaged"]
+    if not isinstance(recorded, str):
+        return ["robot.so: no digest was recorded for it"]
+    if library_sha256(entry_dir / "robot.so") != recorded:
+        return ["robot.so: the file does not match its recorded digest (damaged, or copied from another build)"]
+    return []
+
+
 def _arch_loadable(recorded: dict[str, Any], current_arch: Any) -> bool:
     """A stored build runs on the current device when it was compiled for that
     arch, or (multi-arch build) when the arch is one of the embedded

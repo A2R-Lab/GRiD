@@ -770,3 +770,68 @@ def test_plan_and_warm_agree_on_incomplete_pointer(stubs, missing):
     _warm(stubs)
     assert stubs.generate_calls == 2
     assert _warm(stubs, plan_only=True)["cached"]
+
+
+# ─── the library is checked against its record before it is loaded ───────────
+
+def _damage(so, how):
+    record = so.parent / "meta.json"
+    if how == "swapped":
+        so.write_bytes(b"\x7fELF-from another entry")
+    elif how == "cut":
+        so.write_bytes(so.read_bytes()[:4])
+    elif how == "empty":
+        so.write_bytes(b"")
+    elif how == "no digest":
+        record.write_text(json.dumps({k: v for k, v in json.loads(record.read_text()).items() if k != "library_sha256"}))
+    elif how == "no record":
+        record.unlink()
+
+
+@pytest.mark.parametrize("backend", ["numpy", "jax", "torch"])
+@pytest.mark.parametrize("how", ["swapped", "cut", "empty", "no digest", "no record"])
+def test_library_that_does_not_match_its_record_is_refused_and_rebuilt(stubs, monkeypatch, how, backend):
+    from importlib import import_module
+    opened = []
+
+    def handle(name, so_path, entry):
+        assert Path(so_path).read_bytes() == b"\x7fELF-stub", "opened a library that does not match its record"
+        opened.append(so_path)
+        return _HandleStub(name, so_path, entry)
+
+    monkeypatch.setattr(grid_rbd, "RobotHandle", handle)
+    monkeypatch.setattr(grid_rbd, "detect_cuda_arch", lambda: ARCH)
+    if backend != "numpy":
+        framework = import_module(f"grid_rbd.{backend}")
+        monkeypatch.setattr(framework, f"_require_{backend}", lambda: None)
+        monkeypatch.setattr(framework, "_from_base", lambda base, convention: base)
+    opts = dict(cache_dir=stubs.cache_dir, backend=backend)
+    register = lambda: grid_rbd.register_robot("probe", urdf_string=URDF, cuda_arch=ARCH, **opts)
+    so = Path(register().so_path)
+    _damage(so, how)
+    opened.clear()
+    with pytest.raises(grid_rbd.StaleRobotError, match="robot.so.*register_robot") as exc:
+        grid_rbd.get_robot("probe", **opts)
+    assert len(exc.value.reasons) == 1 and not opened
+    assert not _warm(stubs, plan_only=True)["cached"]
+    assert register().so_path == str(so) and stubs.compile_calls == 2
+    assert grid_rbd.get_robot("probe", **opts).so_path == str(so)
+    assert register().so_path == str(so) and stubs.compile_calls == 2
+
+
+def test_damaged_library_is_rebuilt_when_only_the_content_key_finds_it(stubs, monkeypatch):
+    """A codegen edit with identical output reaches the entry without the fast pointer."""
+    key, so, _ = _warm(stubs)
+    _damage(so, "swapped")
+    monkeypatch.setattr(_cache, "_codegen_source_hash", lambda: "edited-tree")
+    assert _warm(stubs)[0] == key and stubs.compile_calls == 2
+    assert so.read_bytes() == b"\x7fELF-stub"
+
+
+def test_library_digest_is_recorded_once_and_leaves_the_keys_alone(stubs):
+    import hashlib
+    key, so, meta = _warm(stubs)
+    digest = hashlib.sha256(so.read_bytes()).hexdigest()
+    assert meta["library_sha256"] == json.loads((so.parent / "meta.json").read_text())["library_sha256"] == digest
+    assert _cache.manifest_lookup(stubs.cache_dir, "probe")["library_sha256"] == digest
+    assert "library_sha256" not in json.loads((so.parent / _cache.BUILD_INPUTS_FILE).read_text())

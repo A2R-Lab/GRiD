@@ -21,6 +21,7 @@ from ._cache_events import record_cache_event
 
 import hashlib
 import inspect
+import json
 import logging
 import os
 import time
@@ -41,6 +42,8 @@ from ._cache import (
     _untracked_compiler_environment,
     keymap_lookup,
     keymap_record,
+    library_reasons,
+    library_sha256,
     load_incompat_reasons,
     list_registered as _list_registered,
     manifest_lookup,
@@ -51,7 +54,7 @@ from ._cache import (
     write_build_inputs,
 )
 from ._compile import _model_code_options, _model_inputs, compile_sources, generate_sources
-from ._store import entry_metadata, publish_entry, staging_dir
+from ._store import atomic_write_text, entry_metadata, publish_entry, staging_dir
 from ._handle import RobotHandle, SecondOrderID, SecondOrderFD
 from ._model import describe_model
 
@@ -73,7 +76,8 @@ except Exception:  # pragma: no cover - only hit when not installed
 class StaleRobotError(RuntimeError):
     """Raised by get_robot() when the manifest names a build this grid_rbd
     cannot soundly load (built with incompatible numerics / wrapper / framework ABI / GPU
-    arch, or before the build-identity record existed). The fix is a
+    arch, or before the build-identity record existed), or a library that does
+    not match its recorded digest. The fix is a
     rebuild through register_robot or precompile. A numerical correction
     invalidates the compiled objects as well as the linked library."""
 
@@ -87,8 +91,8 @@ class StaleRobotError(RuntimeError):
             for reason in reasons
         ]
         super().__init__(
-            f"The cached build of robot {name!r} was made by a different grid_rbd "
-            f"setup and cannot be loaded here: "
+            f"The cached build of robot {name!r} was made by a different grid_rbd setup "
+            f"or is damaged, and cannot be loaded here: "
             f"{'; '.join(details)}. Rebuild it with "
             f"grid_rbd.register_robot(name={name!r}, urdf_path=...) or "
             f"grid_rbd.precompile(...)."
@@ -658,7 +662,8 @@ def warm_robot(
         if mapped:
             entry_dir = store_dir(cache_dir, mapped)
             mapped_meta = entry_metadata(entry_dir, "robot.so")
-            stale = (stale_hit_reasons(entry_dir, identity) if mapped_meta is not None
+            stale = (stale_hit_reasons(entry_dir, identity) or library_reasons(entry_dir)
+                     if mapped_meta is not None
                      else ["entry incomplete (robot.so or meta.json missing)"])
     cached = mapped_meta is not None and not stale
     if plan_only:
@@ -733,9 +738,9 @@ def warm_robot(
         entry_dir = store_dir(cache_dir, content_key)
         so_path = entry_dir / "robot.so"
         cached_meta = entry_metadata(entry_dir, "robot.so")
-        # A damaged or legacy record must never be relabelled as current.
+        # A damaged library, or a damaged or legacy record, must never be relabelled as current.
         replace = force_rebuild or bool(untracked_inputs)
-        if cached_meta is not None and load_incompat_reasons(entry_dir, identity):
+        if cached_meta is not None and (load_incompat_reasons(entry_dir, identity) or library_reasons(entry_dir)):
             replace = True
         if cached_meta is not None and not replace:
             # Identical build already in the store (e.g. a codegen edit whose
@@ -762,6 +767,8 @@ def warm_robot(
             _build_notice_end(name, time.monotonic() - t_build, cache_dir, untracked_inputs)
             check_build_inputs()
             write_build_inputs(gen_dir, identity)  # published with the entry
+            meta = dict(meta, library_sha256=library_sha256(gen_dir / "robot.so"))
+            atomic_write_text(gen_dir / "meta.json", json.dumps(meta, indent=2))
             meta = publish_entry(gen_dir, entry_dir, "robot.so", force=replace)
     finally:
         _shutil.rmtree(gen_dir, ignore_errors=True)  # no-op when published
@@ -844,7 +851,7 @@ def get_robot(name: str, cache_dir: str | Path | None = None, *,
     # entry loaded and died on an undefined symbol. No GPU detectable -> the
     # arch is taken from the entry (the runtime fails on its own terms then).
     identity = _cache.load_identity(detect_cuda_arch() or int(entry.get("cuda_arch", 0)))
-    reasons = load_incompat_reasons(so_path.parent, identity)
+    reasons = load_incompat_reasons(so_path.parent, identity) or library_reasons(so_path.parent)
     if reasons:
         raise StaleRobotError(name, reasons)
     handle = RobotHandle(name, str(so_path), entry)
