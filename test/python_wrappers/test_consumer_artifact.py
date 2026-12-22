@@ -472,7 +472,6 @@ def test_entry_copied_from_another_robot_is_refused_and_an_ordinary_build_restor
     arm, dog = build("iiwa14"), build("go2")
     assert arm.compiled and dog.compiled and arm.path.name == dog.path.name
     assert (reload("iiwa14")["value"], reload("go2")["value"]) == (7, 12)
-    assert arm.meta["content_key"] == arm.content_key == arm.store_dir.name
     root = cache / "consumers" / "swap"
     manifest = (root / "manifest.json").read_bytes()
     _copy_entry_over(dog, arm, tmp_path / "original")
@@ -487,6 +486,7 @@ def test_entry_copied_from_another_robot_is_refused_and_an_ordinary_build_restor
 
     repaired = build("iiwa14")       # no force_rebuild
     assert repaired.compiled and repaired.content_key == arm.content_key
+    assert arm.meta["content_key"] == repaired.meta["content_key"] == arm.store_dir.name
     # A repair is a link: the unit comes from the object cache.
     assert repaired.meta["build"]["units"][source.name]["compiled"] is False
     assert ctypes.CDLL(str(tmp_path / "original" / arm.path.name)).probe() == 7

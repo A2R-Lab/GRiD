@@ -128,7 +128,6 @@ def _fresh_interpreter(store, name):
 def test_entry_copied_from_another_robot_is_refused_planned_stale_and_repaired_by_an_ordinary_build(store):
     arm, dog = store.build("iiwa14"), store.build("go2", robot="go2")
     assert (_probe(arm)["nv"], _probe(dog)["nv"]) == (7, 12) and arm.path.name == dog.path.name
-    assert arm.meta["content_key"] == arm.content_key == arm.store_dir.name
     manifest, pointers = (store.root / "manifest.json").read_bytes(), sorted((store.root / "bykey").iterdir())
     _copy_over(store, dog, arm)
     assert (store.root / "manifest.json").read_bytes() == manifest
@@ -146,7 +145,8 @@ def test_entry_copied_from_another_robot_is_refused_planned_stale_and_repaired_b
     assert repaired.compiled and _counts(store) == (before[0] + 1, before[1] + 1)
     assert store.reuse_objects[-1] is True, "a repair links from the object cache, it is not a forced rebuild"
     assert repaired.content_key == arm.content_key and repaired.model_descriptor["nv"] == 7
-    assert _probe(repaired)["nv"] == 7 and repaired.meta["content_key"] == arm.content_key
+    assert _probe(repaired)["nv"] == 7
+    assert arm.meta["content_key"] == repaired.meta["content_key"] == arm.content_key == arm.store_dir.name
     reloaded = _fresh_interpreter(store, "iiwa14")
     assert (reloaded["nv"], reloaded["probe"]["nv"], reloaded["key"]) == (7, 7, arm.content_key)
     assert store.build("iiwa14", plan_only=True)["cached"]
