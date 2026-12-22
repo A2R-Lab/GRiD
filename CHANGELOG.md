@@ -85,10 +85,14 @@ repository. Everything below describes the packaged A2R-Lab releases.
   `h2_plus`. With the shipped launch profiles, NumPy, Torch and JAX returned a
   gradient that was wrong by about ten times its largest entry, without an
   error. Torch and JAX gradients of `handle.mujoco.inverse_dynamics` were wrong
-  for the same reason. In C++ the error affected `inverse_dynamics_gradient`
-  with `MUJOCO_OUTPUT=true`: at `TIER_MINIMAL` on every floating robot, at
-  `TIER_LITE` too on `g1`, and at every tier on `h2_plus`. The mass matrix in
-  that kernel got a null scratch pointer. Versions 0.5.0 to 0.7.7 are affected.
+  for the same reason. The mass matrix in that kernel got a null scratch pointer
+  whenever the scratch is in the workspace instead of shared memory. That
+  depends on the robot, the tier and the precision, so a large robot of your own
+  can be affected at the default tier too. In C++, with `MUJOCO_OUTPUT=true`,
+  `TIER_MINIMAL` was wrong on every floating robot. In `float`, `TIER_LITE` was
+  also wrong on `g1`, and every tier on `h2_plus`. In `double`, every tier was
+  wrong on `g1` and `TIER_LITE` on `baxter`; `fetch` at `TIER_LITE` stopped with
+  an illegal memory access. Versions 0.5.0 to 0.7.7 are affected.
   On 0.7.7 the same call with an all-zero `f_ext` is right, if the robot was
   built with `crba` and `inverse_dynamics`. Regenerate headers, and register
   the robot again.
