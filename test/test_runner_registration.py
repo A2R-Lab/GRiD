@@ -61,6 +61,7 @@ CONVERTED = {
     "cuda_mimic_scratch_bounds_runner.cu": {"inverse_dynamics", "crba", "aba", "minv", "forward_dynamics",
                                             "nonlinear_effects", "generalized_gravity"},
     "cuda_launch_shape_runner.cu": {"forward_dynamics_armature_gradient", "forward_dynamics", "inverse_dynamics"},
+    "cuda_fd_gradient_given_minv_runner.cu": {"forward_dynamics", "minv", "forward_dynamics_gradient"},
     # one macro row per family names the kernel it registers and launches, so the two cannot disagree
     "cuda_single_timing_feedback_runner.cu": set(),
 }
