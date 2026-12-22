@@ -366,11 +366,35 @@ To call an inner inline:
 Inline-CUDA entry points
 ------------------------
 
-Every ``*_kernel<T, RESOURCE_TIER>`` takes the tier. The following device
+A kernel does not take its template arguments in the order of its host
+wrapper, and the kernels do not all take the same ones. Read the template line
+of a kernel in the interface list at the top of the generated header before
+you launch it yourself.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 42 58
+
+   * - Template line
+     - Kernels
+   * - ``<T, RESOURCE_TIER, MUJOCO_OUTPUT>``
+     - Most kernels of the dynamics and kinematics operations.
+   * - ``<T, IT, RESOURCE_TIER, MUJOCO_OUTPUT>``
+     - The integrator kernels. ``IT`` is the ``IntegratorType``.
+   * - ``<T, RESOURCE_TIER>``
+     - ``f_ext_gradient_kernel``, ``f_ext_gradient_dq_kernel`` and
+       ``inverse_dynamics_regressor_gradient_kernel``.
+   * - ``<T, MUJOCO_OUTPUT, RESOURCE_TIER>``
+     - ``grid_plant::momentum_cost_kernel``: the flag comes first.
+   * - No tier
+     - The other cost kernels, the barrier, wrench, regressor and
+       parameter-gradient kernels, ``plant_step_kernel``,
+       ``plant_step_gradient_kernel`` and ``ee_pose_fk_batched_kernel``.
+
+The following device
 functions take the tier or a placement and a caller-provided
-``T *d_workspace``. Their full argument lists are in the interface list at the
-top of the generated header. Where a function takes both, ``d_f_ext`` precedes
-``gravity``.
+``T *d_workspace``. Their full argument lists are in the same interface list.
+Where a function takes both, ``d_f_ext`` precedes ``gravity``.
 
 * ``fdsva_so_contract<T, SCRATCH_IN_SMEM>``. The 4·nv³ scratch is in
   ``s_temp`` or in ``d_workspace``.
