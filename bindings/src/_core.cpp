@@ -2166,6 +2166,15 @@ public:
                  "'grid_rbd context create:' line on stderr names the buffer. At the kernel "
                  "launch there is no such line and stderr has 'GPUassert: out of memory': "
                  + kThreadStacks + ". In both cases free device memory and call again)";
+        else if (rc == 109)
+            m += " (CUDA error " + cuda_err(9) + " at context creation, kernel launch or sync. "
+                 "If stderr has 'GRID shared-memory request for <kernel> is N bytes, but this "
+                 "device supports M bytes per block', the launch was refused and nothing was "
+                 "computed: the kernel needs more shared memory per block than this GPU allows. "
+                 "set_threads_per_block(n) does not change N, which the kernel's resource tier "
+                 "and the precision fix when the robot is built. A tier that keeps less in "
+                 "shared memory lowers N for some kernels; where every tier asks for more than "
+                 "M, this algorithm does not fit this GPU at this precision)";
         else if (rc >= 100)
             m += " (CUDA error " + cuda_err(rc - 100) + " at context creation, kernel launch or sync)";
         return m;

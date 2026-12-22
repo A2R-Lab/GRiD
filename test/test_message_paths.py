@@ -333,6 +333,19 @@ def test_error_2_at_a_direct_launch_does_not_say_to_lower_the_threads(plant_libr
     assert "free device memory" in message
 
 
+def test_a_request_above_the_device_limit_says_where_the_numbers_are_and_what_cannot_change_them(library):
+    """rc 109: the shared-memory check of a generated host wrapper, as h2_plus integrator_gradient."""
+    message = _failure(library, 109, lambda h: h.integrator_gradient(STATE, STATE, STATE, 0.01))
+    assert message.startswith("integrator_gradient failed: rc=109 (CUDA error 9 = cudaErrorInvalidConfiguration "
+                              "at context creation, kernel launch or sync")
+    assert "'GRID shared-memory request for <kernel> is N bytes, but this device supports M bytes per block'" in message
+    assert "stderr" in message and "set_threads_per_block(n) does not change" in message
+    assert "every tier" in message and "does not fit this GPU" in message
+    # the other errors of the range keep their text
+    other = _failure(library, 101, lambda h: h.integrator_gradient(STATE, STATE, STATE, 0.01))
+    assert other.endswith("(CUDA error 1 = cudaErrorInvalidValue at context creation, kernel launch or sync)")
+
+
 def test_the_lines_on_stderr_that_the_messages_name_are_the_ones_the_library_prints():
     """The decoder has neither the request nor the limit; it sends the reader to stderr for them."""
     printed = "\n".join(path.read_text() for path in (ROOT / "bindings/grid_rbd/wrapper_template.cu",
@@ -340,3 +353,4 @@ def test_the_lines_on_stderr_that_the_messages_name_are_the_ones_the_library_pri
                                                       *(ROOT / "grid_codegen/algorithms").glob("_plant*.py")))
     assert 'fprintf(stderr, "grid_rbd context create: %s failed: %s\\n"' in printed
     assert "GPUassert: %s %s %d" in printed
+    assert "GRID shared-memory request for %s is %zu bytes, but this device supports %zu bytes per block" in printed

@@ -197,9 +197,16 @@ Calls and launches
        ``set_threads_per_block(n)`` lowers the thread count of every kernel of
        a handle; it changes neither of the two.
    * - ``GRID shared-memory request for ... is N bytes, but this device supports
-       M bytes per block``
-     - Use a smaller resource tier for that kernel, ``TIER_LITE`` or
-       ``TIER_MINIMAL`` (:doc:`../cuda/resource_tier_system`).
+       M bytes per block`` on the standard error output; NumPy raises
+       ``cudaErrorInvalidConfiguration``
+     - The kernel needs N bytes of shared memory per block and the GPU allows
+       M. N is a constant of the kernel's resource tier and of the precision,
+       fixed when the robot is built: no thread count changes it. A tier that
+       keeps less in shared memory, ``TIER_LITE`` or ``TIER_MINIMAL``
+       (:doc:`../cuda/resource_tier_system`), lowers N for some kernels; the
+       launch table sets the tier at build time
+       (:doc:`../performance/tuning`). Where every tier asks for more than M,
+       the algorithm does not fit this GPU at this precision.
    * - ``cudaErrorMemoryAllocation`` with ``GPUassert: out of memory`` on the
        standard error output and no ``grid_rbd context create:`` line
      - A kernel launch found too little free device memory, usually for the
