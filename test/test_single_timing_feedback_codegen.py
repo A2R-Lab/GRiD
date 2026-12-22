@@ -24,11 +24,15 @@ ALGORITHMS = ["all", "frame_jacobian", "frame_jacobian_dot", "frame_velocity", "
               "frame_velocity_gradient", "frame_acceleration_gradient", "osc_inertia", "end_effector_pose_runtime",
               "end_effector_pose_gradient_runtime"]
 ROBOTS = {"iiwa14": (robot_urdf("iiwa14"), False), "go2": (robot_urdf("go2"), True), "acrobot": (ACROBOT, False)}
+# go2 again with kernels of their own for every fixed joint: <algorithm>_kernel_<target>_single_timing.
+TARGETS = "go2 fixed targets"
 ACCESS = re.compile(r"(?:rep < (\d+) \? static_cast<T>\(0\) : )?"
                     r"(?:reinterpret_cast<(?:const )?volatile T \*>\((\w+)\)|(\b[sd]_\w+))\[([^\[\]]*\brep\b[^\[\]]*)\]( = )?")
 
 
 def generate(robot, folder, **options):
+    if robot == TARGETS:
+        robot, options = "go2", dict(options, fixed_target_name="all")
     urdf, floating = ROBOTS[robot]
     with contextlib.redirect_stdout(io.StringIO()):
         model = URDFParser().parse(str(urdf), floating_base=floating)
@@ -38,10 +42,13 @@ def generate(robot, folder, **options):
     return (folder / "grid.cuh").read_text()
 
 
-def kernels(header, suffix):
-    """(name, prefix shared by the tiers, one body per emitted tier) of every kernel."""
-    for indent, name, body in re.findall(
-            rf"^( *)void (\w+)_kernel{suffix}\([^{{;]*\) ?\{{\n(.*?)\n\1\}}\n", header, re.S | re.M):
+def kernels(header, single_timing):
+    """(name with any fixed target, one body per emitted tier) of every kernel of one sort."""
+    for indent, algorithm, target, body in re.findall(
+            r"^( *)void (\w+?)_kernel(\w*)\([^{;]*\) ?\{\n(.*?)\n\1\}\n", header, re.S | re.M):
+        if target.endswith("_single_timing") != single_timing:
+            continue
+        name = algorithm + target.removesuffix("_single_timing")
         prefix, *tiers = re.split(rf"\n{indent}    (?=(?:else )?if constexpr \(RESOURCE_TIER|else \{{)", "\n" + body)
         yield name, [prefix + tier for tier in tiers] or [prefix]
 
@@ -51,18 +58,29 @@ def index(expression):
     return eval("lambda rep: " + expression)  # the emitted C and Python agree for values >= 0
 
 
-@pytest.fixture(scope="module", params=ROBOTS)
+@pytest.fixture(scope="module", params=[*ROBOTS, TARGETS])
 def header(request, tmp_path_factory):
     return generate(request.param, tmp_path_factory.mktemp(request.param))
 
 
 def rep_loops(header):
-    rows = {(name, output): int(row) for name, tiers in kernels(header, "") for body in tiers
+    rows = {(name, output): int(row) for name, tiers in kernels(header, False) for body in tiers
             for output, row in re.findall(r"&(d_\w+)\[size_t\(k\)\*(\d+)\]", body)}
-    found = [(name, body, rows) for name, tiers in kernels(header, "_single_timing") for body in tiers]
+    found = [(name, body, rows) for name, tiers in kernels(header, True) for body in tiers]
     assert all("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){" in body for _, body, _ in found)
-    assert len({name for name, *_ in found}) == len(set(re.findall(r"void (\w+)_kernel_single_timing\(", header))) > 35
+    assert len({name for name, *_ in found}) == len(set(re.findall(r"void (\w+_kernel\w*_single_timing)\(", header))) > 35
     return found
+
+
+def test_kernels_of_a_fixed_target_are_checked_too(tmp_path):
+    header = generate(TARGETS, tmp_path)
+    targeted = set(re.findall(r"void (\w+)_kernel(_\w+)_single_timing\(", header))
+    assert len(targeted) > 40 and {a + t for a, t in targeted} <= {name for name, *_ in rep_loops(header)}
+    # the window that every kernel once used, in one of them
+    start = header.index("void end_effector_pose_kernel_FL_foot_joint_single_timing(")
+    changed = header[:start] + header[start:].replace("% (6)]", "& 1023]", 1)
+    with pytest.raises(AssertionError, match="end_effector_pose_FL_foot_joint"):
+        test_every_feedback_access_is_inside_its_buffer(changed)
 
 
 def test_every_feedback_access_is_inside_its_buffer(header):
