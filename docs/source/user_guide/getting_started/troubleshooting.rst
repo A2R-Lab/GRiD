@@ -113,8 +113,8 @@ Out of GPU memory
 A handle allocates its device memory on the first call, in one arena.
 
 * Inputs and outputs are sized for ``max_batch_size`` states, 256 by default,
-  whatever batch you then pass. Every algorithm in the build has its own
-  output buffers.
+  whatever batch you then pass. The algorithms in the build determine which
+  output buffers exist.
 * Scratch that does not fit in shared memory is in the workspace. It is divided
   into slots, and each running block uses one.
 
@@ -128,7 +128,8 @@ results are the same. Fewer states run at the same time.
 ``handle.device_profile`` reports the result: ``arena_bytes``,
 ``workspace_slots``, ``max_batch`` and the free memory at the start.
 
-The call fails if the arena does not fit even with one slot. In order of effort:
+The call fails if the arena does not fit even with one slot. To use less memory,
+in order of effort:
 
 #. Close handles and contexts that you no longer need, and look for other
    processes in ``nvidia-smi``. JAX reserves most of the GPU when it starts. Its
@@ -137,12 +138,12 @@ The call fails if the arena does not fit even with one slot. In order of effort:
    importing JAX in that case.
 #. Request fewer slots with ``handle.context(workspace_slots=N)``, or
    ``GRID_WORKSPACE_TIMESTEP_SLOTS=N`` for the whole process. Neither needs a
-   rebuild. This leaves memory for other users of the GPU; it does not shrink
-   the inputs and outputs.
+   rebuild. This leaves memory for other users of the GPU. It does not shrink
+   the inputs and outputs, so it does not help when one slot already fails.
 #. Build with a smaller ``max_batch_size``, and call the handle on parts of the
    batch.
-#. Build only what you call, with ``algorithm_list=``. On large robots the
-   second-order outputs are the largest buffers.
+#. Build only what you call, with ``algorithm_list=``. The outputs of
+   ``idsva_so`` and ``fdsva_so`` grow with the cube of ``nv``.
 
 :doc:`../python/runtime_contexts` has the rules for several contexts, and
 :ref:`gpu-memory-and-the-framework-allocator-pool` those of the framework pool.
