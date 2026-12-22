@@ -413,8 +413,8 @@ def _device_fit(generator, scope, batch, contexts, sized, budget, per_buffer):
                 "fallback": fallback, "slab": slab}
     if grant is joint:
         verdict = _fit(budget, default["bytes"] + later, default["minimum_bytes"] + later_least)
-        workspace = next(i for i in default["arena"] if i["name"] == "d_workspace")
-        if not others and joint["slots"] < workspace["slots"]:
+        workspace = next((i for i in default["arena"] if i["name"] == "d_workspace"), None)
+        if workspace is not None and not others and joint["slots"] < workspace["slots"]:
             verdict.update(status="needs_fewer_slots", largest_slots=joint["slots"])
         return {**verdict, "slab": slab}
     # The framework decides: the larger grant leaves the later allocations short.
