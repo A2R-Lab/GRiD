@@ -388,3 +388,38 @@ def test_upgrade_examples_use_the_installed_model_layout():
         exec(textwrap.dedent(block), names)
     np.testing.assert_array_equal(names["arm_v_mj"], names["arm_v"])
     np.testing.assert_allclose(names["base_a"], a, rtol=1e-12, atol=1e-12)
+
+
+def test_inverse_dynamics_trace_matches_the_generated_header(tmp_path):
+    """The trace on the code generation page: its names, its table entries, its line of code and its torque."""
+    import contextlib
+    import io
+
+    from grid_codegen.GRiDCodeGenerator import GRiDCodeGenerator
+    from grid_rbd import example_urdf
+    from RBDReference import RBDReference
+    from URDFParser import URDFParser
+
+    page = (ROOT / "docs/source/contributing/codegen_architecture.rst").read_text()
+    trace = page.split(".. _trace-inverse-dynamics:", 1)[1].split("Orchestrator signature", 1)[0]
+    with contextlib.redirect_stdout(io.StringIO()):
+        robot = URDFParser().parse(str(example_urdf("iiwa14")))
+        GRiDCodeGenerator(robot).gen_all_code(output_path=str(tmp_path / "grid.cuh"), algorithm_list=["inverse_dynamics"])
+    header = (tmp_path / "grid.cuh").read_text()
+
+    names = set(re.findall(r"``((?:inverse_dynamics|init_XImats|load_update|launch_cfg|INVERSE)\w*|[hsd]_\w+)", trace))
+    assert len(names) >= 15
+    assert not {name for name in names if not re.search(rf"\b{name}\b", header)}
+    assert "s_XImats[36] = static_cast<T>(-s_temp[8]);" in trace and "s_XImats[36] = static_cast<T>(-s_temp[8]);" in header
+    assert "h_XImats[41] = static_cast<T>(-0.2025);" in header
+    assert "s_c[dof_id] = (1) * s_vaf[84 + 6*dof_id + 2];" in header
+
+    q, qd = np.zeros((2, 7))
+    q[1] = np.pi / 2
+    tau, _, _, f = RBDReference(robot).inverse_dynamics(q, qd)
+    np.testing.assert_allclose([tau[1], f[2, 1]], -80.578653, atol=1e-6)
+    rows = re.findall(r"   \* - (\d)\n     - ([\d.]+)\n     - ([\d. +]+)\n     - ([\d.]+)\n", trace)
+    assert len(rows) == 6
+    for _, mass, distance, product in rows:
+        assert float(mass) * sum(map(float, distance.split("+"))) == pytest.approx(float(product), abs=1e-9)
+    assert 9.81 * sum(float(row[3]) for row in rows) == pytest.approx(-tau[1], abs=1e-4)

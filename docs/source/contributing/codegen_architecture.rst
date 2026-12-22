@@ -92,45 +92,166 @@ Two emission details of the second-order kernels:
   to 70 on g1; measured compute falls by 20 % for ``idsva_so`` and 18 % for
   ``fdsva_so`` on g1 floating, and by 13 to 52 % on go2.
 
-Schematic layers (RNEA / inverse_dynamics)
-------------------------------------------------------------
+.. _trace-inverse-dynamics:
+.. _schematic-layers-rnea-inverse-dynamics:
 
-The following sketches explain the layers; they are not callable API
-declarations. Exact signatures depend on generated options, including
-external-force and acceleration inputs. Use the generated ``grid.cuh`` or
-the runnable walkthrough in ``examples/cuda/`` for integration.
+Trace: inverse dynamics from the URDF to numbers
+------------------------------------------------
+
+This section follows one call, ``inverse_dynamics`` on the bundled iiwa14, and
+ends with a torque that you can compute by hand. It needs the installed
+package. Only the last step needs a GPU. Generate the header and open it beside
+this page:
+
+.. code-block:: shell
+
+   urdf=$(python -c 'from grid_rbd import example_urdf; print(example_urdf("iiwa14"))')
+   grid-generate "$urdf" --algorithm-list inverse_dynamics -o grid.cuh
+
+The indices below are those of this robot. Search the header for the names;
+line numbers change between versions. Prefixes give the memory space: ``h_`` is
+host memory, ``d_`` device memory and ``s_`` the shared memory of one block.
+
+**1. The URDF describes one joint at a time.** Joint 2 turns about its local z
+axis, 0.2025 m above joint 1. Its link has a mass of 6.35 kg:
+
+.. code-block:: xml
+
+   <joint name="iiwa_joint_2" type="revolute">
+     <origin rpy="1.570796326794897   0 3.141592653589793" xyz="0 0 0.2025"/>
+     <axis xyz="0 0 1"/>
+   <link name="iiwa_link_2">
+     <origin rpy="0 0 0" xyz="0.0003 0.059 0.042"/>
+     <mass value="6.35"/>
+
+``URDFParser`` orders the joints so that a parent comes before its children and
+merges links attached by fixed joints into the link that carries them. For each
+joint it returns a motion axis ``S``, a 6-by-6 transform ``X(q)`` from parent to
+child as a symbolic expression, and the 6-by-6 inertia ``I`` of the link about
+its own origin. Spatial vectors are ordered ``[angular; linear]``, so the axis
+of every iiwa14 joint is entry 2.
+
+**2. The generator writes the model into a table.** ``init_XImats_checked``
+fills ``h_XImats`` with the seven ``X`` matrices, then the seven ``I`` matrices
+(from index 252), each stored by columns. Entries that depend on ``q`` are left
+at zero. ``h_XImats[41]`` is ``-0.2025``, the joint offset above. The table is
+copied to the device once, as ``robotModel::d_XImats``.
+
+For each state, ``load_update_XImats_helpers`` copies the table into shared
+memory and fills in the entries that depend on ``q``. ``s_temp`` holds the
+seven sines, then the seven cosines, so this line puts ``-cos(q2)`` in the first
+entry of the transform of joint 2:
 
 .. code-block:: cuda
 
-   // pure math; assumes s_XImats already loaded; placement-free
-   template <typename T>
-   __device__ void inverse_dynamics_inner(
-       T *s_vaf, const T *s_q, const T *s_qd,
-       /* topology + scratch */ T *s_temp,
-       const T gravity);
+   s_XImats[36] = static_cast<T>(-s_temp[8]);
 
-   // simple device wrapper: declares helper scratch internally
-   template <typename T>
-   __device__ void inverse_dynamics_device(
-       T *s_c, const T *s_q, const T *s_qd,
-       const robotModel<T> *d_robotModel, T *d_f_ext, const T gravity);
+**3. The inner function is the algorithm.** ``inverse_dynamics_inner`` is the
+recursive Newton-Euler algorithm. ``s_vaf`` holds three 6-by-7 blocks: the
+velocities from index 0, the accelerations from 42 and the forces from 84.
 
-   // global entry, batched over timesteps; per-tier RESOURCE_TIER dispatch
-   template <typename T, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>
-   __global__ void inverse_dynamics_kernel(
-       T *d_c, const T *d_q_qd, const int stride_q_qd,
-       const robotModel<T> *d_robotModel, const T gravity,
-       const int NUM_TIMESTEPS);
+* The forward pass goes from the base to the hand. Gravity enters as an
+  acceleration of the base, ``-X[:,5]*gravity`` with ``gravity = -9.81``, so
+  no other line needs it. Each link then adds the motion of its own joint to
+  the transformed motion of its parent.
+* The link forces ``f = I a + v x* (I v)`` do not depend on each other and are
+  computed in one parallel loop. An external force ``f_ext`` is subtracted here.
+* The backward pass adds ``X^T f`` of each link to its parent. The torque of
+  joint ``k`` is the force of link ``k`` along the joint axis:
+  ``s_c[k] = s_vaf[84 + 6*k + 2]``.
 
-   // CPU launcher with H↔D copies
-   template <typename T, bool USE_QDD_FLAG=false, bool USE_COMPRESSED_MEM=false>
-   __host__ void inverse_dynamics(
-       gridData<T> *hd_data, const robotModel<T> *d_robotModel,
-       const T gravity, const int num_timesteps,
-       dim3 block_dimms, dim3 thread_dimms, cudaStream_t *streams);
+All threads of the block run this function on the same state. A loop such as
+``for(int row = threadIdx.x + threadIdx.y*blockDim.x; row < 6; row +=
+blockDim.x*blockDim.y)`` divides the entries among them, and
+``__syncthreads()`` separates a step from the one that reads its result.
+
+**4. The kernel handles the batch.** ``inverse_dynamics_kernel`` divides the
+shared memory of its block into ``s_q_qd``, ``s_c``, ``s_vaf``,
+``s_XImats`` and ``s_temp``, and ``s_qdd`` in the variant that takes an
+acceleration. Block ``b`` of a grid of ``G`` blocks computes the
+states ``b``, ``b + G``, ``b + 2G`` and so on: it copies a state in, calls the two
+functions above and writes seven torques to ``d_c``. To run the algorithm on a
+state inside your own kernel, call ``inverse_dynamics_device``. It has no batch
+loop and places its scratch in the dynamic shared memory that your launch
+reserves, at least ``INVERSE_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T>()``.
+
+**5. The host function launches the kernel.** ``inverse_dynamics`` copies
+``h_q_qd_u`` to the device, checks the shared memory request against the device,
+reduces the thread count to the limit of the compiled kernel, launches, and
+copies ``d_c`` back to ``h_c``. Each state occupies ``3*nq`` input entries
+(:doc:`../user_guide/cuda/input_output_abi`).
+
+**6. Python calls the host function through a C interface.** The build adds
+``wrapper.cu`` beside the header. Its ``grid_rbd_inverse_dynamics`` checks the
+batch against ``max_batch_size``, packs ``q`` and ``qd`` into ``h_q_qd_u``, calls
+the host function with the tier and thread count of
+``launch_cfg<GRID_ALGO_INVERSE_DYNAMICS>``, waits for the device and copies
+``h_c`` out. A nonzero return code becomes a Python exception. The JAX and
+PyTorch entry points launch the same kernel on the framework's stream and copy
+only between device buffers.
+
+**7. The numbers.** Hold the arm horizontal: ``q2`` is 90 degrees and
+everything else is zero.
+
+.. code-block:: python
+
+   import numpy as np
+   import grid_rbd
+   from RBDReference import RBDReference
+   from URDFParser import URDFParser
+
+   urdf = str(grid_rbd.example_urdf("iiwa14"))
+   q, qd = np.zeros((2, 7))
+   q[1] = np.pi / 2
+   tau, v, a, f = RBDReference(URDFParser().parse(urdf)).inverse_dynamics(q, qd)
+   print(tau[1], f[2, 1])                 # -80.578653 twice: tau[k] is entry 2 of f[:, k]
+
+   robot = grid_rbd.load_robot(urdf)      # needs the GPU
+   print(robot.inverse_dynamics(q[None], qd[None])[0, 1])
+
+The magnitude is ``9.81`` times the sum of mass times horizontal distance from
+joint 2. The distances add the joint offsets and mass centers in the URDF:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 16 20 40 24
+
+   * - Link
+     - Mass (kg)
+     - Distance (m)
+     - Product (kg m)
+   * - 2
+     - 6.35
+     - 0.059
+     - 0.37465
+   * - 3
+     - 3.5
+     - 0.2045 + 0.13
+     - 1.17075
+   * - 4
+     - 3.5
+     - 0.42 + 0.067
+     - 1.70450
+   * - 5
+     - 3.5
+     - 0.6045 + 0.076
+     - 2.38175
+   * - 6
+     - 1.8
+     - 0.82 + 0.0006
+     - 1.47708
+   * - 7
+     - 1.2
+     - 0.901 + 0.02
+     - 1.10520
+
+The sum is 8.21393 kg m, which gives 80.5787 N m. The sign follows from the
+joint axis. To check another algorithm, compare the same way: the methods of
+``RBDReference`` have the names of the handle methods, and the intermediate
+``v``, ``a`` and ``f`` above are the three blocks of ``s_vaf``.
 
 Orchestrator signature (fdsva_so / inverse_dynamics_gradient / forward_dynamics_gradient / integrator_gradient)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+---------------------------------------------------------------------------------------------------------------
 
 The orchestrators take the placement flags and a ``d_workspace`` pointer in
 addition to the standard inputs:
