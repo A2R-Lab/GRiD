@@ -9,8 +9,14 @@ its NumPy, JAX and PyTorch handles.
 Install from PyPI
 ~~~~~~~~~~~~~~~~~
 
-::
+Install into a virtual environment. The system Python of Ubuntu 24.04 refuses
+``pip install`` outside one (``error: externally-managed-environment``); if
+``python3 -m venv`` is missing there, install the ``python3-venv`` package.
 
+.. code-block:: shell
+
+   python3 -m venv .venv
+   . .venv/bin/activate
    python -m pip install grid-rbd
 
 This is the base install. It requires NumPy, compiles no robot code and does
@@ -28,7 +34,8 @@ with a `changelog <https://github.com/A2R-Lab/GRiD/blob/main/CHANGELOG.md>`_
 entry and a migration step (:doc:`compatibility`).
 
 Continue with :doc:`first_result`. :doc:`building_and_caching` covers the
-build calls and the cache.
+build calls and the cache, and :doc:`troubleshooting` the errors of a first
+install.
 
 Requirements
 ~~~~~~~~~~~~

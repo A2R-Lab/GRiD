@@ -12,11 +12,16 @@ without compiling CUDA or downloading files.
    :language: python
 
 Expect ``12 12 52`` for the position width, velocity width and number of
-preview spheres. The supplied model has massless frames, so you may also see
-a warning. This preview checks geometry only.
+preview spheres. This preview checks geometry only. Both bundled robots have
+frames without an ``<inertial>`` element, so every load warns ``Links without
+an <inertial> element are treated as massless`` and lists them. For the frames
+listed here that is correct. For a moving link of your own robot it is an
+error in the URDF.
 
 For both dynamics checks, use an NVIDIA GPU with a compatible CUDA
-toolkit, ``nvcc`` on your path and a C++17 host compiler.
+toolkit, ``nvcc`` on your path and a C++17 host compiler. ``nvcc --version``
+and ``nvidia-smi`` must both work in the shell that starts Python;
+:doc:`troubleshooting` lists the errors you get otherwise.
 
 A fixed-base arm
 ----------------
@@ -64,12 +69,23 @@ Your own robot
 
 .. code-block:: python
 
+   import numpy as np
    import grid_rbd
+
    robot = grid_rbd.load_robot("path/to/robot.urdf")
-   qdd = robot.forward_dynamics(q, qd, u)
+   print(robot.joint_names, robot.nq, robot.nv)
+   q = np.zeros((4, robot.nq), np.float32)            # a batch of four states
+   qd, u = np.zeros((2, 4, robot.nv), np.float32)
+   qdd = robot.forward_dynamics(q, qd, u)             # (4, nv)
 
 :py:func:`grid_rbd.load_robot` needs no name and no separate registration
-call. It derives a stable name from the URDF bytes, generates and compiles on
+call. The zero configuration above is valid for a fixed base with revolute and
+prismatic joints. A floating base or a ball joint needs a unit quaternion in
+``q`` (:doc:`../python/coordinate_conventions`). As a first check, compare
+``robot.inverse_dynamics(q, qd)`` in a pose where you can compute the holding
+torque by hand; :ref:`trace-inverse-dynamics` does this for iiwa14.
+
+``load_robot`` derives a stable name from the URDF bytes, generates and compiles on
 the first call, and reuses a compatible cached build afterwards. Pass
 ``floating_base=True`` for a free base and ``backend="jax"`` or
 ``backend="torch"`` for a framework handle; the extras those need are listed

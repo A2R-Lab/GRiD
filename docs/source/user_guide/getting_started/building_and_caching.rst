@@ -57,8 +57,9 @@ physics, use ``load_robot`` or ``register_robot`` with the source again.
    print(plan["code_options"]["launch_config_robot"])
 
 This CPU preview assumes an SM 120 GPU. Set the target architecture to
-match your deployment. If a build fails, open ``robot.build.log`` at the
-path in the build notice. Use ``list_registered()`` to inspect named builds.
+match your deployment. A failed build stores nothing: the exception carries the
+compiler output (:doc:`troubleshooting`). ``robot.build.log`` is written for
+builds that succeed. Use ``list_registered()`` to inspect named builds.
 
 .. list-table::
    :header-rows: 1
