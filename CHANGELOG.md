@@ -21,10 +21,12 @@ repository. Everything below describes the packaged A2R-Lab releases.
   that thread reported the same error again. Default C++ builds exit at the
   first error and are not affected. Regenerate headers and rebuild.
 
-- Fixed `ee_pose_fk_batched`, the batched forward kinematics launcher behind
-  `fk_batched`. It neither limited the thread count to what the kernel allows
-  nor checked the launch, so a refused launch left the previous poses in the
-  output with no error. It now clamps and checks like the other launchers.
+- Fixed `fk_batched` with more than 1024 threads per block, set through
+  `set_threads_per_block`. The GPU refused the launch and the call returned the
+  previous call's poses with no error; later NumPy calls on that thread then
+  raised. Default settings were correct. The launcher, `ee_pose_fk_batched` in
+  C++, now limits the count to what the kernel allows and checks the launch,
+  like the other launchers. Versions 0.6.0 to 0.7.7 are affected.
   **Behaviour change:** in a default C++ build a refused launch now prints the
   error and exits the process; with `GRID_GPUERRCHK_NO_EXIT` it is recorded for
   `grid_consume_last_error()`. As in the other launchers, a CUDA error left
