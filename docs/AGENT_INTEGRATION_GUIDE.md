@@ -58,8 +58,8 @@ FFI handler. Details and the not-checked column: the *Operand validation* concep
 
 ### Build calls
 
-Three build calls plus one lookup, all over the same cache (the *Fast Robot
-Setup* page is the canonical description):
+Three build calls plus one lookup, all over the same cache (the
+*Building and caching* page is the canonical description):
 
 | Call | Does | Use when |
 |------|------|----------|
@@ -82,7 +82,7 @@ With ordinary compiler settings, `precompile` reuses a cached tier without invok
 warmed without a handle or a CUDA context (a GPU-less build box works with `cuda_arch=`);
 `grid_rbd.build_plan(name, urdf, cuda_arch=...)` shows what a build would key on and whether the
 cache already holds it, without building. Build times are tabulated on the
-*Fast Robot Setup* page (0.5.1 multi-unit build: iiwa14 ~100 s, go2-floating ~2 min, g1
+*Building and caching* page (0.5.1 multi-unit build: iiwa14 ~100 s, go2-floating ~2 min, g1
 pin-only ~6 min on an RTX 5090 / 24-core host; humanoid second-order units need
 a few GB of RAM each). A first build announces itself with a one-line `WARNING`
 on the `grid_rbd` logger (robot, unit count, rough duration, cache path);
@@ -90,7 +90,7 @@ on the `grid_rbd` logger (robot, unit count, rough duration, cache path);
 units; `GRID_RBD_SPLIT_COMPILE=N` (opt-in) trades RAM for a faster heavy unit;
 `GRID_RBD_CUDA_ARCHS=86,89,90,120` (opt-in) builds one fat `.so` for several GPUs,
 keyed apart from the single-arch build and carrying the launch configs of its
-`cuda_arch` (see the build knobs in `bindings/README.md`);
+`cuda_arch` (variables under *Build times* on the building and caching page);
 `python -m grid_rbd.gc_cache` lists (`--execute` deletes) store entries no name
 binds any more.
 

@@ -65,7 +65,8 @@ to check forward dynamics on both bundled robots. The [go2 walkthrough](https://
 computes sphere clearance for two poses and checks it against NumPy.
 
 See [the robot handle](https://a2r-lab.org/GRiD/docs/user_guide/python/robot_handle.html) and
-[installation](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/installation.html).
+[installation](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/installation.html), and
+[troubleshooting](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/troubleshooting.html) for build, memory and launch errors.
 Deep tutorial: [gradient descent through GRiD with plain JAX](https://a2r-lab.org/GRiD/docs/user_guide/python/jax_ik_gradient_descent.html)
 (`examples/python/ik_gradient_descent.py`).
 
