@@ -1006,6 +1006,39 @@ def test_concurrent_rebuilds_of_one_content_leave_every_name_loadable(stubs, mon
     assert stubs.compile_calls == 21
 
 
+@pytest.mark.parametrize("how", ["unbound", "other entry", "swapped"])
+def test_repair_that_landed_during_the_compile_is_adopted_not_displaced(stubs, monkeypatch, how):
+    """Two processes find the same unusable entry. The second to publish must keep the first one's repair:
+    displacing it again changes the bytes under a library that may already be loaded by path."""
+    from concurrent.futures import ThreadPoolExecutor
+    from itertools import count
+    key, so, _ = _warm(stubs)
+    _damage(so, how)
+    serial, original = count(), stubs.compile_sources
+    both_compiling, first_done = threading.Barrier(2), threading.Event()
+
+    def compile_sources(gen_dir, meta, *args, **kwargs):
+        out, mine = original(gen_dir, meta, *args, **kwargs), next(serial)
+        (Path(gen_dir) / "robot.so").write_bytes(b"\x7fELF-stub, repair %d" % mine)
+        both_compiling.wait(timeout=10)
+        if mine:
+            assert first_done.wait(timeout=10)
+        return out
+
+    def warm(_):
+        try:
+            return _warm(stubs)
+        finally:
+            first_done.set()
+
+    monkeypatch.setattr(grid_rbd, "compile_sources", compile_sources)
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(warm, range(2)))
+    assert stubs.compile_calls == 3 and so.read_bytes() == b"\x7fELF-stub, repair 0"
+    assert {result[2]["library_sha256"] for result in results} == {_cache.library_sha256(so)}
+    assert _get(stubs, monkeypatch).so_path == str(so)
+
+
 def test_registration_of_another_build_is_refused_on_named_lookup_and_bound_again_without_compiling(stubs, monkeypatch):
     """A store entry copied in over a manifest from another build of the same content: sound, but not what was registered."""
     key, so, _ = _warm(stubs)

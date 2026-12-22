@@ -773,6 +773,10 @@ def warm_robot(
             meta = dict(meta, numerics=identity["numerics"], content_key=content_key,
                         library_sha256=library_sha256(gen_dir / "robot.so"))
             atomic_write_text(gen_dir / "meta.json", json.dumps(meta, indent=2))
+            if replace and not (force_rebuild or untracked_inputs):
+                # Another process may have repaired the entry during this compile. Keep its library.
+                replace = entry_metadata(entry_dir, "robot.so") is None or bool(
+                    load_incompat_reasons(entry_dir, identity) or library_reasons(entry_dir))
             meta = publish_entry(gen_dir, entry_dir, "robot.so", force=replace)
     finally:
         _shutil.rmtree(gen_dir, ignore_errors=True)  # no-op when published
