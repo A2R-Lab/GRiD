@@ -41,9 +41,9 @@ def reference_model(robot):
     return model(robot, True)
 
 
-def generated(robot, folder):
+def generated(robot, folder, real="float"):
     with contextlib.redirect_stdout(io.StringIO()):
-        GRiDCodeGenerator(URDFParser().parse(str(robot_urdf(robot)), floating_base=True)).gen_all_code(
+        GRiDCodeGenerator(URDFParser().parse(str(robot_urdf(robot)), floating_base=True), dtype=real).gen_all_code(
             algorithm_list=list(BUFFER), enable_mujoco_kernels=True, output_path=str(folder / "grid.cuh"))
     return folder
 
@@ -84,10 +84,12 @@ def repeated(name, row, repetition, first):
 @pytest.fixture(scope="module", params=[f"{cell}-{mode}" for cell in CELLS for mode in ("plain", "memcheck")])
 def launched(request, tmp_path_factory):
     robot, dtype, tier, mode = request.param.split("-")
-    folder, reference = generated(robot, tmp_path_factory.mktemp("mujoco_gradient")), reference_model(robot)
+    real = {"float32": "float", "float64": "double"}[dtype]
+    folder = generated(robot, tmp_path_factory.mktemp("mujoco_gradient"), real)
+    reference = reference_model(robot)
     exe, _ = cached_nvcc_executable(
         [RUNNER], [*kernel_flags(), "-lineinfo", f"-arch=sm_{_detect_cuda_arch()}", "-DGRID_GPUERRCHK_NO_EXIT",
-                   f"-DGRID_DEFAULT_RESOURCE_TIER=TIER_{tier}", f"-DREAL={dtype.replace('float32', 'float').replace('float64', 'double')}"],
+                   f"-DGRID_DEFAULT_RESOURCE_TIER=TIER_{tier}", f"-DREAL={real}"],
         exe_name="mujoco_gradient", fallback_dir=folder, include_dirs=[folder], what="MuJoCo gradient runner")
     x = inputs(reference.robot.get_num_pos(), dtype)
     (folder / "in.bin").write_bytes(x.tobytes())
