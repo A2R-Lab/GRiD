@@ -81,8 +81,9 @@ library, and refuses a library that does not match.
      - What to do
    * - ``StaleRobotError`` from ``get_robot``
      - Call ``register_robot`` or ``precompile`` with the original URDF and
-       options. ``get_robot(name, urdf_path=...)`` does not rebuild a name that
-       already exists.
+       options. ``precompile`` takes build options such as ``algorithm_list``
+       inside ``tiers=[{...}]``. ``get_robot(name, urdf_path=...)`` does not
+       rebuild a name that already exists.
    * - ``RobotNotRegisteredError`` from ``get_robot``
      - The name is not in this cache. Check ``grid_rbd.list_registered()`` and
        whether ``GRID_RBD_CACHE_DIR`` or ``cache_dir=`` differs from the
