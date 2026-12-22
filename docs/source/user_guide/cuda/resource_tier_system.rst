@@ -426,7 +426,7 @@ Example::
        // bytes of workspace (4 * NV^3 * sizeof(T) in that case).
 
        grid::fdsva_so_contract<T, in_smem>(
-           s_df2, s_idsva_so, s_Minv, s_df_du, s_XImats,
+           s_df2, s_idsva_so, s_Minv, s_df_du, s_XImats, s_topology_helpers,
            /* s_temp */ s_grid_temp,   // unused when in_smem is false
            /* d_workspace */ workspace, // global mem
            gravity);
