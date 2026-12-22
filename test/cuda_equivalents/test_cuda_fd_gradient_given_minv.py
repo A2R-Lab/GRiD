@@ -5,6 +5,7 @@ NUM_VEL x NUM_VEL matrix per state, and a spilled matrix must have its place in 
 before the inputs are copied into it."""
 import contextlib
 import io
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -41,8 +42,9 @@ def runner(request, tmp_path_factory):
     return exe
 
 
-def errors(command):
-    ran = subprocess.run(command, capture_output=True, text=True)
+def errors(command, slots=None):
+    limit = {} if slots is None else {"GRID_WORKSPACE_TIMESTEP_SLOTS": str(slots)}
+    ran = subprocess.run(command, capture_output=True, text=True, env={**os.environ, **limit})
     log = ran.stdout + ran.stderr
     assert ran.returncode == 0 and re.search(r"^OK$", ran.stdout, re.M), log[-3000:]
     return [float(e) for e in re.findall(r"^state \d+ (\S+)$", ran.stdout, re.M)], log
@@ -56,3 +58,13 @@ def test_every_state_equals_the_gradient_from_the_applied_force(runner):
 def test_memcheck_finds_no_access_outside_the_inputs(runner):
     worst, log = errors([*sanitizer_command("memcheck"), str(runner), "9"])
     assert len(worst) == 9 and clean_summary("memcheck") in log, log[-3000:]
+
+
+def test_a_batch_larger_than_the_workspace(runner):
+    """Most states share a slot with others. A slice moved by the state leaves the slot, and
+    with few states it lands in space of the same slot that nothing uses."""
+    states = 400
+    worst, _ = errors([str(runner), str(states)], slots=4)
+    assert len(worst) == states and max(worst) < 1e-3, sorted(worst)[-5:]
+    worst, log = errors([*sanitizer_command("memcheck"), str(runner), str(states)], slots=1)
+    assert len(worst) == states and max(worst) < 1e-3 and clean_summary("memcheck") in log, log[-3000:]

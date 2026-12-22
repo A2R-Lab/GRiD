@@ -15,15 +15,27 @@ everything else, so it needs no knowledge of control flow or of C++:
   + <fixed offsets>]`` or ``d_workspace + <slot>*<stride>``. A fixed offset is a sum of
   named offsets and literal sizes, nothing else is added where the slice is taken, and
   the slot and the stride appear nowhere else.
-- A pointer that holds a slice is never moved, nor indexed with the state.
+- A pointer that holds a slice is only ever used whole. A statement that contains one
+  is ``name = slice;``, ``name = test ? slice : nullptr;``, ``function(..., slice, ...);`` or
+  ``(void)slice;``, where ``slice`` is such a pointer or ``&pointer[<index>]``, with or without
+  a ``reinterpret_cast``. The variable assigned to holds a slice too. Every other statement
+  is refused: arithmetic on either side, ``+=``, a constructor, braces, an array of pointers.
+- An index into a slice is made of literals, named sizes, ``threadIdx``, ``blockDim`` and
+  integers that the state loop declares with ``=`` and only ever sets from the same.
 - A ``_single_timing`` kernel may use a fixed offset alone, because its host wrapper
   refuses more than one block.
 - A device function receives a slice from its caller, so it uses neither the slot,
   the stride nor the block index.
 - Every kernel the host gives the arena to is one of these.
 
-These are text checks. A state that reaches a slice through another function's
-arguments is not seen; ``test/slot_sweep`` finds that on the device.
+These are text checks, and they do not see everything:
+
+- a state that reaches a slice inside another function, which gets both as arguments;
+- an integer that a function or a branch on the state sets;
+- a literal offset or index that is simply too large;
+- a host wrapper that no longer caps the grid at the number of slices.
+
+``test/slot_sweep`` looks for the results of these on the device.
 """
 from __future__ import annotations
 
@@ -47,6 +59,8 @@ _PER_STATE_SLICE = re.compile(rf"\s*\[\s*k\s*\*\s*{_NS}PLANT_HESSIAN_WORKSPACE_B
 # The slot and every per-state size, which only those forms may use.
 _STRIDE = re.compile(r"\b(?:grid_workspace_slot|\w+_BYTES_PER_TIMESTEP)\b")
 _DEVICE = re.compile(r"((?:\b(?:__\w+__|inline|static|constexpr|const)\s+)*__device__\s[^;{}()]*?)\b(\w+)\s*\(")
+# What an index into a slice may hold besides the kernel's own plain integers.
+_FIXED_TERM = re.compile(rf"\b(?:threadIdx|blockDim)\.[xyz]\b|\b\d+\b|\bNUM_TIMESTEPS\b|\b{_NS}[A-Z]\w*<T>\(\)")
 _LOOP = re.compile(r"\bfor\s*\(\s*(?:const\s+)?\w+\s+(\w+)\s*=\s*([^;]*);")
 
 
@@ -65,21 +79,6 @@ def _statement(text, start, end):
     return " ".join(text[start:end + 100].split(";")[0].split())[:160]
 
 
-def _mentions(names, text):
-    return any(re.search(rf"\b{re.escape(n)}\b", text) for n in names)
-
-
-def _followed(names, body, keep):
-    """``names`` and every variable assigned from an expression that ``keep`` accepts."""
-    names, size = set(names), 0
-    # Up to the end of the statement, or of the loop header that holds it.
-    assignments = re.findall(r"\b(\w+)\s*[-+*]?=(?!=)\s*((?:[^;()]|\((?:[^;()]|\([^;()]*\))*\))*)", body)
-    while len(names) != size:
-        size = len(names)
-        names |= {left for left, right in assignments if left not in names and keep(names, right)}
-    return names
-
-
 def _rename_inner_counters(body, states):
     """``body`` with every loop counter that reuses a state's name renamed in its loop."""
     for loop in reversed([m for m in _LOOP.finditer(body) if m[1] in states and "blockIdx" not in m[2]]):
@@ -90,27 +89,84 @@ def _rename_inner_counters(body, states):
     return body
 
 
-def _slice_problems(body, arenas, states):
-    """Pointers that hold a slice stay where they were taken."""
+def _plain_integers(body):
+    """Integers ``body`` declares with ``=`` and sets only from literals, the thread and each other."""
+    declared = set(re.findall(r"\b(?:int|unsigned|size_t|auto)\s+(\w+)\s*=(?!=)", body))
+    sources = {name: [] for name in declared}
+    for name, value in re.findall(r"\b(\w+)\s*(?:[-+*/%|&^]|<<|>>)?=(?!=)\s*([^;]*)", body):
+        if name in declared:
+            sources[name].append(re.split(r"\)\s*\{", value)[0])  # the end of a loop header
+    for counter, start, bound in re.findall(r"\bfor\s*\(\s*(?:(?:const\s+)?\w+\s+)?(\w+)\s*=([^;]*);([^;]*);", body):
+        if counter in declared:
+            sources[counter].append(bound)
+    while True:
+        wrong = {name for name in declared if not all(_is_plain(value, declared) for value in sources[name])}
+        if not wrong:
+            return declared
+        declared -= wrong
+
+
+def _is_plain(expression, integers):
+    rest = _FIXED_TERM.sub(" ", expression)
+    return not re.search(r"[\[\]{}\"'.]", rest) and set(re.findall(r"[A-Za-z_]\w*", rest)) <= integers
+
+
+def _without_control(statement):
+    """``statement`` after the ``if (...)``, ``for (...)`` or ``else`` in front of it."""
+    while True:
+        control = re.match(r"\s*(?:else\b|(?:if\s+constexpr|if|for|while)\s*(?=\())", statement)
+        if not control:
+            return statement.strip()
+        statement = statement[control.end() if "else" in control[0] else _close(statement, control.end(), "()"):]
+
+
+def _slice_problems(body, states, held):
+    """Statements that do anything with a held pointer but pass it on whole.
+
+    ``held`` names stand where a slice was taken from the arena."""
     body = _rename_inner_counters(body, states)
-    whole = lambda names, right: any(
-        re.search(rf"(?<![\w.>]){re.escape(n)}\b(?!\s*[\[(])", right) for n in names if n not in arenas) or _mentions(arenas, right)
-    held = _followed(arenas, body, whole) - set(arenas)
-    # A pointer is no index, and a value read from a buffer is no state.
-    indices = _followed(states, body, lambda names, right: _mentions(names, re.sub(r"\[[^\]]*\]", "", right))) - held
-    for name in sorted(held):
-        for use in re.finditer(rf"(\+\+|--)?\s*(?<![\w.>]){re.escape(name)}\b\s*(\+\+|--|[-+]=|[-+]|\[)?", body):
-            if use[2] == "[":
-                index = body[use.end():_close(body, use.end() - 1, "[]") - 1]
-                if not _mentions(indices | {"blockIdx"}, index):
-                    continue
-            elif not use[1] and not use[2]:
-                continue
-            elif use[2] in ("+", "-"):
-                offset = re.match(r"\s*\d+\s*(?=[;,)])", body[use.end():])
-                if offset:
-                    continue
-            yield f"a workspace slice is moved or indexed by state: {_statement(body, use.start(), use.end())}"
+    integers = _plain_integers(body[min([m.start() for m in _STATE_LOOP.finditer(body)], default=0):])
+    body = re.sub(r"\b(?:reinterpret_cast|static_cast)\s*<[^<>]*>\s*(?=\()", "", body)
+    held, size = set(held), 0
+    while size != len(held):
+        size = len(held)
+        name = rf"(?<![\w.>])(?:{'|'.join(map(re.escape, sorted(held)))})\b"
+        # Brackets around a pointer alone mean nothing, unless they are a call's.
+        while True:
+            text = re.sub(rf"(?<![\w>])\(\s*({name}|&\s*{name}\s*\[[^\[\]()]*\])\s*\)", r"\1", body)
+            if text == body:
+                break
+            body = text
+        # What is left of a statement once its element accesses are gone.
+        pointer = re.compile(rf"&\s*{name}|{name}(?!\s*\[)")
+        for assigned in re.finditer(r"\b(\w+)\s*=(?!=)([^;{}]*)", body):
+            if pointer.search(assigned[2]):
+                held.add(assigned[1])
+    whole = rf"(?:{name}|&\s*{name}\s*\[[^\[\]]*\])"
+    assignment = re.compile(rf"(?:(?:const\s+|unsigned\s+)*\w+\s*\*\s*)?\w+\s*=\s*(?:\w+\s*\?\s*{whole}\s*:\s*nullptr|{whole})")
+    declaration = re.compile(rf"(?:(?:const\s+|unsigned\s+)*\w+\s*\*\s*{name}(?:\s*=(?!=).*)?|{name}\s*=(?!=).*)", re.S)
+    reference = re.search(r"[\w>*]\s*&\s*\w+\s*(?:=(?!=)|[({])", body)
+    if reference:
+        yield f"a reference in a kernel that takes the workspace cannot be followed: {_statement(body, reference.start(), reference.end())}"
+    for use in re.finditer(name + r"\s*\[", body):
+        index = body[use.end():_close(body, use.end() - 1, "[]") - 1]
+        if not _is_plain(index, integers):
+            yield f"a workspace slice is indexed with more than plain integers: {_statement(body, use.start(), use.end())}"
+    for statement in re.split(r"[;{}]", body):
+        if not pointer.search(statement):
+            continue
+        text = _without_control(statement)
+        if assignment.fullmatch(text) or re.fullmatch(rf"\(void\)\s*{name}", text):
+            continue
+        own = declaration.fullmatch(text)
+        if own and not pointer.search(text.split("=", 1)[1] if "=" in text else ""):
+            continue  # its declaration, or an assignment of something else
+        call = re.match(r"[\w:]+\s*(?:<[^;()]*?>\s*)?(?=\()", text)
+        if call and _close(text, call.end(), "()") == len(text) and all(
+                re.fullmatch(rf"\s*{whole}\s*", argument) or not pointer.search(argument)
+                for argument in _arguments(text[call.end():])):
+            continue
+        yield f"a workspace slice is not used whole: {' '.join(text.split())[:160]}"
 
 
 def _problems(name, params, body):
@@ -121,7 +177,7 @@ def _problems(name, params, body):
             yield f"{name}: uses the workspace slot or stride without taking the workspace"
         return
     states = set(_STATE_LOOP.findall(body))
-    single = name.endswith("_single_timing")
+    single, taken = name.endswith("_single_timing"), []
     if not states and not single:
         yield f"{name}: takes the workspace but neither strides over states nor is a single-state kernel"
         return
@@ -136,14 +192,18 @@ def _problems(name, params, body):
         else:
             # One block has slot 0, so a single-state kernel may use either form.
             form = _SLICE.match(after) or (None if states else _FIXED.match(after))
-        # Nothing may be added to the pointer where it is taken.
-        if form and re.match(r"\s*(?:[;,:]|\)\s*(?:[;,)]))", after[form.end():]):
+        if form and not re.match(r"\s*\[", after[form.end():]):
             strides -= {use.end() + m.start() for m in _STRIDE.finditer(form[0])}
+            taken.append((use.start(), use.end() + form.end()))
             continue
         yield f"{name}: workspace addressed without the block slot: {_statement(body, use.start(), use.end())}"
     for at in sorted(strides):
         yield f"{name}: the workspace slot or stride is used outside a slice: {_statement(body, at, at)}"
-    for problem in _slice_problems(body, arenas, states):
+    # From here on a slice is a pointer like any other, named after no variable.
+    for start, end in reversed(taken):
+        address = re.search(r"&\s*$", body[:start]) if "[" in body[start:end] else None
+        body = body[:address.start() if address else start] + " _slice " + body[end:]
+    for problem in _slice_problems(body, states, {"_slice"}):
         yield f"{name}: {problem}"
 
 

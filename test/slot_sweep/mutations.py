@@ -7,7 +7,7 @@
                                                                 kernel passes and no mistake does
 
 Each mistake is one changed line of go2's ``integrator_gradient_kernel``. The
-text rule refuses the first group. It cannot follow an offset into another
+text rule refuses the first group. It cannot follow a slice into another
 function, which is how the second group makes the same mistakes, so there the
 sweep's checks on the device are what finds them. A state on an inner offset
 lands in unused space of the block's own slice: values, guards and the memory
@@ -28,7 +28,7 @@ INNER = "GRID_INTEGRATOR_GRADIENT_INNER_OFFSET_BYTES<T>()"
 SPILL = f"d_temp_spill = reinterpret_cast<T *>(&d_workspace[{SLOT} + {INNER}]);"
 RESULT = f"T *s_dAB = reinterpret_cast<T *>(&d_workspace[{SLOT} + GRID_INTEGRATOR_GRADIENT_DAB_OFFSET_BYTES<T>()]);"
 RESULT_SIZE = 1944  # entries of s_dAB
-_MOVED = "s_dAB = grid_arena_ptr<T>(reinterpret_cast<unsigned char *>(s_dAB), {});"
+_MOVED = "auto move = [](T *&slice, size_t entries) {{ slice += entries; }}; move({}, {});"
 _BLOCK = "static_cast<size_t>(blockIdx.x + blockIdx.y*gridDim.x)"
 
 REFUSED = {
@@ -40,9 +40,9 @@ REFUSED = {
 # The stride as a number: go2's in entries, checked against the header below.
 STRIDE = 78624
 HIDDEN = {
-    "slot applied twice, in a function": (RESULT, f"{RESULT} " + _MOVED.format(f"{_BLOCK}*{STRIDE}*sizeof(T)")),
-    "state on an inner offset, in a function": (SPILL, f"d_temp_spill = grid_arena_ptr<T>(&d_workspace[{SLOT}], k*{INNER});"),
-    "typed pointer advanced by state, in a function": (RESULT, f"{RESULT} " + _MOVED.format(f"k*{RESULT_SIZE}*sizeof(T)")),
+    "slot applied twice, in a function": (RESULT, f"{RESULT} " + _MOVED.format("s_dAB", f"{_BLOCK}*{STRIDE}")),
+    "state on an inner offset, in a function": (SPILL, SPILL.replace(f" + {INNER}", "") + " " + _MOVED.format("d_temp_spill", f"k*{INNER}/sizeof(T)")),
+    "typed pointer advanced by state, in a function": (RESULT, f"{RESULT} " + _MOVED.format("s_dAB", f"k*{RESULT_SIZE}")),
 }
 UNCHANGED = "unchanged"
 

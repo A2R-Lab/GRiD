@@ -162,9 +162,63 @@ def test_a_changed_real_header_is_refused(header, change):
     assert found and all("integrator" in problem for problem in found)
 
 
+# A pointer made from the address of an element, in the gradient that takes the inverse mass matrix.
+MINV = "s_Minv = &s_dc_du[648];"
+COPY = "s_Minv[ind] = d_Minv_k[ind];"
+MOVED_MINV = {
+    "alias advanced by state": (MINV, MINV + " s_Minv += k*324;"),
+    "alias indexed by state": (COPY, COPY.replace("[ind] =", "[ind + k*324] =")),
+    "state added on the left": (MINV, "s_Minv = k*324 + s_dc_du;"),
+    "state added behind the address": (MINV, "s_Minv = &s_dc_du[648] + k*324;"),
+    "state added to a bracketed pointer": (MINV, "s_Minv = (s_dc_du) + k*324;"),
+    "state through a constructor": (MINV, "const int j(k); s_Minv = &s_dc_du[j*324];"),
+    "state through braces": (MINV, "const int j{k}; s_Minv = &s_dc_du[j*324];"),
+    "state through an array element": (MINV, "int j[1]; j[0] = k; s_Minv = &s_dc_du[j[0]*324];"),
+}
+
+
+@pytest.mark.parametrize("change", MOVED_MINV)
+def test_a_moved_inverse_mass_matrix_is_refused(header, change):
+    old, new = MOVED_MINV[change]
+    start = header.index(old, header.index("void forward_dynamics_gradient_kernel("))
+    found = workspace_problems(header[:start] + new + header[start + len(old):])
+    assert found and all(p.startswith("forward_dynamics_gradient_kernel: a workspace slice") for p in found)
+
+
+HELD = f"T *s = reinterpret_cast<T *>(&d_workspace[{SLOT}]); "
+
+
+@pytest.mark.parametrize("body", [
+    "T x = s[3];", "(s)[3] = 0;", "T *a = s; inner<T>(&a[4], s_q);", "if (x) inner<T>(s);", "s = nullptr;",
+    "for (int i = 0; i < 7; ++i) { const int row = i % 7; s[7*i + row] = 0; }",
+    "size_t at = 0; T *a = &s[at]; at += 49; T *b = &s[at]; inner<T>(a, b, k);",
+])
+def test_a_slice_may_be_passed_on_whole(body):
+    check_workspace_addressing(kernel(HELD + body))
+
+
+@pytest.mark.parametrize("body", [
+    "++s;", "*(s + k) = 0;", "inner<T>(k*8 + s);", "T *a = x ? s : s + k;", "T *a = (T *)s + k;", "T *a = pick<T>(s) + k;",
+    # held by something other than a plain pointer
+    "T *a(s); a += k;", "T *a{s}; a += k;", "T *a[1] = {s}; a[0] += k;", "T *a[1]; a[0] = s; a[0] += k;",
+    "T **a = &s; *a += k;", "T *&a = s; a += k;", "auto a = s; a += k;", "T *a; a = s, a += k;", "size_t a = reinterpret_cast<size_t>(s); a += k;",
+    # an index that is, or may be, the state
+    "inner<T>(&s[blockIdx.x]);", "int j; j = k; s[j] = 0;", "int j = 0; j += k; s[j] = 0;", "int i = 0, j = k; s[j] = 0;",
+    "for (int j = 0; j < k; ++j) { s[j] = 0; }", "int m = 0; int &r = m; r = k; s[m] = 0;", "s[row_of(k)] = 0;",
+])
+def test_anything_else_done_to_a_slice_is_refused(body):
+    assert workspace_problems(kernel(HELD + body))
+
+
+@pytest.mark.parametrize("take", ["reinterpret_cast<T *>(k*8 + &d_workspace[%s])", "reinterpret_cast<T *>((&d_workspace[%s])) + k*8",
+                                  "k*8 + reinterpret_cast<T *>(d_workspace + %s)"])
+def test_nothing_is_added_around_the_place_where_a_slice_is_taken(take):
+    assert workspace_problems(kernel(f"T *s = {take % SLOT};"))
+
+
 @pytest.mark.parametrize("name", [*mutations.REFUSED, *mutations.HIDDEN])
 def test_what_is_refused_here_and_what_is_left_to_the_device(header, name):
-    """An offset that another function applies is not seen; ``python -m
+    """A slice that another function moves is not seen; ``python -m
     test.slot_sweep.mutations`` compiles the same kernels and finds each one."""
     changed = mutations.mutate(header, name)
     assert changed != header
