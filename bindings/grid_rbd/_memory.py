@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Any, Sequence
 
 SCHEMA = 1
+_SETTING = "GRID_WORKSPACE_TIMESTEP_SLOTS"
+_UNSET = "one slot per state, lowered if memory is short"
 
 # The runtime, the driver and the framework add memory GRiD does not request.
 _NOT_COUNTED = (
@@ -123,12 +125,37 @@ def _total(items, key="bytes"):
     return sum(item[key] for item in items)
 
 
-def _context(generator, scope, batch, slots, *, slab, source):
-    """One runtime context. ``slots=None`` reports the full capacity as the upper bound."""
+def _slot_settings(text):
+    """``GRID_WORKSPACE_TIMESTEP_SLOTS`` as its two readers take it: ``(framework, native)``, 0 for not set.
+
+    ``RobotHandle.install_device_pool`` accepts digits only. The generated code calls ``atoi``, which
+    also takes a sign and stops at the first other character."""
+    framework = int(text) if text.strip().isdigit() and int(text) > 0 else 0
+    number = re.match(r"[ \t\n\v\f\r]*[-+]?\d+", text)
+    native = max(0, int(number[0])) if number else 0
+    if native >= 2**31:
+        raise ValueError(f"{_SETTING}={text!r} does not fit a C++ int, so atoi does not define the slot count")
+    return framework, native
+
+
+def _slab_requests(first):
+    """The slot counts ``RobotHandle.install_device_pool`` asks a framework for, in order."""
+    from ._handle import _smaller_slab_slots
+
+    asked = [first]
+    while asked[-1] > 1:
+        asked.append(_smaller_slab_slots(asked[-1]))
+    return asked
+
+
+def _context(generator, scope, batch, slots, *, lowered=None, slab, source):
+    """One runtime context at ``slots`` workspace slots, which the generated code clamps to the capacity.
+
+    ``lowered`` says why the real count can be smaller, down to one slot. None: the count is fixed."""
     from grid_codegen import memory_plan
 
     arena = generator.arena_plan
-    items, sized = memory_plan.arena_items(arena, scope, batch, batch if slots is None else slots)
+    items, sized = memory_plan.arena_items(arena, scope, batch, slots)
     tables = memory_plan.table_items(generator, scope)
     device = [i for i in items if i["storage"] == "device"]
     struct = {"name": "gridData", "bytes": scope.sizes["gridData"], "expression": "sizeof(gridData<T>)", "storage": "zero"}
@@ -142,12 +169,10 @@ def _context(generator, scope, batch, slots, *, slab, source):
     if workspace is not None:
         per_slot = sized.lookup("_ws_per_ts")[1]
         workspace.update(bytes_per_slot=per_slot, slots=sized.lookup("_ws_slots")[1], slots_source=source)
-        if slots is None:
+        if lowered and workspace["slots"] > 1:
             smallest = memory_plan.arena_items(arena, scope, batch, 1)[0]
             minimum = _total(tables) + _total([i for i in smallest if i["storage"] == "device"], key)
-            workspace.update(kind="bound", minimum_bytes=per_slot, reason=(
-                "a framework that refuses the slab is asked again with half the slots" if slab else
-                "the generated code lowers the slot count when free device memory is short"))
+            workspace.update(kind="bound", minimum_bytes=per_slot, reason=lowered)
     return {
         "allocator": "one framework slab for the arena, cudaMalloc for the tables" if slab else "cudaMalloc per buffer",
         "device": {"tables": tables, "arena": device, "bytes": total, "minimum_bytes": minimum,
@@ -177,11 +202,17 @@ def estimate_memory(name: str, urdf_path: str | None = None, *, backend: str = "
 
     ``workspace_slots`` is the value of ``GRID_WORKSPACE_TIMESTEP_SLOTS`` (default: that
     variable, then one slot per state). ``extra_contexts`` lists the ``workspace_slots`` of
-    each further ``handle.context(...)``. Pass the free bytes to get a fit verdict."""
+    each further ``handle.context(...)``. Pass the free bytes to get a fit verdict.
+
+    Two rules choose a slot count and the report follows each where the code uses it.
+    A framework is asked for its slab at the setting, or at one slot per state, and again
+    with half the slots each time it refuses. Every other context is allocated per buffer
+    by the generated code: its own positive ``workspace_slots``, else the setting, and
+    only without both the count that fits the free memory."""
     if backend not in ("numpy", "jax", "torch"):
         raise ValueError(f"backend must be 'numpy', 'jax', or 'torch'; got {backend!r}")
     if workspace_slots is not None and workspace_slots < 1 or any(n < 0 for n in extra_contexts):
-        raise ValueError("workspace slot counts must be positive (0 asks an extra context for the auto-fit)")
+        raise ValueError("workspace slot counts must be positive (0 leaves an extra context to the setting, then the auto-fit)")
     batch = int(options.get("max_batch_size", 256))
     if batch < 1:
         raise ValueError("max_batch_size must be positive")
@@ -223,17 +254,30 @@ def _generated(name, urdf_path, options):
 def _report(generated, batch, backend="numpy", workspace_slots=None, extra_contexts=(),
             device_free_bytes=None, host_free_bytes=None):
     generator, scope, macros, request, model = generated
-    origin = "argument"
     if workspace_slots is None:
-        setting = os.environ.get("GRID_WORKSPACE_TIMESTEP_SLOTS", "").strip()
-        workspace_slots = int(setting) if setting.isdigit() and int(setting) > 0 else None
-        origin = "GRID_WORKSPACE_TIMESTEP_SLOTS" if workspace_slots else "one slot per state, lowered if memory is short"
-    contexts = []
-    for i, slots in enumerate((workspace_slots, *extra_contexts)):
-        # A framework hands its slab to the default context only.
-        context, sized = _context(generator, scope, batch, slots or None, slab=backend != "numpy" and i == 0,
-                                  source=origin if i == 0 else "argument" if slots else "auto-fit")
+        framework, native = _slot_settings(os.environ.get(_SETTING, ""))
+        origin = _SETTING
+    else:      # the argument stands for a well-formed value of the variable
+        framework, native, origin = workspace_slots, workspace_slots, "argument"
+
+    def per_buffer(cap, default):
+        """The generated initialization: a positive cap of the context, then the setting, then the auto-fit."""
+        fixed = cap or native
+        source = "argument" if cap else (origin if default else _SETTING) if native else _UNSET if default else "auto-fit"
+        return _context(generator, scope, batch, fixed or batch, slab=False, source=source, lowered=None if fixed else
+                        "the generated code lowers the slot count when free device memory is short")
+
+    contexts, sized = [], []
+    for i, cap in enumerate((0, *extra_contexts)):
+        if backend != "numpy" and i == 0:
+            # A framework hands its slab to the default context only, and its installer never reads a cap.
+            context, scope_i = _context(generator, scope, batch, framework or batch, slab=True, source=origin if framework else _UNSET,
+                                        lowered="a framework that refuses the slab is asked again with half the slots")
+            context["slab_requests"] = _slab_requests(framework or batch)
+        else:
+            context, scope_i = per_buffer(cap, i == 0)
         contexts.append({"name": "default" if i == 0 else f"extra {i}", **context})
+        sized.append(scope_i)
     template = (Path(__file__).parent / "wrapper_template.cu").read_text()
     lazy = wrapper_allocations(template, scope, macros, batch)
     for item in lazy:
@@ -245,9 +289,9 @@ def _report(generated, batch, backend="numpy", workspace_slots=None, extra_conte
     host = sum(c["host"]["bytes"] for c in contexts)
     kept = _total([i for i in lazy if i["lifetime"] == "context"]) * len(contexts) \
         + _total([i for i in lazy if i["lifetime"] == "process"])
-    report = {
+    return {
         "schema": SCHEMA,
-        "request": {**request, "backend": backend, "max_batch_size": batch, "workspace_slots": workspace_slots,
+        "request": {**request, "backend": backend, "max_batch_size": batch, "workspace_slots": native or None,
                     "extra_contexts": list(extra_contexts)},
         "model": model,
         "contexts": contexts,
@@ -258,15 +302,49 @@ def _report(generated, batch, backend="numpy", workspace_slots=None, extra_conte
             "largest_call_buffers": {"bytes": _largest_call(lazy), "kind": "bound"},
             "host": {"bytes": host, "kind": "exact"},
         },
-        "fit": {"device": _fit(device_free_bytes, device, minimum), "host": _fit(host_free_bytes, host, host)},
+        "fit": {"device": _device_fit(generator, scope, batch, contexts, sized[0], device_free_bytes, lambda: per_buffer(0, True)),
+                "host": _fit(host_free_bytes, host, host)},
         "not_counted": [{"name": n, "memory": where, "bytes": None, "reason": why} for n, where, why in _NOT_COUNTED],
     }
-    verdict = report["fit"]["device"]
-    if verdict["status"] in ("needs_fewer_slots", "counted_bytes_fit") and device != minimum and not extra_contexts:
-        slots = _slots_that_fit(generator, scope, sized, batch, contexts[0], backend, device_free_bytes)
-        if slots < batch:      # the auto-fit keeps headroom, so it can act before the bytes run out
-            verdict.update(status="needs_fewer_slots", largest_slots=slots)
-    return report
+
+
+def _device_fit(generator, scope, batch, contexts, sized, budget, per_buffer):
+    """Take the default context down the path the code takes with ``budget`` bytes, then compare the counted bytes.
+
+    A framework allocates its slab first, at registration. ``per_buffer`` builds the default context that the
+    generated code allocates when the framework refuses the slab even at one slot."""
+    from grid_codegen import memory_plan
+
+    def slab_fits(slots):
+        items = memory_plan.arena_items(generator.arena_plan, scope, batch, slots)[0]
+        return tables + _total([i for i in items if i["storage"] == "device"], "reserved_bytes") <= budget
+
+    default, granted, refused = contexts[0]["device"], None, {}
+    tables = _total(default["tables"])
+    if budget is not None and "slab_requests" in contexts[0]:
+        granted = next((min(slots, batch) for slots in contexts[0]["slab_requests"] if slab_fits(slots)), None)
+        if granted is None:
+            fallback, sized = per_buffer()
+            workspace = next((i for i in fallback["device"]["arena"] if i["name"] == "d_workspace"), {})
+            refused = {"framework_slab": {"status": "refused_at_one_slot", "short_bytes": default["minimum_bytes"] - budget},
+                       "fallback": {"allocator": fallback["allocator"], "slots": workspace.get("slots"),
+                                    "slots_source": workspace.get("slots_source"),
+                                    **{k: fallback["device"][k] for k in ("bytes", "minimum_bytes", "kind")}}}
+            default = fallback["device"]
+    others = [c["device"] for c in contexts[1:]]
+    needed, minimum = (default[k] + sum(c[k] for c in others) for k in ("bytes", "minimum_bytes"))
+    verdict = {**_fit(budget, needed, minimum), **refused}
+    workspace = next((i for i in default["arena"] if i["name"] == "d_workspace"), None)
+    if budget is None or others or verdict["status"] == "does_not_fit" or workspace is None or workspace["kind"] == "exact":
+        return verdict
+    # One context whose slot count the code lowers: say which count its own rule picks.
+    # It is an upper limit, because memory under ``not_counted`` lowers it further.
+    if granted is None:    # the auto-fit keeps headroom, so it can act before the bytes run out
+        rest = _total([i for i in default["arena"] if i["name"] != "d_workspace"])
+        granted = memory_plan.fitted_slots(generator.arena_plan, sized, budget - tables - rest)
+    if granted < workspace["slots"]:
+        verdict.update(status="needs_fewer_slots", largest_slots=granted)
+    return verdict
 
 
 def _largest_call(lazy):
@@ -276,21 +354,3 @@ def _largest_call(lazy):
             for function in item["allocated_by"]:
                 calls[function] = calls.get(function, 0) + item["bytes"]
     return max(calls.values(), default=0)
-
-
-def _slots_that_fit(generator, scope, sized, batch, context, backend, free):
-    """The slot count the runtime's own rule picks. An upper limit: ``not_counted`` memory lowers it."""
-    from grid_codegen import memory_plan
-    from ._handle import _smaller_slab_slots
-
-    tables = _total(context["device"]["tables"])
-    if backend == "numpy":
-        others = _total([i for i in context["device"]["arena"] if i["name"] != "d_workspace"])
-        return memory_plan.fitted_slots(generator.arena_plan, sized, free - tables - others)
-    slots = batch
-    while slots > 1:
-        items = memory_plan.arena_items(generator.arena_plan, scope, batch, slots)[0]
-        if tables + _total([i for i in items if i["storage"] == "device"], "reserved_bytes") <= free:
-            break
-        slots = _smaller_slab_slots(slots)
-    return slots
