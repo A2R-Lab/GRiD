@@ -590,3 +590,23 @@ def test_two_processes_replace_an_older_manifest_once(consumer):
     current = json.loads((root / "manifest.json").read_text())
     assert current["artifact_schema"] == artifacts.ARTIFACT_SCHEMA and set(current["artifacts"]) == {"a", "b"}
     assert [p.read_bytes() for p in root.glob("manifest.schema-*")] == [old]
+
+
+@pytest.mark.parametrize("damage", ["numerics", "artifact.so", "build_inputs.json", "model_descriptor.json", "older list"])
+def test_every_refusal_names_the_ways_forward(consumer, damage):
+    """A machine without a compiler needs to know that a store can be built elsewhere."""
+    if damage == "older list":
+        root = _store_060(consumer)
+    else:
+        entry = consumer.build().store_dir
+        root = entry.parents[1]
+        if damage == "numerics":
+            record = entry / "build_inputs.json"
+            record.write_text(json.dumps(dict(json.loads(record.read_text()), numerics="older")))
+        else:
+            (entry / damage).unlink()
+    with pytest.raises(artifacts.ConsumerArtifactError) as exc:
+        _load(root)
+    text = str(exc.value)
+    assert all(word in text for word in ("nvcc", "another machine", "copied here", "Restart")), text
+    assert text.count("nvcc") == 1 and len(text) < 700

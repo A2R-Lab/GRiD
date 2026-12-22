@@ -45,7 +45,8 @@ def _resolve_host(selected):
         selected = str(Path(selected) / "g++")
     path = shutil.which(selected)
     if path is None:
-        raise RuntimeError(f"consumer host C++ compiler not found: {selected}")
+        raise RuntimeError(f"consumer host C++ compiler not found: {selected}. Building needs it and nvcc. A store "
+                           "built on another machine can be copied here and loaded without them.")
     # Preserve the driver spelling: clang++ and clang may be symlinks to the
     # same binary but select different link behavior from argv[0].
     return str(Path(path).absolute())

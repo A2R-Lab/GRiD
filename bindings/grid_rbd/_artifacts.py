@@ -52,7 +52,7 @@ from ._cache import (_KEY_SCHEMA, _arch_loadable, _sweep_dead_staging_dirs, cano
                      keymap_record, package_version, read_build_inputs, stale_hit_reasons,
                      write_build_inputs)
 from ._compile import _model_code_options, _model_inputs, _nvcc_default_flags, _build_jobs, find_nvcc, generate_grid_cuh
-from ._store import atomic_write_text, entry_metadata, publish_entry, publish_object, staging_dir
+from ._store import REBUILD_HELP, atomic_write_text, entry_metadata, publish_entry, publish_object, staging_dir
 from ._consumer_toolchain import resolve_consumer_toolchain
 from ._consumer_dependencies import discover_dependencies
 from ._model_artifact import (check_expected_id, file_digest, record_model_association,
@@ -81,6 +81,10 @@ class ArtifactIncompatibleError(ConsumerArtifactError):
     """The recorded artifact cannot be loaded here (another device or key schema)."""
 
 
+def _refusal(reason: str) -> ArtifactIncompatibleError:
+    return ArtifactIncompatibleError(f"{reason}. Rebuild it with build_artifact. {REBUILD_HELP}")
+
+
 @dataclass(frozen=True)
 class ConsumerArtifact:
     consumer: str
@@ -100,7 +104,7 @@ class ConsumerArtifact:
         try:
             return validate_model_association(self.store_dir, self.meta, self.path.name)
         except ValueError as exc:
-            raise ArtifactIncompatibleError(str(exc)) from exc
+            raise _refusal(str(exc)) from exc
 
 
 # ─── paths ──────────────────────────────────────────────────────────────────
@@ -497,7 +501,7 @@ def _load_manifest(root: Path, *, for_build: bool = False) -> dict[str, Any]:
             return {"artifact_schema": ARTIFACT_SCHEMA, "artifacts": {}}
         raise ConsumerArtifactError(
             f"{path} was written with artifact schema {schema} by an older grid_rbd; this one expects "
-            f"{ARTIFACT_SCHEMA}. Build the artifacts again; the old list and entries are kept.")
+            f"{ARTIFACT_SCHEMA}. Build the artifacts again; the old list and entries are kept. {REBUILD_HELP}")
     if schema is None or not _schema_ok(data) or not isinstance(data.get("artifacts"), dict):
         raise ConsumerArtifactError(
             f"{path} is damaged or from a newer grid_rbd (artifact schema {schema!r}, expected {ARTIFACT_SCHEMA}). "
@@ -866,39 +870,39 @@ def load_artifact(consumer: str, name: str, cache_dir: str | Path | None = None,
     artifact_name = entry.get("artifact", "artifact.so")
     meta = entry_metadata(entry_dir, artifact_name)
     if meta is None:
-        raise ArtifactIncompatibleError(f"artifact {name!r} of {consumer!r} is incomplete at {entry_dir}")
+        raise _refusal(f"artifact {name!r} of {consumer!r} is incomplete at {entry_dir}")
     recorded = read_build_inputs(entry_dir)
     if recorded is None:
-        raise ArtifactIncompatibleError(f"artifact {name!r} of {consumer!r} predates the identity record")
+        raise _refusal(f"artifact {name!r} of {consumer!r} predates the identity record")
     if cuda_arch is None:
         cuda_arch = detect_cuda_arch()
     reasons = []
     if "python_abi" not in recorded:
-        reasons.append("python_abi: no extension declaration recorded; rebuild the artifact")
+        reasons.append("python_abi: no extension declaration recorded")
     else:
         abi = recorded["python_abi"]
         if (abi is not None and not isinstance(abi, dict)) or (
                 meta.get("python_extension") is not (abi is not None)) or (
                 "python_abi" not in meta or meta["python_abi"] != abi):
-            reasons.append("python_abi: metadata and identity declarations disagree; rebuild the artifact")
+            reasons.append("python_abi: metadata and identity declarations disagree")
         elif abi is not None and abi != _python_abi_identity():
             reasons.append(f"python_abi: recorded {abi!r} != current {_python_abi_identity()!r}")
     if recorded.get("numerics") != _cache._NUMERICS:
-        reasons.append("numerics: incompatible or missing version, rebuild with build_artifact")
+        reasons.append("numerics: incompatible or missing version")
     if recorded.get("key_schema") != _KEY_SCHEMA:
         reasons.append(f"key_schema: recorded {recorded.get('key_schema')!r} != current {_KEY_SCHEMA!r}")
     if not _schema_ok(recorded):
         reasons.append(f"artifact_schema: recorded {recorded.get('artifact_schema')!r} != current {ARTIFACT_SCHEMA!r}")
     if not _schema_ok(meta):
-        reasons.append('artifact_schema: metadata is incompatible; rebuild artifact')
+        reasons.append('artifact_schema: metadata is incompatible')
     if cuda_arch and not _arch_loadable(recorded, int(cuda_arch)):
         reasons.append(f"cuda_arch: recorded {recorded.get('cuda_arch')!r} (archs {recorded.get('cuda_archs')!r}) != current {cuda_arch!r}")
     if reasons:
-        raise ArtifactIncompatibleError(f"artifact {name!r} of {consumer!r} cannot be loaded here: " + "; ".join(reasons))
+        raise _refusal(f"artifact {name!r} of {consumer!r} cannot be loaded here: " + "; ".join(reasons))
     try:
         validate_model_association(entry_dir, meta, artifact_name, expected_descriptor_id)
     except ValueError as exc:
-        raise ArtifactIncompatibleError(str(exc)) from exc
+        raise _refusal(str(exc)) from exc
     return ConsumerArtifact(consumer, name, entry_dir / artifact_name, entry_dir / "grid.cuh", entry_dir,
                             entry["content_key"], None, int(recorded.get("cuda_arch", cuda_arch or 0)), meta, False)
 

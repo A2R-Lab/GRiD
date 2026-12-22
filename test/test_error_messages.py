@@ -380,3 +380,17 @@ def test_cli_unresolvable_mesh_exits_1_with_the_asset_hint(monkeypatch, capsys, 
     assert "[!Error] Collision geometry could not be built" in out
     assert "package://nowhere/meshes/l1.stl" in out and "could not be resolved" in out
     assert "ROS_PACKAGE_PATH" in out and "Traceback" not in out
+
+
+def test_refused_robot_names_the_ways_forward(loader_stubbed, cache_dir):
+    _fake_entry(cache_dir, "probe", identity=dict(_cache.build_identity(ARCH), numerics="older"))
+    with pytest.raises(grid_rbd.StaleRobotError) as ei:
+        grid_rbd.get_robot("probe", cache_dir=cache_dir)
+    assert all(word in str(ei.value) for word in ("nvcc", "another machine", "copied here", "Restart"))
+
+
+def test_missing_host_compiler_names_the_prepared_route(no_toolchain):
+    from grid_rbd._consumer_toolchain import resolve_consumer_toolchain
+    with pytest.raises(RuntimeError, match="host C.. compiler not found") as ei:
+        resolve_consumer_toolchain([], [])
+    assert "another machine" in str(ei.value) and "nvcc" in str(ei.value)

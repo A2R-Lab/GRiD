@@ -54,7 +54,7 @@ from ._cache import (
     write_build_inputs,
 )
 from ._compile import _model_code_options, _model_inputs, compile_sources, generate_sources
-from ._store import atomic_write_text, entry_metadata, publish_entry, staging_dir
+from ._store import REBUILD_HELP, atomic_write_text, entry_metadata, publish_entry, staging_dir
 from ._handle import RobotHandle, SecondOrderID, SecondOrderFD
 from ._model import describe_model
 
@@ -95,7 +95,7 @@ class StaleRobotError(RuntimeError):
             f"or is damaged, and cannot be loaded here: "
             f"{'; '.join(details)}. Rebuild it with "
             f"grid_rbd.register_robot(name={name!r}, urdf_path=...) or "
-            f"grid_rbd.precompile(...)."
+            f"grid_rbd.precompile(...). {REBUILD_HELP}"
         )
 
 

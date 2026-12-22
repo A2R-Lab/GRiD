@@ -8,6 +8,10 @@ import shutil
 import tempfile
 import uuid
 
+# Ends every refusal to load a stored build, for a robot or a consumer artifact.
+REBUILD_HELP = ("Rebuilding needs nvcc. The store can also be built on another machine for this GPU "
+                "and copied here. Restart running processes afterwards.")
+
 
 def staging_dir(store: Path, input_key: str) -> Path:
     store.mkdir(parents=True, exist_ok=True)
