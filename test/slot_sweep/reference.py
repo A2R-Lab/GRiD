@@ -81,14 +81,9 @@ class State:
 # ── one function per wrapper: State -> {buffer: flat values} ─────────────────
 
 # The inverse dynamics wrappers convert to the MuJoCo convention only when they are
-# given an acceleration. The sweep calls them without one, and there the
-# MUJOCO_OUTPUT flag has no effect: inputs and outputs are Pinocchio's.
-def _pinocchio(function):
-    return lambda s: function(s if not s.mujoco else State(s.ref, s.row, False))
-
-
+# given an acceleration, so the sweep gives them one there, and none otherwise.
 def _inverse_dynamics(s):
-    return {"c": s.torque(s.a_zero)}
+    return {"c": s.rows(s.torque(s.a if s.mujoco else s.a_zero))}
 
 
 def _minv(s):
@@ -101,7 +96,10 @@ def _forward_dynamics(s):
 
 
 def _inverse_dynamics_gradient(s):
-    return {"dc_du": np.concatenate([_colmajor(g) for g in s.id_gradient(s.a_zero)])}
+    blocks = s.id_gradient(s.a if s.mujoco else s.a_zero)
+    if s.mujoco:
+        blocks = mj.id_gradient_pin_to_mjx(*blocks, s.M, s.torque(s.a), s.v, s.a, s.R)
+    return {"dc_du": np.concatenate([_colmajor(g) for g in blocks])}
 
 
 def _forward_dynamics_gradient(s):
@@ -250,12 +248,12 @@ def _frame_blocks(s, blocks):
 _vector = lambda buffer, fn: lambda s: {buffer: np.asarray(fn(s), np.float64).reshape(-1)}
 
 REFERENCES = {
-    "inverse_dynamics": _pinocchio(_inverse_dynamics),
+    "inverse_dynamics": _inverse_dynamics,
     "nonlinear_effects": _vector("c", lambda s: s.rows(s.torque(s.a_zero))),
     "generalized_gravity": _vector("c", lambda s: s.rows(s.ref.generalized_gravity(s.q, **_G))),
     "minv": _minv, "crba": _vector("M", lambda s: s.congruence(s.M)),
     "forward_dynamics": _forward_dynamics, "aba": _forward_dynamics,
-    "inverse_dynamics_gradient": _pinocchio(_inverse_dynamics_gradient), "forward_dynamics_gradient": _forward_dynamics_gradient,
+    "inverse_dynamics_gradient": _inverse_dynamics_gradient, "forward_dynamics_gradient": _forward_dynamics_gradient,
     "idsva_so": _idsva_so, "idsva_so_world_frame": _idsva_so, "idsva_so_body_frame": _idsva_so, "fdsva_so": _fdsva_so,
     "inverse_dynamics_regressor": _regressor, "inverse_dynamics_regressor_gradient": _regressor_gradient,
     "forward_dynamics_parameter_gradient": _parameter_gradient,

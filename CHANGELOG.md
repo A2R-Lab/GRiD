@@ -32,6 +32,15 @@ repository. Everything below describes the packaged A2R-Lab releases.
   `grid_consume_last_error()`. As in the other launchers, a CUDA error left
   pending by other code on the same thread also trips the check. Regenerate
   headers and rebuild.
+- Fixed C++ wrappers that accepted `MUJOCO_OUTPUT=true` on a floating base and
+  returned Pinocchio-convention numbers. Now each one either converts or does
+  not compile, and the error names the call to use. `inverse_dynamics` and
+  `inverse_dynamics_gradient` need `USE_QDD_FLAG=true` with the acceleration in
+  `h_qdd`; zeros there mean a zero `qacc`. `forward_dynamics_gradient` needs
+  `USE_QDD_MINV_FLAG=false`. Most `*_single_timing` wrappers, and every wrapper
+  of a robot with a ball joint, refuse the flag. The timing kernels of the two
+  gradients now convert their inputs too. Python calls do not use these
+  wrappers. Regenerate headers and rebuild.
 
 - Fixed direct C++ cost accumulation with MuJoCo output. Raw state,
   end-effector position and center-of-mass costs now rotate only the new

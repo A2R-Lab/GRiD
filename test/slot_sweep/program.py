@@ -164,12 +164,16 @@ def source(header, spec):
     name, ns = spec["operation"], header.namespace
     wrapper = header.wrappers[name]
     outputs, _, _, scratch = header.effects(name)
+    # Without an acceleration the wrappers that can take one have no MuJoCo convention,
+    # so those cases pass the third input column.
+    accelerations = ("" if "USE_QDD_FLAG" not in wrapper["template"] else
+                     "\n    std::memcpy(&d->h_qdd[k*NUM_JOINTS], &d->h_q_qd_u[(3*k + 2)*NUM_JOINTS], NUM_JOINTS*sizeof(T));")
     calls = []
     for case in spec["cases"]:
         convention, tier = case.split("/")
         known = {"T": "T", "KIND": f"{ns}::GRID_DATA_ALL", "IT": f"{ns}::IntegratorType::EULER",
                  "MUJOCO_OUTPUT": CONVENTIONS[convention], "RESOURCE_TIER": f"{ns}::{TIERS[tier]}",
-                 "USE_QDD_FLAG": "false", "USE_COMPRESSED_MEM": "false", "USE_QDD_MINV_FLAG": "false"}
+                 "USE_QDD_FLAG": CONVENTIONS[convention], "USE_COMPRESSED_MEM": "false", "USE_QDD_MINV_FLAG": "false"}
         arguments = {"hd_data": "d", "d_robotModel": "m", "d_f_ext": "nullptr", "gravity": f"(T){GRAVITY}",
                      "dt": f"(T){DT}", "num_timesteps": "B", "block_dimms": "blocks", "thread_dimms": "threads", "streams": "s"}
         call = ", ".join(arguments[p.split()[-1].lstrip("*")] for p in wrapper["parameters"] if "=" not in p)
@@ -269,7 +273,7 @@ int main(int argc, char **argv) {{
   if (fwrite(argv[1], 1, 32, out) != 32) return 3;
   for (int k = 0; k < B; ++k) {{
     std::memcpy(&d->h_q[k*NUM_JOINTS], &d->h_q_qd_u[3*k*NUM_JOINTS], NUM_JOINTS*sizeof(T));
-    std::memcpy(&d->h_q_qd[2*k*NUM_JOINTS], &d->h_q_qd_u[3*k*NUM_JOINTS], 2*NUM_JOINTS*sizeof(T));
+    std::memcpy(&d->h_q_qd[2*k*NUM_JOINTS], &d->h_q_qd_u[3*k*NUM_JOINTS], 2*NUM_JOINTS*sizeof(T));{accelerations}
   }}
   // Room for any index up to twice the batch, whatever the slot count.
   unsigned char *own = d->d_workspace;

@@ -8,7 +8,7 @@ from grid_codegen.helpers._call_arguments import call_arguments, ordered_argumen
 from grid_codegen.kernel_sigs import HostSpec, kernel_definition
 from ..helpers._code_generation_helpers import ident_suffix
 from grid_codegen.helpers._code_generation_helpers import gen_launch_pair, gen_emit_host_result_transfer, _gen_mjx_build_R_lines, gen_workspace_repoint_line, host_mode_flags, host_std_func_params, wrap_host_single_call_timing
-from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper, gen_mjx_refusals
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
 from grid_codegen.helpers._code_generation_helpers import host_q_compressed_input_transfer_lines
 from grid_codegen.helpers._expr_printer import expr_T
 
@@ -3161,8 +3161,6 @@ def gen_ee_pose_fk_batched_host(self):
     self.gen_add_code_line("void ee_pose_fk_batched(T *d_pose7, const T *d_q, const int B, "
                            "const robotModel<T> *d_robotModel, const int threads = 32, "
                            "const int target_idx = " + str(default_ee) + ", cudaStream_t stream = (cudaStream_t)0) {", True)
-    if mjx_host:
-        gen_mjx_refusals(self, "ee_pose_fk_batched", "ee_pose_fk_batched")
     self.gen_add_code_line("const int stride_q = " + str(n) + ";")
     fkb_kernel_tmpl = "ee_pose_fk_batched_kernel<T, USE_WARP, MUJOCO_OUTPUT>" if mjx_host else "ee_pose_fk_batched_kernel<T, USE_WARP>"
     self.gen_add_code_line("const dim3 block_threads = grid_host_clamp_threads((const void*)&" + fkb_kernel_tmpl + ", dim3(threads, 1, 1));")
