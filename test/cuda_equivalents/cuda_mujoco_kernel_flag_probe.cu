@@ -59,6 +59,37 @@ void probe() {
 #ifdef PROBE_REGISTER_GRADIENT_MUJOCO
     grid::init_grid_kernel_attr_inverse_dynamics_gradient_mjx<T>();
 #endif
+#ifdef PROBE_OWN_ORDER_TIER_AS_FLAG
+    // The kernels with a template order of their own. Most have no tier and one takes the flag
+    // before it, so a tier written where the other kernels take theirs lands on the flag.
+    // TIER_LITE is 1, which was `true`.
+    keep(&grid_plant::momentum_cost_kernel<T, grid::TIER_LITE>);
+    keep(&grid_plant::quadratic_state_cost_kernel<T, grid::TIER_LITE>);
+    keep(&grid_plant::quadratic_input_cost_kernel<T, grid::TIER_LITE>);
+    keep(&grid_plant::com_cost_kernel<T, grid::TIER_LITE>);
+    keep(&grid_plant::ee_pos_cost_kernel<T, 0, grid::TIER_LITE>);
+    keep(&grid_plant::plant_step_kernel<T, grid::IntegratorType::EULER, grid::TIER_LITE>);
+    keep(&grid_plant::plant_step_gradient_kernel<T, grid::IntegratorType::EULER, grid::TIER_LITE>);
+    keep(&grid_plant::plant_step_hessian_kernel<T, grid::IntegratorType::EULER, grid::TIER_SHARED, 1>);
+#endif
+#ifdef PROBE_OWN_ORDER_TIER_AS_FLAG_FLOATING
+    keep(&grid::ee_pose_fk_batched_kernel<T, false, grid::TIER_LITE>);
+#endif
+#ifdef PROBE_OWN_ORDER_FLAG_AS_TIER
+    keep(&grid_plant::momentum_cost_kernel<T, false, true>);
+    keep(&grid_plant::plant_step_hessian_kernel<T, grid::IntegratorType::EULER, true>);
+#endif
+#ifdef PROBE_OWN_ORDER_AS_DECLARED
+    // Each in its own order, with a tier as a constant, as a launch profile's constant and by default.
+    keep(&grid_plant::momentum_cost_kernel<T>);
+    keep(&grid_plant::momentum_cost_kernel<T, true, grid::TIER_LITE>);
+    keep(&grid_plant::momentum_cost_kernel<T, false, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>);
+    keep(&grid_plant::quadratic_state_cost_kernel<T, true>);
+    keep(&grid_plant::com_cost_kernel<T, true>);
+    keep(&grid_plant::ee_pos_cost_kernel<T, 0, true>);
+    keep(&grid_plant::plant_step_kernel<T, grid::IntegratorType::EULER, true>);
+    keep(&grid_plant::plant_step_hessian_kernel<T, grid::IntegratorType::EULER, grid::GRID_DEFAULT_RESOURCE_TIER, false>);
+#endif
 #ifdef PROBE_KERNEL_WITHOUT_THE_PARAMETER
     // A kernel that never converts has two template parameters, and no place for the flag.
     keep(&grid::f_ext_gradient_kernel<T, grid::TIER_SHARED, true>);

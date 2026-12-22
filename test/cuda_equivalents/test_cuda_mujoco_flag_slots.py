@@ -264,3 +264,55 @@ def test_registering_every_kernel_compiles(header, robot):
     found = set(re.findall(r"\bvoid grid::(\w+)<float, 0, true>\(", table))
     wanted = {"go2-registered": set(VALUES + GRADIENTS), "fr3-registered": set(VALUES), "ball-registered": set()}[robot]
     assert found == wanted, sorted(found)
+
+
+# ── kernels with a template order of their own ───────────────────────────────
+# grid_plant's kernels are <T, [EE | IT], MUJOCO_OUTPUT>, momentum_cost_kernel is
+# <T, MUJOCO_OUTPUT, RESOURCE_TIER> and plant_step_hessian_kernel <T, IT, RESOURCE_TIER, MUJOCO_OUTPUT>.
+# ee_pose_fk_batched_kernel is <T, USE_WARP, MUJOCO_OUTPUT> on a floating base.
+WRONG_FLAG = "MUJOCO_OUTPUT takes true or false, and was given a value of another type"
+WRONG_TIER = "RESOURCE_TIER takes an int \\(TIER_SHARED, TIER_LITE or TIER_MINIMAL\\), and was given a value of another type"
+OWN_ORDER = {"momentum_cost_kernel": "T, MUJOCO_OUTPUT, RESOURCE_TIER", "quadratic_state_cost_kernel": "T, MUJOCO_OUTPUT",
+             "quadratic_input_cost_kernel": "T, MUJOCO_OUTPUT", "com_cost_kernel": "T, MUJOCO_OUTPUT",
+             "ee_pos_cost_kernel": "T, EE, MUJOCO_OUTPUT", "plant_step_kernel": "T, IT, MUJOCO_OUTPUT",
+             "plant_step_gradient_kernel": "T, IT, MUJOCO_OUTPUT", "plant_step_hessian_kernel": "T, IT, RESOURCE_TIER, MUJOCO_OUTPUT",
+             "ee_pose_fk_batched_kernel": "T, USE_WARP, MUJOCO_OUTPUT"}
+
+
+@pytest.mark.parametrize("robot", ["go2", "iiwa14"])
+def test_a_tier_where_a_kernel_takes_the_flag_does_not_compile(header, robot):
+    """``momentum_cost_kernel<T, grid::TIER_LITE>`` was the MuJoCo convention at the default tier."""
+    probes = ["OWN_ORDER_TIER_AS_FLAG"] + (["OWN_ORDER_TIER_AS_FLAG_FLOATING"] if robot == "go2" else [])
+    ran = compile_probe(header(robot), probes, "own_order_flag", source=KERNEL_PROBE)
+    log = ran.stdout + ran.stderr
+    assert ran.returncode != 0, "the launches compiled"
+    wanted = sorted(set(OWN_ORDER) - ({"ee_pose_fk_batched_kernel"} if robot == "iiwa14" else set()))
+    assert sorted(re.findall(rf'static assertion failed with "(\w+): {WRONG_FLAG}', log)) == wanted, log[-3000:]
+    for kernel in wanted:
+        assert f"{kernel}: {WRONG_FLAG.replace(chr(92), '')}. The template arguments are {kernel}<{OWN_ORDER[kernel]}>." in log, kernel
+    assert re.search(rf"^{len(wanted)} errors detected", log, re.M), log[-3000:]
+
+
+@pytest.mark.parametrize("robot", ["go2", "iiwa14"])
+def test_a_boolean_where_a_kernel_takes_the_tier_does_not_compile(header, robot):
+    ran = compile_probe(header(robot), ["OWN_ORDER_FLAG_AS_TIER"], "own_order_tier", source=KERNEL_PROBE)
+    log = ran.stdout + ran.stderr
+    assert ran.returncode != 0, "the launches compiled"
+    assert sorted(re.findall(rf'static assertion failed with "(\w+): {WRONG_TIER}', log)) == ["momentum_cost_kernel", "plant_step_hessian_kernel"], log[-3000:]
+    assert re.search(r"^2 errors detected", log, re.M), log[-3000:]
+
+
+@pytest.mark.parametrize("robot", ["go2", "iiwa14"])
+def test_a_kernel_with_its_own_order_compiles_as_declared(header, robot):
+    folder = header(robot)
+    ran = compile_probe(folder, ["OWN_ORDER_AS_DECLARED"], "own_order", source=KERNEL_PROBE)
+    assert ran.returncode == 0, (ran.stdout + ran.stderr)[-3000:]
+    table = subprocess.run(["nm", "-C", str(folder / "own_order.o")], capture_output=True, text=True, check=True).stdout
+    found = set(re.findall(r"\bvoid (grid_plant::\w+<[^()]*(?:\(grid::IntegratorType\)\d)?[^()]*>)\(", table))
+    for wanted in ("grid_plant::momentum_cost_kernel<float, false, 0>", "grid_plant::momentum_cost_kernel<float, true, 1>",
+                   "grid_plant::quadratic_state_cost_kernel<float, true>", "grid_plant::com_cost_kernel<float, true>",
+                   "grid_plant::ee_pos_cost_kernel<float, 0, true>", "grid_plant::plant_step_kernel<float, (grid::IntegratorType)0, true>",
+                   "grid_plant::plant_step_hessian_kernel<float, (grid::IntegratorType)0, 0, false>"):
+        assert wanted in found, (wanted, sorted(found))
+    # The launch profile's tier is one of the three, with the flag still false.
+    assert [f for f in found if re.fullmatch(r"grid_plant::momentum_cost_kernel<float, false, [012]>", f)], sorted(found)

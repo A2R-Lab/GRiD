@@ -334,6 +334,30 @@ def test_the_cost_of_an_input_is_the_same_kernel_in_both_conventions(go2):
     assert kernel.flag and kernel.refusal is None and not go2.converts(kernel)
 
 
+def own_order(kernel):
+    """Whether a kernel's flag and tier are not where the other kernels have them: last, the tier first."""
+    names = [p for p, _ in kernel.template if p in ("RESOURCE_TIER", "MUJOCO_OUTPUT")]
+    return [p for p, _ in kernel.template][-len(names):] != names or names == ["MUJOCO_OUTPUT", "RESOURCE_TIER"] or names == ["MUJOCO_OUTPUT"]
+
+
+@pytest.mark.parametrize("floats", [True, False], ids=["go2", "iiwa14"])
+def test_a_kernel_with_its_own_template_order_checks_the_type_of_its_flag_and_tier(go2, tmp_path, floats):
+    """``momentum_cost_kernel<T, MUJOCO_OUTPUT, RESOURCE_TIER>`` and the kernels without a tier:
+    as ``bool`` a tier written where the other kernels take theirs was the flag."""
+    header = go2 if floats else generate(tmp_path, robot_urdf("iiwa14"), False)
+    found = [k for k in header.kernels if k.flag and own_order(k)]
+    assert {"momentum_cost_kernel", "quadratic_state_cost_kernel", "com_cost_kernel", "ee_pos_cost_kernel", "plant_step_kernel",
+            "plant_step_gradient_kernel", "quadratic_input_cost_kernel"} <= {k.name for k in found}
+    assert ("ee_pose_fk_batched_kernel" in {k.name for k in found}) == floats
+    for kernel in found + [header.kernel("plant_step_hessian_kernel", 11)]:
+        order = f"{kernel.name}<{', '.join(p for p, _ in kernel.template)}>"
+        for parameter, kind in (("MUJOCO_OUTPUT", "bool"), ("RESOURCE_TIER", "int")):
+            if parameter in kernel.types:
+                assert kernel.types[parameter] == "auto", (kernel.name, parameter)
+                (message,) = [m for c, m in _ASSERT.findall(kernel.body) if f"decltype({parameter}), {kind}>" in c]
+                assert message.startswith(kernel.name + ": ") and order in message, message
+
+
 # ── the benchmark's *_mjx rows ───────────────────────────────────────────────
 
 def _specs():
