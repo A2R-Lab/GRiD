@@ -7,12 +7,12 @@
 #include <cstring>
 using T = GRID_T;
 constexpr int B = GRID_BATCH;
-// Only a floating base has the output-convention parameter.
-#ifdef WITH_MJX
+// Every host wrapper takes the output convention before the tier. Of the kernels, only those
+// of a floating base have the parameter.
 #define WRAPPER_ARGS T, IT, grid::GRID_DATA_ALL, MJX, TIER
+#ifdef WITH_MJX
 #define KERNEL_ARGS T, IT, TIER, MJX
 #else
-#define WRAPPER_ARGS T, IT, grid::GRID_DATA_ALL, TIER
 #define KERNEL_ARGS T, IT, TIER
 #endif
 
