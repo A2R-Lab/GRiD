@@ -350,8 +350,9 @@ def _slab_rows(requests, slab_bytes, batch, tables, later, budget):
     return rows
 
 
-_AFTER_A_GRANT = ("install_device_pool asks for a smaller slab only when the framework refuses one. After a grant nothing "
-                  "is asked again: tables that do not fit beside the slab fail the first call (context creation failed).")
+_AFTER_A_GRANT = ("install_device_pool asks for a smaller slab only when the framework refuses one. After a grant nothing is "
+                  "asked again. What does not fit beside the slab fails where it is allocated: the tables at the first call, "
+                  "another context when it is opened.")
 
 
 def _device_fit(generator, scope, batch, contexts, sized, budget, per_buffer):
