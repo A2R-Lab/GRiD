@@ -407,18 +407,23 @@ def _device_fit(generator, scope, batch, contexts, sized, budget, per_buffer):
 
     # No slab fits with what follows: a handle then works only if every request is refused.
     fallback = fallen_back() if joint is None else None
-    # The headline still takes the slab as granted only when its tables fit, and names that count.
-    reserved = next((r for r in rows if r["within_budget"] and not r["tables_short_bytes"]), None)
-    if reserved is None:
-        if fallback is None:
-            fallback = fallen_back()
-        return {**fallback["fit"], "framework_slab": {"status": "refused_at_one_slot", "short_bytes": default["minimum_bytes"] - budget},
+    if grant is None:     # the slab is refused even at one slot, and the handle allocates per buffer
+        return {**fallback["fit"], "framework_slab": {"status": "refused_at_one_slot", "short_bytes": rows[-1]["short_bytes"]},
                 "fallback": fallback, "slab": slab}
-    verdict = _fit(budget, default["bytes"] + later, default["minimum_bytes"] + later_least)
-    workspace = next(i for i in default["arena"] if i["name"] == "d_workspace")
-    if not others and verdict["status"] != "does_not_fit" and reserved["slots"] < workspace["slots"]:
-        verdict.update(status="needs_fewer_slots", largest_slots=reserved["slots"])
-    return {**verdict, "slab": slab}
+    if grant is joint:
+        verdict = _fit(budget, default["bytes"] + later, default["minimum_bytes"] + later_least)
+        workspace = next(i for i in default["arena"] if i["name"] == "d_workspace")
+        if not others and joint["slots"] < workspace["slots"]:
+            verdict.update(status="needs_fewer_slots", largest_slots=joint["slots"])
+        return {**verdict, "slab": slab}
+    # The framework decides: the larger grant leaves the later allocations short.
+    works = joint is not None or fallback["fit"]["status"] != "does_not_fit"
+    short = grant["short_bytes"] if works else min(grant["short_bytes"], fallback["fit"]["short_bytes"])
+    verdict = {"status": "depends_on_allocator" if works else "does_not_fit", "budget_bytes": budget, "short_bytes": short,
+               "reason": "the framework grants the slab before the tables and the other contexts are allocated", "slab": slab}
+    if fallback is not None:
+        verdict["fallback"] = fallback
+    return verdict
 
 
 def _largest_call(lazy):
