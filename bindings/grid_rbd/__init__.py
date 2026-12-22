@@ -76,9 +76,10 @@ except Exception:  # pragma: no cover - only hit when not installed
 class StaleRobotError(RuntimeError):
     """Raised by get_robot() when the manifest names a build this grid_rbd
     cannot soundly load (built with incompatible numerics / wrapper / framework ABI / GPU
-    arch, or before the build-identity record existed), or a library that does
-    not match its recorded digest. The fix is a
-    rebuild through register_robot or precompile. A numerical correction
+    arch, or before the build-identity record existed), a library that does
+    not match its recorded digest, or a library and record that were built for
+    another store entry or are not the build registered under the name. The fix
+    is a rebuild through register_robot or precompile. A numerical correction
     invalidates the compiled objects as well as the linked library."""
 
     def __init__(self, name: str, reasons: list[str]):
