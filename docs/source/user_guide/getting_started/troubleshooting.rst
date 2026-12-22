@@ -133,8 +133,11 @@ results are the same. Fewer states run at the same time.
 ``handle.device_profile`` reports the result: ``arena_bytes``,
 ``workspace_slots``, ``max_batch`` and the free memory at the start.
 
-The call fails if the arena does not fit even with one slot. To use less memory,
-in order of effort:
+The call fails if the arena does not fit even with one slot. The NumPy handle
+then raises ``CUDA error 2 = cudaErrorMemoryAllocation``, and the line
+``grid_rbd context create: ... failed: out of memory`` on the standard error
+output names the buffer. After you free memory, the same handle works. To use
+less memory, in order of effort:
 
 #. Close handles and contexts that you no longer need, and look for other
    processes in ``nvidia-smi``. JAX reserves most of the GPU when it starts. Its
@@ -165,8 +168,8 @@ Calls and launches
 
    * - Message
      - Cause and remedy
-   * - ``batch exceeds the compiled-in max_batch=N``, or ``batch > max_batch``
-       on JAX and PyTorch
+   * - ``batch=N > max_batch=M``, or ``batch N > compiled-in max_batch M`` on
+       PyTorch
      - Pass at most ``max_batch_size`` states per call, or register again with a
        larger value. It is a build option.
    * - ``... not built into this robot .so``
@@ -174,8 +177,8 @@ Calls and launches
        out, or the method does not exist for this kind of robot
        (:doc:`../../api_reference/cuda_support_status`). Add it to
        ``algorithm_list`` and register again.
-   * - An error about the width of ``qd``, ``qdd`` or ``u``
-     - They have ``handle.nv`` columns, not ``handle.nq``
+   * - ``... must be (batch, nv=N)``
+     - ``qd``, ``qdd`` and ``u`` have ``handle.nv`` columns, not ``handle.nq``
        (:doc:`../python/coordinate_conventions`).
    * - ``CUDA error ... at kernel LAUNCH``, or ``<kernel> launch failed: ...`` on
        JAX and PyTorch
@@ -193,9 +196,10 @@ Calls and launches
    * - ``GRID ... times one state in one block``
      - A ``*_single_timing`` function takes ``dim3(1, 1, 1)`` blocks. Use the
        function without that suffix for a batch.
-   * - ``context is closed`` or ``unknown context id``
-     - The handle was closed, or belongs to another robot. Create a new
-       context (:doc:`../python/runtime_contexts`).
+   * - ``'NoneType' object has no attribute 'num_joints'``
+     - The handle was closed with ``close()`` or at the end of a ``with`` block.
+       Load the robot again or create a new context
+       (:doc:`../python/runtime_contexts`).
    * - ``model mutated between forward and backward``
      - Inertias, transforms, joint dynamics or a tool changed after the forward
        pass. Run the forward pass again.

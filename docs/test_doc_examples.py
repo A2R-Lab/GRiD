@@ -459,10 +459,11 @@ def test_troubleshooting_quotes_messages_that_the_code_produces():
     code = re.sub(r'"[ \t]*\n\s*[fr]?"', "", code)          # adjacent literals are one string
     code += "\n".join(("StaleRobotError from get_robot", "RobotNotRegisteredError from get_robot",
                        "ArtifactIncompatibleError from load_artifact"))
-    outside = ("error: externally-managed-environment", "no kernel image is available")  # pip and PyTorch
+    outside = ("error: externally-managed-environment", "no kernel image is available",  # pip and PyTorch
+               "'NoneType' object has no attribute 'num_joints'")  # Python, on a closed handle
     cells = re.findall(r"^   \* - (.*?)\n     - ", text.split("How long buffers live")[0], re.S | re.M)
     quoted = [" ".join(q.split()) for cell in cells for q in re.findall(r"``(.*?)``", cell, re.S)
-              if not re.fullmatch(r"qdd?|u|get_robot|load_artifact", q)]
+              if not re.fullmatch(r"get_robot|load_artifact", q)]
     assert len(quoted) >= 22
     for message in quoted:
         if message in outside:
