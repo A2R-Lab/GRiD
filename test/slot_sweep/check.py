@@ -13,6 +13,12 @@ ones recorded in ``provenance.jsonl`` when they were made, all from one commit,
 and the ones that ran. The result names that commit and those files. Nothing is inferred from silence: an absent line, file or value is a
 failure.
 
+A program with an output further from the reference than allowed fails with all of its
+cases, as it does for any other failure. The result lists every such case and output, with
+its worst state and the number of states over the limit, and not only the first one met:
+a miss that is known must not cover a new one behind it. There is no list of expected
+misses here, and no case of a failing program counts as passed.
+
 A run directory is append-only. Each execution has a directory of its own, is
 announced and closed in ``ledger.jsonl``, and carries a random token that the
 program must repeat, so an old or copied file cannot stand in for a new one.
@@ -45,6 +51,23 @@ TOLERANCE = {"float32": 1000 * 2.0 ** -24, "float64": 1e-9}
 
 class Bad(Exception):
     """One reason why a run cannot be accepted."""
+
+
+class Misses(Bad):
+    """Outputs further from the reference than allowed: every one of a program, not the first.
+
+    ``misses`` has one record per case and output, ``worst`` is the largest error of the
+    program, as :func:`check_reference` returns it for a program without a miss."""
+
+    def __init__(self, misses, worst):
+        super().__init__("; ".join(describe_miss(miss) for miss in misses))
+        self.misses, self.worst = misses, worst
+
+
+def describe_miss(miss):
+    return (f"{miss['case']}/{miss['output']}: state {miss['state']} entry {miss['entry']} differs from the reference by "
+            f"{miss['error']:.3g} of the largest entry of its part, allowed {miss['limit']:.3g}, "
+            f"over it in {miss['states_over']} of {miss['states']} states")
 
 
 def need(condition, message):
@@ -273,8 +296,11 @@ def part_scale(want, part):
 def check_reference(name, spec, values, reference, batch):
     """Every output of every case against the numpy reference, state by state.
 
-    Returns the largest error as a share of the size of its part."""
-    worst = 0.0
+    Returns the largest error as a share of the size of its part. An output over the limit
+    does not end the comparison: the others are still compared, and :class:`Misses` then
+    names each one with its worst state, so that a miss cannot hide another behind it. A
+    reference that is absent, incomplete or the same for two states is refused at once."""
+    worst, misses, limit = 0.0, [], TOLERANCE[spec["dtype"]]
     for case in spec["cases"]:
         for output, layout in spec["outputs"].items():
             key = f"{case}/{output}"
@@ -291,9 +317,13 @@ def check_reference(name, spec, values, reference, batch):
             error = np.divide(wrong, scale, out=np.where(wrong > 0, np.inf, 0.0), where=scale > 0)
             state, entry = np.unravel_index(int(error.argmax()), error.shape)
             worst = max(worst, float(error.max()))
-            need(error.max() <= TOLERANCE[spec["dtype"]],
-                 f"{key}: state {state} entry {entry} differs from the reference by {error.max():.3g} of the largest entry of its part, "
-                 f"allowed {TOLERANCE[spec['dtype']]:.3g}")
+            # "Not within" rather than "over": an error that is not a number is a miss.
+            over = int(np.count_nonzero(~(error.max(axis=1) <= limit)))
+            if over:
+                misses.append(dict(case=case, output=output, state=int(state), entry=int(entry), error=float(error.max()),
+                                   limit=limit, states_over=over, states=batch))
+    if misses:
+        raise Misses(misses, worst)
     return worst
 
 
@@ -415,7 +445,7 @@ def check_run(run, matrix_path):
         return result
     batch = matrix["batch"]
     for name, spec in matrix["programs"].items():
-        baseline, problems, worst, files = None, [], None, {}
+        baseline, problems, worst, misses, files = None, [], None, [], {}
         identity = set()
         try:
             files = check_files(run, name, spec, records)
@@ -441,7 +471,11 @@ def check_run(run, matrix_path):
                         with np.load(source) as reference:
                             need(str(reference["input_sha256"]) == start["input_sha256"],
                                  "the reference was computed for other inputs")
-                            worst = check_reference(name, spec, values, reference, batch)
+                            try:
+                                worst = check_reference(name, spec, values, reference, batch)
+                            except Misses as found:  # one failure for each, and the program fails
+                                worst, misses = found.worst, found.misses
+                                problems += [f"{execution}: {describe_miss(miss)}" for miss in misses]
                     else:
                         need(footprints == places, "the arena was written in other places than in the full-slot run")
                         for key, value in values.items():
@@ -454,7 +488,8 @@ def check_run(run, matrix_path):
             problems.append(f"{name}: executions used different programs, headers or inputs")
         elif files and identity and identity != {(files["executable"], files["header"], files["input"])}:
             problems.append(f"{name}: the executions used another program, header or input than the recorded one")
-        programs[name] = dict(cases=len(spec["cases"]), passed=not problems, reference_error=worst, executable_sha256=files.get("executable"))
+        programs[name] = dict(cases=len(spec["cases"]), passed=not problems, reference_error=worst, reference_misses=misses,
+                              executable_sha256=files.get("executable"))
         failures += problems
     result["passed_cases"] = sum(p["cases"] for p in programs.values() if p["passed"])
     result["expected_cases"] = matrix["case_count"]

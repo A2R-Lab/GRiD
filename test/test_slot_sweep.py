@@ -487,6 +487,62 @@ def test_a_part_that_is_zero_must_be_zero():
         check_reference("x", spec, {("pin/shared", "dc_du"): want + [0, 0, 0, 1e-12]}, {"pin/shared/dc_du": want}, 2)
 
 
+def test_a_miss_does_not_hide_the_misses_behind_it():
+    """Every case and output over the limit is named, with its worst state and how many are over."""
+    from test.slot_sweep import check
+    spec = dict(cases=["pin/shared", "pin/lite", "mjx/shared"], dtype="float64", outputs={"a": dict(width=3), "b": dict(width=2)})
+    want = {f"{c}/{o}": np.arange(1., 4 * layout["width"] + 1).reshape(4, -1) for c in spec["cases"] for o, layout in spec["outputs"].items()}
+    got = {tuple(key.rsplit("/", 1)): value.copy() for key, value in want.items()}
+    assert check_reference("x", spec, got, want, 4) == 0
+    got["pin/shared", "a"][2, 1] += 9e-6                      # one state; its row is [7, 8, 9]
+    got["pin/lite", "b"][[0, 3], [1, 0]] += [4e-8, 7e-8]      # two states; rows [1, 2] and [7, 8]
+    got["mjx/shared", "a"][:, 0] += 1e-3                      # every state; the first row [1, 2, 3] is the worst
+    got["mjx/shared", "b"][1, 0] += 3e-9                      # under the limit: row [3, 4], 7.5e-10
+    with pytest.raises(Bad, match="of the largest entry of its part") as found:
+        check_reference("x", spec, got, want, 4)
+    assert isinstance(found.value, check.Misses)
+    cells = [(m["case"], m["output"], m["state"], m["entry"], m["states_over"], m["states"], m["limit"]) for m in found.value.misses]
+    assert cells == [("pin/shared", "a", 2, 1, 1, 4, 1e-9), ("pin/lite", "b", 0, 1, 2, 4, 1e-9), ("mjx/shared", "a", 0, 0, 4, 4, 1e-9)]
+    np.testing.assert_allclose([m["error"] for m in found.value.misses], [1e-6, 2e-8, 1e-3 / 3], rtol=1e-6)
+    assert found.value.worst == max(m["error"] for m in found.value.misses)
+    assert str(found.value).split("; ") == [check.describe_miss(m) for m in found.value.misses]
+    assert check.describe_miss(found.value.misses[1]) == ("pin/lite/b: state 0 entry 1 differs from the reference by 2e-08 of the "
+                                                         "largest entry of its part, allowed 1e-09, over it in 2 of 4 states")
+    # An error that is not a number is a miss too.
+    got["mjx/shared", "b"][3, 1] = np.nan
+    with pytest.raises(check.Misses) as found:
+        check_reference("x", spec, got, want, 4)
+    assert [(m["case"], m["output"], m["state"], m["states_over"]) for m in found.value.misses][3:] == [("mjx/shared", "b", 3, 1)]
+    # What makes the comparison itself meaningless still stops it at once, whatever was found before.
+    for broken in ({k: v for k, v in want.items() if k != "mjx/shared/b"}, dict(want, **{"pin/lite/b": want["pin/lite/b"][:3]}),
+                   dict(want, **{"pin/lite/a": want["pin/lite/a"][[0, 1, 2, 2]]})):
+        with pytest.raises(Bad, match="no reference value|incomplete|the same reference") as stop:
+            check_reference("x", spec, got, broken, 4)
+        assert type(stop.value) is Bad
+
+
+def test_a_run_lists_every_miss_and_passes_none_of_them(tmp_path, clean, capsys):
+    """Both cases of both programs are wrong in one state: four failures, and no case passes."""
+    setup = Setup(tmp_path)
+    setup.make("wrong value", "all")
+    capsys.readouterr()
+    assert setup.check() == 1
+    out = capsys.readouterr().out
+    result = json.JSONDecoder().raw_decode(out)[0]
+    assert "FAIL: 0 of 4 cases, 4 failures" in out and result["passed_cases"] == 0 and not result["passed"]
+    assert [f.split(" differs")[0] for f in result["failures"]] == [
+        f"{p}@4-plain: pin/{tier}/out: state 1 entry 0" for p in PROGRAMS for tier in ("shared", "lite")]
+    assert all(f.endswith(f"allowed {TOLERANCE['float32']:.3g}, over it in 1 of 4 states") for f in result["failures"])
+    for program in result["programs"].values():
+        assert not program["passed"] and program["reference_error"] > TOLERANCE["float32"]
+        assert [(m["case"], m["output"], m["state"], m["entry"], m["states_over"]) for m in program["reference_misses"]] == [
+            ("pin/shared", "out", 1, 0, 1), ("pin/lite", "out", 1, 0, 1)]
+        assert {m["error"] for m in program["reference_misses"]} == {program["reference_error"]}
+    assert clean.check() == 0
+    passing = json.JSONDecoder().raw_decode(capsys.readouterr().out)[0]["programs"].values()
+    assert all(p["passed"] and p["reference_misses"] == [] and p["reference_error"] <= TOLERANCE["float32"] for p in passing)
+
+
 def test_parts_follow_the_layout_of_the_outputs():
     """Against the shapes the reference writes, for a floating base."""
     outputs = {b: o for p, s in json.loads(MATRIX.read_text())["programs"].items() if p.startswith("go2/float32") for b, o in s["outputs"].items()}
