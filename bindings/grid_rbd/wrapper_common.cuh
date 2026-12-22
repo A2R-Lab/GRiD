@@ -12,7 +12,6 @@
 #include "grid.cuh"
 #include <cuda_runtime.h>
 #include <algorithm>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -63,6 +62,8 @@ struct GridMirrorRetarget {
 // The error this host thread has not reported yet: one held by grid_rbd_allow_smem or the
 // runtime's last error. Both are cleared. The FFI and Torch adapters read only these; the
 // sticky slot is process-wide and may belong to a C-ABI call on another thread.
+// Errors of other libraries never show up here: nvcc links this .so its own static copy of
+// the CUDA runtime, and that copy holds the record.
 inline thread_local cudaError_t grid_rbd_held_error = cudaSuccess;
 static inline cudaError_t grid_rbd_thread_error() {
     const cudaError_t held = grid_rbd_held_error, last = cudaGetLastError();
@@ -74,19 +75,6 @@ static inline cudaError_t grid_rbd_take_error() {
     const cudaError_t mine = grid_rbd_thread_error(), recorded = grid_consume_last_error();
     return mine != cudaSuccess ? mine : recorded;
 }
-// A CUDA error already pending when a call enters belongs to other code on this thread
-// (Torch, JAX, the caller). Unread, the launch check would blame this call for it. The
-// runtime cannot hand an error back, so it is dropped with a line on stderr.
-inline thread_local int grid_rbd_call_depth = 0;
-static inline void grid_rbd_drop_foreign_error() {
-    if (grid_rbd_call_depth) return;   // inside an adapter: the error is this call's own
-    const cudaError_t e = grid_rbd_thread_error();
-    if (e != cudaSuccess) fprintf(stderr, "GRiD: a CUDA error was pending before this call and is not GRiD's: %s\n", cudaGetErrorName(e));
-}
-struct GridCallScope {
-    GridCallScope() { grid_rbd_drop_foreign_error(); ++grid_rbd_call_depth; }
-    ~GridCallScope() { --grid_rbd_call_depth; }
-};
 // Opt a kernel in to `bytes` of dynamic shared memory. A successful cudaFuncSetAttribute
 // clears the runtime's last error (seen on CUDA 13.2), so an input copy that failed before
 // it is held here until the call reports it.
@@ -236,7 +224,6 @@ struct GridCtxRef {
     // must not stall create/close/lookup of other contexts). close drains inflight
     // to 0 before freeing, so it never frees a context we are waiting on.
     explicit GridCtxRef(long long id, bool excl = false) : exclusive(excl) {
-        grid_rbd_drop_foreign_error();
         ctx = grid_rbd_ctx_acquire(id, &rc);
         if (!ctx) return;
         if (exclusive) ctx->admission.lock(); else ctx->admission.lock_shared();

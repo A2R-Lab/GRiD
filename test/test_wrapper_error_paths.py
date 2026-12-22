@@ -53,13 +53,4 @@ def test_shared_memory_opt_ins_keep_a_pending_error():
     assert re.sub(r"//[^\n]*", "", COMMON).count("cudaFuncSetAttribute(") == 1
     for adapter in ("GridFfiChecked", "GridTorchChecked"):
         body = WRAPPER[WRAPPER.index("struct " + adapter + "<Impl>"):][:600]
-        assert "late = grid_rbd_thread_error()" in body and "GridCallScope scope;" in body
-
-
-def test_every_call_enters_through_the_foreign_error_check():
-    """An error another library left pending must not fail a healthy GRiD call."""
-    enter = COMMON[COMMON.index("explicit GridCtxRef("):][:200]
-    assert enter.index("grid_rbd_drop_foreign_error()") < enter.index("grid_rbd_ctx_acquire(")
-    bodies = re.split(r'\n(?=extern "C")', re.sub(r"//[^\n]*", "", WRAPPER))
-    twice = [b[:80] for b in bodies if b.startswith('extern "C"') and len(re.findall(r"GRID_RBD_CTX_(?:MUT_)?OR_RETURN\(", b)) > 1]
-    assert twice == [], "a second entry would drop the call's own error"
+        assert "late = grid_rbd_thread_error()" in body

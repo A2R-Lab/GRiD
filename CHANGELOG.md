@@ -133,9 +133,8 @@ repository. Everything below describes the packaged A2R-Lab releases.
   copy of the result returned the previous values as a success. In NumPy one
   failure made every later call on that thread raise. CUDA errors of 100 and
   above at sync are named correctly; they were reported as a different launch
-  error. A CUDA error that other code left pending on the thread is no longer
-  blamed on the next GRiD call. GRiD prints one line to stderr and drops it, so
-  the code that caused it can no longer read it. Rebuild cached artifacts.
+  error. Rebuild cached
+  artifacts.
 
 ## [0.7.7] — 2026-12-19
 

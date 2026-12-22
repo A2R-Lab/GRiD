@@ -4381,7 +4381,6 @@ template <auto Impl> struct GridFfiChecked;
 template <typename... Args, ffi::Error (*Impl)(Args...)>
 struct GridFfiChecked<Impl> {
     static ffi::Error call(Args... args) {
-        GridCallScope scope;
         ffi::Error result = Impl(args...);
         const cudaError_t late = grid_rbd_thread_error();
         if (result.success() && late != cudaSuccess)
@@ -7905,7 +7904,6 @@ template <auto Impl> struct GridTorchChecked;
 template <typename R, typename... Args, R (*Impl)(Args...)>
 struct GridTorchChecked<Impl> {
     static R call(Args... args) {
-        GridCallScope scope;
         // an op that throws has reported its error: do not leave it for the next one
         struct Drain { ~Drain() { (void)grid_rbd_thread_error(); } } drain;
         R result = Impl(std::forward<Args>(args)...);
