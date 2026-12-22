@@ -8,7 +8,9 @@ show: a clean exit, an accepted kernel launch per case, the requested slot count
 an explicit ``ERROR SUMMARY: 0 errors``, complete finite outputs written after
 the launch, untouched guards around the arena, the same places written in every
 slice of it, agreement with the numpy reference, and the same bits at every slot
-count. Nothing is inferred from silence: an absent line, file or value is a
+count. The header, source, input, reference and program files must still be the
+ones recorded in ``provenance.jsonl`` when they were made, all from one commit,
+and the ones that ran. The result names that commit and those files. Nothing is inferred from silence: an absent line, file or value is a
 failure.
 
 A run directory is append-only. Each execution has a directory of its own, is
@@ -329,6 +331,62 @@ def folder_name(execution):
     return execution.replace("/", "_")
 
 
+# What a program is made of. Preparation writes the first group, the compiler reads it.
+PREPARED = ("header", "input", "source", "reference")
+BUILT = ("header", "source", "executable")
+
+
+def program_files(run, name, spec):
+    run, robot = Path(run), f"{spec['robot']}_{spec['dtype']}"
+    return dict(header=run / "headers" / robot / "grid.cuh", input=run / "inputs" / f"{robot}.bin",
+                source=run / "programs" / f"{folder_name(name)}.cu", reference=run / "references" / f"{folder_name(name)}.npz",
+                executable=run / "programs" / f"{folder_name(name)}.exe")
+
+
+def read_provenance(path):
+    """The latest ``prepare`` and ``build`` record of every program, and the one commit they share."""
+    need(path.is_file(), "the run has no provenance.jsonl, so nothing says which commit and which header and program files it tested. "
+                         "Runs made before these records existed cannot be accepted: prepare a new one")
+    text = path.read_text()
+    need(text.endswith("\n"), "the provenance record is empty or ends in the middle of a line")
+    records, codes = {}, {}
+    for line in text.splitlines():
+        try:
+            record = json.loads(line)
+            event, program, code, files = record["event"], record["program"], record["code"], record["files"]
+            kinds = {"prepare": PREPARED, "build": BUILT}[event]
+            complete = set(files) == set(kinds) and re.fullmatch(r"[0-9a-f]{40}", code["commit"]) and {"changed", "changes_sha256", "external"} <= set(code)
+        except (ValueError, KeyError, TypeError):
+            complete = False
+        need(complete, f"unreadable provenance record {line[:120]!r}")
+        records[program, event] = record
+    for record in records.values():
+        codes[json.dumps(record["code"], sort_keys=True)] = record["code"]
+    need(len(codes) == 1, "programs were prepared or built from different code: "
+                          + "; ".join(sorted(describe_code(code) for code in codes.values())))
+    return records, next(iter(codes.values()))
+
+
+def describe_code(code):
+    external = ", ".join(f"{name} {digest[:16]}" for name, digest in sorted(code["external"].items()))
+    changes = f"with local changes ({code['changes_sha256'][:16]}) in {', '.join(code['changed'])}" if code["changed"] else "without local changes"
+    return f"commit {code['commit']} {changes}; submodule contents {external}"
+
+
+def check_files(run, name, spec, records):
+    """The files a program has now are those it was prepared, built and run with. Returns their hashes."""
+    for event in ("prepare", "build"):
+        need((name, event) in records, f"{name}: no {event} record")
+    prepared, built = records[name, "prepare"]["files"], records[name, "build"]["files"]
+    for kind in set(PREPARED) & set(BUILT):
+        need(prepared[kind] == built[kind], f"{name}: built from another {kind} than the one prepared")
+    recorded = {**prepared, **built}
+    for kind, path in program_files(run, name, spec).items():
+        need(path.is_file(), f"{name}: the {kind} file is gone")
+        need(sha256(path) == recorded[kind], f"{name}: the {kind} file is not the one that was {'built' if kind == 'executable' else 'prepared'}")
+    return recorded
+
+
 def check_run(run, matrix_path):
     """``{"passed": bool, "failures": [...], "programs": {...}}`` for one run."""
     run, failures, programs = Path(run), [], {}
@@ -339,6 +397,8 @@ def check_run(run, matrix_path):
         result["matrix_sha256"] = sha256(matrix_path)
         need((run / "matrix.json").is_file() and sha256(run / "matrix.json") == result["matrix_sha256"],
              "the run was made for another matrix")
+        records, result["code"] = read_provenance(run / "provenance.jsonl")
+        result["headers"] = {}
         starts, finishes = read_ledger(run / "ledger.jsonl")
         expected = execution_ids(matrix)
         for kind, names in (("missing", sorted(set(expected) - set(starts))),
@@ -355,8 +415,13 @@ def check_run(run, matrix_path):
         return result
     batch = matrix["batch"]
     for name, spec in matrix["programs"].items():
-        baseline, problems, worst = None, [], None
+        baseline, problems, worst, files = None, [], None, {}
         identity = set()
+        try:
+            files = check_files(run, name, spec, records)
+            result["headers"][f"{spec['robot']}/{spec['dtype']}"] = files["header"]
+        except (Bad, OSError) as error:
+            problems.append(str(error))
         for slots in matrix["slots"]:
             for mode in matrix["modes"]:
                 execution = f"{name}@{slots}-{mode}"
@@ -387,7 +452,9 @@ def check_run(run, matrix_path):
                     problems.append(f"{execution}: {error}")
         if len(identity) > 1:
             problems.append(f"{name}: executions used different programs, headers or inputs")
-        programs[name] = dict(cases=len(spec["cases"]), passed=not problems, reference_error=worst)
+        elif files and identity and identity != {(files["executable"], files["header"], files["input"])}:
+            problems.append(f"{name}: the executions used another program, header or input than the recorded one")
+        programs[name] = dict(cases=len(spec["cases"]), passed=not problems, reference_error=worst, executable_sha256=files.get("executable"))
         failures += problems
     result["passed_cases"] = sum(p["cases"] for p in programs.values() if p["passed"])
     result["expected_cases"] = matrix["case_count"]

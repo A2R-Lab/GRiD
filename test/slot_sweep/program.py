@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import hashlib
 import io
 import json
 import os
@@ -17,7 +18,7 @@ import numpy as np
 
 from grid_codegen.workspace_rules import _COMMENT, _KERNEL, _close
 from test.cuda_equivalents.sanitizer import sanitizer_command
-from test.slot_sweep.check import MODES, SCHEMA, folder_name, sha256, validate_matrix
+from test.slot_sweep.check import BUILT, MODES, PREPARED, SCHEMA, folder_name, program_files, sha256, validate_matrix
 from test.slot_sweep.reference import DT, GRAVITY, model, references
 
 BATCH = 8
@@ -315,6 +316,35 @@ def _allocation(header, buffer):
 
 # ── the run directory ────────────────────────────────────────────────────────
 
+def code_identity():
+    """The checkout in use: its commit, what in it differs from that commit, and its submodules' contents."""
+    import grid_codegen, RBDReference, URDFParser
+    repo = Path(grid_codegen.__file__).resolve().parents[1]
+
+    def git(*command):
+        ran = subprocess.run(["git", "-C", str(repo), *command], capture_output=True)
+        if ran.returncode:
+            raise RuntimeError(f"{repo} is not a git checkout, so a run could not say what it tested: {ran.stderr.decode().strip()}")
+        return ran.stdout
+    changed = sorted(line[3:] for line in git("status", "--porcelain", "--untracked-files=all").decode().splitlines())
+    changes = hashlib.sha256(git("diff", "HEAD", "--binary", "--submodule=diff"))
+    for name in changed:
+        if (repo / name).is_file():
+            changes.update(name.encode() + b"\0" + (repo / name).read_bytes())
+    # Code that Python takes from another place is not described by the commit.
+    here = Path(__file__).resolve()
+    outside = sorted(str(f) for f in {here, *(Path(m.__file__).resolve() for m in (RBDReference, URDFParser))} if repo not in f.parents)
+    # Git does not look into a submodule that was copied and not initialised, so its files are hashed.
+    external = {}
+    for name in ("GLASS", "RBDReference", "URDFParser"):
+        digest, root = hashlib.sha256(), repo / "external" / name
+        for file in sorted(f for f in root.rglob("*") if f.is_file() and not {".git", "__pycache__", ".pytest_cache"} & set(f.relative_to(root).parts)):
+            digest.update(f"{file.relative_to(root)}\0{sha256(file)}\n".encode())
+        external[name] = digest.hexdigest()
+    return dict(commit=git("rev-parse", "HEAD").decode().strip(), external=external, changed=changed + outside,
+                changes_sha256=changes.hexdigest() if changed or outside else None)
+
+
 class Run:
     """An append-only run directory; see ``check.py``."""
 
@@ -357,11 +387,13 @@ class Run:
             raise ValueError(f"{name}: the header no longer matches the matrix: {now} against {spec}")
         (self.folder / "programs" / f"{folder_name(name)}.cu").write_text(source(header, spec))
         state = np.fromfile(path, spec["dtype"]).reshape(BATCH, 3, -1)
-        np.savez(self.folder / "references" / folder_name(name), input_sha256=sha256(path), 
+        np.savez(self.folder / "references" / folder_name(name), input_sha256=sha256(path),
                  **references(spec, state, model(spec["robot"], spec["robot"] not in FIXED)))
+        self.record("prepare", name)
 
     def build(self, name, arch):
         """Compile a program; returns the seconds it took."""
+        began_from = code_identity()
         import grid_codegen
         from grid_codegen.nvcc_flags import kernel_flags
         repo = Path(grid_codegen.__file__).parents[1]
@@ -377,10 +409,19 @@ class Run:
                                                 + "\n" + built.stdout + built.stderr)
         if built.returncode:
             raise RuntimeError(f"{name}: build failed, see {program}.build.log")
+        self.record("build", name, began_from)
         return seconds
 
-    def _append(self, record):
-        with open(self.folder / "ledger.jsonl", "a") as ledger:
+    def record(self, event, name, code=None):
+        """Note the commit in use and the files of a program as they are now."""
+        spec = self.matrix["programs"][name]
+        kinds = PREPARED if event == "prepare" else BUILT
+        self._append(dict(event=event, program=name, code=code or code_identity(),
+                          files={kind: sha256(path) for kind, path in program_files(self.folder, name, spec).items() if kind in kinds}),
+                     "provenance.jsonl")
+
+    def _append(self, record, name="ledger.jsonl"):
+        with open(self.folder / name, "a") as ledger:
             ledger.write(json.dumps(record) + "\n")
             ledger.flush()
             os.fsync(ledger.fileno())
@@ -390,9 +431,8 @@ class Run:
         spec = self.matrix["programs"][name]
         execution = f"{name}@{slots}-{mode}"
         folder = self.folder / "executions" / folder_name(execution)
-        executable = self.folder / "programs" / f"{folder_name(name)}.exe"
-        header, state = (self.folder / "headers" / f"{spec['robot']}_{spec['dtype']}" / "grid.cuh",
-                         self.folder / "inputs" / f"{spec['robot']}_{spec['dtype']}.bin")
+        files = program_files(self.folder, name, spec)
+        executable, header, state = files["executable"], files["header"], files["input"]
         token = secrets.token_hex(16)
         folder.mkdir()
         argv = [str(executable), token, str(state), str(folder / "output.bin"), "checked" if mode == "memcheck" else "guarded"]

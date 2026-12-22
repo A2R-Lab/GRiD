@@ -8,7 +8,9 @@
     python -m test.slot_sweep run RUN [PROGRAM ...]                          GPU
     python -m test.slot_sweep check RUN MATRIX.json                          exit 0 only for a complete, clean run
 
-``check`` takes the matrix from outside the run directory, so a run cannot
+``prepare`` and ``build`` record the commit, local changes and file hashes they worked
+with. ``check`` verifies the files against them and prints them, so a PASS names what
+was tested. ``check`` takes the matrix from outside the run directory, so a run cannot
 shrink what is expected of it. The other steps may be split over several calls;
 an execution that already exists is never repeated or replaced.
 """
@@ -17,7 +19,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from test.slot_sweep.check import check_run, folder_name
+from test.slot_sweep.check import check_run, describe_code, folder_name
 
 
 def main(argv):
@@ -31,6 +33,10 @@ def main(argv):
             return 2
         result = check_run(target, rest[0])
         print(json.dumps(result, indent=1))
+        if "code" in result:
+            print("tested", describe_code(result["code"]))
+            for header, digest in sorted(result["headers"].items()):
+                print(f"tested header {header} {digest}")
         print(f"{'PASS' if result['passed'] else 'FAIL'}: {result.get('passed_cases', 0)} of "
               f"{result.get('expected_cases', 'unknown')} cases, {len(result['failures'])} failures")
         return 0 if result["passed"] else 1

@@ -18,6 +18,7 @@ from test.slot_sweep.check import MODES, SCHEMA, TOLERANCE, Bad, case_ids, check
 from test.slot_sweep.program import Header, Run, inputs, make_matrix, select, source
 
 BATCH, SLOTS = 4, [4, 3, 1]
+CODE = dict(commit="c" * 40, changed=[], changes_sha256=None, external=dict(GLASS="1" * 64))
 PROGRAMS = ["arm/float32/first", "arm/float32/second"]
 MATRIX = Path(__file__).parent / "slot_sweep" / "reduced_slots_718.json"
 
@@ -123,9 +124,12 @@ class Setup:
             values = rng.normal(size=(BATCH, 3))
             name = program.replace("/", "_")
             np.savez(run.folder / "references" / name, input_sha256=sha256(state), **{"pin/shared/out": values, "pin/lite/out": values})
+            (run.folder / "programs" / f"{name}.cu").write_text(f"// source of {program}")
             write_script(run.folder / "programs" / f"{name}.exe", PROGRAM.format(
                 python=sys.executable, repo=str(Path(__file__).resolve().parents[1]), plan=str(plan), batch=BATCH,
                 references=str(run.folder / "references")))
+            run.record("prepare", program, CODE)
+            run.record("build", program, CODE)
         checker = self.folder / "checker"
         write_script(checker, CHECKER.format(python=sys.executable, plan=str(plan)))
         with checker_at(checker):
@@ -157,9 +161,13 @@ def copy(clean, tmp_path):
     return other
 
 
-def test_a_complete_clean_run_passes(clean, capsys):
+def test_a_complete_clean_run_passes_and_names_what_it_tested(clean, capsys):
     assert clean.check() == 0
-    assert "PASS: 4 of 4 cases, 0 failures" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "PASS: 4 of 4 cases, 0 failures" in out
+    assert f"tested commit {'c' * 40} without local changes" in out
+    assert f"tested header arm/float32 {sha256(clean.run_folder / 'headers' / 'arm_float32' / 'grid.cuh')}" in out
+    assert all(sha256(f) in out for f in (clean.run_folder / "programs").glob("*.exe"))
 
 
 def lines(setup):
@@ -210,7 +218,7 @@ def test_a_faulty_execution_fails(copy, clean, fault, capsys):
         plan.write_text(was)
     capsys.readouterr()
     assert copy.check() == 1
-    result = json.loads(capsys.readouterr().out.rsplit("\n", 2)[0])
+    result = json.JSONDecoder().raw_decode(capsys.readouterr().out)[0]
     assert len(result["failures"]) == 1 and name in result["failures"][0] and reason in result["failures"][0], result["failures"]
     assert [p for p, r in result["programs"].items() if r["passed"]] == [p for p in PROGRAMS if not p.endswith(program)]
 
@@ -279,6 +287,76 @@ DAMAGE = {
 def test_a_damaged_run_fails(copy, damage):
     DAMAGE[damage](copy)
     assert copy.check() == 1
+
+
+def rewrite(setup, change):
+    """``change`` applied to every provenance record; None drops it."""
+    path = setup.run_folder / "provenance.jsonl"
+    records = [change(json.loads(line)) for line in path.read_text().splitlines()]
+    path.write_text("".join(json.dumps(r) + "\n" for r in records if r))
+
+
+def overwrite(setup, name):
+    (setup.run_folder / name).write_text("made from some other commit")
+
+
+FIRST = "arm_float32_first"
+IDENTITY = {
+    "header replaced after the run": (lambda s: overwrite(s, "headers/arm_float32/grid.cuh"), "the header file is not the one"),
+    "program replaced after the run": (lambda s: overwrite(s, f"programs/{FIRST}.exe"), "the executable file is not the one"),
+    "source replaced after the run": (lambda s: overwrite(s, f"programs/{FIRST}.cu"), "the source file is not the one"),
+    "input replaced after the run": (lambda s: overwrite(s, "inputs/arm_float32.bin"), "the input file is not the one"),
+    "reference replaced after the run": (lambda s: np.savez(s.run_folder / "references" / FIRST, input_sha256="x"), "the reference file is not the one"),
+    "program deleted": (lambda s: (s.run_folder / f"programs/{FIRST}.exe").unlink(), "the executable file is gone"),
+    "program rebuilt after the run": (lambda s: (overwrite(s, f"programs/{FIRST}.exe"), Run(s.run_folder).record("build", PROGRAMS[0], CODE)),
+                                      "used another program, header or input"),
+    "header regenerated, not rebuilt": (lambda s: (overwrite(s, "headers/arm_float32/grid.cuh"), Run(s.run_folder).record("prepare", PROGRAMS[0], CODE)),
+                                        "built from another header"),
+    "two commits": (lambda s: Run(s.run_folder).record("build", PROGRAMS[0], dict(CODE, commit="d" * 40)), "different code"),
+    "built with local changes": (lambda s: Run(s.run_folder).record("build", PROGRAMS[0], dict(CODE, changed=["a.py"], changes_sha256="e" * 64)), "different code"),
+    "no records, as in older runs": (lambda s: (s.run_folder / "provenance.jsonl").unlink(), "cannot be accepted: prepare a new one"),
+    "empty records": (lambda s: overwrite(s, "provenance.jsonl"), "provenance record"),
+    "a build not recorded": (lambda s: rewrite(s, lambda r: None if r["event"] == "build" and r["program"] == PROGRAMS[0] else r), "no build record"),
+    "a record without its hashes": (lambda s: rewrite(s, lambda r: dict(r, files={})), "unreadable provenance"),
+}
+
+
+@pytest.mark.parametrize("change", IDENTITY)
+def test_a_run_of_unknown_or_changed_files_fails(copy, change, capsys):
+    damage, reason = IDENTITY[change]
+    damage(copy)
+    capsys.readouterr()
+    assert copy.check() == 1
+    out = capsys.readouterr().out
+    assert reason in out and "FAIL" in out
+
+
+def test_local_changes_are_reported(copy, capsys):
+    code = dict(CODE, changed=["grid_codegen/x.py"], changes_sha256="e" * 64)
+    rewrite(copy, lambda r: dict(r, code=code))
+    assert copy.check() == 0
+    assert "with local changes (eeeeeeeeeeeeeeee) in grid_codegen/x.py" in capsys.readouterr().out
+
+
+def test_the_code_identity_follows_the_working_tree(tmp_path, monkeypatch):
+    import subprocess
+    import grid_codegen
+    from test.slot_sweep.program import code_identity
+    git = lambda *a: subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)
+    (tmp_path / "grid_codegen").mkdir()
+    (tmp_path / "grid_codegen" / "__init__.py").write_text("")
+    (tmp_path / "external" / "GLASS").mkdir(parents=True)
+    git("init")
+    git("add", ".")
+    git("commit", "-m", "one")
+    monkeypatch.setattr(grid_codegen, "__file__", str(tmp_path / "grid_codegen" / "__init__.py"))
+    first = code_identity()
+    assert len(first["commit"]) == 40 and first["changed"]  # this file lies outside that checkout
+    (tmp_path / "grid_codegen" / "__init__.py").write_text("x = 1")
+    second = code_identity()
+    assert "grid_codegen/__init__.py" in second["changed"] and second["changes_sha256"] != first["changes_sha256"]
+    (tmp_path / "external" / "GLASS" / "a.hpp").write_text("x")
+    assert code_identity()["external"]["GLASS"] != second["external"]["GLASS"]
 
 
 EMPTY = {
