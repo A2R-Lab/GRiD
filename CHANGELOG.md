@@ -43,6 +43,25 @@ repository. Everything below describes the packaged A2R-Lab releases.
   of a robot with a ball joint, refuse the flag. The timing kernels of the two
   gradients now convert their inputs too. Python calls only use the forms that
   convert. Regenerate headers and rebuild.
+- **C++ template order of the host wrappers (behaviour change).** Every host
+  wrapper now takes `MUJOCO_OUTPUT` between `KIND` and `RESOURCE_TIER`, on every
+  robot: `wrapper<T, ..., KIND, MUJOCO_OUTPUT, RESOURCE_TIER>`. Through 0.7.7 a
+  wrapper without MuJoCo kernels left the flag out. That was every wrapper of a
+  fixed base. On a floating base it was `f_ext_gradient`, `f_ext_gradient_dq`,
+  `inverse_dynamics_regressor_gradient`, `forward_dynamics_armature_gradient`
+  and the multi-target positions; also `inverse_dynamics_gradient`,
+  `forward_dynamics_gradient`, `idsva_so` and `fdsva_so` for a robot with a
+  mimic joint or a skew joint axis, and `inverse_dynamics_gradient` for one with
+  a ball joint. On those, `wrapper<..., KIND, true>` set `RESOURCE_TIER` to 1
+  and returned Pinocchio-convention numbers from `TIER_LITE` with no error. Now
+  the flag does not compile where no kernel converts, and the error names the
+  wrapper. On a fixed base without a ball joint it is accepted and changes
+  nothing, as `output_convention="mujoco"` does in Python. An integer in the
+  flag's place and a Boolean in the tier's place no longer compile, and a tier
+  must be an `int`. **Migration:** a call that passes a tier to one of those
+  wrappers adds `false` before it: `wrapper<..., KIND, tier>` becomes
+  `wrapper<..., KIND, false, tier>`. Python calls are unaffected. Regenerate
+  headers and rebuild.
 - **Compiled robots and prepared consumer artifacts from 0.7.7 and earlier are
   refused and need one rebuild.** They keep the code they were compiled with,
   including the integrator gradient and force map defects fixed below, and GRiD
@@ -71,9 +90,31 @@ repository. Everything below describes the packaged A2R-Lab releases.
   and `register_robot` rebuilds. Each lookup reads the library once, about 3 to
   5 MB for a typical robot and 41 MB for the largest build we have.
 
+- `get_robot`, `build_plan` and `register_robot` refuse a library and
+  `meta.json` copied together from another store entry. Before, the two agreed
+  with each other and could load under the wrong robot name. `meta.json` now
+  names the content key of its entry, and a lookup by name compares
+  `manifest.json` with the entry. A store moved or copied as a whole directory
+  is accepted as before, and one build can still be registered under several
+  names. Entries written by a development build of 0.7.8 are refused once;
+  `register_robot` relinks them from the cached objects. Prepared consumer
+  artifacts are not affected.
+
 - `ConsumerArtifact.compiled` is true when nvcc only linked, for example to
   replace a missing library from cached objects. It was false before, although
   it is documented as "nvcc ran in this call".
+
+- Clearer messages. A closed handle raises `RuntimeError: Cannot use a closed
+  robot handle` on NumPy, JAX and PyTorch. It used to raise `AttributeError:
+  'NoneType' object has no attribute ...`; code that caught `AttributeError` for
+  this case must catch `RuntimeError`. When context creation cannot allocate
+  device memory, the NumPy error says so and points to the `grid_rbd context
+  create:` line on stderr, instead of naming a kernel sync. The hint after a
+  refused launch names `set_threads_per_block(n)`; `set_threads_for` was never a
+  public method. The build notice gives the path of `robot.build.log` while the
+  build runs. `load_robot` explains a missing URDF file as `register_robot`
+  does. A wrong `ee_joint_names` entry is reported under that name, not as a
+  cost frame.
 
 - Fixed direct C++ cost accumulation with MuJoCo output. Raw state,
   end-effector position and center-of-mass costs now rotate only the new
