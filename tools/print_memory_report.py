@@ -11,8 +11,10 @@ may change. It generates the header in a temporary folder and needs no compiler 
 
 With ``--free-bytes`` the report says whether the counted bytes fit. A JAX or PyTorch handle asks its framework for
 one slab and the framework decides on the slab alone, so two outcomes are printed: the largest slab that fits
-together with the tables allocated after it, and the largest slab the framework can grant. Memory that GRiD does
-not request (the CUDA context, the framework's own pool and arrays) is listed and not counted.
+together with the tables allocated after it, and the largest slab the framework can grant. A fit covers the pools
+and the tables only. Memory that GRiD does not request is listed and not counted: the CUDA context, the framework's
+own pool and arrays, and the stacks of the kernels, which the driver reserves at the first launch and which can
+reach many GB on a large robot.
 """
 from __future__ import annotations
 
@@ -104,6 +106,8 @@ def lines(report):
         if "largest_slots" in verdict:
             text += f", largest slot count {verdict['largest_slots']}"
         yield text
+        if verdict["status"] == "counted_bytes_fit":
+            yield "  " + verdict["reason"]
         if "slab" in verdict:
             yield from _slab_lines(verdict["slab"])
         if "fallback" in verdict:

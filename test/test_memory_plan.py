@@ -552,6 +552,28 @@ def test_fit_is_unknown_without_a_budget():
     assert 0 < slab["short_bytes"] == slab["slab"]["largest_grant"]["tables_short_bytes"] < slab["slab"]["tables_bytes"]
 
 
+def test_a_fit_covers_pools_and_tables_and_names_the_kernel_stacks_as_not_counted(tmp_path):
+    """The stacks of the kernels are reserved by the driver at the first launch and can be the largest item of all.
+
+    The report cannot count them (the frame size comes from the compiled kernel), so its wording is pinned here."""
+    fits = ("this covers the pools and the tables only. Memory listed under not_counted is not in the comparison: "
+            "the stacks of the kernels are reserved at the first launch and can reach many GB on a large robot")
+    stacks = {"name": "kernel_thread_stacks", "memory": "device", "bytes": None,
+              "reason": "The driver reserves the stack of a kernel for every thread the device can run, at the first "
+                        "launch of that kernel and whatever the block size. This can reach many GB on a large robot."}
+    for backend in ("numpy", "torch", "jax"):
+        found = report("iiwa14", backend=backend, device_free_bytes=GIB, host_free_bytes=GIB)
+        assert [i for i in found["not_counted"] if "stack" in i["name"] or "stack" in i["reason"]] == [stacks]
+        verdict = found["fit"]["device"]
+        assert (verdict["status"], verdict["reason"]) == ("counted_bytes_fit", fits)
+        assert found["fit"]["host"]["reason"] == "memory listed under not_counted is not in the comparison"
+    for words in ("covers the pools and the tables only", "at the first launch", "h1_2", "2.33 GB in float32", "32.00 GB in float64"):
+        assert words in _memory.__doc__, words
+    printed = subprocess.run([sys.executable, "-W", "ignore", str(REPO / "tools/print_memory_report.py"), "--free-bytes", str(GIB)],
+                             check=True, text=True, capture_output=True, cwd=tmp_path).stdout
+    assert "  " + fits in printed and f"  kernel_thread_stacks (device): {stacks['reason']}" in printed
+
+
 @pytest.mark.parametrize("robot", ROBOTS)
 def test_controls_missing_output_wrong_size_and_unreported_buffer(robot):
     context, = report(robot, workspace_slots=3)["contexts"]

@@ -10,6 +10,16 @@ Every number carries a ``kind``:
 * ``exact``: the bytes the generated code asks its allocator for.
 * ``bound``: at most this many bytes. ``reason`` says what decides the real value.
 * ``observation``: measured on the machine named beside it, not derived.
+
+A ``counted_bytes_fit`` answer covers the pools and the tables only, which is what GRiD asks its
+allocators for. ``not_counted`` lists the rest without a number. The largest item there is the
+stack of the kernels: the driver reserves the local memory of a kernel for every thread the device
+can run, at the first launch of that kernel and whatever the block size, and the process keeps it.
+The frame size comes from the compiled kernel, so nothing here can count it. As an example, measured
+on an RTX 5090 (170 SMs x 1,536 threads) in December 2026: ``crba`` of fixed-base h1_2 reserved
+2.33 GB in float32 at the shared tier (3.58 GB lite, 6.42 GB minimal) and 32.00 GB in float64 at
+shared and lite (20.86 GB minimal), where the launch fails with "out of memory" as soon as anything
+else holds 0.5 GB. A handle still held 20.9 GB after four ``crba`` calls at the minimal tier.
 """
 from __future__ import annotations
 
@@ -25,7 +35,9 @@ _UNSET = "one slot per state, lowered if memory is short"
 
 # The runtime, the driver and the framework add memory GRiD does not request.
 _NOT_COUNTED = (
-    ("cuda_context", "device", "The CUDA context, the kernels of the loaded library, the streams and the thread stacks."),
+    ("cuda_context", "device", "The CUDA context, the kernels of the loaded library and the streams."),
+    ("kernel_thread_stacks", "device", "The driver reserves the stack of a kernel for every thread the device can run, at the first "
+                                       "launch of that kernel and whatever the block size. This can reach many GB on a large robot."),
     ("driver_rounding", "device", "cudaMalloc reserves whole pages. Many small buffers can reserve more than they request."),
     ("framework_pool", "device", "JAX reserves most of the device by default. PyTorch rounds and keeps freed blocks."),
     ("call_results", "device", "JAX and PyTorch hold the inputs and results of each call in their own arrays."),
@@ -183,15 +195,19 @@ def _context(generator, scope, batch, slots, *, lowered=None, slab, source):
     }, sized
 
 
-def _fit(budget, needed, minimum):
+_FITS = "memory listed under not_counted is not in the comparison"
+_FITS_ON_DEVICE = ("this covers the pools and the tables only. Memory listed under not_counted is not in the comparison: "
+                   "the stacks of the kernels are reserved at the first launch and can reach many GB on a large robot")
+
+
+def _fit(budget, needed, minimum, reason=_FITS):
     if budget is None:
         return {"status": "unknown", "reason": "no budget was given"}
     if minimum > budget:
         return {"status": "does_not_fit", "budget_bytes": budget, "short_bytes": minimum - budget}
     if needed > budget:
         return {"status": "needs_fewer_slots", "budget_bytes": budget, "short_bytes": needed - budget}
-    return {"status": "counted_bytes_fit", "budget_bytes": budget, "left_bytes": budget - needed,
-            "reason": "memory listed under not_counted is not in the comparison"}
+    return {"status": "counted_bytes_fit", "budget_bytes": budget, "left_bytes": budget - needed, "reason": reason}
 
 
 def estimate_memory(name: str, urdf_path: str | None = None, *, backend: str = "numpy",
@@ -373,7 +389,7 @@ def _device_fit(generator, scope, batch, contexts, sized, budget, per_buffer):
 
     def per_buffer_fit(device, sized):
         """A default context that the generated code allocates per buffer."""
-        verdict = _fit(budget, device["bytes"] + later, device["minimum_bytes"] + later_least)
+        verdict = _fit(budget, device["bytes"] + later, device["minimum_bytes"] + later_least, _FITS_ON_DEVICE)
         workspace = next((i for i in device["arena"] if i["name"] == "d_workspace"), None)
         if budget is None or others or verdict["status"] == "does_not_fit" or workspace is None or workspace["kind"] == "exact":
             return verdict
@@ -412,7 +428,7 @@ def _device_fit(generator, scope, batch, contexts, sized, budget, per_buffer):
         return {**fallback["fit"], "framework_slab": {"status": "refused_at_one_slot", "short_bytes": rows[-1]["short_bytes"]},
                 "fallback": fallback, "slab": slab}
     if grant is joint:
-        verdict = _fit(budget, default["bytes"] + later, default["minimum_bytes"] + later_least)
+        verdict = _fit(budget, default["bytes"] + later, default["minimum_bytes"] + later_least, _FITS_ON_DEVICE)
         workspace = next((i for i in default["arena"] if i["name"] == "d_workspace"), None)
         if workspace is not None and not others and joint["slots"] < workspace["slots"]:
             verdict.update(status="needs_fewer_slots", largest_slots=joint["slots"])
