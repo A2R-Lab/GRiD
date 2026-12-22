@@ -19,7 +19,9 @@ repository. Everything below describes the packaged A2R-Lab releases.
 - Fixed repeated error reports in builds with `GRID_GPUERRCHK_NO_EXIT`, which
   the Python bindings use. After one failed launch or copy, every later call on
   that thread reported the same error again. Default C++ builds exit at the
-  first error and are not affected. Regenerate headers and rebuild.
+  first error and are not affected. A failed upload or reset of `f_ext` is now
+  reported by the call it belongs to, not by the next one. Regenerate headers
+  and rebuild.
 
 - Fixed `fk_batched` with more than 1024 threads per block, set through
   `set_threads_per_block`. The GPU refused the launch and the call returned the
@@ -39,8 +41,8 @@ repository. Everything below describes the packaged A2R-Lab releases.
   `h_qdd`; zeros there mean a zero `qacc`. `forward_dynamics_gradient` needs
   `USE_QDD_MINV_FLAG=false`. Most `*_single_timing` wrappers, and every wrapper
   of a robot with a ball joint, refuse the flag. The timing kernels of the two
-  gradients now convert their inputs too. Python calls do not use these
-  wrappers. Regenerate headers and rebuild.
+  gradients now convert their inputs too. Python calls only use the forms that
+  convert. Regenerate headers and rebuild.
 - **Compiled robots and prepared consumer artifacts from 0.7.7 and earlier are
   refused and need one rebuild.** They keep the code they were compiled with,
   including the integrator gradient and force map defects fixed below, and GRiD

@@ -74,9 +74,6 @@ numerics it was generated with, its GPU architecture and the JAX and PyTorch
 builds it was compiled against. GRiD compares that record before it loads the
 library, and refuses a library that does not match.
 
-.. The messages of this table are being changed with the store checks of 0.7.8 (lane n-cache). Confirm the
-   exception names and the reasons listed here against the merged code before the release.
-
 .. list-table::
    :header-rows: 1
    :widths: 34 66
@@ -159,9 +156,6 @@ less memory, in order of effort:
 Calls and launches
 ------------------
 
-.. The two launch rows quote the text of 0.7.8.dev0+a3. The launch lane (n-launch) changes the return codes
-   and may reword them: confirm against the merged _core.cpp.
-
 .. list-table::
    :header-rows: 1
    :widths: 42 58
@@ -180,9 +174,10 @@ Calls and launches
    * - ``... must be (batch, nv=N)``
      - ``qd``, ``qdd`` and ``u`` have ``handle.nv`` columns, not ``handle.nq``
        (:doc:`../python/coordinate_conventions`).
-   * - ``CUDA error ... at kernel LAUNCH``, or ``<kernel> launch failed: ...`` on
-       JAX and PyTorch
-     - The GPU refused the launch and nothing was computed. The handles already
+   * - ``CUDA error 701 ... at kernel LAUNCH`` from NumPy, or ``<kernel> launch
+       failed: ...`` on JAX and PyTorch
+     - The GPU refused the launch and nothing was computed. NumPy reports other
+       CUDA errors as ``at kernel launch or sync``. The handles already
        limit the thread count to what the kernel accepts, so look at the
        shared memory: see the next row, and :doc:`../performance/tuning` to
        build with a smaller tier.
