@@ -305,6 +305,11 @@ def _load_artifact(so_path: str, runner_type):
             raise
 
 
+def _smaller_slab_slots(slots):
+    """The workspace slot count to try after a framework refused a slab of ``slots``."""
+    return max(1, slots // 2)
+
+
 class RobotHandle(ConventionMixin):
     """Opaque handle to a compiled per-robot GRiD library.
 
@@ -1289,7 +1294,7 @@ class RobotHandle(ConventionMixin):
                         "install_device_pool: framework allocator could not fit "
                         "even a 1-slot slab — staying on the cudaMalloc path")
                     return 0
-                try_slots = max(1, try_slots // 2)
+                try_slots = _smaller_slab_slots(try_slots)
                 continue
             installed = self._runner.install_owned_device_pool(int(ptr), n, try_slots, buf)
             return n if installed else 0

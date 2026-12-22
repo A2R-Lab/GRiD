@@ -1677,6 +1677,8 @@ class _Arena:
     """
     def __init__(self):
         self.members = {}
+        self.locals = []       # sizing declarations the member sizes name, in order
+        self.fit = {}          # the auto-fit expressions, by the local each one sets
         self.guards = ()
         self.init = [
             "grid_device_pool_t *_pool = (pool != nullptr) ? pool : &grid_device_pool();",
@@ -1699,7 +1701,11 @@ class _Arena:
 
     def dimension(self, line):
         self.init.append(line)
+        self.sizing(line)
+
+    def sizing(self, line):
         self.size.append(line)
+        self.locals.append(line)
 
     @contextmanager
     def guard(self, condition, *, cpp=False, indent=0):
@@ -1766,7 +1772,7 @@ def _workspace(a, gating, condition, keys):
     a.comment("// workspace arena LAST: auto-fit slots to remaining device memory (see struct field).")
     with a.guard(_ag_alloc_expr(keys) if gating else "", cpp=True, indent=4), a.guard(condition, indent=4):
         a.dimension("        const size_t _ws_per_ts = GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()*GRID_WORKSPACE_SLOTS;")
-        a.size.append("        int _ws_slots = ws_slots < 1 ? 1 : (ws_slots < NUM_TIMESTEPS ? ws_slots : NUM_TIMESTEPS);")
+        a.sizing("        int _ws_slots = ws_slots < 1 ? 1 : (ws_slots < NUM_TIMESTEPS ? ws_slots : NUM_TIMESTEPS);")
         a.init.extend([
             "        int _ws_slots = NUM_TIMESTEPS;",
             "        const char *_ws_env = getenv(\"GRID_WORKSPACE_TIMESTEP_SLOTS\");",
@@ -1776,16 +1782,18 @@ def _workspace(a, gating, condition, keys):
             "            size_t _ws_free = 0, _ws_total = 0;",
         ])
         a.call("cudaMemGetInfo", "&_ws_free, &_ws_total", indent=12)
+        a.fit = {"_ws_slots": "(int)(_ws_budget/_ws_per_ts)"}
         if gating:
             a.init.extend([
                 "            size_t _ws_reserve = 0; { const char *_r = getenv(\"GRID_WORKSPACE_RESERVE_MB\"); if (_r != nullptr && atoll(_r) > 0) { _ws_reserve = (size_t)atoll(_r) * 1048576ULL; } }",
                 "            const size_t _ws_budget = (_ws_free > _ws_free/10 + _ws_reserve) ? (_ws_free - _ws_free/10 - _ws_reserve) : 0;  // 10% + absolute reserve headroom",
             ])
         else:
-            a.init.append("            const size_t _ws_budget = _ws_free - _ws_free/10;  // 10% headroom")
+            a.fit["_ws_budget"] = "_ws_free - _ws_free/10"
+            a.init.append("            const size_t _ws_budget = " + a.fit["_ws_budget"] + ";  // 10% headroom")
         a.init.extend([
             "            if (_ws_per_ts*(size_t)NUM_TIMESTEPS > _ws_budget) {",
-            "                _ws_slots = (int)(_ws_budget/_ws_per_ts);",
+            "                _ws_slots = " + a.fit["_ws_slots"] + ";",
             "                if (_ws_slots < 1) { _ws_slots = 1; }  // one slot must fit; else the malloc below fails loudly",
             "            }",
             "        }",
@@ -1973,7 +1981,7 @@ def _arena_plan(self):
 
 
 def gen_init_gridData(self):
-    arena = _arena_plan(self)
+    arena = self.arena_plan = _arena_plan(self)
     # Pinned host staging: page-locked pages let the DMA engine run at full
     # PCIe rate (measured 13.3 GB/s pageable vs ~50 GB/s pinned on gen5) and
     # are a prerequisite for async D2H overlap. cudaMallocHost can exhaust the

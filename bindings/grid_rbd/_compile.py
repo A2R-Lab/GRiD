@@ -166,12 +166,13 @@ def _built_surfaces(header: Path) -> dict[str, bool]:
     return built
 
 
-def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path) -> dict:
+def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path, observe=None) -> dict:
     """Run URDFParser + GRiDCodeGenerator to produce grid.cuh at out_path.
 
     `options` carries the codegen-affecting knobs (floating_base, EE names,
     shared-mem target, linalg backend, etc.). Cosmetic options (cache_dir,
     force_rebuild) are filtered out by the caller before this is invoked.
+    ``observe`` receives the generator after the header is written (`_memory`).
     """
     # Ensure the GRiD submodules are importable. For editable installs, add
     # the repo root to sys.path so URDFParser / GRiDCodeGenerator resolve.
@@ -378,6 +379,9 @@ def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path) 
         raise RuntimeError(
             f"GRiDCodeGenerator.gen_all_code() did not produce {out_path}"
         )
+
+    if observe is not None:
+        observe(cg)
 
     # Capture per-robot constants so the Python side doesn't have to dlopen
     # the .so just to read NUM_JOINTS / NUM_VEL / NUM_EES.

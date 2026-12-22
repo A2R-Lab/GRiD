@@ -639,6 +639,9 @@ def warm_robot(
         code_options["collision_meshes"] = _collision_mesh_identity(urdf_p) if urdf_p else []
         code_options["sphere_overlap_inputs"] = overlap_input_identity()
         code_options.update(sampling)
+    if plan_only == "options":
+        # Internal (_memory): the build identity below imports the frameworks and runs nvcc.
+        return {"cuda_arch": cuda_arch, "code_options": code_options}
     if not plan_only and not code_options.get("launch_config"):
         _warn_if_no_ffi_autotune(name, floating_base)
     import shutil as _shutil

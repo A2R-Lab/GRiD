@@ -148,10 +148,12 @@ def gen_checked_table_tail(self, h_name, d_name, size_expr, ctype, host_freed=Tr
     of `h_name` (size_expr elements of ctype) into a fresh device buffer; on
     any failure every resource acquired by THIS call is released and the
     failed operation is recorded; `*out` is published on success only."""
+    # memory_plan reads the same size expression that the allocation below uses.
+    self.table_sizes = {**getattr(self, "table_sizes", {}), d_name: size_expr + "*sizeof(" + ctype + ")"}
     free_h = ("free(" + h_name + "); ") if host_freed else ""
     self.gen_add_code_lines([
         ctype + " *" + d_name + " = nullptr;",
-        "cudaError_t _e = GRID_CUDA_CALL(cudaMalloc((void**)&" + d_name + "," + size_expr + "*sizeof(" + ctype + ")));",
+        "cudaError_t _e = GRID_CUDA_CALL(cudaMalloc((void**)&" + d_name + "," + self.table_sizes[d_name] + "));",
         "if (_e != cudaSuccess) { " + free_h + "return grid_fail(failed_op, \"cudaMalloc(" + d_name + ")\", _e); }",
         "_e = GRID_CUDA_CALL(cudaMemcpy(" + d_name + "," + h_name + "," + size_expr + "*sizeof(" + ctype + "),cudaMemcpyHostToDevice));",
         free_h.strip() if free_h else "",
