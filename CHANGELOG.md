@@ -47,8 +47,31 @@ repository. Everything below describes the packaged A2R-Lab releases.
   cannot tell from a binary whether it uses them. `load_artifact` raises
   `ArtifactIncompatibleError` and `get_robot` raises `StaleRobotError` before
   anything is loaded. Call `register_robot` again, or rebuild the artifact from
-  its original inputs, then restart the process. A machine without a compiler
-  needs a newly prepared artifact before it upgrades. No cache is deleted.
+  its original inputs, then restart every process that loaded the old build.
+  Nothing in the store is deleted.
+
+  - Without a compiler, build the store with 0.7.8 on another machine for the
+    same GPU architecture, copy the whole directory over, then upgrade.
+  - If others still use 0.7.7 with the same store, give 0.7.8 its own
+    (`cache_dir=` or `GRID_RBD_CACHE_DIR`), or copy the store first. A rebuild
+    points the name at the new build, which 0.7.7 then refuses. To go back,
+    use 0.7.7 with its own store or the copy.
+
+- A consumer store written by 0.6.0 can be rebuilt in place. Since 0.7.0 the
+  build failed on the old `manifest.json`, possibly after compiling everything.
+  The first build now keeps that file as `manifest.schema-1.json` and starts a
+  new one. Old entries stay where they are and are still refused. A manifest
+  that is damaged or from a newer version stops the build before it compiles.
+
+- `get_robot` and `register_robot` check the compiled library before loading
+  it. A `robot.so` that was cut short or copied from another build could crash
+  the process or return wrong numbers. `get_robot` now raises `StaleRobotError`
+  and `register_robot` rebuilds. Each lookup reads the library once, about 3 to
+  5 MB for a typical robot and 41 MB for the largest build we have.
+
+- `ConsumerArtifact.compiled` is true when nvcc only linked, for example to
+  replace a missing library from cached objects. It was false before, although
+  it is documented as "nvcc ran in this call".
 
 - Fixed direct C++ cost accumulation with MuJoCo output. Raw state,
   end-effector position and center-of-mass costs now rotate only the new

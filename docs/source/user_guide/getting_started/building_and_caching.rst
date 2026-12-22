@@ -69,9 +69,10 @@ path in the build notice. Use ``list_registered()`` to inspect named builds.
    * - ``RobotNotRegisteredError``
      - The name is absent.
    * - ``StaleRobotError``
-     - The record is missing or the build has incompatible numerics, wrapper,
-       framework ABI or GPU architecture. Run ``register_robot`` or ``precompile``
-       again with the original source and options.
+     - The record is missing, the build has incompatible numerics, wrapper,
+       framework ABI or GPU architecture, or ``robot.so`` does not match its
+       recorded digest. Run ``register_robot`` or ``precompile`` again with the
+       original source and options.
 
 A named lookup can load a compatible shipped cache without discovering a
 compiler or SDK headers. A numerical fix can invalidate older binaries even
@@ -80,6 +81,8 @@ bases and spherical joints. Rebuild all earlier registrations, including
 fixed arms. For a prepared consumer, ``load_artifact`` raises
 ``ArtifactIncompatibleError`` until you rebuild with ``build_artifact``.
 On a runtime-only machine, deploy the rebuilt cache from the build host.
+While an older GRiD release still uses a store, keep a separate one for the new
+release, or a copy: a rebuild points the name at a build the older release refuses.
 
 .. _compile-on-first-use:
 

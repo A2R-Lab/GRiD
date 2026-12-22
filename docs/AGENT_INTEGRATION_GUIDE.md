@@ -167,7 +167,8 @@ compiled before links from the per-consumer object cache. The artifact, its `gri
 `meta.json`, `build_inputs.json` and `build.log` are staged together and published under
 `consumers/<consumer>/store/<content_key>/`, and the consumer's manifest binds the name under
 a lock. `grid_rbd.load_artifact("hjcd", "panda")` returns a prepared artifact without a
-toolchain, refusing one recorded for another device or key schema;
+toolchain, refusing one recorded for another device or key schema; the first build over
+a GRiD 0.6.0 store keeps its list as `manifest.schema-1.json` and leaves its entries alone;
 `build_artifact(..., plan_only=True)` reports what a build would use and whether it is
 already there. Checking a cached plan performs dependency preprocessing; a cold
 plan does not generate or compile. `grid_rbd.list_artifacts("hjcd")` lists the manifest. The gate is
@@ -531,7 +532,7 @@ activations and terms. See `examples/cuda/wrapper_types.md`.
 | Symptom | Cause and remedy |
 |---------|------------------|
 | `RobotNotRegisteredError` from `get_robot` | the cache is not warm and no `urdf_path=` was given; pass `urdf_path=` (compile on miss), run `register_robot` / `precompile` first, or ship the cache dir |
-| `StaleRobotError` from `get_robot` | the manifest names a build this `grid_rbd` cannot load (older wrapper / torch-jax ABI / GPU arch, or a pre-2026-09-22 entry with no build record); re-run `register_robot` / `precompile`; byte-identical sources re-hit the store without `nvcc` |
+| `StaleRobotError` from `get_robot` | the manifest names a build this `grid_rbd` cannot load (older wrapper / torch-jax ABI / GPU arch, or a pre-2026-09-22 entry with no build record), or `robot.so` does not match its recorded digest; re-run `register_robot` / `precompile`; byte-identical sources re-hit the store without `nvcc` |
 | "symbol missing" / "not built into this `.so`" | you used `algorithm_list=` and called a method outside the subset; add it and rebuild. Same on all three surfaces |
 | torch "no kernel image available for sm_120" | the backward VJP runs torch's own CUDA kernels, so the installed torch wheel must support the GPU arch (e.g. RTX 5090 / sm_120 needs a cu128+ build; cu124 maxes at sm_90). The receipt ran a cu128 wheel on a CUDA 13.2 toolkit; other torch wheels are untested. The GRiD kernels themselves are always nvcc-built for the detected arch |
 | torch `capture()` during stream capture | `capture()` runs a mandatory off-graph warmup for one-time device setup (the >48 KB dynamic-smem opt-in) before recording; do not call methods cold inside your own `torch.cuda.graph` context |
