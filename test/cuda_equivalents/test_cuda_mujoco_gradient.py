@@ -6,6 +6,7 @@ independent numpy reference, and nvcc must reject each call that has no MuJoCo k
 test/test_mujoco_flag_forwarding.py reads the same rules from the generated text, for every
 wrapper; this module launches the kernels."""
 import contextlib
+import functools
 import io
 import re
 import shutil
@@ -28,28 +29,29 @@ pytestmark = [pytest.mark.cuda_equivalence, pytest.mark.robot_smoke, pytest.mark
 HERE = Path(__file__).parent
 RUNNER = HERE / "cuda_mujoco_gradient_runner.cu"
 STATES = 5
-TOLERANCE = 2e-3
+TOLERANCE = {"float32": 2e-3, "float64": 1e-9}
+# Where the scratch of the inverse dynamics gradient leaves shared memory depends on the
+# robot and the precision. Its mass matrix once got a null pointer there.
+CELLS = ["go2-float32-SHARED", "go2-float32-MINIMAL", "go2-float64-MINIMAL", "fetch-float64-LITE"]
 BUFFER = {"inverse_dynamics": "c", "inverse_dynamics_gradient": "dc_du", "forward_dynamics_gradient": "df_du"}
 
 
-@pytest.fixture(scope="module")
-def reference():
-    return model("go2", True)
+@functools.lru_cache(None)
+def reference_model(robot):
+    return model(robot, True)
 
 
-@pytest.fixture(scope="module")
-def folder(tmp_path_factory):
-    folder = tmp_path_factory.mktemp("mujoco_gradient")
+def generated(robot, folder):
     with contextlib.redirect_stdout(io.StringIO()):
-        GRiDCodeGenerator(URDFParser().parse(str(robot_urdf("go2")), floating_base=True)).gen_all_code(
+        GRiDCodeGenerator(URDFParser().parse(str(robot_urdf(robot)), floating_base=True)).gen_all_code(
             algorithm_list=list(BUFFER), enable_mujoco_kernels=True, output_path=str(folder / "grid.cuh"))
     return folder
 
 
-def inputs(nq):
+def inputs(nq, dtype):
     """``[state][q | qd | u | qdd][nq]`` in MuJoCo's convention, away from the identity rotation."""
     rng = np.random.default_rng(1222)
-    x = rng.uniform(-0.8, 0.8, (STATES, 4, nq)).astype(np.float32)
+    x = rng.uniform(-0.8, 0.8, (STATES, 4, nq)).astype(dtype)
     x[:, 1:, -1] = 0  # velocities, forces and accelerations are one shorter than q
     x[:, 0, 3:7] = rng.standard_normal((STATES, 4)) + [1, 0, 0, 0]
     x[:, 0, 3:7] /= np.linalg.norm(x[:, 0, 3:7], axis=1, keepdims=True)
@@ -79,14 +81,15 @@ def repeated(name, row, repetition, first):
     return row
 
 
-@pytest.fixture(scope="module", params=["SHARED-plain", "SHARED-memcheck", "MINIMAL-plain", "MINIMAL-memcheck"])
-def launched(request, folder, reference):
-    tier, mode = request.param.split("-")
+@pytest.fixture(scope="module", params=[f"{cell}-{mode}" for cell in CELLS for mode in ("plain", "memcheck")])
+def launched(request, tmp_path_factory):
+    robot, dtype, tier, mode = request.param.split("-")
+    folder, reference = generated(robot, tmp_path_factory.mktemp("mujoco_gradient")), reference_model(robot)
     exe, _ = cached_nvcc_executable(
         [RUNNER], [*kernel_flags(), "-lineinfo", f"-arch=sm_{_detect_cuda_arch()}", "-DGRID_GPUERRCHK_NO_EXIT",
-                   f"-DGRID_DEFAULT_RESOURCE_TIER=TIER_{tier}"],
+                   f"-DGRID_DEFAULT_RESOURCE_TIER=TIER_{tier}", f"-DREAL={dtype.replace('float32', 'float').replace('float64', 'double')}"],
         exe_name="mujoco_gradient", fallback_dir=folder, include_dirs=[folder], what="MuJoCo gradient runner")
-    x = inputs(reference.robot.get_num_pos())
+    x = inputs(reference.robot.get_num_pos(), dtype)
     (folder / "in.bin").write_bytes(x.tobytes())
     command = [str(exe), str(folder / "in.bin"), str(folder / "out.bin"), str(STATES)]
     if mode == "memcheck":
@@ -95,24 +98,24 @@ def launched(request, folder, reference):
     log = ran.stdout + ran.stderr
     assert ran.returncode == 0 and re.search(r"^OK$", ran.stdout, re.M), log[-3000:]
     assert mode == "plain" or clean_summary("memcheck") in log, log[-3000:]
-    values, at, out = np.fromfile(folder / "out.bin", np.float32), 0, {}
+    values, at, out = np.fromfile(folder / "out.bin", dtype), 0, {}
     for name, count in re.findall(r"^launched (\w+) (\d+)$", ran.stdout, re.M):
         out.setdefault(name, []).append(values[at:at + int(count)])
         at += int(count)
     assert at == values.size and len(out) == 8
-    return x, out
+    return x, out, reference, TOLERANCE[dtype]
 
 
-def close(got, want):
+def close(got, want, tolerance):
     assert np.isfinite(got).all()
     error = np.abs(got - want).max() / np.abs(want).max()
-    assert error < TOLERANCE, error
+    assert error < tolerance, error
 
 
 @pytest.mark.parametrize("name", BUFFER)
 @pytest.mark.parametrize("form", ["", "_compute_only"])
-def test_every_state_has_the_mujoco_answer(launched, reference, name, form):
-    x, out = launched
+def test_every_state_has_the_mujoco_answer(launched, name, form):
+    x, out, reference, tolerance = launched
     nv = reference.robot.get_num_vel()
     got = out[name + form][0].reshape(STATES, -1)
     if name == "inverse_dynamics":
@@ -122,23 +125,23 @@ def test_every_state_has_the_mujoco_answer(launched, reference, name, form):
         # The answer this wrapper must not give: the same numbers read as Pinocchio's. It has
         # to lie well outside the tolerance, or the check below could not tell the two apart.
         other = expected(reference, name, row, mujoco=False)
-        assert np.abs(want - other).max() > 10 * TOLERANCE * np.abs(want).max()
-        close(values, want)
+        assert np.abs(want - other).max() > 10 * tolerance * np.abs(want).max()
+        close(values, want, tolerance)
 
 
 @pytest.mark.parametrize("name", ["inverse_dynamics_gradient", "forward_dynamics_gradient"])
-def test_a_timing_kernel_repeats_the_mujoco_computation(launched, reference, name):
+def test_a_timing_kernel_repeats_the_mujoco_computation(launched, name):
     """The second repetition starts from the caller's inputs again, converted once."""
-    x, out = launched
+    x, out, reference, tolerance = launched
     once, twice = out[name + "_single_timing"]
-    close(once, expected(reference, name, repeated(name, x[0], 0, 0.0)))
-    close(twice, expected(reference, name, repeated(name, x[0], 1, float(once[0]))))
+    close(once, expected(reference, name, repeated(name, x[0], 0, 0.0)), tolerance)
+    close(twice, expected(reference, name, repeated(name, x[0], 1, float(once[0]))), tolerance)
 
 
-def test_nvcc_rejects_a_call_without_a_mujoco_kernel(folder, tmp_path):
+def test_nvcc_rejects_a_call_without_a_mujoco_kernel(tmp_path):
     """Each refused call is an error of its own that names a supported one."""
     ran = subprocess.run([shutil.which("nvcc"), *kernel_flags(), f"-arch=sm_{_detect_cuda_arch()}", "-DREFUSED",
-                          f"-I{folder}", "-c", str(RUNNER), "-o", str(tmp_path / "refused.o")],
+                          f"-I{generated('go2', tmp_path)}", "-c", str(RUNNER), "-o", str(tmp_path / "refused.o")],
                          capture_output=True, text=True)
     log = ran.stdout + ran.stderr
     assert ran.returncode != 0
