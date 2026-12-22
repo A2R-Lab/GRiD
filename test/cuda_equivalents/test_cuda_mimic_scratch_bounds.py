@@ -15,7 +15,6 @@ overrun was of that hidden kind.
 """
 import contextlib
 import io
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -27,6 +26,7 @@ from grid_codegen import GRiDCodeGenerator
 from grid_codegen.nvcc_flags import kernel_flags
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 from test.cuda_equivalents.executable_cache import cached_nvcc_executable
+from test.cuda_equivalents.sanitizer import clean_summary, sanitizer_command
 from test.cuda_equivalents.mimic_scratch_model import scratch_last, write_follower_chain
 from test.cuda_equivalents.polynomial_coupling_model import write_polynomial_chain
 
@@ -113,9 +113,7 @@ def test_fixed_base_mimic_kernels_stay_inside_their_arenas(tmp_path, name, layou
             np.testing.assert_array_equal(values.view(np.uint8), baseline.view(np.uint8))
         baseline = values
 
-    sanitizer = shutil.which('compute-sanitizer')
-    assert sanitizer, 'CUDA acceptance requires compute-sanitizer on the capable box'
-    values, log = run([sanitizer, '--tool', 'memcheck', '--error-exitcode', '86'], tmp_path / 'memcheck.bin')
+    values, log = run(sanitizer_command(), tmp_path / 'memcheck.bin')
     (tmp_path / 'memcheck.log').write_text(log)
-    assert 'ERROR SUMMARY: 0 errors' in log, log
+    assert clean_summary() in log, log
     np.testing.assert_array_equal(values.view(np.uint8), baseline.view(np.uint8))

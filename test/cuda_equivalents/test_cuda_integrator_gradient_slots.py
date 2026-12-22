@@ -9,7 +9,6 @@ resource tier, and must reproduce the shared-tier answer bit for bit.
 import contextlib
 import io
 import os
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -21,6 +20,7 @@ from grid_codegen import GRiDCodeGenerator
 from grid_codegen.nvcc_flags import kernel_flags
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 from test.cuda_equivalents.executable_cache import cached_nvcc_executable
+from test.cuda_equivalents.sanitizer import clean_summary, sanitizer_command
 
 pytestmark = [pytest.mark.cuda_equivalence, pytest.mark.robot_smoke]
 
@@ -57,8 +57,6 @@ def test_integrator_gradients_use_one_slice_per_block(tmp_path, name, dtype, int
     if floating:
         state[:, 0, 3:7] /= np.linalg.norm(state[:, 0, 3:7], axis=1, keepdims=True)
     state.tofile(tmp_path / 'input.bin')
-    sanitizer = shutil.which('compute-sanitizer')
-    assert sanitizer, 'CUDA acceptance requires compute-sanitizer on the capable box'
 
     def run(slots, prefix, label):
         env = dict(os.environ, GRID_WORKSPACE_TIMESTEP_SLOTS=str(slots))
@@ -74,10 +72,9 @@ def test_integrator_gradients_use_one_slice_per_block(tmp_path, name, dtype, int
     baseline, _ = run(BATCH, [], 'plain')
     baseline = baseline[:1]  # the shared tier with one slice per state
     for slots in SLOTS:
-        for label, prefix in (('plain', []), ('checked', [
-                sanitizer, '--tool', 'memcheck', '--error-exitcode', '86'])):
+        for label, prefix in (('plain', []), ('checked', sanitizer_command())):
             values, log = run(slots, prefix, label)
             if prefix:
-                assert 'ERROR SUMMARY: 0 errors' in log, log[-4000:]
+                assert clean_summary() in log, log[-4000:]
             np.testing.assert_array_equal(values, np.broadcast_to(baseline, values.shape),
                                           err_msg=f'{name} {dtype} {integrator} slots={slots} {label}')

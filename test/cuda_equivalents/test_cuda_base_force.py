@@ -1,7 +1,6 @@
 """Native full-force plant values and complete first derivatives, not timing."""
 from grid_codegen.nvcc_flags import kernel_flags
 from pathlib import Path
-import shutil
 import subprocess
 import numpy as np
 import pytest
@@ -10,6 +9,7 @@ from grid_codegen import GRiDCodeGenerator
 from test.cuda_equivalents.free_body_contract import URDF, cases, step, step_jacobian, rotor_map
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 from test.cuda_equivalents.executable_cache import cached_nvcc_executable
+from test.cuda_equivalents.sanitizer import clean_summary, sanitizer_command
 
 pytestmark = [pytest.mark.cuda_equivalence, pytest.mark.floating_base, pytest.mark.robot_smoke]
 
@@ -61,15 +61,12 @@ def test_base_force_native_first_order(free_body, semi):
             if baseline is not None:
                 np.testing.assert_array_equal(actual.view(np.uint8),baseline.view(np.uint8))
             baseline = actual
-        sanitizer = shutil.which('compute-sanitizer')
-        assert sanitizer, 'strict CUDA acceptance requires compute-sanitizer'
         for tool in ('memcheck','synccheck','racecheck'):
             output = path/f'{tool}-{semi}-{dt0}.bin'
-            result = subprocess.run([sanitizer,'--tool',tool,'--error-exitcode','86',str(exe),
+            result = subprocess.run([*sanitizer_command(tool),str(exe),
                 str(path/'input.bin'),str(output),'17',str(int(semi)),repr(dt)],capture_output=True,text=True)
             log = result.stdout+result.stderr
             (path/f'{tool}-{semi}-{dt0}.log').write_text(log)
             assert result.returncode==0,log
-            summary = 'RACECHECK SUMMARY: 0 hazards displayed (0 errors, 0 warnings)' if tool=='racecheck' else 'ERROR SUMMARY: 0 errors'
-            assert summary in log,log
+            assert clean_summary(tool) in log,log
             np.testing.assert_array_equal(np.fromfile(output,dtype).view(np.uint8),baseline.view(np.uint8))

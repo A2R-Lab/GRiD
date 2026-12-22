@@ -10,7 +10,6 @@ wrapper without a GPU.
 import contextlib
 import io
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -23,6 +22,7 @@ from grid_codegen import GRiDCodeGenerator
 from grid_codegen.nvcc_flags import kernel_flags
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 from test.cuda_equivalents.executable_cache import cached_nvcc_executable
+from test.cuda_equivalents.sanitizer import clean_summary, sanitizer_command
 
 pytestmark = [pytest.mark.cuda_equivalence, pytest.mark.robot_smoke, pytest.mark.floating_base]
 
@@ -45,18 +45,16 @@ def launch(tmp_path_factory):
         [*kernel_flags(), "-lineinfo", f"-arch=sm_{_detect_cuda_arch()}", "-DGRID_GPUERRCHK_NO_EXIT",
          "-DGRID_DEFAULT_RESOURCE_TIER=TIER_MINIMAL"],
         exe_name="launch_shape", fallback_dir=folder, include_dirs=[folder], what="launch shape runner")
-    sanitizer = shutil.which("compute-sanitizer")
-    assert sanitizer, "CUDA acceptance requires compute-sanitizer on the capable box"
 
     def run(which, blocks, slots, *, memcheck=True, threads=64):
         output = folder / "out.bin"
         output.unlink(missing_ok=True)
-        command = [sanitizer, "--tool", "memcheck", "--error-exitcode", "86"] if memcheck else []
+        command = sanitizer_command() if memcheck else []
         ran = subprocess.run([*command, str(exe), which, *map(str, blocks), str(slots), str(output), str(threads)],
                              capture_output=True, text=True)
         log = ran.stdout + ran.stderr
         assert ran.returncode == 0 and "OK" in ran.stdout, log[-4000:]
-        assert not memcheck or "ERROR SUMMARY: 0 errors" in log, log[-4000:]
+        assert not memcheck or clean_summary() in log, log[-4000:]
         row, used, error = map(int, re.search(r"^row=(\d+) used=(\d+) error=(\d+)$", ran.stdout, re.M).groups())
         host, device = np.fromfile(output, np.float32).reshape(2, BATCH, row)[:, :, :used]
         return host, device, error, log
