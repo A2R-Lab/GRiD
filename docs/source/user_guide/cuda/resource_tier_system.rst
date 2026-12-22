@@ -61,10 +61,13 @@ arguments in one order:
 
 .. code-block:: text
 
-   wrapper<T, [flags of the operation], [USE_COMPRESSED_MEM], KIND, [MUJOCO_OUTPUT], [RESOURCE_TIER]>
+   wrapper<T, [flags of the operation], [USE_COMPRESSED_MEM], KIND, MUJOCO_OUTPUT, [RESOURCE_TIER]>
 
-``KIND`` is the ``gridDataKind`` of the ``gridData`` passed in. Every argument
-after ``T`` has a default, so most calls stop early:
+``KIND`` is the ``gridDataKind`` of the ``gridData`` passed in. The order is
+the same for every robot, fixed or floating, so one source file serves both.
+The aggregate wrappers (``all_dynamics``, ``kinematics_only`` and the like)
+stop at ``KIND``. Every argument after ``T`` has a default, so most calls stop
+early:
 
 .. code-block:: cuda
 
@@ -74,16 +77,45 @@ after ``T`` has a default, so most calls stop early:
    // the Pinocchio convention at TIER_LITE: the flag comes before the tier
    grid::inverse_dynamics_gradient<float, true, false, grid::GRID_DATA_ALL, false, grid::TIER_LITE>(d, m, nullptr, g, N, blocks, threads, streams);
 
-On a floating base every wrapper that takes a tier declares
-``MUJOCO_OUTPUT`` before it, also where no kernel returns the MuJoCo
-convention: the gradients of the external-force and regressor operations and
-the multi-target positions on every robot, the first- and second-order
-dynamics gradients on a robot with a mimic joint or a skew joint axis, and
-every wrapper of a robot with a ball joint. There ``MUJOCO_OUTPUT=true`` does
-not compile, and the ``static_assert`` names the wrapper and the supported
-call. Before 0.7.8 those wrappers left the flag out, so the ``true`` of
-``wrapper<..., KIND, true>`` was read as ``RESOURCE_TIER`` 1 (``TIER_LITE``)
-and the call returned the Pinocchio convention without an error.
+What ``MUJOCO_OUTPUT=true`` does depends on the robot:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Robot
+     - ``MUJOCO_OUTPUT=true``
+   * - Floating base, no mimic joint, skew joint axis or ball joint
+     - The MuJoCo kernels. ``f_ext_gradient``, ``f_ext_gradient_dq``,
+       ``inverse_dynamics_regressor_gradient``,
+       ``forward_dynamics_armature_gradient`` and the multi-target positions
+       have none and do not compile with the flag. Nor do some flag
+       combinations (``inverse_dynamics`` and its gradient need
+       ``USE_QDD_FLAG=true``) and some ``_single_timing`` forms.
+   * - Floating base with a mimic joint or a skew joint axis
+     - As above, and the first- and second-order dynamics gradients
+       (``inverse_dynamics_gradient``, ``forward_dynamics_gradient``,
+       ``idsva_so``, ``fdsva_so``) do not compile with the flag.
+   * - Any base with a ball joint
+     - Does not compile: no kernel reorders the quaternion of a ball joint.
+   * - Fixed base without a ball joint
+     - Accepted, and the same kernels run. The two conventions differ in the
+       free root and in ball joints only, so the numbers are the same, as with
+       ``output_convention="mujoco"`` on the Python handles.
+
+Where the flag does not compile, the ``static_assert`` names the wrapper and
+the supported call.
+
+.. note::
+
+   Before 0.7.8 a wrapper without MuJoCo kernels left the flag out of its
+   template: every wrapper of a fixed base, and on a floating base the ones
+   listed above. There the tier followed ``KIND`` directly, and the ``true``
+   of ``wrapper<..., KIND, true>`` was read as ``RESOURCE_TIER`` 1
+   (``TIER_LITE``): the call returned the Pinocchio convention without an
+   error. A call that passes a tier to such a wrapper now needs the flag
+   before it: ``wrapper<..., KIND, tier>`` becomes
+   ``wrapper<..., KIND, false, tier>``. The old spelling does not compile.
 
 A wrapper also checks the type of these two arguments, because C++ converts a
 Boolean to a tier and a tier to a Boolean without a diagnostic. An integer in

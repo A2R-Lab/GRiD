@@ -665,6 +665,11 @@ def gen_mjx_refusals(self, name, host_name, mujoco_needs=None, served=True):
     if self.robot.robot_has_spherical():
         self.gen_add_code_line(f'static_assert(!MUJOCO_OUTPUT, "{host_name}: the kernels do not reorder the quaternion of a ball joint. '
                                f'Call {host_name}<...> without MUJOCO_OUTPUT and convert its inputs and outputs.");')
+    elif not self.robot.floating_base:
+        # The two conventions differ in the free root and in ball joints only. Without either
+        # the flag changes nothing, as on the Python handles (_surface_common._mjx_active,
+        # test/python_wrappers/test_mjx_fixed_base_noop.py), and the kernels are the same.
+        return
     elif not served:
         self.gen_add_code_line(f'static_assert(!MUJOCO_OUTPUT, "{host_name}: no kernel of this wrapper returns the MuJoCo convention '
                                f'on this robot. Call {host_name}<...> with MUJOCO_OUTPUT=false and convert its inputs and outputs.");')
@@ -681,9 +686,10 @@ def host_declares_mujoco(self, mujoco=None):
     """Whether a host wrapper of this robot has the MUJOCO_OUTPUT template parameter.
 
     ``mujoco`` is the argument of gen_host_wrapper. A wrapper that forwards its template
-    arguments to another one passes the flag exactly when this holds for the callee."""
-    mjx_host = self.robot.floating_base if mujoco is None else mujoco
-    return bool(mjx_host or self.robot.floating_base)
+    arguments to another one passes the flag exactly when this holds for the callee.
+    Every wrapper has it, on a fixed base too, so that one call is spelled the same for
+    every robot."""
+    return True
 
 
 def gen_host_wrapper(self, spec, single_call_timing, compute_only, *, kind_rule="dynamics",
@@ -699,10 +705,11 @@ def gen_host_wrapper_head(self, name, func_def_start, func_def_end, kind_rule="d
     """Write template parameters in ABI order and enforce the requested gridData kind.
 
     ``mujoco`` says whether the kernels of this wrapper take MUJOCO_OUTPUT, and is returned.
-    Every wrapper of a floating robot declares the flag, between KIND and RESOURCE_TIER, so
-    that ``wrapper<..., KIND, true>`` asks for the MuJoCo convention on each of them. One whose
-    kernels do not take it refuses the flag: without the declaration the ``true`` was read as
-    RESOURCE_TIER 1 and the call returned the Pinocchio convention."""
+    Every wrapper declares the flag, between KIND and RESOURCE_TIER, so that
+    ``wrapper<..., KIND, true>`` asks for the MuJoCo convention on each of them. On a floating
+    base one whose kernels do not take it refuses the flag: without the declaration the
+    ``true`` was read as RESOURCE_TIER 1 and the call returned the Pinocchio convention. On a
+    fixed base the flag changes nothing, unless a ball joint refuses it (gen_mjx_refusals)."""
     mjx_host = self.robot.floating_base if mujoco is None else mujoco
     declared = host_declares_mujoco(self, mujoco)
     params = "typename T, " + extra_tparams

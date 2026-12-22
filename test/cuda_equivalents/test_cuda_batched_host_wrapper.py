@@ -123,7 +123,7 @@ def test_cuda_batched_host_wrapper_matches_reference(tmp_path, robot_id, base_mo
         assert profile == robot_id
         for symbol in ("MINV", "CRBA"):
             assert f"struct launch_cfg<GRID_ALGO_{symbol}>" in header_txt
-    defines = ["GRID_TEST_FLOATING"] if base_mode == "floating" else []
+    defines = []
     if "GRID_HAS_CRBA" in header_txt or "crba(" in header_txt:
         defines.append("GRID_HAS_CRBA")
     executable, cmd = _compile_runner(build_dir, defines)

@@ -1,4 +1,4 @@
-"""``wrapper<..., KIND, true>`` asks nvcc for the MuJoCo convention on every floating robot.
+"""``wrapper<..., KIND, true>`` asks nvcc for the MuJoCo convention on every robot.
 
 A wrapper whose kernels have no MuJoCo convention used to leave the flag out of its template.
 The ``true`` of that call was then read as RESOURCE_TIER 1 and the Pinocchio convention came
@@ -38,7 +38,12 @@ REFUSED = {
     "h1_2": {"FIRST_ORDER": (FIRST, NO_KERNEL), "FORWARD": (FORWARD, NO_KERNEL), "SECOND_ORDER": (SECOND, NO_KERNEL),
              "UNCONVERTED": (UNCONVERTED, NO_KERNEL)},
     "ball": {"FIRST_ORDER": (FIRST, BALL_JOINT), "FORWARD": (FORWARD, BALL_JOINT)},
+    "fixed-ball": {"FIRST_ORDER": (FIRST, BALL_JOINT), "FORWARD": (FORWARD, BALL_JOINT)},
 }
+# robot: its description, whether its base floats, and the generator's options.
+MODELS = {"ball": (BALL, True, dict(algorithm_list=BALL_ALGORITHMS)),
+          "fixed-ball": (BALL.with_name("spherical_arm.urdf"), False, dict(algorithm_list=BALL_ALGORITHMS)),
+          "iiwa14": (robot_urdf("iiwa14"), False, {})}
 
 
 @pytest.fixture(scope="module")
@@ -48,9 +53,9 @@ def header(tmp_path_factory):
     def make(robot):
         if robot not in made:
             made[robot] = folder = tmp_path_factory.mktemp(robot)
-            urdf, options = (BALL, dict(algorithm_list=BALL_ALGORITHMS)) if robot == "ball" else (robot_urdf(robot), {})
+            urdf, floating, options = MODELS.get(robot) or (robot_urdf(robot), True, {})
             with contextlib.redirect_stdout(io.StringIO()):
-                GRiDCodeGenerator(URDFParser().parse(str(urdf), floating_base=True)).gen_all_code(
+                GRiDCodeGenerator(URDFParser().parse(str(urdf), floating_base=floating)).gen_all_code(
                     output_path=str(folder / "grid.cuh"), **options)
         return made[robot]
     return make
@@ -113,11 +118,12 @@ STANDARDS = [CXX_STANDARD_FLAG, "-std=c++20"]
 ID = "grid::inverse_dynamics{}<float, {}, false, (grid::gridDataKind)0, {}>"
 
 
+@pytest.mark.parametrize("robot", ["go2", "iiwa14"])
 @pytest.mark.parametrize("standard", STANDARDS)
-def test_a_tier_after_the_flag_selects_that_tier(header, standard):
+def test_a_tier_after_the_flag_selects_that_tier(header, standard, robot):
     """As an integer, as a named constant, as a launch profile's constant, by default, and
-    through the address of the wrapper."""
-    folder = header("go2")
+    through the address of the wrapper. The same source for a floating and a fixed base."""
+    folder = header(robot)
     ran = compile_probe(folder, ["TIERS"], "tiers" + standard[-2:], standard)
     assert ran.returncode == 0, (ran.stdout + ran.stderr)[-3000:]
     found = instantiated(folder / f"tiers{standard[-2:]}.o")
@@ -130,15 +136,24 @@ def test_a_tier_after_the_flag_selects_that_tier(header, standard):
     hosts = {f for f in found if "gridDataKind" in f}
     assert len(hosts) == len(wanted) + 1, sorted(hosts)
     # Each instantiation launches the kernel of its own tier and convention.
-    for tier, flag in ((1, "false"), (2, "true"), (0, "false"), (0, "true"), (2, "false")):
-        assert f"grid::inverse_dynamics_kernel<float, {tier}, {flag}>" in found, (tier, flag, sorted(found))
+    if robot == "go2":
+        for tier, flag in ((1, "false"), (2, "true"), (0, "false"), (0, "true"), (2, "false")):
+            assert f"grid::inverse_dynamics_kernel<float, {tier}, {flag}>" in found, (tier, flag, sorted(found))
+    else:
+        # On a fixed base both conventions are the same numbers and the same kernel.
+        kernels = {f for f in found if "_kernel" in f}
+        assert kernels and not [k for k in kernels if "true" in k], sorted(kernels)
+        for tier in (0, 1, 2):
+            assert f"grid::inverse_dynamics_kernel<float, {tier}, false>" in kernels, (tier, sorted(kernels))
 
 
+@pytest.mark.parametrize("robot", ["go2", "iiwa14"])
 @pytest.mark.parametrize("standard", STANDARDS)
-def test_an_argument_of_the_wrong_type_does_not_compile(header, standard):
+def test_an_argument_of_the_wrong_type_does_not_compile(header, standard, robot):
     """An integer is not a flag and a Boolean is not a tier. As ``bool`` and ``int`` parameters
-    each took the other: ``wrapper<..., KIND, 1>`` was the MuJoCo convention at the default tier."""
-    ran = compile_probe(header("go2"), ["WRONG_KIND"], "wrong", standard)
+    each took the other: ``wrapper<..., KIND, 1>`` was the MuJoCo convention at the default tier.
+    On a fixed base ``wrapper<..., KIND, tier>`` was the order before 0.7.8."""
+    ran = compile_probe(header(robot), ["WRONG_KIND"], "wrong", standard)
     log = ran.stdout + ran.stderr
     assert ran.returncode != 0, "the calls compiled"
     flag = "MUJOCO_OUTPUT takes true or false, and was given a value of another type"

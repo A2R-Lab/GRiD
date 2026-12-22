@@ -175,13 +175,33 @@ def test_a_floating_robot_with_a_ball_joint_refuses_the_flag(tmp_path):
     assert not accepted, sorted(set(accepted))
 
 
-def test_a_fixed_base_wrapper_has_no_flag(tmp_path):
-    """Its tier refuses a Boolean all the same."""
+def test_a_fixed_base_wrapper_takes_the_flag_and_launches_the_same_kernels(tmp_path):
+    """The template arguments are those of a floating robot, so one call is spelled the same
+    on both. Without a free root or a ball joint the two conventions are the same numbers
+    (the Python handles: test/python_wrappers/test_mjx_fixed_base_noop.py), so no call is
+    refused and nothing in a wrapper depends on the flag."""
     header = generate(tmp_path, robot_urdf("iiwa14"), False)
-    assert len(header.hosts) > 50 and not flagged(header) and not misforwarded(header)
-    assert len(tiered(header)) > 50
-    for name in tiered(header):
-        assert header.hosts[name].types["RESOURCE_TIER"] == "auto" and "decltype(RESOURCE_TIER), int>" in header.hosts[name].body, name
+    assert len(tiered(header)) > 50 and not misplaced(header) and not misforwarded(header)
+    assert set(tiered(header)) <= set(flagged(header))
+    forwarded = re.compile(r"\b\w+<[^;{}()]*\bMUJOCO_OUTPUT\b[^;{}()]*>\(\s*hd_data\s*,")
+    for name in flagged(header):
+        host = header.hosts[name]
+        assert host.types["MUJOCO_OUTPUT"] == "auto" and "decltype(MUJOCO_OUTPUT), bool>" in host.body, name
+        assert all(header.refusal(name, values) is None for values in header.calls(name)), name
+        # Apart from the check of its type, the flag is only handed to the next wrapper.
+        rest = forwarded.sub("", _ASSERT.sub("", host.body))
+        assert "MUJOCO_OUTPUT" not in rest, name
+        assert all(not flag for values in header.calls(name) for _, flag in header.launches(name, values)), name
+
+
+def test_a_fixed_robot_with_a_ball_joint_refuses_the_flag(tmp_path):
+    """The Python handles reorder its quaternion on the host. No kernel does."""
+    header = generate(tmp_path, ROOT / "external/URDFParser/tests/fixtures/spherical_arm.urdf", False, algorithm_list=[
+        "inverse_dynamics", "crba", "minv", "forward_dynamics", "inverse_dynamics_gradient", "forward_dynamics_gradient"])
+    assert len(flagged(header)) > 15 and not misplaced(header)
+    for name in flagged(header):
+        for values in header.calls(name):
+            assert "ball joint" in (header.refusal(name, values) or ""), name
 
 
 # ── the benchmark's *_mjx rows ───────────────────────────────────────────────

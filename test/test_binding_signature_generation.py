@@ -74,9 +74,9 @@ def test_mujoco_forward_restores_force_and_preserves_convention():
 
 
 @pytest.mark.parametrize("mode,expected", [
-    (0, "idsva_so_body_frame<T, KIND, RESOURCE_TIER>(hd_data,"),
+    (0, "idsva_so_body_frame<T, KIND, MUJOCO_OUTPUT, RESOURCE_TIER>(hd_data,"),
     (1, "idsva_so_body_frame_kernel_single_timing<T, RESOURCE_TIER><<<"),
-    (2, "idsva_so_body_frame_compute_only<T, KIND, RESOURCE_TIER>(hd_data,"),
+    (2, "idsva_so_body_frame_compute_only<T, KIND, MUJOCO_OUTPUT, RESOURCE_TIER>(hd_data,"),
 ])
 def test_idsva_host_dispatches_in_all_modes(mode, expected):
     from grid_codegen import GRiDCodeGenerator
