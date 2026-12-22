@@ -60,6 +60,13 @@ repository. Everything below describes the packaged A2R-Lab releases.
   built with `crba` and `inverse_dynamics`. Regenerate headers, and register
   the robot again.
 
+- Fixed `frame_velocity_gradient` and `frame_acceleration_gradient` with MuJoCo
+  output on a floating base, in C++, NumPy, Torch and JAX. The `d/dq` block of
+  both, and the `d/dqd` block of the acceleration, were not the derivative with
+  `qvel` and `qacc` held fixed. The error could be as large as the block itself.
+  `d/dqdd` and Pinocchio output were right. Versions 0.7.1 to 0.7.7 are
+  affected. Regenerate headers, and register the robot again.
+
 - Generated cost Hessians evaluate both triangles of weighted Jacobian
   products in the same order. This removes roundoff skew that could reject
   a valid floating-base state cost. Regenerate headers and rebuild cached

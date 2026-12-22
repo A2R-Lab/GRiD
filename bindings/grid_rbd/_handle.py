@@ -3375,8 +3375,8 @@ class RobotHandle(ConventionMixin):
         leaf-EE joint / ``LOCAL_WORLD_ALIGNED``); see :py:meth:`frame_jacobian`.
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
-        MuJoCo-convention inputs and the base-linear columns of both blocks are
-        reframed to the MuJoCo tangent."""
+        MuJoCo-convention inputs and the blocks are the derivatives in ``qpos``
+        (holding ``qvel`` fixed) and ``qvel``."""
         return self._direct_call(
             "frame_velocity_gradient", _convention, q, qd, frame=(target_jid, reference_frame), shape_output=True)
 
@@ -3392,8 +3392,8 @@ class RobotHandle(ConventionMixin):
         leaf-EE joint / ``LOCAL_WORLD_ALIGNED``); see :py:meth:`frame_jacobian`.
 
         With ``output_convention="mujoco"`` (floating base) the inputs are
-        MuJoCo-convention and the base-linear columns of every block are
-        reframed to the MuJoCo tangent."""
+        MuJoCo-convention and the blocks are the derivatives in ``qpos``, ``qvel``
+        and ``qacc``, each holding the other two fixed."""
         if qdd is None:
             raise ValueError("frame_acceleration_gradient: qdd is required ((B, NV))")
         return self._direct_call(

@@ -141,7 +141,7 @@ On a fixed base every transform is the identity.
      - Transform
    * - ``energy``, the kinetic and potential energy regressors, the centre of
        mass, ``end_effector_pose``, ``osc_inertia``, the centroidal momentum,
-       ``fk_batched``
+       ``frame_velocity``, ``frame_acceleration``, ``fk_batched``
      - Invariant. Only the inputs are converted.
    * - ``generalized_gravity``, ``inverse_dynamics_regressor``,
        ``forward_dynamics_parameter_gradient``
@@ -158,6 +158,11 @@ On a fixed base every transform is the identity.
      - Columns reframed: ``J G⁻¹``.
    * - ``dccrba``
      - Columns reframed, plus a velocity term on the base-rotation columns.
+   * - ``frame_velocity_gradient``, ``frame_acceleration_gradient``
+     - Columns reframed, plus the terms from holding ``qvel`` and ``qacc``
+       fixed: on the base-rotation columns of ``d/dq``, and for the
+       acceleration also on the six base columns of ``d/dqd``. ``d/dqdd`` is
+       reframed only.
    * - ``inverse_dynamics_gradient``, ``forward_dynamics_gradient``,
        ``idsva_so``, ``fdsva_so``
      - Rows, columns and the couplings between them, including the terms from
@@ -182,15 +187,15 @@ On a fixed base every transform is the identity.
      - The value is invariant. The base-translation columns of the gradient
        are rotated by ``R``.
    * - ``momentum_cost``
-     - The velocity input is converted. The velocity block of the gradient and
-       Hessian is reframed.
+     - The velocity input is converted. The gradient and Hessian are reframed,
+       with the velocity term on the base-rotation entries.
    * - Joint barriers
      - Unchanged on joint coordinates.
 
 Any output evaluated at zero MuJoCo acceleration, or that reads the velocity,
 carries the ``omega x v`` coupling: ``nonlinear_effects``, ``dccrba`` and the
-gradients do. ``generalized_gravity`` and
-``forward_dynamics_parameter_gradient`` do not.
+gradients do, including those of the frame velocity and acceleration.
+``generalized_gravity`` and ``forward_dynamics_parameter_gradient`` do not.
 
 .. _the-parity-contract:
 
