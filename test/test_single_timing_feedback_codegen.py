@@ -116,6 +116,21 @@ def test_a_kernel_that_computes_in_the_output_buffer_does_not_move_its_values(he
     assert {"forward_dynamics_gradient", "inverse_dynamics_regressor_gradient", "multi_target_position"} <= checked
 
 
+def test_every_feedback_write_is_between_barriers(header):
+    """Thread 0 stores an element other threads computed and, in the next repetition, compute again.
+
+    Dropping either barrier changed no value in the GPU tests, so this one reads the text.
+    """
+    checked = set()
+    for name, body, _ in rep_loops(header):
+        lines = [line.strip() for line in body.split("\n")]
+        for at, line in enumerate(lines):
+            if re.search(r"volatile T \*>\(d_\w+\)\[[^\]]*\brep\b[^\]]*\] = ", line):
+                assert lines[at - 1] == lines[at + 1] == "__syncthreads();", f"{name}: {lines[at - 1:at + 2]}"
+                checked.add(name)
+    assert {"energy", "forward_dynamics_gradient", "multi_target_position"} <= checked and len(checked) > 25
+
+
 def test_the_opt_out_emits_no_feedback(tmp_path, monkeypatch):
     monkeypatch.setenv("GRID_NO_LICM_BARRIER", "1")
     header = generate("acrobot", tmp_path)
