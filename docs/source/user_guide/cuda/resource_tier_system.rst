@@ -15,7 +15,8 @@ Tiers
 
 Every generated ``__global__`` kernel and every inline-callable ``_device`` or
 ``_inner`` function takes a template parameter ``int RESOURCE_TIER``, default
-``TIER_SHARED``. The tier selects a launch bound, a shared-memory footprint
+``TIER_SHARED``. A host wrapper takes it last
+(:ref:`host-wrapper-template-arguments`). The tier selects a launch bound, a shared-memory footprint
 and a register limit, so that a GRiD routine fits the resource budget of the
 kernel that calls it.
 
@@ -48,6 +49,45 @@ The register cap follows from ``regs_per_thread * max_threads <= 65536`` on
 sm_120. A tighter launch bound lets the compiler use more registers per
 thread. ``__launch_bounds__`` limits the maximum block size only; it does not
 fix the launch.
+
+.. _host-wrapper-template-arguments:
+
+Template arguments of a host wrapper
+------------------------------------
+
+A host wrapper (``grid::inverse_dynamics``, ``grid::idsva_so`` and the like,
+with their ``_compute_only`` and ``_single_timing`` forms) takes its template
+arguments in one order:
+
+.. code-block:: text
+
+   wrapper<T, [flags of the operation], [USE_COMPRESSED_MEM], KIND, [MUJOCO_OUTPUT], [RESOURCE_TIER]>
+
+``KIND`` is the ``gridDataKind`` of the ``gridData`` passed in. Every argument
+after ``T`` has a default, so most calls stop early:
+
+.. code-block:: cuda
+
+   grid::inverse_dynamics_gradient<float>(d, m, nullptr, g, N, blocks, threads, streams);
+   // the MuJoCo convention, default tier
+   grid::inverse_dynamics_gradient<float, true, false, grid::GRID_DATA_ALL, true>(d, m, nullptr, g, N, blocks, threads, streams);
+   // the Pinocchio convention at TIER_LITE: the flag comes before the tier
+   grid::inverse_dynamics_gradient<float, true, false, grid::GRID_DATA_ALL, false, grid::TIER_LITE>(d, m, nullptr, g, N, blocks, threads, streams);
+
+On a floating base every wrapper that takes a tier declares
+``MUJOCO_OUTPUT`` before it, also where no kernel returns the MuJoCo
+convention: the gradients of the external-force and regressor operations and
+the multi-target positions on every robot, the first- and second-order
+dynamics gradients on a robot with a mimic joint or a skew joint axis, and
+every wrapper of a robot with a ball joint. There ``MUJOCO_OUTPUT=true`` does
+not compile, and the ``static_assert`` names the wrapper and the supported
+call. Before 0.7.8 those wrappers left the flag out, so the ``true`` of
+``wrapper<..., KIND, true>`` was read as ``RESOURCE_TIER`` 1 (``TIER_LITE``)
+and the call returned the Pinocchio convention without an error.
+
+The kernels (``*_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>``) take the tier
+first. A kernel without a MuJoCo convention has no third parameter, so a flag
+passed to it is a compile error.
 
 .. _memory-hierarchy-shared-versus-global-spills-and-l2-pinning:
 

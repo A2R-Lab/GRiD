@@ -100,14 +100,14 @@ std::vector<T> launch(gridData<T> *d, robotModel<T> *model, int slots) {
     std::vector<T> out;
 #if WANT_REGRESSOR
     CHECK(d->d_dY_dx != nullptr && d->h_dY_dx != nullptr);
-    inverse_dynamics_regressor_gradient<T, false, GRID_DATA_ALL, TIER_MINIMAL>(
+    inverse_dynamics_regressor_gradient<T, false, GRID_DATA_ALL, false, TIER_MINIMAL>(
         d, model, T(-9.81), B, dim3(B, 1, 1), dim3(128, 1, 1), streams);
     CK(cudaGetLastError()); CK(cudaDeviceSynchronize());
     append(out, d->h_dY_dx, size_t(2) * NUM_VEL * NUM_VEL * 10 * NUM_BODIES * B);
 #endif
 #if WANT_ARMATURE
     CHECK(d->d_dqdd_da != nullptr && d->h_dqdd_da != nullptr);
-    forward_dynamics_armature_gradient<T, GRID_DATA_ALL, TIER_MINIMAL>(
+    forward_dynamics_armature_gradient<T, GRID_DATA_ALL, false, TIER_MINIMAL>(
         d, model, nullptr, T(-9.81), B, dim3(B, 1, 1), dim3(128, 1, 1), streams);
     CK(cudaGetLastError()); CK(cudaDeviceSynchronize());
     append(out, d->h_dqdd_da, size_t(NUM_VEL) * NUM_ARMATURE_PARAMS * B);

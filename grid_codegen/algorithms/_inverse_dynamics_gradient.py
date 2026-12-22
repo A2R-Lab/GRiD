@@ -1826,11 +1826,12 @@ def gen_inverse_dynamics_gradient_host(self, mode = 0):
     # then generate the code
     self.gen_add_func_doc("Compute the RNEA (Recursive Newton-Euler Algorithm)",\
                           func_notes,func_params,None)
-    # MUJOCO_OUTPUT (floating + non-mimic/skew) host template flag: forwarded ONLY
-    # to the with-qdd kernel launch (the mjx-capable overload). Added LAST so
-    # existing positional template args are unaffected; default false -> byte-
-    # identical. The qdd=0 launch cannot serve it (a zero qacc is not a zero
-    # Pinocchio acceleration), so the flag without USE_QDD_FLAG does not compile.
+    # MUJOCO_OUTPUT host template flag, between KIND and RESOURCE_TIER on every floating
+    # robot. Where the kernels convert (no mimic joint, skew axis or ball joint) it is
+    # forwarded ONLY to the with-qdd kernel launch (the mjx-capable overload); default
+    # false -> byte-identical. The qdd=0 launch cannot serve it (a zero qacc is not a zero
+    # Pinocchio acceleration), so the flag without USE_QDD_FLAG does not compile. Elsewhere
+    # the wrapper declares the flag and refuses it (gen_host_wrapper_head).
     mjx_host = (self.robot.floating_base
                 and not (self.robot_has_mimic_joints() or self.robot.robot_has_skew_axis() or self.robot.robot_has_spherical()))
     gen_host_wrapper(self, host, single_call_timing, compute_only,

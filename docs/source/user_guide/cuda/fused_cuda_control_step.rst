@@ -180,7 +180,9 @@ it:
 and ``USE_COMPRESSED_MEM`` the ``[q | qd]`` packing of ``h_q_qd`` with the
 acceleration in its own ``h_qdd`` slot. The ``gridData`` for ``B`` states
 comes from ``grid::init_gridData<T>(B)`` and is released by
-``grid::close_grid<T>``.
+``grid::close_grid<T>``. The template arguments that follow these two
+(``KIND``, ``MUJOCO_OUTPUT``, ``RESOURCE_TIER``) are on
+:ref:`host-wrapper-template-arguments`.
 
 Why fusion is faster
 --------------------

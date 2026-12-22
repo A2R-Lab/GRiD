@@ -116,7 +116,9 @@ class Header:
 
     def cases(self, name, floating):
         template = self.wrappers[name]["template"]
-        conventions = CONVENTIONS if "MUJOCO_OUTPUT" in template and floating else ["pin"]
+        # A wrapper whose kernels have no MuJoCo convention declares the flag and refuses it.
+        refused = "static_assert(!MUJOCO_OUTPUT," in self.wrappers[name]["body"]
+        conventions = CONVENTIONS if "MUJOCO_OUTPUT" in template and floating and not refused else ["pin"]
         tiers = TIERS if "RESOURCE_TIER" in template else ["shared"]
         return [f"{c}/{t}" for c in conventions for t in tiers]
 

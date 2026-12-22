@@ -10,7 +10,7 @@ _emit_idsva_so_joint_dynamics_diag adds to the finalized public slab at the end
 of both inners (fdsva_so composes the same inner, so it follows).
 """
 from grid_codegen.helpers._call_arguments import call_arguments, ordered_arguments
-from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper, host_declares_mujoco
 from grid_codegen.kernel_sigs import HostSpec, kernel_definition
 
 # Shared block-parallel emit primitives (also used by _fdsva_so). See _mjx_blockpar.
@@ -5170,10 +5170,11 @@ def gen_idsva_so_dispatcher_host(self, mode = 0):
         forward_args = "hd_data, d_robotModel, d_f_ext, gravity, num_timesteps, block_dimms, thread_dimms"
         if not compute_only:
             forward_args += ", streams"
-        # forward MUJOCO_OUTPUT + RESOURCE_TIER to the underlying host wrapper
-        # (world_frame is <T, KIND, MUJOCO_OUTPUT, RESOURCE_TIER>; body_frame is
-        # <T, KIND, RESOURCE_TIER>).
-        target_tmpl = "<T, KIND, MUJOCO_OUTPUT, RESOURCE_TIER>" if mjx_disp else "<T, KIND, RESOURCE_TIER>"
+        # forward MUJOCO_OUTPUT + RESOURCE_TIER to the underlying host wrapper, which has the
+        # flag wherever this one has it (<T, KIND, MUJOCO_OUTPUT, RESOURCE_TIER>, else
+        # <T, KIND, RESOURCE_TIER>). Keyed on mjx_disp, a robot with a mimic joint passed its
+        # tier in the place of the callee's flag.
+        target_tmpl = "<T, KIND, MUJOCO_OUTPUT, RESOURCE_TIER>" if host_declares_mujoco(self, mjx_disp) else "<T, KIND, RESOURCE_TIER>"
         self.gen_add_code_line(f"{target}{target_tmpl}({forward_args});")
     self.gen_add_end_function()
 

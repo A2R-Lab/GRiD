@@ -1,0 +1,107 @@
+"""``wrapper<..., KIND, true>`` asks nvcc for the MuJoCo convention on every floating robot.
+
+A wrapper whose kernels have no MuJoCo convention used to leave the flag out of its template.
+The ``true`` of that call was then read as RESOURCE_TIER 1 and the Pinocchio convention came
+back from the LITE tier with no error. test/test_mujoco_flag_forwarding.py reads the rule from the
+generated text. This module compiles the calls: nothing is linked or run."""
+import contextlib
+import io
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+from URDFParser import URDFParser
+
+from grid_assets import robot_urdf
+from grid_codegen import GRiDCodeGenerator
+from grid_codegen.nvcc_flags import kernel_flags
+from test.cuda_equivalents.command_cache import cached_nvcc_run
+from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
+
+pytestmark = [pytest.mark.cuda_equivalence, pytest.mark.robot_smoke, pytest.mark.floating_base]
+HERE = Path(__file__).parent
+PROBE = HERE / "cuda_mujoco_flag_slots_probe.cu"
+BALL = HERE.parents[1] / "external/URDFParser/tests/fixtures/mixed_spherical_arm.urdf"
+BALL_ALGORITHMS = ["inverse_dynamics", "crba", "minv", "forward_dynamics", "inverse_dynamics_gradient", "forward_dynamics_gradient"]
+FORMS = ("", "_compute_only", "_single_timing")
+NO_KERNEL = "no kernel of this wrapper returns the MuJoCo convention on this robot"
+BALL_JOINT = "the kernels do not reorder the quaternion of a ball joint"
+FIRST, FORWARD, SECOND = ["inverse_dynamics_gradient"], ["forward_dynamics_gradient"], ["idsva_so", "fdsva_so"]
+UNCONVERTED = ["f_ext_gradient", "f_ext_gradient_dq", "inverse_dynamics_regressor_gradient"]
+# robot: the probes that must not compile there, with the wrappers each calls and the reason.
+REFUSED = {
+    "go2": {"UNCONVERTED": (UNCONVERTED, NO_KERNEL)},
+    "fr3": {"FIRST_ORDER": (FIRST, NO_KERNEL), "FORWARD": (FORWARD, NO_KERNEL), "SECOND_ORDER": (SECOND, NO_KERNEL),
+            "UNCONVERTED": (UNCONVERTED, NO_KERNEL)},
+    "h1_2": {"FIRST_ORDER": (FIRST, NO_KERNEL), "FORWARD": (FORWARD, NO_KERNEL), "SECOND_ORDER": (SECOND, NO_KERNEL),
+             "UNCONVERTED": (UNCONVERTED, NO_KERNEL)},
+    "ball": {"FIRST_ORDER": (FIRST, BALL_JOINT), "FORWARD": (FORWARD, BALL_JOINT)},
+}
+
+
+@pytest.fixture(scope="module")
+def header(tmp_path_factory):
+    made = {}
+
+    def make(robot):
+        if robot not in made:
+            made[robot] = folder = tmp_path_factory.mktemp(robot)
+            urdf, options = (BALL, dict(algorithm_list=BALL_ALGORITHMS)) if robot == "ball" else (robot_urdf(robot), {})
+            with contextlib.redirect_stdout(io.StringIO()):
+                GRiDCodeGenerator(URDFParser().parse(str(urdf), floating_base=True)).gen_all_code(
+                    output_path=str(folder / "grid.cuh"), **options)
+        return made[robot]
+    return make
+
+
+def compile_probe(folder, probes, name):
+    nvcc = shutil.which("nvcc")
+    if nvcc is None:
+        pytest.skip("nvcc was not found; install CUDA Toolkit to run CUDA tests.")
+    return cached_nvcc_run([nvcc, *kernel_flags(), f"-arch=sm_{_detect_cuda_arch()}", f"-I{folder}",
+                            *[f"-DPROBE_{p}_MUJOCO" for p in probes], "-c", str(PROBE), "-o", str(folder / f"{name}.o")],
+                           capture_output=True, text=True)
+
+
+def instantiated(obj):
+    """The demangled function templates nvcc instantiated into an object."""
+    table = subprocess.run(["nm", "-C", str(obj)], capture_output=True, text=True, check=True).stdout
+    return set(re.findall(r"\bvoid (grid::\w+<(?:[^<>()]|\(grid::gridDataKind\))*>)\(", table))
+
+
+@pytest.mark.parametrize("robot", REFUSED)
+def test_a_wrapper_without_a_mujoco_kernel_does_not_compile_with_the_flag(header, robot):
+    """One error per call and form, which names the wrapper. Nothing else stops the compilation."""
+    ran = compile_probe(header(robot), REFUSED[robot], "refused")
+    log = ran.stdout + ran.stderr
+    assert ran.returncode != 0, "the calls compiled"
+    expected = [(name + form, why) for names, why in REFUSED[robot].values() for name in names for form in FORMS]
+    for call, why in expected:
+        assert re.search(rf'static assertion failed with "{call}: {why}', log), (call, log[-3000:])
+    # idsva_so forwards to the wrapper of one frame, which refuses the flag in its own name.
+    refusals = re.findall(rf'error: static assertion failed with "(\w+): (?:{NO_KERNEL}|{BALL_JOINT})', log)
+    assert set(refusals) - {call for call, _ in expected} <= {"idsva_so_world_frame", "idsva_so_world_frame_compute_only"}, refusals
+    assert re.search(rf"^{len(refusals)} errors detected", log, re.M), log[-3000:]
+
+
+def test_go2_compiles_the_same_calls_to_the_mujoco_kernels(header):
+    """The positive control: where the kernels convert, the last ``true`` is MUJOCO_OUTPUT and
+    the tier keeps its default."""
+    folder = header("go2")
+    ran = compile_probe(folder, ["FIRST_ORDER", "FORWARD", "SECOND_ORDER"], "accepted")
+    assert ran.returncode == 0, (ran.stdout + ran.stderr)[-3000:]
+    found = instantiated(folder / "accepted.o")
+    for form in FORMS:
+        assert f"grid::inverse_dynamics_gradient{form}<float, true, false, (grid::gridDataKind)0, true, 0>" in found, sorted(found)
+        assert f"grid::forward_dynamics_gradient{form}<float, false, (grid::gridDataKind)0, true, 0>" in found, sorted(found)
+        for name in SECOND:
+            assert f"grid::{name}{form}<float, (grid::gridDataKind)0, true, 0>" in found, sorted(found)
+    for kernel in ("inverse_dynamics_gradient_kernel", "inverse_dynamics_gradient_kernel_single_timing",
+                   "forward_dynamics_gradient_kernel", "forward_dynamics_gradient_kernel_single_timing",
+                   "idsva_so_world_frame_kernel", "idsva_so_world_frame_kernel_single_timing", "fdsva_so_kernel", "fdsva_so_kernel_single_timing"):
+        assert f"grid::{kernel}<float, 0, true>" in found, (kernel, sorted(found))
+    # The defect instantiated the LITE tier (1) without the flag. A wrapper's untaken branch
+    # still instantiates its Pinocchio kernel, at this tier.
+    assert not [f for f in found if re.search(r"_kernel(_single_timing)?<float, [12]\b", f)], sorted(found)

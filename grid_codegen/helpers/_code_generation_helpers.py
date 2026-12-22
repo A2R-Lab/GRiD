@@ -656,14 +656,18 @@ _PINOCCHIO_TIMING_KERNELS = frozenset({
     "kinetic_energy_regressor", "minv", "nonlinear_effects", "osc_inertia", "potential_energy_regressor"})
 
 
-def gen_mjx_refusals(self, name, host_name, mujoco_needs=None):
+def gen_mjx_refusals(self, name, host_name, mujoco_needs=None, served=True):
     """Refuse at compile time each MUJOCO_OUTPUT call that no kernel serves.
 
     ``mujoco_needs`` is ``(condition, message)``: the flag combination under which the
-    wrapper launches a converting kernel, and the supported call to name otherwise."""
+    wrapper launches a converting kernel, and the supported call to name otherwise.
+    ``served`` is False for a wrapper none of whose kernels takes the flag on this robot."""
     if self.robot.robot_has_spherical():
         self.gen_add_code_line(f'static_assert(!MUJOCO_OUTPUT, "{host_name}: the kernels do not reorder the quaternion of a ball joint. '
                                f'Call {host_name}<...> without MUJOCO_OUTPUT and convert its inputs and outputs.");')
+    elif not served:
+        self.gen_add_code_line(f'static_assert(!MUJOCO_OUTPUT, "{host_name}: no kernel of this wrapper returns the MuJoCo convention '
+                               f'on this robot. Call {host_name}<...> with MUJOCO_OUTPUT=false and convert its inputs and outputs.");')
     elif host_name.endswith("_single_timing") and name in _PINOCCHIO_TIMING_KERNELS:
         batched = host_name.removesuffix("_single_timing")
         self.gen_add_code_line(f'static_assert(!MUJOCO_OUTPUT, "{host_name}: this timing kernel has no MuJoCo convention. '
@@ -671,6 +675,15 @@ def gen_mjx_refusals(self, name, host_name, mujoco_needs=None):
     elif mujoco_needs is not None:
         condition, message = mujoco_needs
         self.gen_add_code_line(f'static_assert(!MUJOCO_OUTPUT || {condition}, "{host_name}: {message}");')
+
+
+def host_declares_mujoco(self, mujoco=None):
+    """Whether a host wrapper of this robot has the MUJOCO_OUTPUT template parameter.
+
+    ``mujoco`` is the argument of gen_host_wrapper. A wrapper that forwards its template
+    arguments to another one passes the flag exactly when this holds for the callee."""
+    mjx_host = self.robot.floating_base if mujoco is None else mujoco
+    return bool(mjx_host or self.robot.floating_base)
 
 
 def gen_host_wrapper(self, spec, single_call_timing, compute_only, *, kind_rule="dynamics",
@@ -683,13 +696,20 @@ def gen_host_wrapper(self, spec, single_call_timing, compute_only, *, kind_rule=
 
 def gen_host_wrapper_head(self, name, func_def_start, func_def_end, kind_rule="dynamics",
                           extra_tparams="", *, compressed=True, tier=True, mujoco=None, mujoco_needs=None):
-    """Write template parameters in ABI order and enforce the requested gridData kind."""
+    """Write template parameters in ABI order and enforce the requested gridData kind.
+
+    ``mujoco`` says whether the kernels of this wrapper take MUJOCO_OUTPUT, and is returned.
+    Every wrapper of a floating robot declares the flag, between KIND and RESOURCE_TIER, so
+    that ``wrapper<..., KIND, true>`` asks for the MuJoCo convention on each of them. One whose
+    kernels do not take it refuses the flag: without the declaration the ``true`` was read as
+    RESOURCE_TIER 1 and the call returned the Pinocchio convention."""
     mjx_host = self.robot.floating_base if mujoco is None else mujoco
+    declared = host_declares_mujoco(self, mujoco)
     params = "typename T, " + extra_tparams
     if compressed:
         params += "bool USE_COMPRESSED_MEM = false, "
     params += "gridDataKind KIND = GRID_DATA_ALL"
-    if mjx_host:
+    if declared:
         params += ", bool MUJOCO_OUTPUT = false"
     if tier:
         params += ", int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER"
@@ -700,8 +720,8 @@ def gen_host_wrapper_head(self, name, func_def_start, func_def_end, kind_rule="d
     if kind_rule is not None:
         kind = {"dynamics": "GRID_DATA_DYNAMICS", "kinematics": "GRID_DATA_KINEMATICS"}[kind_rule]
         self.gen_add_code_line(f'static_assert(KIND == GRID_DATA_ALL || KIND == {kind}, "{name} requires all-data or {kind_rule} gridData");')
-    if mjx_host:
-        gen_mjx_refusals(self, name, func_def_start.split("(")[0].split()[-1], mujoco_needs)
+    if declared:
+        gen_mjx_refusals(self, name, func_def_start.split("(")[0].split()[-1], mujoco_needs, served=mjx_host)
     # Before any transfer or launch, so a refused call leaves the buffers alone also under
     # GRID_GPUERRCHK_NO_EXIT, where gpuErrchk records the error and returns.
     host_name = func_def_start.split("(")[0].split()[-1]

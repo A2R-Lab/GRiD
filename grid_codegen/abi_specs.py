@@ -484,6 +484,7 @@ ABI_SPECS: dict[str, AbiSpec] = {
                 ("f_ext", "const T*")),
         pack_mode="q_qd_u", f_ext_mode="optional", takes_gravity=True,
         launch_algo="GRID_ALGO_COUNT", template_shape="so4",
+        sig_mjx_macro="GRID_RBD_SIG_MJX_FORWARD_DYNAMICS_ARMATURE_GRADIENT",
         out_buffer="h_dqdd_da", out_copy="memcpy_h",
         out_size_expr="grid::NUM_VEL * grid::NUM_ARMATURE_PARAMS",
         py_out_dims=('num_vel_', 'num_armature_params_'),

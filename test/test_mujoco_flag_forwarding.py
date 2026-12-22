@@ -55,6 +55,33 @@ def flagged(header):
     return sorted(name for name, f in header.hosts.items() if f.flag)
 
 
+def tiered(header):
+    return sorted(name for name, f in header.hosts.items() if "RESOURCE_TIER" in dict(f.template))
+
+
+def misplaced(header):
+    """The wrappers whose last two template parameters are not the flag and then the tier.
+
+    ``wrapper<..., KIND, true>`` on one of them sets RESOURCE_TIER to 1 and returns the
+    Pinocchio convention without an error."""
+    return [name for name in tiered(header)
+            if [p for p, _ in header.hosts[name].template][-2:] != ["MUJOCO_OUTPUT", "RESOURCE_TIER"]]
+
+
+def misforwarded(header):
+    """The calls from one wrapper to another that pass a template argument of the caller in
+    the place of another parameter of the callee."""
+    found = []
+    for name, host in header.hosts.items():
+        own = {p for p, _ in host.template}
+        for call in re.finditer(r"\b(\w+)<([^;{}()]*)>\(\s*hd_data\s*,", host.body):
+            if call[1] in header.hosts:
+                parameters = [p for p, _ in header.hosts[call[1]].template]
+                found += [f"{name}: {call[1]}<{call[2]}> gives {a} to {parameters[i] if i < len(parameters) else 'nothing'}"
+                          for i, a in enumerate(split(call[2])) if a in own and parameters[i:i + 1] != [a]]
+    return found
+
+
 def dropped(header):
     """Every accepted call that would return another convention than it was asked for."""
     return sorted({p for name in flagged(header) for values in header.calls(name)
@@ -70,6 +97,30 @@ def test_every_wrapper_of_the_menu_is_read(go2):
         assert name in names
     for name in names:
         assert all(go2.launches(name, values) for values in go2.calls(name))
+
+
+def test_every_wrapper_with_a_tier_declares_the_flag_before_it(floating):
+    """Also the wrappers whose kernels have no MuJoCo convention, which then refuse the flag."""
+    assert len(tiered(floating)) > 2
+    assert not misplaced(floating), misplaced(floating)
+
+
+def test_a_wrapper_forwards_each_template_argument_to_its_namesake(floating):
+    """idsva_so calls the wrapper of one frame. Its tier must not arrive as that one's flag."""
+    assert not misforwarded(floating), misforwarded(floating)
+    if "idsva_so" in floating.hosts:
+        assert re.search(r"\bidsva_so_world_frame<T, KIND, MUJOCO_OUTPUT, RESOURCE_TIER>\(", floating.hosts["idsva_so"].body)
+
+
+def test_a_wrapper_without_a_mujoco_kernel_refuses_the_flag(go2, floating):
+    """On every robot: the ones the generator never converts, and on a robot with a mimic
+    joint the gradients that only convert without one."""
+    for name in ("f_ext_gradient", "f_ext_gradient_dq_compute_only", "inverse_dynamics_regressor_gradient_single_timing",
+                 "multi_target_position", "multi_target_position_gradient"):
+        assert all(go2.refusal(name, values) for values in go2.calls(name)), name
+    if "fdsva_so" in floating.hosts and floating is not go2:
+        for name in ("inverse_dynamics_gradient", "forward_dynamics_gradient_compute_only", "idsva_so", "fdsva_so_single_timing"):
+            assert all(floating.refusal(name, values) for values in floating.calls(name)), name
 
 
 def test_no_wrapper_drops_the_convention(floating):
@@ -100,14 +151,15 @@ def test_a_floating_robot_with_a_ball_joint_refuses_the_flag(tmp_path):
     header = generate(tmp_path, urdf, True, algorithm_list=[
         "inverse_dynamics", "crba", "minv", "forward_dynamics", "inverse_dynamics_gradient", "forward_dynamics_gradient",
         "inverse_dynamics_regressor", "forward_dynamics_parameter_gradient", "end_effector_pose_hessian"])
-    assert len(flagged(header)) > 20
+    assert len(flagged(header)) > 20 and not misplaced(header), misplaced(header)
+    assert "inverse_dynamics_gradient" in flagged(header)
     accepted = [name for name in flagged(header) for values in header.calls(name) if header.refusal(name, values) is None]
     assert not accepted, sorted(set(accepted))
 
 
 def test_a_fixed_base_wrapper_has_no_flag(tmp_path):
     header = generate(tmp_path, robot_urdf("iiwa14"), False)
-    assert len(header.hosts) > 50 and not flagged(header)
+    assert len(header.hosts) > 50 and not flagged(header) and not misforwarded(header)
 
 
 # ── the benchmark's *_mjx rows ───────────────────────────────────────────────

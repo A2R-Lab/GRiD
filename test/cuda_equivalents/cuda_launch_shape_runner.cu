@@ -43,7 +43,7 @@ int main(int argc,char**argv) {
     memset(host,255,row*B*sizeof(T));
     constexpr grid::gridDataKind K=grid::GRID_DATA_ALL;
     if(!strcmp(which,"armature"))
-        grid::forward_dynamics_armature_gradient<T,K,grid::TIER_MINIMAL>(data,model,nullptr,T(-9.81),B,blocks,width,streams);
+        grid::forward_dynamics_armature_gradient<T,K,false,grid::TIER_MINIMAL>(data,model,nullptr,T(-9.81),B,blocks,width,streams);
     else if(!strcmp(which,"inverse_dynamics"))
         grid::inverse_dynamics<T>(data,model,nullptr,T(-9.81),B,blocks,width,streams);
     else if(!strcmp(which,"forward_dynamics"))

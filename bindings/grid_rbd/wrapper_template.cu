@@ -1873,7 +1873,11 @@ extern "C" int grid_rbd_forward_dynamics_armature_gradient(long long ctx_id, con
 // builds regardless of enable_mujoco_kernels — keyed on the per-fn
 // GRID_RBD_SIG_MJX_* flag _compile.py derives from the generated header
 // (NOT on GRID_RBD_WITH_MUJOCO, the mjx-KERNELS gate).
+#if defined(GRID_RBD_SIG_MJX_FORWARD_DYNAMICS_ARMATURE_GRADIENT)
+    grid::forward_dynamics_armature_gradient<T, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/false, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_COUNT>::TIER>(
+#else
     grid::forward_dynamics_armature_gradient<T, /*KIND=*/grid::GRID_DATA_ALL, /*RESOURCE_TIER=*/grid::launch_cfg<grid::GRID_ALGO_COUNT>::TIER>(
+#endif
         g_data, g_robot, f_ext ? g_data->d_f_ext : nullptr, gravity, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch), g_streams);
 
     cudaError_t e = cudaDeviceSynchronize();
