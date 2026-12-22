@@ -183,3 +183,20 @@ def test_a_run_on_other_states_than_the_held_out_ones_fails(tmp_path, monkeypatc
     assert "iiwa14/float32/minv: the inputs are not the held-out states of seed 1001" in out
     make(tmp_path / "shifted", lambda spec, seed: held(spec, heldout.SEEDS[(heldout.SEEDS.index(seed) + 1) % len(heldout.SEEDS)]))
     assert heldout.check(tmp_path / "shifted", "small") == 1 and "FAIL: 0 of 171 held-out cases" in capsys.readouterr().out
+
+
+def test_a_value_that_is_not_a_number_is_a_miss_where_the_reference_is_zero():
+    """A part that is zero in the reference must be zero, and what is not a number is not zero.
+
+    A run reaches the comparison only with finite outputs (``read_outputs``), so this is about
+    callers that compare values of their own."""
+    spec = dict(cases=["pin/shared"], dtype="float32", outputs={"dc_du": dict(width=4)})
+    want = np.array([[1., 2, 0, 0], [2, 1, 0, 0]])
+    for value, state, entry in ((np.nan, 0, 3), (-np.nan, 1, 2), (np.inf, 0, 2), (1e-30, 1, 3)):
+        got = want.copy()
+        got[state, entry] = value
+        with pytest.raises(ck.Misses) as found:
+            ck.check_reference("x", spec, {("pin/shared", "dc_du"): got}, {"pin/shared/dc_du": want}, 2)
+        (miss,) = found.value.misses
+        assert (miss["state"], miss["entry"], miss["states_over"]) == (state, entry, 1) and not miss["error"] <= BOUNDS["float32"]
+    assert ck.check_reference("x", spec, {("pin/shared", "dc_du"): want.copy()}, {"pin/shared/dc_du": want}, 2) == 0
