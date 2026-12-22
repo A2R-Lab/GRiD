@@ -221,10 +221,10 @@ def check_both_installs(found, robot, capacity, budget):
         if runner.installed is None:
             assert size == 0 and len(caught) == 1 and "cudaMalloc" in str(caught[0].message)
             assert runner.asked == context["slab_requests"] and runner.asked[-1] == 1
-            assert row is None and "fallback" in verdict, (which, verdict)
+            assert row is None and "fallback" in verdict, (POLICIES[which], verdict)
             continue
-        assert not caught and row is not None, (which, verdict)
-        assert (row["request"], row["slots"], row["slab_bytes"]) == (runner.installed, seen[which], size), (which, row)
+        assert not caught and row is not None, (POLICIES[which], verdict)
+        assert (row["request"], row["slots"], row["slab_bytes"]) == (runner.installed, seen[which], size), (POLICIES[which], row)
         assert row["short_bytes"] == 0 or which == "largest_grant"
     assert ("framework_slab" in verdict) == (seen["largest_grant"] is None)
     return seen["largest_grant"], seen["joint_fit"]
