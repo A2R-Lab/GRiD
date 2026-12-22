@@ -6,7 +6,8 @@ handle. ``memory_probe.cu`` compiles the generated constructors against counting
 allocators, which reads the compiled sizes at capacities nobody wants to allocate.
 
 ``python -m test.python_wrappers.memory_trace handle <robot> <selection> <dtype> <backend> <out.json>``
-runs one handle under the recorder.
+runs one handle under the recorder. ``... slots <robot> <selection> <dtype> <out.json> <slab limit or ->``
+reads back the workspace slot counts one handle chooses under the caller's slot setting.
 """
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ HERE = Path(__file__).resolve().parent
 ROBOTS = {"iiwa14": False, "go2": True, "g1": True}
 SELECTIONS = {"default": None, "restricted": ["inverse_dynamics", "forward_dynamics"]}
 CAPACITY = 7     # odd, so no tail batch or slot count divides it
+SETTING = "GRID_WORKSPACE_TIMESTEP_SLOTS"
 
 
 def options(robot, selection, dtype, **more):
@@ -163,9 +165,27 @@ def build_probe(folder, robot, selection, dtype):
     return program
 
 
-def run_probe(program, states, slots, free_bytes=0):
-    """The compiled sizes at one capacity: ``(live allocations, fitted slots, slab bytes or None)``."""
-    lines = subprocess.check_output([str(program), str(states), str(slots), str(free_bytes)], text=True).splitlines()
+def run_slots(robot, selection, dtype, out, setting=None, slab_limit=None):
+    """Slot counts of one compiled handle in a fresh process whose slot setting is ``setting`` (None: not set).
+
+    With ``slab_limit`` the default context first goes through the real ``install_device_pool``, with PyTorch
+    as the framework and an allocator that refuses every slab above that many bytes."""
+    env = {k: v for k, v in os.environ.items() if k != SETTING}
+    if setting is not None:
+        env[SETTING] = setting
+    subprocess.run([sys.executable, "-W", "ignore", "-m", "test.python_wrappers.memory_trace", "slots", robot, selection, dtype,
+                    str(out), "-" if slab_limit is None else str(slab_limit)], check=True, env=env, cwd=HERE.parents[1], timeout=600)
+    return json.loads(Path(out).read_text())
+
+
+def run_probe(program, states, slots, free_bytes=0, setting=None):
+    """The compiled sizes at one capacity: ``(live allocations, fitted slots, slab bytes or None)``.
+
+    ``slots`` is the cap of the context and ``setting`` the slot setting of the process (None: not set)."""
+    env = {k: v for k, v in os.environ.items() if k != SETTING}
+    if setting is not None:
+        env[SETTING] = setting
+    lines = subprocess.check_output([str(program), str(states), str(slots), str(free_bytes)], text=True, env=env).splitlines()
     rest = {name: int(value) for name, value in (l.split() for l in lines if l.startswith("sl"))}
     live, _ = read_events("\n".join(l for l in lines if not l.startswith("sl")))
     return live, rest["slots"], rest.get("slab")
@@ -264,6 +284,45 @@ def _observe_handle(robot, selection, dtype, backend, out):
     Path(out).write_text(json.dumps(record))
 
 
+def _observe_slots(robot, selection, dtype, out, slab_limit):
+    import warnings
+
+    import grid_rbd
+    from grid_assets import robot_urdf
+
+    def chosen(handle):
+        profile = handle.device_profile
+        return {k: int(profile[k]) for k in ("workspace_slots", "arena_bytes", "slab_installed")}
+
+    h = grid_rbd.register_robot(f"{robot}_{selection}_{dtype}", str(robot_urdf(robot)), **options(robot, selection, dtype))
+    record = {}
+    if slab_limit != "-":
+        import torch
+        asked = []
+
+        def allocate(size):
+            asked.append(int(size))
+            if size > int(slab_limit):
+                raise MemoryError(size)
+            buffer = torch.empty(int(size), dtype=torch.uint8, device="cuda")
+            return buffer, buffer.data_ptr()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            size = h.install_device_pool(allocate)
+        record["install"] = {"asked_bytes": asked, "slab_bytes": int(size), "warnings": [str(w.message) for w in caught]}
+    kind = np.float64 if dtype == "float64" else np.float32
+    q = np.zeros((CAPACITY, h.num_joints), kind)
+    if ROBOTS[robot]:
+        q[:, 6] = 1.0
+    h.inverse_dynamics(q, np.zeros((CAPACITY, h.num_vel), kind))
+    record["default"] = dict(chosen(h), slab_used=int(h._runner.device_pool_used()))
+    record["extra"] = {}
+    for cap in (0, 2, 8):
+        extra = h.context(workspace_slots=cap)
+        record["extra"][cap] = chosen(extra)
+        extra.close()
+    Path(out).write_text(json.dumps(record))
+
+
 if __name__ == "__main__":
-    assert sys.argv[1] == "handle"
-    _observe_handle(*sys.argv[2:])
+    {"handle": _observe_handle, "slots": _observe_slots}[sys.argv[1]](*sys.argv[2:])
