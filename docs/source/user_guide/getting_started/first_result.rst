@@ -85,6 +85,11 @@ prismatic joints. A floating base or a ball joint needs a unit quaternion in
 ``robot.inverse_dynamics(q, qd)`` in a pose where you can compute the holding
 torque by hand; :ref:`trace-inverse-dynamics` does this for iiwa14.
 
+GRiD ships thread counts tuned for the robots of its release measurements. For
+any other robot the build warns ``no FFI-autotuned thread config`` and uses a
+default thread count. The results are the same; :doc:`../performance/tuning`
+shows how to choose the count for your robot.
+
 ``load_robot`` derives a stable name from the URDF bytes, generates and compiles on
 the first call, and reuses a compatible cached build afterwards. Pass
 ``floating_base=True`` for a free base and ``backend="jax"`` or

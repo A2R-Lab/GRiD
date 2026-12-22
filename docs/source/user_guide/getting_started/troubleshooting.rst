@@ -38,6 +38,10 @@ Installation and the first build
        ``algorithm_list=``. If the error names a C++ standard or the host
        compiler, see the requirements on :doc:`installation`. A failed build
        stores nothing, so there is no ``robot.build.log`` to open.
+   * - ``no FFI-autotuned thread config for ...``
+     - A warning, not an error. There is no tuned thread count for this robot,
+       so GRiD uses a default. The results are the same
+       (:doc:`../performance/tuning`).
    * - ``Unknown GRiD algorithm selection: ...``
      - ``algorithm_list`` takes the method names of the handle, for example
        ``inverse_dynamics``.
