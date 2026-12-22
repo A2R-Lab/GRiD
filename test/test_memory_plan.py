@@ -9,7 +9,9 @@ import os
 import re
 import subprocess
 import sys
+import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,10 +19,12 @@ import grid_rbd
 from grid_assets import robot_urdf
 from grid_codegen import memory_plan
 from grid_rbd import _memory
+from grid_rbd._handle import RobotHandle
 from test.python_wrappers.memory_trace import CAPACITY, ROBOTS, SELECTIONS, differences, expected_allocations, name_runtime_arrays, options, read_events
 
 REPO = Path(__file__).resolve().parents[1]
 GIB = 2**30
+SETTING = "GRID_WORKSPACE_TIMESTEP_SLOTS"
 
 
 @functools.lru_cache(maxsize=None)
@@ -136,6 +140,171 @@ def test_slot_setting_in_the_environment_is_used(monkeypatch):
     monkeypatch.setenv("GRID_WORKSPACE_TIMESTEP_SLOTS", "2")
     last = report("iiwa14")["contexts"][0]["device"]["arena"][-1]
     assert (last["slots"], last["kind"], last["slots_source"]) == (2, "exact", "GRID_WORKSPACE_TIMESTEP_SLOTS")
+
+
+@functools.lru_cache(maxsize=None)
+def counted(robot, capacity, slots):
+    """``(table bytes, aligned arena bytes)`` of one context with a fixed slot count."""
+    device = report(robot, capacity=capacity, workspace_slots=slots)["contexts"][0]["device"]
+    return sum(i["bytes"] for i in device["tables"]), device["arena_slab_bytes"]
+
+
+class Runner:
+    """The native calls ``install_device_pool`` makes. The size query answers with the aligned arena bytes
+    that the GPU module compares with compiled handles."""
+
+    def __init__(self, robot, capacity):
+        self.robot, self.capacity, self.asked, self.installed = robot, capacity, [], None
+
+    def has_owned_device_pool(self):
+        return False
+
+    def device_pool_used(self):
+        return 0
+
+    def device_pool_bytes(self, slots):
+        self.asked.append(slots)
+        return counted(self.robot, self.capacity, slots)[1]
+
+    def install_owned_device_pool(self, pointer, size, slots, owner):
+        self.installed = slots
+        return True
+
+
+def real_install(robot, capacity, budget):
+    """Run the real ``RobotHandle.install_device_pool`` with a framework that grants ``budget`` counted bytes."""
+    runner, tables = Runner(robot, capacity), counted(robot, capacity, 1)[0]
+
+    def allocate(size):
+        if tables + size > budget:
+            raise MemoryError(size)
+        return object(), 1
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        size = RobotHandle.install_device_pool(SimpleNamespace(_runner=runner, max_batch=capacity), allocate)
+    return runner, size, caught
+
+
+def predicted_slots(found):
+    """The slot count of the slab one report expects a framework to grant. None: no slab is installed."""
+    verdict = found["fit"]["device"]
+    if "framework_slab" in verdict or verdict["status"] == "does_not_fit":
+        return None
+    return verdict.get("largest_slots", found["contexts"][0]["device"]["arena"][-1]["slots"])
+
+
+def installed_slots(runner, capacity):
+    return None if runner.installed is None else min(runner.installed, capacity)      # the generated code clamps
+
+
+def check_the_rest(found, runner, size, caught, capacity):
+    """What one report says beside the slot count, against the same real installation."""
+    context, verdict = found["contexts"][0], found["fit"]["device"]
+    assert context["slab_requests"][:len(runner.asked)] == runner.asked
+    if runner.installed is None:
+        assert size == 0 and len(caught) == 1 and "cudaMalloc" in str(caught[0].message)
+        assert runner.asked == context["slab_requests"] and runner.asked[-1] == 1
+        assert verdict["framework_slab"]["status"] == "refused_at_one_slot"
+        return
+    slots = installed_slots(runner, capacity)
+    assert not caught and size == counted(runner.robot, capacity, slots)[1]
+    assert verdict["status"] == ("counted_bytes_fit" if slots == context["device"]["arena"][-1]["slots"] else "needs_fewer_slots")
+
+
+@pytest.mark.parametrize("slots, change, installed", [(4, 0, 4), (4, -1, 2), (2, 1, 2), (2, 0, 2), (2, -1, 1), (1, 0, 1), (1, -1, None)])
+def test_framework_slab_is_lowered_from_the_slot_setting_as_the_handle_lowers_it(monkeypatch, slots, change, installed):
+    """The review's case: Go2, float32, capacity 8, PyTorch and a setting of four slots.
+
+    The budget is the counted total at ``slots`` slots plus ``change`` bytes."""
+    monkeypatch.setenv(SETTING, "4")
+    budget = sum(counted("go2", 8, slots)) + change
+    found = report("go2", backend="torch", capacity=8, device_free_bytes=budget)
+    runner, size, caught = real_install("go2", 8, budget)
+    assert runner.installed == installed and runner.asked == [4, 2, 1][:[4, 2, 1, None].index(installed) + 1]
+    assert predicted_slots(found) == installed, found["fit"]["device"]
+    check_the_rest(found, runner, size, caught, 8)
+    workspace = found["contexts"][0]["device"]["arena"][-1]
+    assert (workspace["slots"], workspace["kind"], workspace["slots_source"]) == (4, "bound", SETTING)
+    assert found["totals"]["device"] == {"bytes": sum(counted("go2", 8, 4)), "kind": "bound", "minimum_bytes": sum(counted("go2", 8, 1))}
+    if installed is None:      # the handle then allocates per buffer, where the setting is a fixed count
+        native = report("go2", capacity=8, device_free_bytes=budget)
+        fallback, verdict = found["fit"]["device"]["fallback"], found["fit"]["device"]
+        assert (fallback["slots"], fallback["slots_source"], fallback["kind"]) == (4, SETTING, "exact")
+        assert fallback["bytes"] == native["totals"]["device"]["bytes"] and "per buffer" in fallback["allocator"]
+        assert (verdict["status"], verdict["short_bytes"]) == ("does_not_fit", native["fit"]["device"]["short_bytes"])
+        assert verdict["framework_slab"]["short_bytes"] == 1
+
+
+@pytest.mark.parametrize("backend", ["torch", "jax"])
+@pytest.mark.parametrize("setting", [None, "1", "3", "5", "7", "16", " 4 ", "+4", "4.0", "0", "many"])
+def test_every_slab_budget_boundary_matches_the_real_install(monkeypatch, setting, backend):
+    """Each slot count of the capacity, one byte under it and one byte over, for well-formed and other settings."""
+    capacity = 7
+    monkeypatch.delenv(SETTING, raising=False)
+    if setting is not None:
+        monkeypatch.setenv(SETTING, setting)
+    cases, wrong = [], []
+    for slots in range(1, capacity + 1):
+        for change in (-1, 0, 1):
+            budget = sum(counted("iiwa14", capacity, slots)) + change
+            found = report("iiwa14", backend=backend, capacity=capacity, device_free_bytes=budget)
+            cases.append((budget, found, *real_install("iiwa14", capacity, budget)))
+            if predicted_slots(found) != installed_slots(cases[-1][2], capacity):
+                wrong.append(f"{slots} slots{change:+d}: predicted {predicted_slots(found)}, installed {installed_slots(cases[-1][2], capacity)}")
+    assert not wrong, wrong
+    first = cases[0][2].asked[0]
+    assert {installed_slots(c[2], capacity) for c in cases} == {min(first >> k, capacity) for k in range(6) if first >> k} | {None}
+    for budget, found, runner, size, caught in cases:
+        check_the_rest(found, runner, size, caught, capacity)
+        if runner.installed is None:     # no slab: the report follows the per-buffer rule under the same setting
+            native = report("iiwa14", capacity=capacity, device_free_bytes=budget)
+            verdict = found["fit"]["device"]
+            assert verdict["fallback"]["bytes"] == native["totals"]["device"]["bytes"]
+            assert verdict["fallback"]["minimum_bytes"] == native["totals"]["device"]["minimum_bytes"]
+            assert {k: verdict.get(k) for k in ("status", "short_bytes", "largest_slots")} == {
+                k: native["fit"]["device"].get(k) for k in ("status", "short_bytes", "largest_slots")}
+
+
+def test_extra_context_without_an_override_takes_the_slot_setting(monkeypatch):
+    """The generated code reads a positive override first, then the setting, then fits the free memory."""
+    def workspaces(**more):
+        found = report("go2", capacity=8, extra_contexts=(0, 2, 16), **more)
+        return found, [(w["slots"], w["kind"], w["slots_source"]) for w in (c["device"]["arena"][-1] for c in found["contexts"])]
+    monkeypatch.delenv(SETTING, raising=False)
+    free, seen = workspaces()
+    assert seen == [(8, "bound", "one slot per state, lowered if memory is short"), (8, "bound", "auto-fit"),
+                    (2, "exact", "argument"), (8, "exact", "argument")]
+    assert free["totals"]["device"]["kind"] == "bound"
+    monkeypatch.setenv(SETTING, "4")
+    found, seen = workspaces()
+    assert seen == [(4, "exact", SETTING), (4, "exact", SETTING), (2, "exact", "argument"), (8, "exact", "argument")]
+    default, unset, *_ = found["contexts"]
+    assert unset["device"] == default["device"] and unset["device"]["kind"] == "exact"
+    alone = [report("go2", capacity=8, workspace_slots=n)["totals"]["device"]["bytes"] for n in (4, 4, 2, 8)]
+    assert [c["device"]["bytes"] for c in found["contexts"]] == alone
+    assert found["totals"]["device"] == {"bytes": sum(alone), "kind": "exact", "minimum_bytes": sum(alone)}
+    # A framework halves its slab from the setting. Its further contexts are allocated per buffer at the setting.
+    slab, seen = workspaces(backend="torch")
+    assert seen == [(4, "bound", SETTING), (4, "exact", SETTING), (2, "exact", "argument"), (8, "exact", "argument")]
+    assert slab["contexts"][1]["device"] == unset["device"]
+    # The argument stands for the variable, so it reaches the same contexts.
+    monkeypatch.setenv(SETTING, "2")
+    given, seen = workspaces(workspace_slots=4)
+    assert seen == [(4, "exact", "argument"), (4, "exact", SETTING), (2, "exact", "argument"), (8, "exact", "argument")]
+    assert given["contexts"][1]["device"] == unset["device"]
+
+
+def test_the_two_readers_of_the_slot_setting_are_modelled_apart(monkeypatch):
+    """``install_device_pool`` accepts digits only. The generated code calls ``atoi``."""
+    for text, framework, native in [("4", 4, 4), (" 4 ", 4, 4), ("+4", 0, 4), ("4.0", 0, 4), ("4 slots", 0, 4), ("0", 0, 0),
+                                    ("-4", 0, 0), ("x4", 0, 0), ("", 0, 0)]:
+        assert _memory._slot_settings(text) == (framework, native), text
+        monkeypatch.setenv(SETTING, text)
+        found = report("iiwa14", backend="torch", extra_contexts=(0,))
+        assert [c["device"]["arena"][-1]["slots"] for c in found["contexts"]] == [framework or CAPACITY, native or CAPACITY]
+        assert found["contexts"][0]["slab_requests"][0] == (framework or CAPACITY)
+    with pytest.raises(ValueError, match="int"):
+        _memory._slot_settings(str(2**31))
 
 
 def test_contexts_and_frameworks():
