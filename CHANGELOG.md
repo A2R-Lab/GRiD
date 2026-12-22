@@ -28,6 +28,11 @@ repository. Everything below describes the packaged A2R-Lab releases.
   `glass::pcg_checked` solver. Generated plant code now compiles when a
   consumer includes the top-level `glass.cuh` before a vendored `grid.cuh`.
 
+- Sized the optional armature gradient output in 64 bits. Past 2,115,748
+  states on g1 the 32-bit product overflowed, and the requested buffer could
+  be far too small. Only builds that select
+  `forward_dynamics_armature_gradient` are affected.
+
 - Fixed memory corruption in `integrator_gradient` and
   `integrator_with_gradient` at the lite and minimal resource tiers. When the
   workspace held fewer slots than the batch has states, both wrote past its
