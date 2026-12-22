@@ -433,8 +433,8 @@ machine. It recorded the 0.7.5 release receipt at `e9e5065d` with
   same robot. A shard's class includes its ordered test IDs and parameters.
   The exact job's largest recorded peak sets a lower bound on either
   estimate before the margin. A wrapper can report a build when it only
-  relinked cached objects. Wrapper samples below 2 GiB cannot establish a
-  cold allowance, even when a log says the build succeeded.
+  relinked cached objects. Only a wrapper build that compiled every unit
+  establishes a cold allowance; a partial build can only raise the charge.
   `python test/resource_history.py --import-run <run>/shards/compile` seeds the
   history from a finished serial or bounded-overlap run.
   A write merges the stored peaks under a file lock, so two writers keep the
@@ -485,7 +485,8 @@ Never edit a frozen harness to obtain fallback.
 
 Insufficient admission writes `resource-blocked.json` and `PAUSE` in the split
 run directory and returns nonzero without merging receipts. Completed shard
-results remain intact. After inspecting memory pressure, remove that run's
+results remain intact. The message says when the job could not run
+even on the idle machine; a resume then stops at the same job. After inspecting memory pressure, remove that run's
 `PAUSE` marker and resume at the same clean commit with the same full/refresh
 mode. A manual PAUSE during prewarm stops queued builds and lets the current
 build finish before returning; resume reuses its content cache. A paused or
