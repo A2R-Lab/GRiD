@@ -1,4 +1,4 @@
-// A launch the runtime refuses must reach the caller; a later sync does not report it. A
+// A launch the runtime refuses must reach the caller once; a later sync does not report it. A
 // block of zero threads is refused by every device, so no fault injection is needed.
 #include "grid.cuh"
 #include <cmath>
@@ -31,6 +31,22 @@ int main(int argc, char **argv) {
     };
     if (fk_only) { fk(0, got); printf("survived\n"); return 0; }
 
+    auto ee = [&](int threads, const char *tag) {
+        grid::end_effector_pose<T>(data, robot, N, dim3(N, 1, 1), dim3(threads, 1, 1), streams);
+        const int recorded = (int)grid_last_error(), sync = (int)cudaDeviceSynchronize();
+        const int still = (int)grid_last_error(), consumed = (int)grid_consume_last_error();   // in this order
+        printf("ee %s recorded=%d sync=%d still=%d consumed=%d\n", tag, recorded, sync, still, consumed);
+    };
+    T first[N*6*grid::NUM_EES];
+    ee(32, "before"); memcpy(first, data->h_end_effector_pose, sizeof(first));
+    ee(0, "refused");
+    ee(32, "after"); printf("ee_same=%d\n", !memcmp(first, data->h_end_effector_pose, sizeof(first)));
+    // a failed copy of the caller's own, left pending: the healthy call after it is not to
+    // keep reporting it, and consuming with nothing recorded does not touch it
+    static T h_small[4]; cudaMemcpy(h_small, (void *)d_q, 16, (cudaMemcpyKind)99);
+    const int before = (int)cudaPeekAtLastError(), taken = (int)grid_consume_last_error(), left = (int)cudaPeekAtLastError();
+    printf("foreign pending=%d taken=%d left=%d\n", before, taken, left);
+    ee(32, "foreign"); ee(32, "foreign_next"); cudaGetLastError();
     fk(32, want);
     fk(5000, got); printf("fk_wide_same=%d\n", !memcmp(want, got, sizeof(want)));
     fk(0, got); fk(32, got); printf("fk_same=%d\n", !memcmp(want, got, sizeof(want)));

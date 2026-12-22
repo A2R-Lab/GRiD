@@ -16,6 +16,11 @@ repository. Everything below describes the packaged A2R-Lab releases.
   for floating robots with very few bodies at `TIER_MINIMAL`. A loop over bodies
   ran five steps too far and read past shared memory. It is reproduced with one
   and two bodies. Regenerate headers and rebuild.
+- Fixed repeated error reports in builds with `GRID_GPUERRCHK_NO_EXIT`, which
+  the Python bindings use. After one failed launch or copy, every later call on
+  that thread reported the same error again. Default C++ builds exit at the
+  first error and are not affected. Regenerate headers and rebuild.
+
 - Fixed `ee_pose_fk_batched`, the batched forward kinematics launcher behind
   `fk_batched`. It neither limited the thread count to what the kernel allows
   nor checked the launch, so a refused launch left the previous poses in the

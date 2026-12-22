@@ -32,6 +32,9 @@ def gen_add_gpu_err(self):
     self.gen_add_code_line("fprintf(stderr,\"GPUassert: %s %s %d\\n\", cudaGetErrorString(code), file, line);")
     self.gen_add_code_line("#ifdef GRID_GPUERRCHK_NO_EXIT")
     self.gen_add_code_line("if (abort && *grid_last_error_slot() == cudaSuccess){ *grid_last_error_slot() = code; }")
+    # The runtime also keeps `code` until it is read, and the next launch check would report
+    # it again on a healthy call. Only this error is cleared: another one is not ours.
+    self.gen_add_code_line("if (cudaPeekAtLastError() == code){ cudaGetLastError(); }")
     self.gen_add_code_line("#else")
     self.gen_add_code_line("if (abort){cudaDeviceReset(); exit(code);}")
     self.gen_add_code_line("#endif")
