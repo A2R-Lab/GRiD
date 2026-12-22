@@ -16,6 +16,15 @@ repository. Everything below describes the packaged A2R-Lab releases.
   for floating robots with very few bodies at `TIER_MINIMAL`. A loop over bodies
   ran five steps too far and read past shared memory. It is reproduced with one
   and two bodies. Regenerate headers and rebuild.
+- Fixed `ee_pose_fk_batched`, the batched forward kinematics launcher behind
+  `fk_batched`. It neither limited the thread count to what the kernel allows
+  nor checked the launch, so a refused launch left the previous poses in the
+  output with no error. It now clamps and checks like the other launchers.
+  **Behaviour change:** in a default C++ build a refused launch now prints the
+  error and exits the process; with `GRID_GPUERRCHK_NO_EXIT` it is recorded for
+  `grid_consume_last_error()`. As in the other launchers, a CUDA error left
+  pending by other code on the same thread also trips the check. Regenerate
+  headers and rebuild.
 
 - Fixed direct C++ cost accumulation with MuJoCo output. Raw state,
   end-effector position and center-of-mass costs now rotate only the new

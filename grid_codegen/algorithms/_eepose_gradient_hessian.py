@@ -3163,8 +3163,10 @@ def gen_ee_pose_fk_batched_host(self):
                            "const int target_idx = " + str(default_ee) + ", cudaStream_t stream = (cudaStream_t)0) {", True)
     self.gen_add_code_line("const int stride_q = " + str(n) + ";")
     fkb_kernel_tmpl = "ee_pose_fk_batched_kernel<T, USE_WARP, MUJOCO_OUTPUT>" if mjx_host else "ee_pose_fk_batched_kernel<T, USE_WARP>"
-    self.gen_add_code_line(fkb_kernel_tmpl + "<<<B, threads, 0, stream>>>("
+    self.gen_add_code_line("const dim3 block_threads = grid_host_clamp_threads((const void*)&" + fkb_kernel_tmpl + ", dim3(threads, 1, 1));")
+    self.gen_add_code_line(fkb_kernel_tmpl + "<<<B, block_threads, 0, stream>>>("
                            "d_pose7, d_q, stride_q, d_robotModel, B, target_idx);")
+    self.gen_add_code_line("gpuErrchk(cudaPeekAtLastError()); // no sync: the caller owns the stream")
     self.gen_add_end_function()
     self.gen_add_code_line("#define GRID_HAS_FK_BATCHED 1")
 
