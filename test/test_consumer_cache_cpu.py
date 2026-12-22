@@ -468,3 +468,125 @@ def test_tangent_symmetry_is_tied_to_the_generated_plant(consumer, monkeypatch):
     with pytest.raises(artifacts.ArtifactIncompatibleError, match="association"):
         artifacts.load_artifact("cpu-probe", "robot", cache_dir=consumer.urdf.parent/"cache",
                                 cuda_arch=120)
+
+
+# ─── a store written by GRiD 0.6.0 (manifest schema 1) ───────────────────────
+
+def _store_060(consumer):
+    """The current build turned into what 0.6.0 left: schema 1 in the list and both records."""
+    built = consumer.build()
+    root = built.store_dir.parents[1]
+    for path in (built.store_dir / "meta.json", built.store_dir / "build_inputs.json"):
+        data = json.loads(path.read_text())
+        data["artifact_schema"] = 1
+        path.write_text(json.dumps(data))
+    manifest = root / "manifest.json"
+    data = json.loads(manifest.read_text())
+    data["artifact_schema"] = 1
+    data["artifacts"]["other"] = data["artifacts"]["robot"]
+    old_entry = built.store_dir.rename(root / "store" / ("0" * 64))
+    for entry in data["artifacts"].values():
+        entry["content_key"] = old_entry.name
+    manifest.write_text(json.dumps(data))
+    for pointer in (root / "bykey").iterdir():
+        pointer.unlink()
+    consumer.generated = consumer.compiled = 0
+    return root
+
+
+def _files(root):
+    return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def _load(root, name="robot"):
+    return artifacts.load_artifact("cpu-probe", name, cache_dir=root.parents[1], cuda_arch=120)
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_build_keeps_an_older_manifest_and_starts_a_current_one(consumer, force):
+    root = _store_060(consumer)
+    before = _files(root)
+    with pytest.raises(artifacts.ConsumerArtifactError, match="schema 1"):
+        _load(root)
+    assert _files(root) == before, "a refusal must not change the store"
+    built = consumer.build(force_rebuild=force)
+    assert built.compiled and _load(root).path == built.path
+    after = _files(root)
+    assert after.pop("manifest.schema-1.json") == before.pop("manifest.json")
+    assert {k: after[k] for k in before} == before, "old entries must stay as they were"
+    # A name that only the old list has is still refused, and the message says where it went.
+    with pytest.raises(artifacts.ArtifactNotFoundError, match="manifest.schema-1.json"):
+        _load(root, "other")
+    assert not consumer.build().compiled
+
+
+def test_a_second_old_manifest_never_replaces_the_first(consumer):
+    root = _store_060(consumer)
+    old = (root / "manifest.json").read_bytes()
+    consumer.build()
+    # The same list restored (a rollback) needs no second copy, a changed one does.
+    (root / "manifest.json").write_bytes(old)
+    consumer.build()
+    assert [p.name for p in root.glob("manifest.schema-*")] == ["manifest.schema-1.json"]
+    changed = json.loads(old)
+    changed["artifacts"]["added"] = changed["artifacts"]["robot"]
+    (root / "manifest.json").write_text(json.dumps(changed))
+    consumer.build()
+    assert (root / "manifest.schema-1.json").read_bytes() == old
+    assert json.loads((root / "manifest.schema-1.2.json").read_text()) == changed
+
+
+@pytest.mark.parametrize("text", ['{"artifact_schema": 3, "artifacts": {}}', '{"artifact_schema": true, "artifacts": {}}',
+                                  '{"artifacts": {}}', '{"artifact_schema": 2}', '[]', '{broken'])
+def test_unusable_manifest_stops_a_build_before_it_starts(consumer, text):
+    first = consumer.build()
+    root = first.store_dir.parents[1]
+    (root / "manifest.json").write_text(text)
+    before = _files(root)
+    consumer.generated = consumer.compiled = 0
+    for call in (consumer.build, lambda: consumer.build(force_rebuild=True), lambda: _load(root)):
+        with pytest.raises(artifacts.ConsumerArtifactError, match="manifest.json"):
+            call()
+    assert (consumer.generated, consumer.compiled) == (0, 0) and _files(root) == before
+
+
+def test_interrupted_manifest_change_leaves_a_list_that_a_retry_completes(consumer, monkeypatch):
+    root = _store_060(consumer)
+    old = (root / "manifest.json").read_bytes()
+    replace = Path.replace
+
+    def stop(self, target):
+        if Path(target).name == "manifest.json":
+            raise OSError("stopped before the new list was published")
+        return replace(self, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", stop)
+        with pytest.raises(OSError, match="stopped"):
+            consumer.build()
+    assert (root / "manifest.json").read_bytes() == (root / "manifest.schema-1.json").read_bytes() == old
+    built = consumer.build()
+    assert _load(root).path == built.path
+    assert len(list(root.glob("manifest.schema-*"))) == 1
+
+
+def _register_from_process(root, name, barrier):
+    barrier.wait(timeout=60)
+    artifacts._manifest_register(root, name, name * 64, {})
+
+
+def test_two_processes_replace_an_older_manifest_once(consumer):
+    import multiprocessing
+    root = _store_060(consumer)
+    old = (root / "manifest.json").read_bytes()
+    ctx = multiprocessing.get_context("spawn")
+    barrier = ctx.Barrier(2)
+    workers = [ctx.Process(target=_register_from_process, args=(root, name, barrier)) for name in ("a", "b")]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=90)
+        assert worker.exitcode == 0
+    current = json.loads((root / "manifest.json").read_text())
+    assert current["artifact_schema"] == artifacts.ARTIFACT_SCHEMA and set(current["artifacts"]) == {"a", "b"}
+    assert [p.read_bytes() for p in root.glob("manifest.schema-*")] == [old]

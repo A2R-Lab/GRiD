@@ -14,6 +14,7 @@ consumer:
     <cache_dir>/consumers/<consumer>/bykey/<input_key>      pointer from the request to the content
     <cache_dir>/consumers/<consumer>/objects/               per-unit objects, keyed by their inputs
     <cache_dir>/consumers/<consumer>/manifest.json          name -> content key, under a lock
+                              .../manifest.schema-<n>.json  an older GRiD's list, kept by the first build
 
 The identity covers the URDF bytes, the codegen options, the codegen tree, the consumer's
 sources and headers by content, the defines and flags, the toolchain, the CUDA architecture
@@ -29,6 +30,7 @@ from ._cache_events import record_cache_event
 import concurrent.futures
 import fcntl
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -50,7 +52,7 @@ from ._cache import (_KEY_SCHEMA, _arch_loadable, _sweep_dead_staging_dirs, cano
                      keymap_record, package_version, read_build_inputs, stale_hit_reasons,
                      write_build_inputs)
 from ._compile import _model_code_options, _model_inputs, _nvcc_default_flags, _build_jobs, find_nvcc, generate_grid_cuh
-from ._store import entry_metadata, publish_entry, publish_object, staging_dir
+from ._store import atomic_write_text, entry_metadata, publish_entry, publish_object, staging_dir
 from ._consumer_toolchain import resolve_consumer_toolchain
 from ._consumer_dependencies import discover_dependencies
 from ._model_artifact import (check_expected_id, file_digest, record_model_association,
@@ -479,28 +481,59 @@ def _manifest_path(root: Path) -> Path:
     return root / "manifest.json"
 
 
-def _load_manifest(root: Path) -> dict[str, Any]:
+def _load_manifest(root: Path, *, for_build: bool = False) -> dict[str, Any]:
+    """The consumer's list. A build may start a current one in place of an older schema's
+    (_manifest_register keeps that file). Everything else refuses it."""
     path = _manifest_path(root)
     if not path.exists():
         return {"artifact_schema": ARTIFACT_SCHEMA, "artifacts": {}}
-    data = json.loads(path.read_text())
-    if data.get("artifact_schema") != ARTIFACT_SCHEMA:
+    try:
+        data = json.loads(path.read_text())
+    except ValueError as exc:
+        raise ConsumerArtifactError(f"{path} is damaged and cannot be read: {exc}") from exc
+    schema = data.get("artifact_schema") if isinstance(data, dict) else None
+    if type(schema) is int and 1 <= schema < ARTIFACT_SCHEMA:
+        if for_build:
+            return {"artifact_schema": ARTIFACT_SCHEMA, "artifacts": {}}
         raise ConsumerArtifactError(
-            f"{path} was written with artifact schema {data.get('artifact_schema')!r}; this grid_rbd expects "
-            f"{ARTIFACT_SCHEMA}. Point cache_dir= at a fresh directory and build the artifacts again.")
+            f"{path} was written with artifact schema {schema} by an older grid_rbd; this one expects "
+            f"{ARTIFACT_SCHEMA}. Build the artifacts again; the old list and entries are kept.")
+    if schema is None or not _schema_ok(data) or not isinstance(data.get("artifacts"), dict):
+        raise ConsumerArtifactError(
+            f"{path} is damaged or from a newer grid_rbd (artifact schema {schema!r}, expected {ARTIFACT_SCHEMA}). "
+            "Nothing was changed; use a separate cache_dir= or restore that file.")
     return data
+
+
+def _keep_older_manifest(path: Path) -> None:
+    """Copy an older schema's list to manifest.schema-<n>.json. The caller holds the lock and
+    replaces `path` afterwards, so an interruption leaves the old list in force. A kept file
+    is never overwritten: a different list takes the next free number."""
+    data = path.read_bytes()
+    stem = f"manifest.schema-{json.loads(data)['artifact_schema']}"
+    for n in itertools.count(1):
+        kept = path.with_name(f"{stem}.json" if n == 1 else f"{stem}.{n}.json")
+        if not kept.exists():
+            atomic_write_text(kept, data.decode())
+            _log.info("grid_rbd: kept the older artifact list as %s", kept)
+            return
+        if kept.read_bytes() == data:
+            return
 
 
 def _manifest_register(root: Path, name: str, content_key: str, meta: dict[str, Any]) -> None:
     root.mkdir(parents=True, exist_ok=True)
+    path = _manifest_path(root)
     with (root / "manifest.lock").open("a+") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         try:
-            manifest = _load_manifest(root)
+            manifest = _load_manifest(root, for_build=True)
+            if path.exists() and not _schema_ok(json.loads(path.read_text())):
+                _keep_older_manifest(path)
             manifest["artifacts"][name] = {"content_key": content_key, **meta}
-            tmp = _manifest_path(root).with_suffix(f".json.{os.getpid()}.tmp")
+            tmp = path.with_suffix(f".json.{os.getpid()}.tmp")
             tmp.write_text(json.dumps(manifest, indent=2, sort_keys=True))
-            tmp.replace(_manifest_path(root))
+            tmp.replace(path)
         finally:
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
@@ -698,6 +731,8 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
             "would": "load" if (mapped and stale == []) else "generate+compile (the content key decides whether compilation is needed)",
         }
 
+    # The result must be registrable: find out before compiling, not after.
+    _load_manifest(root, for_build=True)
     if not force_rebuild:
         mapped = keymap_lookup(root, input_key)
         if mapped:
@@ -824,7 +859,9 @@ def load_artifact(consumer: str, name: str, cache_dir: str | Path | None = None,
     root = consumer_root(cache_root, consumer)
     entry = _load_manifest(root)["artifacts"].get(name) if _manifest_path(root).exists() else None
     if entry is None:
-        raise ArtifactNotFoundError(f"no artifact {name!r} for consumer {consumer!r} under {cache_root}")
+        older = "".join(f"; {p.name} there is an older grid_rbd's list, whose artifacts need a rebuild"
+                        for p in sorted(root.glob("manifest.schema-*.json"))[:1])
+        raise ArtifactNotFoundError(f"no artifact {name!r} for consumer {consumer!r} under {cache_root}{older}")
     entry_dir = root / "store" / entry["content_key"]
     artifact_name = entry.get("artifact", "artifact.so")
     meta = entry_metadata(entry_dir, artifact_name)
