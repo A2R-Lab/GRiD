@@ -1338,6 +1338,13 @@ extern "C" int grid_rbd_fk_batched(long long ctx_id,
 // d_workspace so it also works at spilling tiers on big robots.
 // [[unit: dyn_gradients]]
 #ifdef GRID_HAS_CONTACT_RUNTIME
+// One state. Inlined into the loop over states, its constants stay in registers across
+// the loop and lower the kernel's thread limit.
+__device__ __noinline__ void grid_rbd_tool_fext_state(T* s_fext, const T* wrench, int jid, const T* s_rc, const T* q,
+                                                      const grid::robotModel<T>* d_robotModel, T* d_workspace) {
+    grid::f_ext_body_runtime_device<T>(s_fext, wrench, jid, s_rc, q, d_robotModel, d_workspace);
+}
+
 __global__ void grid_rbd_tool_fext_kernel(const T* d_q, int stride_q, int jid,
                                           const T* d_rc, const T* d_wrench,
                                           const grid::robotModel<T>* d_robotModel,
@@ -1350,9 +1357,9 @@ __global__ void grid_rbd_tool_fext_kernel(const T* d_q, int stride_q, int jid,
     __syncthreads();
     // The grid is capped at the workspace slots, so each block strides over its states.
     for (int k = blockIdx.x; k < batch; k += gridDim.x) {
-        grid::f_ext_body_runtime_device<T>(s_fext, &d_wrench[(size_t)k * 6], jid, s_rc,
-                                           &d_q[(size_t)k * stride_q], d_robotModel,
-                                           reinterpret_cast<T*>(&d_workspace[grid::grid_workspace_slot()*grid::GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()]));
+        grid_rbd_tool_fext_state(s_fext, &d_wrench[(size_t)k * 6], jid, s_rc,
+                                 &d_q[(size_t)k * stride_q], d_robotModel,
+                                 reinterpret_cast<T*>(&d_workspace[grid::grid_workspace_slot()*grid::GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()]));
         __syncthreads();
         for (int i = tid; i < 6 * grid::NUM_BODIES; i += nth)
             d_out[(size_t)k * 6 * grid::NUM_BODIES + i] = s_fext[i];
@@ -1425,6 +1432,12 @@ extern "C" int grid_rbd_num_contact_frames() {
 }
 // [[unit: dyn_gradients]]
 #ifdef GRID_HAS_CONTACT_FRAMES
+// One state, kept out of the loop for the same reason as the tool map above.
+__device__ __noinline__ void grid_rbd_contact_fext_state(T* s_fext, const T* f_c, const T* q,
+                                                         const grid::robotModel<T>* d_robotModel, T* d_workspace) {
+    grid::f_ext_body_device<T>(s_fext, f_c, q, d_robotModel, d_workspace);
+}
+
 __global__ void grid_rbd_contact_fext_kernel(const T* d_q, int stride_q,
                                              const T* d_fc,
                                              const grid::robotModel<T>* d_robotModel,
@@ -1434,9 +1447,9 @@ __global__ void grid_rbd_contact_fext_kernel(const T* d_q, int stride_q,
     __shared__ T s_fext[6 * grid::NUM_BODIES];
     // The grid is capped at the workspace slots, so each block strides over its states.
     for (int k = blockIdx.x; k < batch; k += gridDim.x) {
-        grid::f_ext_body_device<T>(s_fext, &d_fc[(size_t)k * 6 * grid::NUM_CONTACT_FRAMES],
-                                   &d_q[(size_t)k * stride_q], d_robotModel,
-                                   reinterpret_cast<T*>(&d_workspace[grid::grid_workspace_slot()*grid::GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()]));
+        grid_rbd_contact_fext_state(s_fext, &d_fc[(size_t)k * 6 * grid::NUM_CONTACT_FRAMES],
+                                    &d_q[(size_t)k * stride_q], d_robotModel,
+                                    reinterpret_cast<T*>(&d_workspace[grid::grid_workspace_slot()*grid::GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()]));
         __syncthreads();
         for (int i = tid; i < 6 * grid::NUM_BODIES; i += nth)
             d_out[(size_t)k * 6 * grid::NUM_BODIES + i] = s_fext[i];
