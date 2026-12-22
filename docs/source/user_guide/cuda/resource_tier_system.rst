@@ -167,8 +167,9 @@ A program that launches a kernel itself, or registers it with
      - A third argument is a compile error. ``f_ext_gradient``,
        ``f_ext_gradient_dq``, ``inverse_dynamics_regressor_gradient``,
        ``forward_dynamics_armature_gradient`` and the multi-target kernels
-       are ``*_kernel<T, RESOURCE_TIER>``. The world-wrench and joint-barrier
-       kernels are ``*_kernel<T>``.
+       are ``*_kernel<T, RESOURCE_TIER>``. ``xfrc_to_link_wrench_kernel``, the
+       ``world_wrench_*`` kernels and the joint-barrier kernels are
+       ``*_kernel<T>``.
 
 The ``static_assert`` is the first statement of the kernel and names it. A
 launch that passes ``false``, or leaves the flag out, compiles as before.
