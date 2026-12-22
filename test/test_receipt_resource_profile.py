@@ -30,6 +30,27 @@ def test_first_measurement_creates_missing_ledger_directory(tmp_path):
     assert compile_sched.Ledger(path).predict_kb('cold', 100, 1) == 200
 
 
+def test_a_peak_that_cannot_be_stored_does_not_stop_the_pool(tmp_path, monkeypatch, capsys):
+    # A full or read-only volume under the ledger must not fail healthy builds.
+    ledger = compile_sched.Ledger(tmp_path/'compile_rss.json')
+    ledger.record('before', 200)
+    stored = ledger.path.read_text()
+    real = compile_sched.Path.write_text
+    def full(path, *args, **kwargs):
+        real(path, 'partial')
+        raise OSError(28, 'No space left on device')
+    monkeypatch.setattr(compile_sched.Path, 'write_text', full)
+    pool = compile_sched.RamScheduler(ledger, max_jobs=1, floor_kb=0)
+    jobs = [compile_sched.Job(name, [sys.executable, '-c', 'import time; time.sleep(.8)'], name, record_history=True)
+            for name in ('a', 'b')]
+    results = pool.run(jobs)
+    assert [results[name].rc for name in ('a', 'b')] == [0, 0]
+    assert ledger.data['a']['peak_kb'] > 0                       # still used by this run
+    assert ledger.path.read_text() == stored                     # the stored file is intact
+    assert [p.name for p in tmp_path.iterdir()] == ['compile_rss.json']
+    assert 'not stored' in capsys.readouterr().err
+
+
 @pytest.mark.parametrize('available', [0, 100, 119])
 def test_strict_first_job_refuses_without_launch(tmp_path, monkeypatch, available):
     monkeypatch.setattr(compile_sched, 'mem_available_kb', lambda: available)
