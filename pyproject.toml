@@ -187,7 +187,7 @@ fingerprint_paths = [
     # 2026-10-15: the driver reads the receipts-by-architecture table.
     "test/gpu-proof-receipts.yaml",
     "test/provisional_receipt.py", "test/host_memory.py", "test/receipt_cache_counts.py",
-    "test/build_ledger.py", "test/test_armature_mixed_spherical.py", "test/gpu-proof-policy-provisional.yaml",
+    "test/build_ledger.py", "test/test_armature_mixed_spherical.py", "test/mujoco_tangent.py", "test/gpu-proof-policy-provisional.yaml",
     "test/gpu-proof-provisional-smoke.txt", "test/gpu-proof-provisional-skips.txt",
 ]
 # Documentation that lives inside fingerprinted directories must not stale evidence

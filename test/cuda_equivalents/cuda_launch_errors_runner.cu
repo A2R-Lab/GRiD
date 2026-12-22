@@ -10,7 +10,8 @@ static bool filled(const T *x, int n, T value) { for (int i = 0; i < n; i++) if 
 
 int main(int argc, char **argv) {
     const bool fk_only = argc > 1 && !strcmp(argv[1], "fk_refused");
-    cudaStream_t *streams = grid::init_grid<T>();
+    gpuErrchk(grid::init_grid_kernel_attr_end_effector_pose_checked<T>());
+    cudaStream_t *streams = grid::init_grid_streams<T>();
     grid::robotModel<T> *robot = grid::init_robotModel<T>();
     grid::gridData<T> *data = grid::init_gridData<T, N>();
     const int nq = grid::NUM_POS, pose = 7*N;

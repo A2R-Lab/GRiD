@@ -64,13 +64,16 @@ CONVERTED = {
     "cuda_fd_gradient_given_minv_runner.cu": {"forward_dynamics", "minv", "forward_dynamics_gradient"},
     # one macro row per family names the kernel it registers and launches, so the two cannot disagree
     "cuda_single_timing_feedback_runner.cu": set(),
+    "cuda_launch_errors_runner.cu": {"end_effector_pose"},
     "cuda_mujoco_gradient_runner.cu": set(),
     "cuda_mujoco_frame_gradient_runner.cu": set(),
 }
 # a launched host wrapper that dispatches to frame-specific kernels
 _DISPATCH = {"idsva_so": {"idsva_so_world_frame", "idsva_so_body_frame"},
              # the launch-shape runner sizes this one bench-only twin itself
-             "forward_dynamics_single_timing": {"forward_dynamics"}}
+             "forward_dynamics_single_timing": {"forward_dynamics"},
+             # its shared memory is static, so it has no attribute to register
+             "ee_pose_fk_batched": set()}
 _REG = re.compile(r"init_grid_kernel_attr_([a-z_0-9]+)_checked<T>\(\)")
 _DIRECT_REG = re.compile(r"cudaFuncSetAttribute\(\(const void \*\)&grid::(\w+)_kernel<")
 _HOST_CALL = re.compile(r"grid::([a-z_0-9]+)<T(?:,[^<>()]*)?>\(")

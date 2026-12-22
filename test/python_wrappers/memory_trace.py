@@ -130,7 +130,7 @@ def build_recorder(folder):
     from grid_rbd._compile import find_nvcc
     toolkit = Path(find_nvcc()).resolve().parent.parent / "include"
     out = Path(folder) / "memory_trace.so"
-    subprocess.run(["g++", "-std=c++17", "-O1", "-fPIC", "-shared", f"-I{root / 'include'}", f"-I{toolkit}",
+    subprocess.run(["g++", "-std=c++17", "-fPIC", "-shared", f"-I{root / 'include'}", f"-I{toolkit}",
                     str(HERE / "memory_trace.cpp"), "-o", str(out), str(library), f"-Wl,-rpath,{library.parent}"], check=True)
     return out
 
