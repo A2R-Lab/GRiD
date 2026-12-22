@@ -13,7 +13,7 @@ extern "C" void *__libc_calloc(size_t, size_t);
 extern "C" void __libc_free(void *);
 
 namespace {
-struct Event { const char *op; unsigned long long bytes, address; };
+struct Event { const char *op; unsigned long long bytes, address, caller; };   // caller: offset in the robot library
 std::mutex lock;
 std::vector<Event> events;
 std::set<unsigned long long> pageable;      // live arrays of the robot library
@@ -27,10 +27,10 @@ struct Inside {
     ~Inside() { inside = before; }
 };
 
-void add(const char *op, unsigned long long bytes, unsigned long long address) {
+void add(const char *op, unsigned long long bytes, unsigned long long address, unsigned long long caller = 0) {
     Inside guard;                           // a growing list frees its old storage while the lock is held
     std::lock_guard<std::mutex> hold(lock);
-    if (recording) { events.push_back({op, bytes, address}); }
+    if (recording) { events.push_back({op, bytes, address, caller}); }
 }
 
 void CUPTIAPI on_driver_call(void *, CUpti_CallbackDomain, CUpti_CallbackId id, const void *data) {
@@ -60,7 +60,8 @@ extern "C" void *calloc(size_t count, size_t size) {
         Inside guard;
         Dl_info from;
         if (dladdr(__builtin_return_address(0), &from) && from.dli_fname && std::strstr(from.dli_fname, "robot.so")) {
-            add("pageable", (unsigned long long)count * size, (unsigned long long)p);
+            add("pageable", (unsigned long long)count * size, (unsigned long long)p,
+                (unsigned long long)__builtin_return_address(0) - (unsigned long long)from.dli_fbase);
             std::lock_guard<std::mutex> hold(lock);
             pageable.insert((unsigned long long)p);
         }
@@ -85,13 +86,13 @@ extern "C" int memory_trace_start() {
     return (int)e;
 }
 
-// Append every event since the last call to `path` as "op bytes address" lines.
+// Append every event since the last call to `path` as "op bytes address caller" lines.
 extern "C" int memory_trace_write(const char *path) {
     Inside guard;
     std::vector<Event> taken;
     { std::lock_guard<std::mutex> hold(lock); taken.swap(events); }
     FILE *f = std::fopen(path, "w");
     if (f == nullptr) { return 1; }
-    for (const Event &e : taken) { std::fprintf(f, "%s %llu %llu\n", e.op, e.bytes, e.address); }
+    for (const Event &e : taken) { std::fprintf(f, "%s %llu %llu %llu\n", e.op, e.bytes, e.address, e.caller); }
     return std::fclose(f);
 }

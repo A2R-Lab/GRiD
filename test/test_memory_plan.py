@@ -17,7 +17,7 @@ import grid_rbd
 from grid_assets import robot_urdf
 from grid_codegen import memory_plan
 from grid_rbd import _memory
-from test.python_wrappers.memory_trace import CAPACITY, ROBOTS, SELECTIONS, differences, expected_allocations, options, read_events
+from test.python_wrappers.memory_trace import CAPACITY, ROBOTS, SELECTIONS, differences, expected_allocations, name_runtime_arrays, options, read_events
 
 REPO = Path(__file__).resolve().parents[1]
 GIB = 2**30
@@ -240,3 +240,14 @@ print(json.dumps(found["totals"]))
 def test_invalid_requests_are_refused(bad):
     with pytest.raises(ValueError):
         _memory.estimate_memory("arm", str(robot_urdf("iiwa14")), cuda_arch=120, **bad)
+
+
+def test_only_a_caller_inside_the_cuda_runtime_is_set_aside():
+    symbols = "0000000000000100 t _ZN4grid4initEv\n0000000000000200 t libcudart_static_ab\n0000000000000300 T other\n"
+    text = "pageable 56 1 {}\ndevice 56 2 0"
+    kinds = [name_runtime_arrays(text.format(caller), symbols).split()[0] for caller in (0x50, 0x1ff, 0x200, 0x201, 0x300, 0x301)]
+    assert kinds == ["pageable", "pageable", "pageable", "runtime", "runtime", "pageable"]
+    assert read_events(name_runtime_arrays(text.format(0x210), symbols))[0]["pageable"] == []
+    assert read_events(name_runtime_arrays(text.format(0x210), ""))[0]["pageable"] == [56]      # no symbols: nothing is excused
+    opened, closed = (name_runtime_arrays(t, "") for t in ("device 8 1 0\n", "device_free 0 1 0\n"))
+    assert read_events(opened + closed) == ({"device": [], "pinned": [], "pageable": [], "other": []}, [("device", 8)])

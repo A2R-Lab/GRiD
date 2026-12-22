@@ -10,6 +10,7 @@ runs one handle under the recorder.
 """
 from __future__ import annotations
 
+import bisect
 import ctypes
 import difflib
 import json
@@ -35,7 +36,7 @@ def read_events(text):
     """Allocations still held at the end of ``text`` as ``{kind: [bytes, ...]}``, and those released in it."""
     held, released = [], []
     for line in text.splitlines():
-        kind, size, address = line.split()
+        kind, size, address = line.split()[:3]
         if kind.endswith("_free"):
             match = next((h for h in reversed(held) if h[2] == address and h[0] == kind[:-5]), None)
             if match is not None:
@@ -170,6 +171,23 @@ def run_probe(program, states, slots, free_bytes=0):
     return live, rest["slots"], rest.get("slab")
 
 
+def name_runtime_arrays(text, symbols):
+    """Rename the pageable arrays that the CUDA runtime linked into a robot library asks for as ``runtime``.
+
+    The calling function decides, never the size. ``symbols`` is the output of ``nm -n`` for the library. A caller
+    that is not a function of the static CUDA runtime stays ``pageable``, so the report has to account for it."""
+    table = [(int(f[0], 16), f[2]) for f in (l.split() for l in symbols.splitlines()) if len(f) == 3 and f[1] in "tTwW"]
+    starts, lines = [t[0] for t in table], []
+    for line in text.splitlines():
+        kind, size, address, *caller = line.split()
+        if kind == "pageable" and caller:
+            at = bisect.bisect_right(starts, int(caller[0]) - 1) - 1     # the return address follows the call
+            if at >= 0 and table[at][1].startswith("libcudart_static_"):
+                kind = "runtime"
+        lines.append(f"{kind} {size} {address}\n")     # callers join the text of successive calls
+    return "".join(lines)
+
+
 def _process_mib():
     rows = subprocess.check_output(["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"], text=True)
     return next((int(r.split(",")[1]) for r in rows.splitlines() if int(r.split(",")[0]) == os.getpid()), 0)
@@ -180,11 +198,14 @@ def _observe_handle(robot, selection, dtype, backend, out):
     from grid_assets import robot_urdf
 
     preload = ctypes.CDLL(None)
-    scratch = f"{out}.events"
+    scratch, symbols = f"{out}.events", {}
 
     def take():
         assert preload.memory_trace_write(scratch.encode()) == 0
-        return Path(scratch).read_text()
+        library = next((l.split()[-1] for l in Path("/proc/self/maps").read_text().splitlines() if l.endswith("robot.so")), None)
+        if library and library not in symbols:
+            symbols[library] = subprocess.check_output(["nm", "-n", library], text=True)
+        return name_runtime_arrays(Path(scratch).read_text(), symbols.get(library, ""))
 
     record = {"backend": backend}
     if backend != "numpy":
