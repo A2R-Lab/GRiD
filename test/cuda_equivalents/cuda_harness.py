@@ -760,6 +760,8 @@ def _generate_grid_header(
         record_cache_event("header", "miss")
         _progress(config, f"generating header for {project_model.spec.robot_id}-{project_model.base_mode} cache miss key={header_key[:12]}")
         cached_dir.mkdir(parents=True, exist_ok=True)
+        # A hit only checks that grid.cuh exists, so an interrupted write must not use that name.
+        partial = cached_dir / "grid.cuh.partial"
         codegen = GRiDCodeGenerator(
             project_model.robot,
             DEBUG_MODE=False,
@@ -769,9 +771,10 @@ def _generate_grid_header(
         )
         with open(os.devnull, "w") as devnull, contextlib.redirect_stdout(devnull):
             _run_gen_all_code(
-                codegen, project_model, cached_header, include_homogenous_transforms,
+                codegen, project_model, partial, include_homogenous_transforms,
                 codegen_algorithm_list=codegen_algorithm_list,
             )
+        os.replace(partial, cached_header)
         (cached_dir / "manifest.json").write_text(
             json.dumps(
                 {

@@ -15,6 +15,8 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from test.cuda_equivalents import cuda_harness
 
 
@@ -53,6 +55,32 @@ def test_header_cache_generates_once_under_contention(tmp_path, monkeypatch):
     assert all(path.read_text() == "// stub header\n" for path, _key in results)
     assert (tmp_path / "cache" / "headers" / ("0" * 64) / "grid.cuh").exists()
     assert (tmp_path / "cache" / "headers" / ("0" * 64 + ".lock")).exists()
+
+
+def test_interrupted_header_write_is_not_reused(tmp_path, monkeypatch):
+    """A kill or a full disk in the middle of the write must not leave a header a later run trusts."""
+    monkeypatch.setenv("GRID_CUDA_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("GRID_CUDA_PROGRESS", "0")
+    monkeypatch.delenv("GRID_CUDA_DISABLE_CACHE", raising=False)
+    full = [True]
+
+    def fake_gen(codegen, project_model, header_path, include_homogenous_transforms,
+                 codegen_algorithm_list=None):
+        if full[0]:
+            Path(header_path).write_text("// half a hea")
+            raise OSError(28, "No space left on device")
+        Path(header_path).write_text("// stub header\n")
+
+    monkeypatch.setattr(cuda_harness, "_run_gen_all_code", fake_gen)
+    monkeypatch.setattr(cuda_harness, "GRiDCodeGenerator", lambda *a, **k: object())
+    monkeypatch.setattr(cuda_harness, "_header_cache_key", lambda *a, **k: "0" * 64)
+    model = SimpleNamespace(spec=SimpleNamespace(robot_id="stub"), base_mode="fixed", robot=None)
+
+    with pytest.raises(OSError, match="No space left"):
+        cuda_harness._generate_grid_header(model, None, tmp_path, None)
+    full[0] = False
+    path, _key = cuda_harness._generate_grid_header(model, None, tmp_path, None)
+    assert path.read_text() == "// stub header\n"
 
 
 def test_cache_key_lock_is_exclusive(tmp_path, monkeypatch):
