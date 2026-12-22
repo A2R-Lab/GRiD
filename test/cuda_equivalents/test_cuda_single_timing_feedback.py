@@ -16,7 +16,6 @@ without a GPU.
 import contextlib
 import io
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -29,6 +28,7 @@ from grid_codegen import GRiDCodeGenerator
 from grid_codegen.nvcc_flags import kernel_flags
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 from test.cuda_equivalents.executable_cache import cached_nvcc_executable
+from test.cuda_equivalents.sanitizer import clean_summary, sanitizer_command
 
 pytestmark = [pytest.mark.cuda_equivalence, pytest.mark.robot_smoke, pytest.mark.floating_base]
 
@@ -107,13 +107,11 @@ class Kernels:
         command = [str(self.exe), family, mode, ",".join(map(str, counts)), str(capacity), str(threads),
                    str(guard), fill, str(source), str(output)]
         if memcheck:
-            sanitizer = shutil.which("compute-sanitizer")
-            assert sanitizer, "CUDA acceptance requires compute-sanitizer on the capable box"
-            command = [sanitizer, "--tool", "memcheck", "--padding", "4096", "--error-exitcode", "86", *command]
+            command = [*sanitizer_command("memcheck"), *command]
         ran = subprocess.run(command, capture_output=True, text=True)
         log = " ".join(command) + "\n" + ran.stdout + ran.stderr
         assert ran.returncode == 0 and re.search(r"^OK$", ran.stdout, re.M), log[-4000:]
-        assert not memcheck or "ERROR SUMMARY: 0 errors" in log, log[-4000:]
+        assert not memcheck or clean_summary("memcheck") in log, log[-4000:]
         launched = re.findall(rf"^launched {family} {mode} (\d+)$", ran.stdout, re.M)
         assert launched == [str(n) for n in counts], log[-4000:]
         out = np.fromfile(output, np.float32).reshape(len(counts), 2 * guard + capacity * self.row[family])
