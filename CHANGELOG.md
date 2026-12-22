@@ -18,6 +18,18 @@ repository. Everything below describes the packaged A2R-Lab releases.
   The optional end-effector eigenvalue floor now applies to the new term
   alone in both conventions. Regenerate headers and rebuild to pick up the fix.
 
+- Fixed `handle.mujoco.inverse_dynamics_gradient` on floating `g1` and
+  `h2_plus`. With the shipped launch profiles, NumPy, Torch and JAX returned a
+  gradient that was wrong by about ten times its largest entry, without an
+  error. Torch and JAX gradients of `handle.mujoco.inverse_dynamics` were wrong
+  for the same reason. In C++ the error affected `inverse_dynamics_gradient`
+  with `MUJOCO_OUTPUT=true`: at `TIER_MINIMAL` on every floating robot, at
+  `TIER_LITE` too on `g1`, and at every tier on `h2_plus`. The mass matrix in
+  that kernel got a null scratch pointer. Versions 0.5.0 to 0.7.7 are affected.
+  On 0.7.7 the same call with an all-zero `f_ext` is right, if the robot was
+  built with `crba` and `inverse_dynamics`. Regenerate headers, and register
+  the robot again.
+
 - Generated cost Hessians evaluate both triangles of weighted Jacobian
   products in the same order. This removes roundoff skew that could reject
   a valid floating-base state cost. Regenerate headers and rebuild cached

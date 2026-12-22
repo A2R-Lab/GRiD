@@ -1378,7 +1378,9 @@ def _emit_inverse_dynamics_gradient_mjx_output(self, use_qdd_input):
         updated_var_names = dict(
             s_M_name = "(s_temp + " + str(M_off) + ")",
             s_temp_name = "(s_temp + " + str(crba_scr_off) + ")",
-            d_workspace_name = "nullptr"),
+            # crba_inner takes its scratch from here when SCRATCH_IN_SMEM is false,
+            # and s_temp is already the workspace pool then
+            d_workspace_name = "(s_temp + " + str(crba_scr_off) + ")"),
         temp_in_smem_expr = "SCRATCH_IN_SMEM")
     self.gen_add_sync()
     # 2) The assembly itself — PARALLELIZED across the block (was single-thread;
