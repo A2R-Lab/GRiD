@@ -981,6 +981,31 @@ def test_registration_records_the_build_on_disk_when_a_concurrent_rebuild_won(st
         assert _get(stubs, monkeypatch, name).so_path == str(so)
 
 
+def test_concurrent_rebuilds_of_one_content_leave_every_name_loadable(stubs, monkeypatch):
+    """Every rebuild publishes different bytes. Whichever lands last is what both names must record."""
+    from concurrent.futures import ThreadPoolExecutor
+    from itertools import count
+    serial, original = count(), stubs.compile_sources
+
+    def compile_sources(gen_dir, meta, *args, **kwargs):
+        out = original(gen_dir, meta, *args, **kwargs)
+        (Path(gen_dir) / "robot.so").write_bytes(b"\x7fELF-stub, build %d" % next(serial))
+        return out
+
+    monkeypatch.setattr(grid_rbd, "compile_sources", compile_sources)
+    key, so, _ = _warm(stubs, "first")
+    assert _warm(stubs, "second")[:2] == (key, so)
+    for _ in range(5):
+        with ThreadPoolExecutor(4) as pool:
+            results = list(pool.map(lambda name: _warm(stubs, name, force_rebuild=True), ["first", "second"] * 2))
+        assert {result[:2] for result in results} == {(key, so)}
+        digest = _cache.library_sha256(so)
+        for name in ("first", "second"):
+            assert _cache.manifest_lookup(stubs.cache_dir, name)["library_sha256"] == digest
+            assert _get(stubs, monkeypatch, name).so_path == str(so)
+    assert stubs.compile_calls == 21
+
+
 def test_registration_of_another_build_is_refused_on_named_lookup_and_bound_again_without_compiling(stubs, monkeypatch):
     """A store entry copied in over a manifest from another build of the same content: sound, but not what was registered."""
     key, so, _ = _warm(stubs)
