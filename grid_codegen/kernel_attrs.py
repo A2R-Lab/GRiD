@@ -141,6 +141,24 @@ KERNEL_ATTR_MANIFEST = [
 # single-output overload; integrator families fan out over their mjx IntegratorType set.
 MJX_KERNEL_OVERLOADS = attribute_overloads(mujoco=True)
 
+# The kernels that convert to the MuJoCo convention only without a mimic joint or a skew axis.
+_MJX_NEEDS_PLAIN_JOINTS = frozenset({"inverse_dynamics_gradient", "forward_dynamics_gradient", "idsva_so_world_frame", "fdsva_so"})
+
+
+def mjx_kernels_registered_together(self):
+    """The MuJoCo kernels that ``init_grid_kernel_attrs`` registers, as rows of MJX_KERNEL_OVERLOADS.
+
+    Taking a kernel's address instantiates it, and a kernel that does not return the MuJoCo
+    convention on this robot refuses ``MUJOCO_OUTPUT=true`` at compile time
+    (mujoco_kernel_rules), so the registration of every kernel leaves those out: all of them
+    with a ball joint, the gradient and second-order kernels with a mimic joint or a skew
+    axis. ``init_grid_kernel_attr_<algorithm>_mjx`` is still emitted for each, and asking
+    for one of these by name is the same compile-time error."""
+    if not (getattr(self, "enable_mujoco_kernels", True) and self.robot.floating_base) or self.robot.robot_has_spherical():
+        return {}
+    plain = not (self.robot_has_mimic_joints() or self.robot.robot_has_skew_axis())
+    return {short: kernels for short, kernels in self.MJX_KERNEL_OVERLOADS.items() if plain or short not in _MJX_NEEDS_PLAIN_JOINTS}
+
 def gen_init_close_grid(self):
     # set the max shared mem to account for large robots and allocate streams
     MAX_STREAMS = 3 # max needed in any of our functions
@@ -198,16 +216,15 @@ def gen_init_close_grid(self):
     # gate_attr/bytes_macro from the descriptor — single source of truth); the mjx
     # kernel-overload signatures come from MJX_KERNEL_OVERLOADS. Order follows that
     # dict (== the historical mujoco_manifest order) for a byte-identical attr block.
-    mujoco_manifest = []
     # enable_mujoco_kernels=False skips the aggregate's mjx registration -> the
     # address-take that ODR-uses (and therefore instantiates) every mjx twin never
-    # happens (trigger 1 of 2; see gen_all_code).
-    if getattr(self, "enable_mujoco_kernels", True) and self.robot.floating_base:
-        mujoco_manifest = [
-            (short + "(mjx)", short, descriptor_for(short).gate_attr,
-             descriptor_for(short).bytes_macro, kernels)
-            for short, kernels in self.MJX_KERNEL_OVERLOADS.items()
-        ]
+    # happens (trigger 1 of 2; see gen_all_code). A kernel that refuses MUJOCO_OUTPUT
+    # on this robot is left out as well (mjx_kernels_registered_together).
+    mujoco_manifest = [
+        (short + "(mjx)", short, descriptor_for(short).gate_attr,
+         descriptor_for(short).bytes_macro, kernels)
+        for short, kernels in mjx_kernels_registered_together(self).items()
+    ]
     for entry in self.KERNEL_ATTR_MANIFEST + mujoco_manifest:
         algo_label, algo_short, gate_attr, bytes_macro, kernels = entry
         # Honor the legacy generate_* gate when present; otherwise fall

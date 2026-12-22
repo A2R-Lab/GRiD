@@ -1362,6 +1362,11 @@ class GRiDCodeGenerator:
         self.code_str = _apply_host_thread_clamp_pass(self.code_str)
         from .workspace_rules import check_workspace_addressing as _check_workspace_addressing
         _check_workspace_addressing(self.code_str)
+        # A kernel launched directly with MUJOCO_OUTPUT=true returns the MuJoCo convention or
+        # does not compile, as its host wrapper does (mujoco_kernel_rules).
+        from .mujoco_kernel_rules import refuse_unconverted_kernels as _refuse_unconverted_kernels
+        self.code_str = _refuse_unconverted_kernels(self.code_str, floating_base=self.robot.floating_base,
+                                                    ball_joint=self.robot.robot_has_spherical())
         # M3 F0 (docs/open-tasks/header_fragments_design_2026-09-14.md): slice
         # the stream on the fragment sentinels and STRIP them, so the written
         # grid.cuh is byte-identical to the pre-F0 emission (gate:
