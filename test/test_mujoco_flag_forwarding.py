@@ -1,0 +1,157 @@
+"""MUJOCO_OUTPUT=true returns the MuJoCo convention or does not compile.
+
+A host wrapper that accepts the flag and launches a kernel without it, or a kernel
+that ignores it, returns Pinocchio-convention numbers with no sign of the mistake."""
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import re
+from pathlib import Path
+
+import pytest
+from URDFParser import URDFParser
+
+from grid_assets import robot_urdf
+from grid_codegen import GRiDCodeGenerator
+from test.mujoco_launches import Header, split
+
+ROOT = Path(__file__).resolve().parents[1]
+FRAMES = ["frame_jacobian", "frame_jacobian_dot", "osc_inertia", "frame_velocity", "frame_acceleration",
+          "frame_velocity_gradient", "frame_acceleration_gradient", "end_effector_pose_runtime",
+          "end_effector_pose_gradient_runtime"]
+
+
+def generate(folder, urdf, floating, **options):
+    path = folder / "grid.cuh"
+    with contextlib.redirect_stdout(io.StringIO()):
+        model = URDFParser().parse(str(urdf), floating_base=floating)
+        GRiDCodeGenerator(model).gen_all_code(output_path=str(path), include_homogenous_transforms=True, **options)
+    return Header(path.read_text())
+
+
+@pytest.fixture(scope="module")
+def go2(tmp_path_factory):
+    return generate(tmp_path_factory.mktemp("go2"), robot_urdf("go2"), True, algorithm_list=["all", *FRAMES],
+                    multi_target_batch=[{"anchor_jid": 3, "offset": (0.0, 0.0, 0.1)}], enable_mujoco_kernels=True)
+
+
+@pytest.fixture(scope="module", params=["go2", "go2-foot", "fr3"])
+def floating(request, go2, tmp_path_factory):
+    """The whole menu, the wrappers named after a fixed target, and a robot with a mimic joint."""
+    if request.param == "go2":
+        return go2
+    folder = tmp_path_factory.mktemp(request.param)
+    if request.param == "fr3":
+        return generate(folder, robot_urdf("fr3"), True)
+    header = generate(folder, robot_urdf("go2"), True, algorithm_list=["end_effector_pose_hessian"],
+                      fixed_target_name="FL_foot_joint")
+    assert "end_effector_pose_hessian_FL_foot_joint_single_timing" in header.hosts
+    return header
+
+
+def flagged(header):
+    return sorted(name for name, f in header.hosts.items() if f.flag)
+
+
+def dropped(header):
+    """Every accepted call that would return another convention than it was asked for."""
+    return sorted({p for name in flagged(header) for values in header.calls(name)
+                   if header.refusal(name, values) is None for p in header.ignored(name, values)})
+
+
+def test_every_wrapper_of_the_menu_is_read(go2):
+    """The audit below is empty if the reader misses wrappers or launches."""
+    assert len(flagged(go2)) > 100
+    names = set(flagged(go2))
+    for name in ("inverse_dynamics", "inverse_dynamics_gradient", "forward_dynamics_gradient", "minv", "idsva_so",
+                 "integrator", "frame_velocity", "ee_pose_fk_batched"):
+        assert name in names
+    for name in names:
+        assert all(go2.launches(name, values) for values in go2.calls(name))
+
+
+def test_no_wrapper_drops_the_convention(floating):
+    assert not dropped(floating), "\n".join(dropped(floating))
+
+
+def test_only_calls_without_a_mujoco_kernel_are_refused(go2):
+    """A refusal is for a call that would otherwise return the wrong convention."""
+    refused = [(name, values) for name in flagged(go2) for values in go2.calls(name) if go2.refusal(name, values)]
+    assert refused
+    needless = [name for name, values in refused if not go2.ignored(name, values)]
+    assert not needless, needless
+
+
+def test_a_refusal_names_the_supported_call(go2):
+    for name in flagged(go2):
+        for values in go2.calls(name):
+            message = go2.refusal(name, values)
+            if message is not None:
+                supported = re.findall(r"\b(\w+)<|\b(USE_\w+=(?:true|false))", message)
+                assert message.startswith(name) and supported, (name, message)
+    assert "h_qdd" in go2.refusal("inverse_dynamics", next(go2.calls("inverse_dynamics")))
+
+
+def test_a_floating_robot_with_a_ball_joint_refuses_the_flag(tmp_path):
+    """The kernels reorder the quaternion of the root only."""
+    urdf = ROOT / "external/URDFParser/tests/fixtures/mixed_spherical_arm.urdf"
+    header = generate(tmp_path, urdf, True, algorithm_list=[
+        "inverse_dynamics", "crba", "minv", "forward_dynamics", "inverse_dynamics_gradient", "forward_dynamics_gradient",
+        "inverse_dynamics_regressor", "forward_dynamics_parameter_gradient", "end_effector_pose_hessian"])
+    assert len(flagged(header)) > 20
+    accepted = [name for name in flagged(header) for values in header.calls(name) if header.refusal(name, values) is None]
+    assert not accepted, sorted(set(accepted))
+
+
+def test_a_fixed_base_wrapper_has_no_flag(tmp_path):
+    header = generate(tmp_path, robot_urdf("iiwa14"), False)
+    assert len(header.hosts) > 50 and not flagged(header)
+
+
+# ── the benchmark's *_mjx rows ───────────────────────────────────────────────
+
+def _specs():
+    path = ROOT / "test/benchmarks/baselines/grid/run.py"
+    spec = importlib.util.spec_from_file_location("grid_bench_run_mjx", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.PER_ALGO_SPECS
+
+
+SPECS = _specs()
+ROWS = [(key, call) for key in SPECS if key.endswith("_mjx") for call in ("single_call", "batch_with_mem", "batch_compute_only")]
+
+
+def _call(text):
+    """The wrapper and the template arguments of a benchmark call."""
+    name, rest = re.fullmatch(r"grid::(\w+)<(.*?)>\((.*)\)", text).group(1, 2)
+    return name, [a.replace("grid::", "") for a in split(rest)]
+
+
+@pytest.mark.parametrize("key,call", ROWS)
+def test_a_mujoco_row_times_the_mujoco_kernel(go2, key, call):
+    name, arguments = _call(SPECS[key][call])
+    base = key.removesuffix("_mjx")
+    assert name.removesuffix("_single_timing").removesuffix("_compute_only") == base
+    values = go2.bind(name, arguments)
+    assert values["MUJOCO_OUTPUT"] == "true", values
+    assert go2.refusal(name, values) is None, go2.refusal(name, values)
+    assert not go2.ignored(name, values)
+    (kernel,) = {k.name for k, _ in go2.launches(name, values)}
+    assert kernel.removesuffix("_single_timing") == base + "_kernel"
+
+
+@pytest.mark.parametrize("key", sorted(k for k in SPECS if k.endswith("_mjx")))
+def test_a_mujoco_row_is_given_every_input_it_reads(go2, key):
+    """The benchmark's setup fills the staged inputs. A kernel must not read one it left out."""
+    setup = (ROOT / "test/benchmarks/baselines/grid/timeGRiD_common.h").read_text()
+    name, arguments = _call(SPECS[key]["batch_with_mem"])
+    from test.mujoco_launches import live
+    body = live(go2.hosts[name].body, go2.bind(name, arguments))
+    read = set(re.findall(r"cudaMemcpyAsync\(hd_data->d_(\w+),hd_data->h_\1,", body))
+    assert read
+    for buffer in read:
+        assert re.search(rf"hd_data->h_{buffer}\[[^;]*\] = ", setup), f"h_{buffer} is never filled"
+        assert re.search(rf"cudaMemcpy\(hd_data->d_{buffer},hd_data->h_{buffer},", setup), f"d_{buffer} is never staged"
