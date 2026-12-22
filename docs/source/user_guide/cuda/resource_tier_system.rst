@@ -125,6 +125,10 @@ wrapper's argument list. A tier is an ``int``: ``0``, ``grid::TIER_LITE`` and
 ``grid::launch_cfg<grid::GRID_ALGO_*>::TIER`` are accepted, ``1u`` and ``1L``
 are not.
 
+``ee_pose_fk_batched`` writes poses straight to a device buffer and has neither
+``KIND`` nor a tier: it is ``ee_pose_fk_batched<T, USE_WARP, MUJOCO_OUTPUT>`` on
+every robot, with the same rule for the flag and the same check of its type.
+
 Template arguments of a kernel
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

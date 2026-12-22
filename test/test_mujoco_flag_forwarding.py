@@ -209,6 +209,21 @@ def test_a_fixed_robot_with_a_ball_joint_refuses_the_flag(tmp_path):
             assert "ball joint" in (header.refusal(name, values) or ""), name
 
 
+@pytest.mark.parametrize("floats", [True, False], ids=["go2", "iiwa14"])
+def test_the_batched_fk_wrapper_takes_the_flag_on_every_base(go2, tmp_path, floats):
+    """ee_pose_fk_batched<T, USE_WARP, MUJOCO_OUTPUT> has no KIND and no tier. On a fixed base
+    it had no flag either, so the call of a floating robot did not compile there."""
+    header = go2 if floats else generate(tmp_path, robot_urdf("iiwa14"), False)
+    host = header.hosts["ee_pose_fk_batched"]
+    assert [p for p, _ in host.template] == ["T", "USE_WARP", "MUJOCO_OUTPUT"] and host.types["MUJOCO_OUTPUT"] == "auto"
+    assert host.body.lstrip().startswith("static_assert(grid_template_argument_is<decltype(MUJOCO_OUTPUT), bool>")
+    values = dict(header.bind("ee_pose_fk_batched", []), MUJOCO_OUTPUT="true")
+    assert header.refusal("ee_pose_fk_batched", values) is None
+    ((kernel, flag),) = set(header.launches("ee_pose_fk_batched", values))
+    assert kernel.name == "ee_pose_fk_batched_kernel" and flag == floats and kernel.flag == floats
+    assert header.converts(kernel) == floats and kernel.refusal is None
+
+
 # ── the kernels, launched directly ───────────────────────────────────────────
 # A program can launch a kernel itself. Its template order is not the wrappers':
 # kernel<T, ..., RESOURCE_TIER, MUJOCO_OUTPUT>.

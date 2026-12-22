@@ -8,7 +8,7 @@ from grid_codegen.helpers._call_arguments import call_arguments, ordered_argumen
 from grid_codegen.kernel_sigs import HostSpec, kernel_definition
 from ..helpers._code_generation_helpers import ident_suffix
 from grid_codegen.helpers._code_generation_helpers import gen_launch_pair, gen_emit_host_result_transfer, _gen_mjx_build_R_lines, gen_workspace_repoint_line, host_mode_flags, host_std_func_params, wrap_host_single_call_timing
-from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper, gen_kernel_argument_checks
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper, gen_kernel_argument_checks, gen_mjx_refusals
 from grid_codegen.helpers._code_generation_helpers import host_q_compressed_input_transfer_lines
 from grid_codegen.helpers._expr_printer import expr_T
 
@@ -3153,17 +3153,21 @@ def gen_ee_pose_fk_batched_host(self):
          "target_idx selects the output frame (defaults to the leaf EE)",
          "stream is the CUDA stream"],
         None)
-    # MUJOCO_OUTPUT (floating only) host flag, LAST: forwarded to the kernel launch.
-    # Default false -> byte-identical pin codegen.
+    # MUJOCO_OUTPUT host flag, LAST, on every robot, so that one call is spelled the same for
+    # a fixed and a floating base as with the other wrappers (gen_host_wrapper_head). On a
+    # floating base it is forwarded to the kernel launch. On a fixed base the two conventions
+    # are the same numbers and the kernel has no such parameter: the flag changes nothing,
+    # unless a ball joint refuses it. This wrapper has no KIND and no tier, so a tier written
+    # last would be the flag: `auto` keeps the argument's type for the check.
     mjx_host = self.robot.floating_base
-    if mjx_host:
-        self.gen_add_code_line("template <typename T, bool USE_WARP = false, bool MUJOCO_OUTPUT = false>")
-    else:
-        self.gen_add_code_line("template <typename T, bool USE_WARP = false>")
+    self.gen_add_code_line("template <typename T, bool USE_WARP = false, auto MUJOCO_OUTPUT = false>")
     self.gen_add_code_line("__host__")
     self.gen_add_code_line("void ee_pose_fk_batched(T *d_pose7, const T *d_q, const int B, "
                            "const robotModel<T> *d_robotModel, const int threads = 32, "
                            "const int target_idx = " + str(default_ee) + ", cudaStream_t stream = (cudaStream_t)0) {", True)
+    self.gen_add_code_line('static_assert(grid_template_argument_is<decltype(MUJOCO_OUTPUT), bool>::value, "ee_pose_fk_batched: MUJOCO_OUTPUT takes '
+                           'true or false, and was given a value of another type. The template arguments are ee_pose_fk_batched<T, USE_WARP, MUJOCO_OUTPUT>.");')
+    gen_mjx_refusals(self, "ee_pose_fk_batched", "ee_pose_fk_batched")
     self.gen_add_code_line("const int stride_q = " + str(n) + ";")
     fkb_kernel_tmpl = "ee_pose_fk_batched_kernel<T, USE_WARP, MUJOCO_OUTPUT>" if mjx_host else "ee_pose_fk_batched_kernel<T, USE_WARP>"
     self.gen_add_code_line("const dim3 block_threads = grid_host_clamp_threads((const void*)&" + fkb_kernel_tmpl + ", dim3(threads, 1, 1));")

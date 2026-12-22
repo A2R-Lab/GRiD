@@ -90,6 +90,14 @@ void probe() {
     keep(&grid_plant::plant_step_kernel<T, grid::IntegratorType::EULER, true>);
     keep(&grid_plant::plant_step_hessian_kernel<T, grid::IntegratorType::EULER, grid::GRID_DEFAULT_RESOURCE_TIER, false>);
 #endif
+#ifdef PROBE_BATCHED_FK_WRAPPER
+    // The wrapper without KIND or tier: the same call on a fixed and a floating base.
+    grid::ee_pose_fk_batched<T, false, true>(nullptr, nullptr, 1, nullptr);
+    grid::ee_pose_fk_batched<T>(nullptr, nullptr, 1, nullptr);
+#endif
+#ifdef PROBE_BATCHED_FK_WRAPPER_TIER
+    grid::ee_pose_fk_batched<T, false, grid::TIER_LITE>(nullptr, nullptr, 1, nullptr);
+#endif
 #ifdef PROBE_KERNEL_WITHOUT_THE_PARAMETER
     // A kernel that never converts has two template parameters, and no place for the flag.
     keep(&grid::f_ext_gradient_kernel<T, grid::TIER_SHARED, true>);

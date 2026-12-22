@@ -316,3 +316,21 @@ def test_a_kernel_with_its_own_order_compiles_as_declared(header, robot):
         assert wanted in found, (wanted, sorted(found))
     # The launch profile's tier is one of the three, with the flag still false.
     assert [f for f in found if re.fullmatch(r"grid_plant::momentum_cost_kernel<float, false, [012]>", f)], sorted(found)
+
+
+@pytest.mark.parametrize("robot", ["go2", "iiwa14"])
+def test_the_batched_fk_wrapper_is_called_the_same_on_every_base(header, robot):
+    """ee_pose_fk_batched<T, USE_WARP, MUJOCO_OUTPUT>. On a fixed base the flag changes nothing
+    and the kernel, which has no such parameter there, is the same."""
+    folder = header(robot)
+    ran = compile_probe(folder, ["BATCHED_FK_WRAPPER"], "fk", source=KERNEL_PROBE)
+    assert ran.returncode == 0, (ran.stdout + ran.stderr)[-3000:]
+    table = subprocess.run(["nm", "-C", str(folder / "fk.o")], capture_output=True, text=True, check=True).stdout
+    kernels = set(re.findall(r"\bvoid grid::(ee_pose_fk_batched_kernel<[^()]*>)\(", table))
+    wanted = {"ee_pose_fk_batched_kernel<float, false, true>", "ee_pose_fk_batched_kernel<float, false, false>"} if robot == "go2" else {
+        "ee_pose_fk_batched_kernel<float, false>"}
+    assert kernels == wanted, sorted(kernels)
+    ran = compile_probe(folder, ["BATCHED_FK_WRAPPER_TIER"], "fk_tier", source=KERNEL_PROBE)
+    log = ran.stdout + ran.stderr
+    assert ran.returncode != 0, "the call compiled"
+    assert f'"ee_pose_fk_batched: {WRONG_FLAG.replace(chr(92), "")}. The template arguments are ee_pose_fk_batched<T, USE_WARP, MUJOCO_OUTPUT>."' in log, log[-3000:]
