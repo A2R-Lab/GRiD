@@ -1931,7 +1931,9 @@ def _arena_plan(self):
                "d_eepose_runtime_offset", indent=6, suffix=" }")
         a.mirror("eePose", "eePoseGrad")
         if getattr(self, "_has_multi_target_position", False):
-            # The anti-LICM feedback reads up to output slot 1023 on the device.
+            # The 1024 element minimum served an old timing kernel that read a fixed window of
+            # the output. No kernel emitted now needs it. It stays because removing it changes
+            # the generated headers.
             a.dimension("    const size_t MT_POS_SLOTS  = size_t(3)*NUM_MULTI_TARGETS*NUM_TIMESTEPS;")
             a.dimension("    const size_t MT_GRAD_SLOTS = size_t(3)*NUM_VEL*NUM_MULTI_TARGETS*NUM_TIMESTEPS;")
             for stem, n in (("multi_target_position", "MT_POS_SLOTS"), ("multi_target_position_gradient", "MT_GRAD_SLOTS")):

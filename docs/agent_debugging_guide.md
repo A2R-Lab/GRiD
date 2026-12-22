@@ -481,26 +481,21 @@ check. This is not a relaxed bound or extra release-mode work. Exercise this
 guard in the optimized public-pose regression; a Go2 control reproduced the
 old assertion failure with a correctly sized allocation.
 
-**(b) `initcheck` "Uninitialized __global__ memory read" in EVERY `*_kernel_single_timing`.**
-This is the **anti-LICM feedback by design**, and it is FLEET-WIDE, not specific to any one algo.
-`gen_anti_licm_input_reload` injects a loop-carried dependency by reading a PRIOR rep's output slot —
-`d_<out>[(rep + 0x3FF) & 0x3FF]` — which on rep 0 has never been written (the buffer is `cudaMalloc`'d,
-not zeroed). The value is **deliberately garbage-tolerant**: it only perturbs the input so ptxas cannot
-hoist the rep loop. Timing-only path; it never reaches a correctness output.
-  * **Control that proves it:** build a binary calling ONLY an existing single_timing algo (e.g.
-    `end_effector_pose_single_timing`) and run initcheck — it reports the same **6 errors per kernel**.
-    Any new algo will show 6×(number of its single_timing kernels).
-  * Do NOT "fix" by zeroing the buffer or changing `gen_anti_licm_*` — that is a SHARED primitive
-    (fleet-wide blast radius, §1b family) and zeroing would weaken the LICM barrier it exists to provide.
-
-**⚠ But `memcheck` on the SAME path DID find a real bug — don't let (b) desensitize you.** The anti-LICM
-feedback indexes up to slot **1023**, so `gen_anti_licm_*` silently REQUIRE the output buffer to have
-**≥ 1024 elements**. Every legacy algo satisfies this by accident (`ee_pose` = `6*NUM_EES*256` = 1536),
-but any algo whose output scales with a *user-supplied batch* can under-allocate: a 1-target
-`multi_target` batch is only `3*1*256` = 768 < 1024 → **out-of-bounds read**, surfacing as
-`cudaErrorLaunchFailure (719)` under memcheck. Fixed by flooring the DEVICE buffer at 1024 elements in
-`gen_init_gridData` (the D2H copy still moves only the natural size). **If you add an algo whose output
-size depends on a batch/config count, check this floor.**
+**(b) Treat an `initcheck` "Uninitialized __global__ memory read" in a `*_kernel_single_timing` as a bug.**
+Earlier versions of this guide called it intended. It was not harmless. These kernels repeat one state,
+and `gen_anti_licm_input_reload` adds earlier outputs to the next inputs so that ptxas cannot hoist the
+loop. Up to 0.7.7 the feedback used a fixed window, `d_<out>[(rep + 0x3FF) & 0x3FF]`: it read values that
+no repetition had written, reached past the end of any output shorter than 1,024 elements, and could
+overflow the inputs to NaN.
+  * Now every index is taken modulo the number of elements the kernel writes for ONE state, and the first
+    repetitions, which have no predecessor, add zero. A kernel reads only what the same launch wrote, so an
+    output buffer that holds one state is large enough. No minimum size applies to a new algorithm.
+  * `gen_anti_licm_input_reload(feedback_count=...)` and `gen_anti_licm_output_write(count=...)` must be
+    given that per-state count. `test/test_single_timing_feedback_codegen.py` evaluates every emitted index
+    without a GPU, and `test/cuda_equivalents/test_cuda_single_timing_feedback.py` runs the kernels under
+    memcheck and against a replay.
+  * The multi-target device buffers still have a 1,024 element minimum from that time. Nothing emitted
+    needs it.
 
 ---
 

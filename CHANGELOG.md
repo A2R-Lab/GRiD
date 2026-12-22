@@ -79,8 +79,10 @@ repository. Everything below describes the packaged A2R-Lab releases.
 
 - Fixed `forward_dynamics_gradient` with `USE_QDD_MINV_FLAG`, the C++ option
   that takes the acceleration and inverse mass matrix from the caller. On a
-  floating base every state after the first read the wrong matrix, so its
-  gradient was wrong. At a tier that spills the matrix to the workspace, the
+  floating base the kernel stepped through the matrices with too large a
+  stride. Every state after the first read values from the wrong place, and
+  the last states of a full batch also read past the end of the buffer, so
+  their gradients were wrong. At a tier that spills the matrix to the workspace, the
   kernel copied the input through an unset pointer. Versions 0.5.0 to 0.7.7
   have both errors. The Python handles do not use this option. Regenerate
   headers and rebuild.
