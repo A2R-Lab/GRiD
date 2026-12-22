@@ -114,6 +114,14 @@ def test_restricted_algorithms_drop_their_outputs():
     assert {"d_idsva_so", "d_df2", "d_dY_dx", "d_f_ext_gradient_dq"} <= full - few
 
 
+def test_opt_in_output_behind_an_allocation_gate_is_counted():
+    chosen = dict(options("iiwa14", "default", "float32", cuda_arch=120), algorithm_list=["all", "forward_dynamics_armature_gradient"])
+    found = _memory._report(_memory._generated("arm", str(robot_urdf("iiwa14")), chosen), CAPACITY)
+    arena = {i["name"]: i["bytes"] for i in found["contexts"][0]["device"]["arena"]}
+    assert arena["d_dqdd_da"] == 4 * 7 * 7 * CAPACITY and "d_dqdd_da" not in {
+        i["name"] for i in report("iiwa14")["contexts"][0]["device"]["arena"]}
+
+
 def test_workspace_follows_the_slot_count():
     def workspace(**more):
         return report("go2", **more)["contexts"][0]["device"]["arena"][-1]

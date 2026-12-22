@@ -33,11 +33,11 @@ class Scope:
 
     def __init__(self, scalar_bytes, pointer_bytes=8):
         self.values, self.functions, self.sizes = {}, {}, {"int": 4, "T": scalar_bytes}
-        self.pointer_bytes = pointer_bytes
+        self.pointer_bytes, self.macros = pointer_bytes, {}
 
     def child(self, **values):
         new = Scope(self.sizes["T"], self.pointer_bytes)
-        new.values, new.functions, new.sizes = dict(self.values), self.functions, self.sizes
+        new.values, new.functions, new.sizes, new.macros = dict(self.values), self.functions, self.sizes, self.macros
         for name, value in values.items():
             new.values[name] = _fit(_INT, value, name)
         return new
@@ -220,6 +220,19 @@ _DIRECTIVE = re.compile(r"\s*#\s*(ifdef|ifndef|if|elif|else|endif|define)\b\s*(.
 _UNKNOWN = re.compile(r"__has_include|CUDART_VERSION|__CUDA")
 
 
+def _condition(text, macros):
+    """An ``#if`` condition: ``defined`` is answered and an undefined name is 0. None when it cannot be known here."""
+    if _UNKNOWN.search(text):
+        return None
+    text = re.sub(r"\bdefined\s*\(?\s*(\w+)\s*\)?", lambda m: str(int(m[1] in macros)), text)
+    scope = Scope(4)
+    for name in set(re.findall(r"[A-Za-z_]\w*", text)):
+        scope.values[name] = macros.get(name) or "0"
+        if re.fullmatch(r"[A-Za-z_]\w*", scope.values[name]):
+            scope.values.setdefault(scope.values[name], "0")
+    return scope.truth(text)
+
+
 def active_lines(text, macros):
     """Yield the ``(number, line)`` pairs a compiler would keep, and add ``#define`` names to ``macros``.
 
@@ -228,15 +241,7 @@ def active_lines(text, macros):
     def holds(kind, rest):
         if kind in ("ifdef", "ifndef"):
             return (rest.split()[0] in macros) == (kind == "ifdef")
-        if _UNKNOWN.search(rest):
-            return None
-        rest = re.sub(r"\bdefined\s*\(?\s*(\w+)\s*\)?", lambda m: str(int(m[1] in macros)), rest)
-        scope = Scope(4)
-        for name in set(re.findall(r"[A-Za-z_]\w*", rest)):
-            scope.values[name] = macros.get(name) or "0"
-            if name in macros and re.fullmatch(r"[A-Za-z_]\w*", macros[name] or ""):
-                scope.values.setdefault(macros[name], "0")
-        return scope.truth(rest)
+        return _condition(rest, macros)
 
     stack = []   # [this branch is kept, an earlier branch was taken or is unknown]
     for number, line in enumerate(text.splitlines(), 1):
@@ -300,6 +305,7 @@ def header_scope(header, scalar_bytes, defines=None):
             elif (m := _FUNCTION.match(line)):
                 params = [tuple(p.split()) for p in m[3].split(",")] if m[3].strip() else []
                 record(scope.functions, m[2], (m[1], params, m[4]))
+    scope.macros = macros
     for name in clash:     # one name with two meanings must never be read by accident
         scope.values.pop(name, None), scope.functions.pop(name, None)
     for name, value in macros.items():
@@ -309,7 +315,7 @@ def header_scope(header, scalar_bytes, defines=None):
 
 
 def _guarded(scope, guards):
-    return all(scope.truth(condition) for _, condition in guards)
+    return all(_condition(text, scope.macros) if cpp else scope.truth(text) for cpp, text in guards)
 
 
 def _item(name, size, expression, **extra):
