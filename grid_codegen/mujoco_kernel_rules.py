@@ -54,7 +54,7 @@ class _Function:
     def __init__(self, code, match):
         self.name = match[3]
         self.kernel = "__global__" in match[2]
-        self.flag = bool(re.search(r"\bbool\s+MUJOCO_OUTPUT\b", match[1]))
+        self.flag = bool(re.search(r"\b(?:bool|auto)\s+MUJOCO_OUTPUT\b", match[1]))
         closed = _close(code, match.end() - 1, "()")
         self.count = code[match.end():closed - 1].count(",") + 1
         self.opened = code.index("{", closed)

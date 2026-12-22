@@ -36,7 +36,7 @@ unbounded joint contributes EXACTLY zero to value/gradient/hessian.
 """
 
 from ._cost_hessian import GRAM_INDICES
-from grid_codegen.helpers._code_generation_helpers import _gen_mjx_build_R_lines, gen_workspace_repoint_line
+from grid_codegen.helpers._code_generation_helpers import _gen_mjx_build_R_lines, gen_kernel_argument_checks, gen_workspace_repoint_line
 from grid_codegen.algorithms._centroidal import (
     _gen_centroidal_call, _centroidal_inner_temp_mem_size, _centroidal_device_extra,
 )
@@ -1962,11 +1962,12 @@ def gen_plant_step_kernel(self):
                            "NUM_TIMESTEPS is the batch size"], None)
     # MUJOCO_OUTPUT (floating only): LAST template param so existing <T, IT> call
     # sites are unaffected; default false -> byte-identical pin codegen.
-    self.gen_add_code_line("template <typename T, grid::IntegratorType IT = grid::IntegratorType::EULER, bool MUJOCO_OUTPUT = false>")
+    self.gen_add_code_line("template <typename T, grid::IntegratorType IT = grid::IntegratorType::EULER, auto MUJOCO_OUTPUT = false>")
     self.gen_add_code_line("__global__")
     self.gen_add_code_line("void plant_step_kernel(T *d_x_kp1, const T *d_x, const T *d_u, "
                            "const int stride_x, const int stride_u, "
                            "const grid::robotModel<T> *d_robotModel, T *d_f_ext, const T gravity, const T dt, const int NUM_TIMESTEPS) {", True)
+    gen_kernel_argument_checks(self, "plant_step_kernel", ['T', 'IT', 'MUJOCO_OUTPUT'])
     if mjx_kernel:
         # Small static-smem state buffer for the in-place q-only input convert (the
         # integrator_device owns the separate dynamic RBD arena). On the pin path we
@@ -2092,12 +2093,13 @@ def gen_plant_step_gradient_kernel(self):
     # the input convert + forwarded to plant_step_gradient (whose dAB epilogue is the
     # validated grid::integrator_gradient_device mjx transform).
     mjx_kernel = self.robot.floating_base
-    self.gen_add_code_line("template <typename T, grid::IntegratorType IT = grid::IntegratorType::EULER, bool MUJOCO_OUTPUT = false>")
+    self.gen_add_code_line("template <typename T, grid::IntegratorType IT = grid::IntegratorType::EULER, auto MUJOCO_OUTPUT = false>")
     self.gen_add_code_line("__global__")
     self.gen_add_code_line("__launch_bounds__(grid::MAX_PERF_LEVEL_THREADS)")
     self.gen_add_code_line("void plant_step_gradient_kernel(T *d_dAB, const T *d_x, const T *d_u, "
                            "const int stride_x, const int stride_u, "
                            "const grid::robotModel<T> *d_robotModel, T *d_f_ext, const T gravity, const T dt, const int NUM_TIMESTEPS) {", True)
+    gen_kernel_argument_checks(self, "plant_step_gradient_kernel", ['T', 'IT', 'MUJOCO_OUTPUT'])
     # The shared-arena machinery (grid_align_up / grid_arena_ptr / the *_BYTES
     # helpers) + IntegratorType / robotModel live in `namespace grid`; this
     # kernel is in the sibling `grid_plant`, so pull them into scope. The only
@@ -2408,12 +2410,13 @@ def gen_plant_step_hessian_kernel(self):
     # pin codegen. Threaded to the input convert + forwarded to plant_step_hessian
     # (whose d2AB epilogue is the validated grid::integrator_hessian_device mjx transform).
     self.gen_add_code_line("template <typename T, grid::IntegratorType IT = grid::IntegratorType::EULER, "
-                           "int RESOURCE_TIER = grid::GRID_DEFAULT_RESOURCE_TIER, bool MUJOCO_OUTPUT = false>")
+                           "auto RESOURCE_TIER = int(grid::GRID_DEFAULT_RESOURCE_TIER), auto MUJOCO_OUTPUT = false>")
     self.gen_add_code_line("__global__")
     self.gen_add_code_line("__launch_bounds__(grid::tier_max_threads<RESOURCE_TIER>())")
     self.gen_add_code_line("void plant_step_hessian_kernel(T *d_d2AB, unsigned char *d_workspace, const T *d_x, const T *d_u, "
                            "const int stride_x, const int stride_u, "
                            "const grid::robotModel<T> *d_robotModel, T *d_f_ext, const T gravity, const T dt, const int NUM_TIMESTEPS) {", True)
+    gen_kernel_argument_checks(self, "plant_step_hessian_kernel", ['T', 'IT', 'RESOURCE_TIER', 'MUJOCO_OUTPUT'])
     self.gen_add_code_line("using namespace grid;")
     picks = getattr(self, "plant_step_hessian_spill_tier_3way", (0, 0, 0))
 
@@ -2467,12 +2470,13 @@ def gen_com_cost_kernel(self):
                                "d_p_des desired CoM position (3 per timestep)",
                                "d_W per-axis weight (3 per timestep)",
                                "NUM_TIMESTEPS is the batch size"], None)
-    mjx_tmpl = ", bool MUJOCO_OUTPUT = false"
+    mjx_tmpl = ", auto MUJOCO_OUTPUT = false"
     self.gen_add_code_line("template <typename T" + mjx_tmpl + ">")
     self.gen_add_code_line("__global__")
     self.gen_add_code_line("void com_cost_kernel(T *d_out, T *d_grad, T *d_hess, "
                            "const T *d_q, const T *d_p_des, const T *d_W, "
                            "const grid::robotModel<T> *d_robotModel, const int NUM_TIMESTEPS) {", True)
+    gen_kernel_argument_checks(self, "com_cost_kernel", ['T', 'MUJOCO_OUTPUT'])
     # Dynamic arena for the caller-scratch centroidal cost inners (the launch reserves
     # COM_DYNAMIC_SHARED_MEM_BYTES); the cost fns lay their scratch out from it.
     self.gen_add_code_line("extern __shared__ __align__(16) T s_com_arena[];")
@@ -2519,12 +2523,13 @@ def gen_momentum_cost_kernel(self):
                                "d_h_des desired centroidal momentum (6 per timestep)",
                                "d_W per-component weight (6 per timestep)",
                                "NUM_TIMESTEPS is the batch size"], None)
-    mjx_tmpl = ", bool MUJOCO_OUTPUT = false, int RESOURCE_TIER = grid::GRID_DEFAULT_RESOURCE_TIER"
+    mjx_tmpl = ", auto MUJOCO_OUTPUT = false, auto RESOURCE_TIER = int(grid::GRID_DEFAULT_RESOURCE_TIER)"
     self.gen_add_code_line("template <typename T" + mjx_tmpl + ">")
     self.gen_add_code_line("__global__")
     self.gen_add_code_line("void momentum_cost_kernel(T *d_out, T *d_grad, T *d_hess, unsigned char *d_workspace, "
                            "const T *d_q, const T *d_qd, const T *d_h_des, const T *d_W, "
                            "const grid::robotModel<T> *d_robotModel, const int NUM_TIMESTEPS) {", True)
+    gen_kernel_argument_checks(self, "momentum_cost_kernel", ['T', 'MUJOCO_OUTPUT', 'RESOURCE_TIER'])
     # Exact dccrba arena, with its output and sweep-J spill placements.
     self.gen_add_code_line("extern __shared__ __align__(16) T s_ccrba_arena[];")
     self.gen_add_parallel_loop("k", "NUM_TIMESTEPS", block_level=True)
@@ -2573,11 +2578,12 @@ def gen_quadratic_cost_kernel(self, which):
                                "d_" + var + " / d_" + des + " / d_" + w + " inputs (" + N + " per timestep)",
                                "NUM_TIMESTEPS is the batch size"], None)
     mjx = (which == "state" and self.robot.floating_base)
-    mjx_tmpl = ", bool MUJOCO_OUTPUT = false"
+    mjx_tmpl = ", auto MUJOCO_OUTPUT = false"
     self.gen_add_code_line("template <typename T" + mjx_tmpl + ">")
     self.gen_add_code_line("__global__")
     self.gen_add_code_line("void " + base + "_kernel(T *d_out, T *d_grad, T *d_hess, "
                            "const T *d_" + var + ", const T *d_" + des + ", const T *d_" + w + ", const int NUM_TIMESTEPS) {", True)
+    gen_kernel_argument_checks(self, base + "_kernel", ['T', 'MUJOCO_OUTPUT'])
     self.gen_add_code_line("__shared__ T s_scratch[" + N + "];")
     self.gen_add_parallel_loop("k", "NUM_TIMESTEPS", block_level=True)
     if mjx:
@@ -2631,12 +2637,13 @@ def gen_ee_pos_cost_kernel(self):
                                "d_W per-axis weight (3 per timestep)",
                                "d_end_effector_pose / d_end_effector_pose_gradient global scratch (6*NUM_EES / 6*NUM_VEL*NUM_EES per timestep)",
                                "NUM_TIMESTEPS is the batch size"], None)
-    mjx_tmpl = ", bool MUJOCO_OUTPUT = false"
+    mjx_tmpl = ", auto MUJOCO_OUTPUT = false"
     self.gen_add_code_line("template <typename T, int EE = 0" + mjx_tmpl + ">")
     self.gen_add_code_line("__global__")
     self.gen_add_code_line("void ee_pos_cost_kernel(T *d_out, T *d_grad, T *d_hess, "
                            "const T *d_q, const T *d_p_des, const T *d_W, T *d_end_effector_pose, T *d_end_effector_pose_gradient, "
                            "const grid::robotModel<T> *d_robotModel, const int NUM_TIMESTEPS) {", True)
+    gen_kernel_argument_checks(self, "ee_pos_cost_kernel", ['T', 'EE', 'MUJOCO_OUTPUT'])
     # Dynamic arena threaded as s_scratch into the caller-scratch cost inners (reused
     # serially across the value/gradient/hessian calls; the launch reserves the
     # gradient arena, which dominates). 16B aligned for the homogeneous-transform loads.

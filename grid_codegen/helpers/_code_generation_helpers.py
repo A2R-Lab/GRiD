@@ -682,6 +682,24 @@ def gen_mjx_refusals(self, name, host_name, mujoco_needs=None, served=True):
         self.gen_add_code_line(f'static_assert(!MUJOCO_OUTPUT || {condition}, "{host_name}: {message}");')
 
 
+def gen_kernel_argument_checks(self, kernel, order):
+    """First statements of a kernel that declares MUJOCO_OUTPUT, RESOURCE_TIER or both ``auto``.
+
+    The kernels of grid_plant do not share one template order: the flag follows T in most,
+    and in momentum_cost_kernel it comes before the tier. As ``bool`` and ``int`` parameters
+    each took the other without a diagnostic, so ``kernel<T, grid::TIER_LITE>`` was the
+    MuJoCo convention (TIER_LITE is 1) and ``kernel<T, IT, true>`` a tier. ``auto`` keeps the
+    type the caller wrote, as in the host wrappers (gen_host_wrapper_head), and the checks
+    name the kernel's own order. ``order`` is the list of template parameter names."""
+    spelled = f"{kernel}<{', '.join(order)}>"
+    if "MUJOCO_OUTPUT" in order:
+        self.gen_add_code_line(f'static_assert(grid::grid_template_argument_is<decltype(MUJOCO_OUTPUT), bool>::value, "{kernel}: MUJOCO_OUTPUT takes '
+                               f'true or false, and was given a value of another type. The template arguments are {spelled}.");')
+    if "RESOURCE_TIER" in order:
+        self.gen_add_code_line(f'static_assert(grid::grid_template_argument_is<decltype(RESOURCE_TIER), int>::value, "{kernel}: RESOURCE_TIER takes '
+                               f'an int (TIER_SHARED, TIER_LITE or TIER_MINIMAL), and was given a value of another type. The template arguments are {spelled}.");')
+
+
 def host_declares_mujoco(self, mujoco=None):
     """Whether a host wrapper of this robot has the MUJOCO_OUTPUT template parameter.
 

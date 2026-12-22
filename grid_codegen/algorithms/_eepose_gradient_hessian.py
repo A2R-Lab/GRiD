@@ -8,7 +8,7 @@ from grid_codegen.helpers._call_arguments import call_arguments, ordered_argumen
 from grid_codegen.kernel_sigs import HostSpec, kernel_definition
 from ..helpers._code_generation_helpers import ident_suffix
 from grid_codegen.helpers._code_generation_helpers import gen_launch_pair, gen_emit_host_result_transfer, _gen_mjx_build_R_lines, gen_workspace_repoint_line, host_mode_flags, host_std_func_params, wrap_host_single_call_timing
-from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper, gen_kernel_argument_checks
 from grid_codegen.helpers._code_generation_helpers import host_q_compressed_input_transfer_lines
 from grid_codegen.helpers._expr_printer import expr_T
 
@@ -3061,12 +3061,15 @@ def gen_ee_pose_fk_batched_kernel(self):
     # the base quaternion is reordered (mjx wxyz -> pin xyzw) so XmatsHom builds X[0]
     # from the correct orientation. Default false -> byte-identical pin codegen.
     if self.robot.floating_base:
-        self.gen_add_code_line("template <typename T, bool USE_WARP = false, bool MUJOCO_OUTPUT = false>")
+        self.gen_add_code_line("template <typename T, bool USE_WARP = false, auto MUJOCO_OUTPUT = false>")
     else:
         self.gen_add_code_line("template <typename T, bool USE_WARP = false>")
     self.gen_add_code_line("__global__")
     self.gen_add_code_line("void ee_pose_fk_batched_kernel(T *d_pose7, const T *d_q, const int stride_q, "
                            "const robotModel<T> *d_robotModel, const int B, const int target_idx = " + str(default_ee) + ") {", True)
+    if self.robot.floating_base:
+        # This kernel has no tier: a tier written after USE_WARP was the flag.
+        gen_kernel_argument_checks(self, "ee_pose_fk_batched_kernel", ["T", "USE_WARP", "MUJOCO_OUTPUT"])
     # static shared per-block scratch (sizes are compile-time constants)
     self.gen_add_code_line("__shared__ T s_q[" + str(n) + "];")
     self.gen_add_code_line("__shared__ T s_XmatsHom[" + str(Xhom_size) + "];")
