@@ -454,6 +454,10 @@ def _emit_forward_dynamics_gradient_kernel_body_for_flags(self, nq, nv, use_sele
         self.gen_add_code_line(f"T *s_q = s_q_qd_u; T *s_qd = &s_q_qd_u[{nq}]; T *s_u = &s_q_qd_u[{2*nq}];")
     if not single_call_timing:
         self.gen_add_parallel_loop("k","NUM_TIMESTEPS",block_level = True)
+        if use_output_spill:
+            # s_dc_du (2*nv*nv) + s_Minv (nv*nv) -> L2-pinned SO band, disjoint from the
+            # inner pool which lives in the GRAD section (offset 0) under use_global_temp.
+            self.gen_add_code_line(gen_workspace_repoint_line("s_dc_du", "GRID_SO_WORKSPACE_TEMP_OFFSET_BYTES<T>()", batch_indexed=True) + " s_Minv = &s_dc_du[" + str(2*nv*nv) + "];")
         self.gen_add_code_line("T *d_f_ext_k = d_f_ext ? d_f_ext + static_cast<size_t>(k) * 6 * NUM_BODIES : nullptr;")
         if use_qdd_Minv_input:
             self.gen_kernel_load_inputs("q_qd",str(2*nq),"qdd",str(nv),"Minv",str(nv*nv),stride="stride_q_qd",stride2=str(nq),stride3=str(nq*nq))
@@ -474,10 +478,6 @@ def _emit_forward_dynamics_gradient_kernel_body_for_flags(self, nq, nv, use_sele
             self.gen_add_code_line("T *d_df_du_k = &d_df_du[size_t(k)*" + str(nv*2*nv) + "];")
         if use_selective_spill:
             self.gen_add_code_line(gen_workspace_repoint_line("d_temp_spill", batch_indexed=True))
-        if use_output_spill:
-            # s_dc_du (2*nv*nv) + s_Minv (nv*nv) -> L2-pinned SO band, disjoint from the
-            # inner pool which lives in the GRAD section (offset 0) under use_global_temp.
-            self.gen_add_code_line(gen_workspace_repoint_line("s_dc_du", "GRID_SO_WORKSPACE_TEMP_OFFSET_BYTES<T>()", batch_indexed=True) + " s_Minv = &s_dc_du[" + str(2*nv*nv) + "];")
         self.gen_add_code_line("// compute — the orchestration inner owns its s_temp pool placement")
         self.gen_forward_dynamics_gradient_device_function_call(
             use_qdd_Minv_input,
@@ -492,6 +492,9 @@ def _emit_forward_dynamics_gradient_kernel_body_for_flags(self, nq, nv, use_sele
             self.gen_kernel_save_result("df_du",str(nv*2*nv),"s_temp",stride=str(nv*2*nv))
         self.gen_add_end_control_flow()
     else:
+        if use_output_spill:
+            # s_dc_du/s_Minv -> L2-pinned SO band (single-timing: no per-k stride).
+            self.gen_add_code_line(gen_workspace_repoint_line("s_dc_du", "GRID_SO_WORKSPACE_TEMP_OFFSET_BYTES<T>()") + " s_Minv = &s_dc_du[" + str(2*nv*nv) + "];")
         if use_qdd_Minv_input:
             self.gen_kernel_load_inputs("q_qd",str(2*nq),"qdd",str(nv),"Minv",str(nv*nv))
         else:
@@ -500,9 +503,6 @@ def _emit_forward_dynamics_gradient_kernel_body_for_flags(self, nq, nv, use_sele
             self.gen_add_code_line("T *d_df_du_k = d_df_du;")
         if use_selective_spill:
             self.gen_add_code_line(gen_workspace_repoint_line("d_temp_spill"))
-        if use_output_spill:
-            # s_dc_du/s_Minv -> L2-pinned SO band (single-timing: no per-k stride).
-            self.gen_add_code_line(gen_workspace_repoint_line("s_dc_du", "GRID_SO_WORKSPACE_TEMP_OFFSET_BYTES<T>()") + " s_Minv = &s_dc_du[" + str(2*nv*nv) + "];")
         self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
         if use_qdd_Minv_input:
