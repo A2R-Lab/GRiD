@@ -71,7 +71,7 @@ from pathlib import Path
 from typing import Any
 
 from ._consumer_toolchain import _host_selection
-from ._store import UNREADABLE, atomic_write_text, is_damage, read_record
+from ._store import UNREADABLE, atomic_write_text, entry_lock, is_damage, read_record
 
 try:
     import platformdirs
@@ -759,6 +759,78 @@ def library_reasons(entry_dir: Path) -> list[str]:
     if bound != entry_dir.name:
         return ["robot.so: it and its record (meta.json) were built for another store entry "
                 "(copied from a different robot or build)"]
+    return _proof_reasons(entry_dir, recorded)
+
+
+# ─── which requests an entry was proved for ───────────────────────────────────
+# A pointer file says "this request leads to that entry". It is written after the request's
+# sources were generated and hashed to the entry's key, but it is a file outside the entry:
+# copied to another request's name it leads that request to this robot, and nothing in the
+# entry contradicts it (the sources there do hash to their key). So the entry itself keeps,
+# for each request proved to lead to it, a small file named by the request's input key that
+# states the entry's key and the digest of the library it held then:
+#
+#     store/<content_key>/requests/<input_key>      {"content_key": ..., "library_sha256": ...}
+#
+# A pointer is followed only into an entry that holds the request's proof. And every proof in
+# an entry must name that entry and the library its record names: a library and record put
+# there afterwards from another build, with the record relabelled, contradict the proofs
+# that were written for what stood there before. A rebuild publishes a new directory, with
+# the proof of its own request and none of the old ones. An entry written before proofs
+# existed has none: its first registration generates the sources once to prove the request,
+# compiles nothing, and writes the proof.
+REQUESTS_DIR = "requests"
+
+
+def record_request(entry_dir: Path, input_key: str, *, lock: bool = True) -> None:
+    """Write the proof that the request with `input_key` leads to the entry in `entry_dir`.
+    Call it when that was established by generation: for the staged directory of a build
+    before it is published (`lock=False`: nobody else sees it), and for the entry a build
+    found by its content key or adopted. It states what the record names, so a record that
+    is not whole proves nothing."""
+    def write() -> None:
+        meta = read_record(entry_dir / "meta.json")
+        if not isinstance(meta, dict) or not all(isinstance(meta.get(k), str) for k in ("content_key", "library_sha256")):
+            return
+        proof = {"content_key": meta["content_key"], "library_sha256": meta["library_sha256"]}
+        path = entry_dir / REQUESTS_DIR / input_key
+        if read_record(path) != proof:
+            path.parent.mkdir(exist_ok=True)
+            atomic_write_text(path, json.dumps(proof, sort_keys=True) + "\n")
+
+    if not lock:
+        return write()
+    with entry_lock(entry_dir):     # a rebuild replaces the entry under this lock: the proof is of what is there
+        write()
+
+
+def request_reasons(entry_dir: Path, input_key: str) -> list[str]:
+    """Why the pointer of the request with `input_key` must not be followed into this entry:
+    [] = the entry holds the proof that the request leads to it. For the pointer lookup of a
+    build and of a plan. (What the proofs must say is checked by `library_reasons`.)"""
+    if isinstance(read_record(entry_dir / REQUESTS_DIR / input_key), dict):
+        return []
+    return ["request: the entry holds no proof that this request leads to it (a pointer file alone does not "
+            "prove it, and an entry written by an earlier grid_rbd holds none); generating the sources again decides"]
+
+
+def _proof_reasons(entry_dir: Path, library_digest: str) -> list[str]:
+    """Why the proofs in an entry do not belong to what it holds now: [] = each names this
+    entry and this library, or there is none."""
+    try:
+        proofs = sorted((entry_dir / REQUESTS_DIR).iterdir())
+    except OSError as exc:
+        if not is_damage(exc):
+            raise
+        proofs = []         # none: an entry from before proofs, or a directory that is not one
+        if os.path.lexists(entry_dir / REQUESTS_DIR):
+            return ["robot.so: the entry's record of the requests it was proved for is damaged"]
+    for path in proofs:
+        proof = read_record(path)
+        if (not isinstance(proof, dict) or proof.get("content_key") != entry_dir.name
+                or proof.get("library_sha256") != library_digest):
+            return ["robot.so: it is not the library this entry was proved with for a request (the library and "
+                    "its record were replaced afterwards, or copied in from another build)"]
     return []
 
 

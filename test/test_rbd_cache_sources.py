@@ -9,6 +9,7 @@ the lookups of a build; a named lookup has no request and asks the manifest inst
 
 CPU only: the store, the keys and the records are real, generation and compilation are stand-ins.
 """
+import hashlib
 import json
 import shutil
 from pathlib import Path
@@ -26,14 +27,17 @@ NV = {"iiwa14": 7, "go2": 12}
 
 class DescribedStubs(BuildStubs):
     """Stand-ins whose header carries the real model metadata of the URDF, as grid.cuh does."""
+    variant = False     # a request other than plain iiwa14 or go2: its library names its sources
 
     def generate_sources(self, urdf_path, options, out_dir):
         from grid_codegen.model_metadata_cpp import emit_model_metadata
         self.generate_calls += 1
         out_dir = Path(out_dir)
         descriptor = grid_rbd.describe_model(urdf_path, floating_base=options.get("floating_base", False))
+        # As the real generator: the precision and the model's parameters, not only its joints, are in the code.
         double = "// T = double\n" if options.get("dtype") == "float64" else ""
-        (out_dir / "grid.cuh").write_text(emit_model_metadata(descriptor) + double)
+        model = "// model " + hashlib.sha256(Path(urdf_path).read_bytes()).hexdigest() + "\n"
+        (out_dir / "grid.cuh").write_text(emit_model_metadata(descriptor) + double + model)
         (out_dir / "model_descriptor.json").write_text(json.dumps(descriptor))
         (out_dir / "wrapper.cu").write_text("// wrapper\n")
         (out_dir / "wrapper_common.cuh").write_text("// common\n")
@@ -41,7 +45,10 @@ class DescribedStubs(BuildStubs):
         return {"model_descriptor": descriptor, "num_vel": descriptor["nv"]}
 
     def compile_sources(self, gen_dir, meta, options, **kw):
+        # The library says what it was compiled from; two compiles of one source give the same bytes here.
         self.library = b"\x7fELF-stub nv=%d" % meta["num_vel"]
+        if self.variant:
+            self.library += b" of " + hashlib.sha256((Path(gen_dir) / "grid.cuh").read_bytes()).hexdigest()[:16].encode()
         return super().compile_sources(gen_dir, meta, options, **kw)
 
 
@@ -53,8 +60,9 @@ def robots(monkeypatch, tmp_path):
     monkeypatch.setattr(grid_rbd, "_warn_if_no_ffi_autotune", lambda *a, **k: None)
     st.cache_dir = tmp_path / "cache"
 
-    def warm(robot, name=None, **kw):
-        return grid_rbd.warm_robot(name or robot, robot_urdf(robot), cache_dir=st.cache_dir, cuda_arch=ARCH, **kw)
+    def warm(robot, name=None, urdf=None, **kw):
+        st.variant = urdf is not None or any(k not in ("plan_only", "force_rebuild") for k in kw)
+        return grid_rbd.warm_robot(name or robot, urdf or robot_urdf(robot), cache_dir=st.cache_dir, cuda_arch=ARCH, **kw)
 
     def reasons(robot, entry_dir, **kw):
         """What a build of this request asks of the entry."""
@@ -208,3 +216,92 @@ def test_sampled_overlap_report_is_part_of_the_key_that_is_computed_again(tmp_pa
     assert check(True)[0].startswith("generated sources:")
     (entry / "meta.json").write_text(json.dumps({}))
     assert check(True)[0].startswith("generated sources:")
+
+
+# ─── which requests an entry was proved for ───────────────────────────────────────────────────
+
+def _proofs(entry):
+    directory = Path(entry) / "requests"
+    return {p.name: json.loads(p.read_text()) for p in sorted(directory.iterdir())} if directory.is_dir() else {}
+
+
+def test_proof_names_the_entry_and_its_library_and_a_pointer_needs_the_requests_own(robots):
+    key, so, meta = robots.warm("iiwa14")
+    plan = robots.warm("iiwa14", plan_only=True)
+    other = robots.warm("go2", plan_only=True)["input_key"]
+    # Written here by hand: on this branch warm_robot does not write it (that is the hunk in __init__.py).
+    assert "no proof that this request leads to it" in _cache.request_reasons(so.parent, plan["input_key"])[0]
+    _cache.record_request(so.parent, plan["input_key"])
+    assert _proofs(so.parent) == {plan["input_key"]: {"content_key": key, "library_sha256": meta["library_sha256"]}}
+    assert _cache.request_reasons(so.parent, plan["input_key"]) == []
+    assert _cache.request_reasons(so.parent, other) and _cache.library_reasons(so.parent) == []
+    before = (so.parent / "requests" / plan["input_key"]).stat().st_mtime_ns
+    _cache.record_request(so.parent, plan["input_key"])
+    assert (so.parent / "requests" / plan["input_key"]).stat().st_mtime_ns == before, "written once"
+
+
+@pytest.mark.parametrize("donor", ["another robot", "the same joints, another mass", "another precision"])
+def test_library_and_record_put_in_afterwards_contradict_the_proofs(robots, tmp_path, donor):
+    """Relabelled for the entry, the pair passes every check of the record against itself and,
+    for the same joints, against the stored header. The proofs still name the library that was there."""
+    key, so, _ = robots.warm("iiwa14")
+    _cache.record_request(so.parent, robots.warm("iiwa14", plan_only=True)["input_key"])
+    if donor == "another robot":
+        other = robots.warm("go2")
+    elif donor == "another precision":
+        other = robots.warm("iiwa14", "double", dtype="float64")
+    else:
+        heavier = tmp_path / "iiwa14_mass.urdf"
+        text = robot_urdf("iiwa14").read_text()
+        assert '<mass value="5.76"/>' in text
+        heavier.write_text(text.replace('<mass value="5.76"/>', '<mass value="5.77"/>', 1))
+        other = robots.warm("iiwa14", "heavier", urdf=heavier)
+    assert other[0] != key and other[1].read_bytes() != so.read_bytes()
+    _copy_in(other[1].parent, so.parent, names=("robot.so", "meta.json"))
+    _relabel(so.parent)
+    found = _cache.library_reasons(so.parent)
+    assert len(found) == 1 and "not the library this entry was proved with" in found[0]
+    if donor != "another robot":
+        assert robots.reasons("iiwa14", so.parent) == [], "the sources and the descriptor say nothing against it"
+
+
+@pytest.mark.parametrize("damage", ["proof of another entry", "proof of another library", "not a record", "requests is a file",
+                                    "nested too deep"])
+def test_damaged_proof_makes_the_entry_unusable_not_the_process(robots, damage):
+    key, so, meta = robots.warm("iiwa14")
+    input_key = robots.warm("iiwa14", plan_only=True)["input_key"]
+    _cache.record_request(so.parent, input_key)
+    proof = so.parent / "requests" / input_key
+    if damage == "proof of another entry":
+        proof.write_text(json.dumps({"content_key": "0" * 64, "library_sha256": meta["library_sha256"]}))
+    elif damage == "proof of another library":
+        proof.write_text(json.dumps({"content_key": key, "library_sha256": "0" * 64}))
+    elif damage == "not a record":
+        proof.write_text("[]")
+    elif damage == "nested too deep":
+        proof.write_text("[" * 100000 + "]" * 100000)
+    else:
+        shutil.rmtree(so.parent / "requests")
+        (so.parent / "requests").write_text("x")
+    assert len(_cache.library_reasons(so.parent)) == 1
+    assert _cache.request_reasons(so.parent, input_key) or damage.startswith("proof of")
+
+
+def test_record_that_is_not_whole_proves_nothing(robots):
+    key, so, _ = robots.warm("iiwa14")
+    (so.parent / "meta.json").write_text(json.dumps({"content_key": key}))
+    _cache.record_request(so.parent, "a" * 64)
+    assert _proofs(so.parent) == {}
+
+
+def test_entries_without_proofs_and_whole_stores_moved_keep_their_checks(robots, tmp_path):
+    """An entry from before proofs has nothing against it; a store moved whole takes its proofs along."""
+    key, so, _ = robots.warm("iiwa14")
+    input_key = robots.warm("iiwa14", plan_only=True)["input_key"]
+    assert _cache.library_reasons(so.parent) == [] and _proofs(so.parent) == {}
+    _cache.record_request(so.parent, input_key)
+    moved = tmp_path / "elsewhere" / "cache"
+    moved.parent.mkdir()
+    shutil.move(robots.cache_dir, moved)
+    entry = moved / "store" / key
+    assert _cache.library_reasons(entry) == [] and _cache.request_reasons(entry, input_key) == []
