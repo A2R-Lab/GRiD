@@ -108,7 +108,7 @@ def make_stale(library):
 def test_checkout_passes(checkout, tmp_path):
     digest = hashlib.sha256(CORE.read_bytes()).hexdigest()
     rc, out = guard(checkout.root, "--expect-core-sha256", digest, path=checkout.path, cwd=tmp_path)
-    assert rc == 0 and "ORIGIN GUARD: PASS" in out and not rows(out, "FAIL"), out
+    assert rc == 0 and "ORIGIN GUARD: no check failed" in out and not rows(out, "FAIL"), out
     assert len(rows(out, "PASS origin")) == 5 and rows(out, "PASS extension strings") and rows(out, "PASS generated regions"), out
 
 
@@ -161,15 +161,34 @@ def test_a_stale_extension_with_a_new_file_time_is_caught_by_its_messages(checko
     assert "setup.py build_ext --inplace" in out
 
 
-def test_an_extension_older_than_its_source_fails_unless_something_better_decides(checkout, tmp_path):
+def test_an_extension_older_than_its_source_fails_unless_that_is_accepted_by_name(checkout, tmp_path):
+    """A digest says which binary this is, not which sources built it, so it leaves the failure in place."""
     checkout.age_source(+10)
     rc, out = guard(checkout.root, "--skip-generated", path=checkout.path, cwd=tmp_path)
     assert rc == 1 and "is OLDER than" in "".join(rows(out, "FAIL extension age")), out
     digest = hashlib.sha256(CORE.read_bytes()).hexdigest()
     rc, out = guard(checkout.root, "--skip-generated", "--expect-core-sha256", digest[:12], path=checkout.path, cwd=tmp_path)
-    assert rc == 0 and rows(out, "WARN extension age"), out
-    rc, out = guard(checkout.root, "--skip-generated", "--expect-core-sha256", "0" * 12, path=checkout.path, cwd=tmp_path)
-    assert rc == 1 and rows(out, "FAIL extension age") and rows(out, "FAIL extension digest"), out
+    assert rc == 1 and rows(out, "FAIL extension age") and rows(out, "PASS extension digest"), out
+    rc, out = guard(checkout.root, "--skip-generated", "--accept-older-extension", path=checkout.path, cwd=tmp_path)
+    assert rc == 0 and "accepted by --accept-older-extension" in "".join(rows(out, "WARN extension age")), out
+    assert "that these sources build this extension" in "".join(rows(out, "NOT ESTABLISHED")), out
+
+
+def test_an_edit_of_code_alone_never_reads_as_verified(checkout, tmp_path):
+    """No message changed, so nothing short of a rebuild can see it, and the verdict has to say so."""
+    text = checkout.source.read_text()
+    assert text.count("rc >= 2000") == 1
+    checkout.source.write_text(text.replace("rc >= 2000", "rc >= 3000"))
+    digest = hashlib.sha256(CORE.read_bytes()).hexdigest()
+    pin = ("--skip-generated", "--expect-core-sha256", digest)
+    checkout.age_source(+10)                  # edited after the build: the file times tell
+    rc, out = guard(checkout.root, *pin, path=checkout.path, cwd=tmp_path)
+    assert rc == 1 and rows(out, "FAIL extension age"), out
+    checkout.age_source(-10)                  # the old extension copied in again: nothing tells
+    rc, out = guard(checkout.root, *pin, path=checkout.path, cwd=tmp_path)
+    assert rc == 0 and rows(out, "ESTABLISHED: origin verified; binary identity verified"), out
+    assert "that these sources build this extension" in "".join(rows(out, "NOT ESTABLISHED")), out
+    assert "PASS" not in out.splitlines()[-1] and "matches a rebuild" not in out, out
 
 
 def test_generated_regions_are_checked_in_the_checkout_and_not_in_the_working_directory(checkout, tmp_path):
@@ -202,6 +221,7 @@ def test_a_rebuild_compares_bytes_and_settles_the_file_time(checkout, tmp_path):
     checkout.age_source(+10)
     rc, out = guard(checkout.root, "--skip-generated", "--rebuild-in", tmp_path / "one", path=checkout.path, cwd=tmp_path)
     assert rc == 0 and "equals" in "".join(rows(out, "PASS rebuild")) and rows(out, "WARN extension age"), out
+    assert "matches a rebuild of these sources" in "".join(rows(out, "ESTABLISHED")) and "build this extension" not in out, out
     rc, out = guard(checkout.root, "--skip-generated", "--rebuild-in", tmp_path / "one", path=checkout.path, cwd=tmp_path)
     assert rc == 1 and "is not empty" in "".join(rows(out, "FAIL rebuild")), out
     make_stale(fresh)
@@ -254,7 +274,7 @@ def test_a_checkout_that_reports_the_version_of_a_foreign_install(checkout, tmp_
     assert rc == 1 and "'0.0.1'" in fail and str(foreign) in fail, out
     assert len(rows(out, "PASS origin")) == 5 and rows(out, "WARN metadata"), out
     rc, out = guard(checkout.root, "--skip-generated", "--warn-version", path=path, cwd=tmp_path)
-    assert rc == 0 and rows(out, "WARN version"), out
+    assert rc == 0 and rows(out, "WARN version") and "the reported version" in "".join(rows(out, "NOT ESTABLISHED")), out
 
 
 def test_wheel_metadata_shadowed_by_another_record(site, tmp_path):

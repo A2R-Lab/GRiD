@@ -13,8 +13,8 @@ What is checked, in this order:
   version    grid_rbd.__version__ equals --expect-version, else the version --root itself declares
              (pyproject.toml for a checkout, the wheel's own metadata for an install).
   extension  checkout: _core is not older than bindings/src/_core.cpp (a fresh clone or a branch
-             switch can trip this without a real difference; --rebuild-in or a matching
-             --expect-core-sha256 answers the question and replaces it); every string the source
+             switch can trip this without a real difference: --rebuild-in decides, and
+             --accept-older-extension goes on without deciding); every string the source
              contains is present in the binary (an extension built from older sources misses the
              messages that were added or reworded since); the generated regions of _core.cpp and
              wrapper_template.cu equal what the imported generator renders. With --rebuild-in DIR
@@ -22,7 +22,12 @@ What is checked, in this order:
              install: every file the wheel recorded still has its recorded hash. That record cannot
              show a wheel that was built with a stale extension; give --sources <checkout> (or
              --expect-core-sha256) to compare the installed extension with the sources.
-             Both: --expect-core-sha256 pins the extension to a known digest.
+             Both: --expect-core-sha256 pins the extension to a known digest. That proves which
+             binary is loaded and says nothing about the sources.
+
+The last lines say in words what the run established and what it did not. Only a rebuild shows that
+these sources build this extension: an edit of code that changes no message, with the file times in
+order, passes every other check.
 
 Exit status 0 only if nothing failed. A clean `git status` proves none of this: the extension is
 an ignored build product. CPU only; needs a compiler only with --rebuild-in.
@@ -53,6 +58,7 @@ def sha256(path):
 class Report:
     def __init__(self):
         self.rows = []
+        self.established, self.open = [], []      # the verdict in words
 
     def add(self, status, check, detail):
         self.rows.append((status, check, detail))
@@ -190,6 +196,8 @@ def main(argv=None):
     ap.add_argument("--warn-version", action="store_true", help="report a version mismatch without failing")
     ap.add_argument("--rebuild-in", type=Path, help="checkout only: compile _core again into this empty directory and compare bytes")
     ap.add_argument("--sources", type=Path, help="install only: the checkout the wheel was built from; its _core.cpp and templates are compared with the installed files")
+    ap.add_argument("--accept-older-extension", action="store_true",
+                    help="checkout only: go on with an extension older than _core.cpp. The verdict says what stays open")
     ap.add_argument("--skip-generated", action="store_true")
     ap.add_argument("--json", type=Path)
     args = ap.parse_args(argv)
@@ -200,7 +208,8 @@ def main(argv=None):
     if kind is None:
         rep.add("FAIL", "root", f"{root} is neither a GRiD checkout nor a directory holding an installed grid_rbd")
         return finish(rep, args)
-    misplaced = [flag for flag, value, wanted in (("--rebuild-in", args.rebuild_in, "checkout"), ("--sources", args.sources, "install"))
+    misplaced = [flag for flag, value, wanted in (("--rebuild-in", args.rebuild_in, "checkout"),
+                                                              ("--accept-older-extension", args.accept_older_extension, "checkout"), ("--sources", args.sources, "install"))
                  if value and kind != wanted]
     if misplaced:      # never let a check that was asked for pass by not running
         rep.add("FAIL", "options", f"{' and '.join(misplaced)} does not apply to a root that is a {kind}")
@@ -217,7 +226,9 @@ def main(argv=None):
     ext = find_extension(want["grid_rbd"])
     if ext is None:
         rep.add("FAIL", "origin grid_rbd._core", f"no built extension in {want['grid_rbd']}")
-    if rep.failed():
+    if not rep.failed():
+        rep.established.append("origin verified")
+    else:
         print("Nothing was imported. Fix PYTHONPATH or the environment (an editable install of another checkout "
               "supplies whatever PYTHONPATH leaves out), then run this again.")
         return finish(rep, args)
@@ -244,6 +255,7 @@ def main(argv=None):
         rep.add("WARN" if args.warn_version else "FAIL", "version",
                 f"grid_rbd.__version__ is {grid_rbd.__version__!r} (read from {source}); expected {expected!r} "
                 f"({'--expect-version' if args.expect_version else where}). The cache key and build records carry the reported value.")
+        rep.open.append("that the reported version belongs to this copy (--warn-version)")
     foreign = [p for _, p in seen if not Path(p).resolve().is_relative_to(root)]
     if kind == "install" and seen and Path(seen[0][1]).resolve().parent != root:
         rep.add("FAIL", "metadata", f"version metadata comes from {seen[0][1]}, not from {root}")
@@ -251,11 +263,14 @@ def main(argv=None):
         rep.add("WARN", "metadata", f"{len(seen)} grid-rbd distribution(s) visible: " + "; ".join(f"{v} at {p}" for v, p in seen))
 
     # extension freshness
-    pinned = False
     if args.expect_core_sha256:
         want_sha = args.expect_core_sha256.lower()
-        pinned = ok = len(want_sha) >= 8 and core_sha.startswith(want_sha)
+        ok = len(want_sha) >= 8 and core_sha.startswith(want_sha)
         rep.add("PASS" if ok else "FAIL", "extension digest", f"{core_sha} {'matches' if ok else 'does not match'} {want_sha}")
+        if ok:
+            rep.established.append("binary identity verified")
+    if not args.rebuild_in:
+        rep.open.append("that these sources build this extension (only --rebuild-in shows it)")
     if kind == "install":
         bad, count = record_mismatches(root)
         rep.add("FAIL" if bad else "PASS", "installed files", (f"{len(bad)} of {count} differ from the wheel's record: " + ", ".join(bad[:6])) if bad else f"all {count} recorded files unchanged")
@@ -272,8 +287,9 @@ def main(argv=None):
     else:
         src = root / "bindings/src/_core.cpp"
         older = core_path.stat().st_mtime_ns < src.stat().st_mtime_ns
-        if older and (pinned or args.rebuild_in):
-            rep.add("WARN", "extension age", f"{core_path.name} is older than {src}; decided by the {'digest' if pinned else 'rebuild'} instead")
+        if older and (args.rebuild_in or args.accept_older_extension):
+            rep.add("WARN", "extension age", f"{core_path.name} is older than {src}; "
+                    + ("the rebuild below decides" if args.rebuild_in else "accepted by --accept-older-extension"))
         else:
             rep.add("FAIL" if older else "PASS", "extension age", f"{core_path.name} is {'OLDER' if older else 'not older'} than {src}")
         missing, total = missing_literals(src.read_text(), core_path.read_bytes())
@@ -283,6 +299,8 @@ def main(argv=None):
         if not args.skip_generated:
             drift = generated_drift(root)
             rep.add("FAIL" if drift else "PASS", "generated regions", "; ".join(drift) if drift else "_core.cpp and wrapper_template.cu equal the generator's output")
+        else:
+            rep.open.append("that the generated regions are current (--skip-generated)")
         if args.rebuild_in:
             if args.rebuild_in.exists() and any(args.rebuild_in.iterdir()):
                 rep.add("FAIL", "rebuild", f"{args.rebuild_in} is not empty")
@@ -292,6 +310,8 @@ def main(argv=None):
                     rep.add("FAIL", "rebuild", f"compile failed: {where_built}")
                 else:
                     rep.add("PASS" if digest == core_sha else "FAIL", "rebuild", f"fresh build {digest[:16]} {'equals' if digest == core_sha else 'DIFFERS from'} imported {core_sha[:16]}")
+                    if digest == core_sha:
+                        rep.established.append("matches a rebuild of these sources")
     if rep.failed() and kind == "checkout":
         print("Rebuild the extension from this checkout: <python> setup.py build_ext --inplace")
     return finish(rep, args)
@@ -301,8 +321,14 @@ def finish(rep, args):
     failed = rep.failed()
     if args.json:
         args.json.write_text(json.dumps([dict(zip(("status", "check", "detail"), r)) for r in rep.rows], indent=1))
-    print(f"ORIGIN GUARD: {'FAIL (' + str(len(failed)) + ')' if failed else 'PASS'}")
-    return 1 if failed else 0
+    if failed:
+        print(f"ORIGIN GUARD: FAIL ({len(failed)})")
+        return 1
+    print("ORIGIN GUARD: no check failed")
+    print("ESTABLISHED: " + "; ".join(rep.established))
+    if rep.open:
+        print("NOT ESTABLISHED: " + "; ".join(rep.open))
+    return 0
 
 
 if __name__ == "__main__":
