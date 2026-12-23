@@ -1447,8 +1447,9 @@ class TorchRobotHandle(BaseDelegateMixin):
         """FD inertial-parameter gradient ∂qdd/∂π = -M⁻¹·Y. Returns
         (B, NV, 10*num_bodies), row-major (NV, 10*NB) per sample."""
         self._refuse_world_wrench("forward_dynamics_parameter_gradient", f_ext, wrench_convention, None)
+        op = _resolve_core_op(self._ops, "forward_dynamics_parameter_gradient")
         return self._shape_out("forward_dynamics_parameter_gradient",
-                               self._ops.forward_dynamics_parameter_gradient(q, qd, u, float(gravity), self._prep_f_ext(q, f_ext)))
+                               op(q, qd, u, float(gravity), self._prep_f_ext(q, f_ext)))
 
     def armature_regressor(self, qdd):
         """Compact diag(qdd) S on the input device; differentiable in qdd."""
@@ -1467,7 +1468,7 @@ class TorchRobotHandle(BaseDelegateMixin):
         f_ext = self._prep_f_ext(q, f_ext)
         if self._mjx_active(None):
             raise NotImplementedError("armature sensitivity requires pinocchio convention")
-        flat = self._ops.forward_dynamics_armature_gradient(q, qd, u, float(gravity), f_ext)
+        flat = _resolve_core_op(self._ops, "forward_dynamics_armature_gradient")(q, qd, u, float(gravity), f_ext)
         return flat.reshape(flat.shape[0], self.num_vel, self.num_armature_params)
 
     def idsva_so(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None):
