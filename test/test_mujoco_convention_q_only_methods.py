@@ -47,15 +47,29 @@ def _numpy_handle(meta, dtype, convention="pinocchio"):
 
     def native(q, *rest):
         seen.append(np.array(q, copy=True))
-        return np.full((q.shape[0], 1), float(len(seen)), dtype=q.dtype)
+        width = 6 * meta["num_bodies"]                    # the shape of load rows; a pose would do with any
+        return (0.01 * np.arange(q.shape[0] * width).reshape(q.shape[0], width) + 1.0).astype(q.dtype)
+
+    def to_link(q, rows):
+        # Stands in for the conversion kernel with every link aligned with the world
+        # and its centre of mass at the origin: [force; torque] -> [angular; linear].
+        return np.ascontiguousarray(rows.reshape(len(rows), -1, 6)[:, :, [3, 4, 5, 0, 1, 2]].reshape(len(rows), -1))
 
     handle = object.__new__(grid_rbd.RobotHandle)
     handle._meta, handle._dt, handle._output_convention = meta, dtype, convention
     handle._runner = SimpleNamespace(
         **{key: meta[key] for key in ("num_joints", "num_vel", "num_ees", "num_bodies")},
         fk_batched=native, tool_fext=native, contact_fext=native, has_tool_fext=True, has_contact_fext=True,
-        has_inverse_dynamics_mujoco=True)
+        has_inverse_dynamics_mujoco=True, has_xfrc_to_link_wrench=True, xfrc_to_link_wrench=to_link)
     return handle, seen
+
+
+def _in_the_convention(standard, method, q, rows):
+    """What the MuJoCo-convention call returns for the standard result ``rows``: a
+    pose as it is; load rows as MuJoCo ``xfrc_applied`` rows of the same load."""
+    if method == "fk_batched":
+        return rows
+    return standard.link_wrench_to_xfrc(q, rows).reshape(len(q), -1)
 
 
 def _framework_handle(backend, base):
@@ -106,10 +120,12 @@ def test_floating_base_the_kernel_gets_the_converted_configuration(metadata, met
         result = _call(handle, method, qpos, meta, **options)
         assert len(seen) == 1 and seen[0].dtype == dtype
         assert np.array_equal(seen[0], seen_standard[0]) and np.array_equal(seen[0], q)
-        assert np.array_equal(result, reference)
+        expected = _in_the_convention(standard, method, q, reference)
+        assert result.shape == reference.shape and np.array_equal(result, expected)
+        assert method == "fk_batched" or not np.array_equal(result, reference)   # another layout, not the same rows
     # The override the other way: a handle whose default is MuJoCo, called in the standard convention.
     handle, seen = _numpy_handle(meta, dtype, "mujoco")
-    _call(handle, method, q, meta, _convention="pinocchio")
+    assert np.array_equal(_call(handle, method, q, meta, _convention="pinocchio"), reference)
     assert np.array_equal(seen[0], q)
     # And the standard handle is untouched.
     assert np.array_equal(seen_standard[0], q)

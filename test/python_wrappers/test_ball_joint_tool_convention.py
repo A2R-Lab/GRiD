@@ -65,9 +65,19 @@ def test_tool_fext_reads_the_ball_quaternion_in_the_handle_convention(standard, 
     misread = np.asarray(standard.tool_fext(state["qpos"], state["wrench"], **TOOL))
     assert np.abs(misread - reference).max() > 1e-2 * np.abs(reference).max()
 
+    # Under the convention the rows come back as xfrc_applied rows of the same load.
+    expected = np.asarray(standard.link_wrench_to_xfrc(state["q"], reference)).reshape(BATCH, -1)
     mujoco = grid_rbd.get_robot(NAME, backend=backend)
     mujoco.output_convention = "mujoco"
-    assert np.array_equal(np.asarray(mujoco.tool_fext(state["qpos"], state["wrench"], **TOOL)), reference)
+    assert np.array_equal(np.asarray(mujoco.tool_fext(state["qpos"], state["wrench"], **TOOL)), expected)
     other = grid_rbd.get_robot(NAME, backend=backend)
-    assert np.array_equal(np.asarray(other.tool_fext(state["qpos"], state["wrench"], _convention="mujoco", **TOOL)), reference)
+    assert np.array_equal(np.asarray(other.tool_fext(state["qpos"], state["wrench"], _convention="mujoco", **TOOL)), expected)
     assert np.array_equal(np.asarray(mujoco.tool_fext(state["q"], state["wrench"], _convention="pinocchio", **TOOL)), reference)
+    # Fed on with no other argument, the load gives the standard torque (fixed base: same coordinates).
+    velocity = np.zeros((BATCH, standard.nv), dtype=np.float32)
+    torque = np.asarray(standard.inverse_dynamics(state["q"], velocity, f_ext=reference))
+    numpy_mujoco = grid_rbd.get_robot(NAME)
+    numpy_mujoco.output_convention = "mujoco"
+    fed = np.asarray(numpy_mujoco.inverse_dynamics(state["qpos"], velocity, f_ext=numpy_mujoco.tool_fext(
+        state["qpos"], state["wrench"], **TOOL)))
+    assert np.abs(fed - torque).max() <= 2e-4 * np.abs(torque).max()

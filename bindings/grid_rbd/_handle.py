@@ -886,9 +886,13 @@ class RobotHandle(ConventionMixin):
         default to that tool; otherwise pass ``joint`` (a joint name) and ``offset``
         (the 3-vector tip point in the joint frame). Needs an ``enable_tool`` .so.
 
-        ``q`` follows the handle's convention. The rows returned are link-frame
-        wrenches in both conventions: under ``output_convention="mujoco"`` pass
-        them on with ``wrench_convention="grid_link_origin"``."""
+        ``q`` follows the handle's convention, and so do the rows returned: they
+        are in the layout this handle's ``f_ext=`` reads by default, so
+        ``f_ext=handle.tool_fext(...)`` is right in both conventions with no other
+        argument. In the standard convention they are link-frame wrenches. Under
+        ``output_convention="mujoco"`` they are MuJoCo ``xfrc_applied`` rows
+        (``[force; torque]``, world-aligned at each centre of mass) of the same
+        load at ``q``, which needs ``inverse_dynamics`` in the build."""
         if not getattr(self._runner, "has_tool_fext", False):
             raise NotImplementedError(
                 "tool_fext needs an enable_tool .so (re-register with "
@@ -904,6 +908,7 @@ class RobotHandle(ConventionMixin):
         if offset is None:
             offset = np.zeros(3)
         jid = int(self._resolve_ee_jids(joint)[0])
+        given = q
         if self._mjx_active(_convention):
             from . import _mujoco
             q = _mujoco.q_mjx_to_pin(np.asarray(q, dtype=np.float64), True)
@@ -911,7 +916,17 @@ class RobotHandle(ConventionMixin):
         w = np.ascontiguousarray(wrench, dtype=self._dt)
         rc = np.ascontiguousarray(np.asarray(offset, dtype=self._dt).reshape(-1)[:3])
         raw = self._runner.tool_fext(q, w, jid, rc)     # (B, 6*num_bodies)
-        return raw
+        return self._rows_for_convention(given, raw, _convention)
+
+    def _rows_for_convention(self, q, rows, convention):
+        """Link-frame rows ``(B, 6*num_bodies)`` in the layout ``f_ext=`` reads by
+        default on this handle: unchanged in the standard convention, MuJoCo
+        ``xfrc_applied`` rows of the same load at ``q`` under the MuJoCo one
+        (:py:meth:`link_wrench_to_xfrc`, with ``q`` as the caller gave it)."""
+        if self._resolve_convention(convention) != "mujoco":
+            return rows
+        xfrc = self.link_wrench_to_xfrc(q, rows, _convention=convention)
+        return np.ascontiguousarray(xfrc.reshape(xfrc.shape[0], -1), dtype=self._dt)
 
     # ─── multi-contact f_ext (contact_frames) ────────────────────────────────
 
@@ -933,21 +948,26 @@ class RobotHandle(ConventionMixin):
         :py:meth:`aba` and their gradients — e.g. stance-foot reaction forces
         on a quadruped/humanoid. Needs a ``contact_frames=[...]`` .so.
 
-        ``q`` follows the handle's convention. The rows returned are link-frame
-        wrenches in both conventions: under ``output_convention="mujoco"`` pass
-        them on with ``wrench_convention="grid_link_origin"``."""
+        ``q`` follows the handle's convention, and so do the rows returned: they
+        are in the layout this handle's ``f_ext=`` reads by default, so
+        ``f_ext=handle.contact_fext(...)`` is right in both conventions with no other
+        argument. In the standard convention they are link-frame wrenches. Under
+        ``output_convention="mujoco"`` they are MuJoCo ``xfrc_applied`` rows
+        (``[force; torque]``, world-aligned at each centre of mass) of the same
+        load at ``q``, which needs ``inverse_dynamics`` in the build."""
         frames = self._meta.get("contact_frames")
         if not frames or not getattr(self._runner, "has_contact_fext", False):
             raise NotImplementedError(
                 "contact_fext needs a contact_frames .so (re-register with "
                 "register_robot(..., contact_frames=[...], force_rebuild=True)).")
+        given = q
         if self._mjx_active(_convention):
             from . import _mujoco
             q = _mujoco.q_mjx_to_pin(np.asarray(q, dtype=np.float64), True)
         q = np.ascontiguousarray(q, dtype=self._dt)
         fc = np.ascontiguousarray(f_c, dtype=self._dt)
         raw = self._runner.contact_fext(q, fc)          # (B, 6*num_bodies)
-        return raw
+        return self._rows_for_convention(given, raw, _convention)
 
     def _tool_tip_default(self, ee_joint_names, ee_offsets):
         """If a tool with a tip frame is attached and the caller gave no explicit

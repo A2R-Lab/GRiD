@@ -200,18 +200,24 @@ def test_fk_batched(numpy_pair, state):
     _converted_or_refused(lambda: mujoco.fk_batched(state["qpos"]), standard.fk_batched(state["q"]))
 
 
+def _as_default_rows(numpy_pair, state, rows):
+    """Link-frame rows of the standard call as the MuJoCo-convention handle returns
+    them: ``xfrc_applied`` rows of the same load at the same configuration."""
+    return np.asarray(numpy_pair[0].link_wrench_to_xfrc(state["q"], rows)).reshape(BATCH, -1)
+
+
 @pytest.mark.parametrize("pair", ["numpy", "jax", "torch"], indirect=True)
-def test_tool_fext(pair, state):
+def test_tool_fext(pair, state, numpy_pair):
     backend, standard, mujoco = pair
     _converted_or_refused(lambda: mujoco.tool_fext(state["qpos"], state["wrench"], **TOOL),
-                          standard.tool_fext(state["q"], state["wrench"], **TOOL))
+                          _as_default_rows(numpy_pair, state, numpy_pair[0].tool_fext(state["q"], state["wrench"], **TOOL)))
 
 
 @pytest.mark.parametrize("pair", ["numpy", "jax", "torch"], indirect=True)
-def test_contact_fext(pair, state):
+def test_contact_fext(pair, state, numpy_pair):
     backend, standard, mujoco = pair
     _converted_or_refused(lambda: mujoco.contact_fext(state["qpos"], state["f_c"]),
-                          standard.contact_fext(state["q"], state["f_c"]))
+                          _as_default_rows(numpy_pair, state, numpy_pair[0].contact_fext(state["q"], state["f_c"])))
 
 
 @pytest.mark.parametrize("pair", ["jax", "torch"], indirect=True)
@@ -243,30 +249,3 @@ def test_inverse_dynamics_wrt_params(pair, state):
     arrays = _device(backend, state["qpos"], state["qvel"], state["params"])
     _converted_or_refused(lambda: mujoco.inverse_dynamics_wrt_params(*arrays), mujoco.inverse_dynamics(*arrays[:2]))
 
-
-@pytest.mark.parametrize("method", ["tool_fext", "contact_fext"])
-def test_returned_rows_are_link_frame_rows_and_feed_the_dynamics_as_such(numpy_pair, state, method):
-    """Under the convention the rows are still link-frame wrenches. Passed on as
-    ``f_ext=`` they need ``wrench_convention="grid_link_origin"``; without it the
-    dynamics read them as world-fixed ``xfrc_applied`` rows, which they are not."""
-    standard, mujoco = numpy_pair
-    if method == "tool_fext":
-        rows_standard = standard.tool_fext(state["q"], state["wrench"], **TOOL)
-        rows = mujoco.tool_fext(state["qpos"], state["wrench"], **TOOL)
-    else:
-        rows_standard = standard.contact_fext(state["q"], state["f_c"])
-        rows = mujoco.contact_fext(state["qpos"], state["f_c"])
-    assert np.array_equal(np.asarray(rows), np.asarray(rows_standard))
-    descriptor = state["descriptor"]
-    acceleration = np.random.default_rng(4).standard_normal(state["v"].shape).astype(np.float32)
-    qacc = np.stack([conventions.a_to_mujoco(q, v, a, descriptor=descriptor)
-                     for q, v, a in zip(state["q"], state["v"], acceleration)]).astype(np.float32)
-    torque = standard.inverse_dynamics(state["q"], state["v"], acceleration, f_ext=rows_standard)
-    answer = np.stack([conventions.v_to_mujoco(q, t, descriptor=descriptor) for q, t in zip(state["q"], torque)])
-    unloaded = np.stack([conventions.v_to_mujoco(q, t, descriptor=descriptor) for q, t in zip(
-        state["q"], standard.inverse_dynamics(state["q"], state["v"], acceleration))])
-    assert _relative_error(unloaded, answer) > 1e-2                      # the load matters at this state
-    fed = mujoco.inverse_dynamics(state["qpos"], state["qvel"], qacc, f_ext=rows, wrench_convention="grid_link_origin")
-    assert _relative_error(fed, answer) < RTOL
-    as_world_rows = mujoco.inverse_dynamics(state["qpos"], state["qvel"], qacc, f_ext=rows)
-    assert _relative_error(as_world_rows, answer) > 1e-2

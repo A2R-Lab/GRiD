@@ -824,10 +824,12 @@ class BaseDelegateMixin(ConventionMixin):
         return self._base.tool
 
     def tool_fext(self, q, wrench, *, joint=None, offset=None, _convention=None):
-        """World-aligned tool-tip wrench -> joint-local f_ext ``(B, 6*num_bodies)``,
-        ready to pass as ``f_ext=`` to the dynamics. Delegates to the base handle
-        (returns a numpy array). ``q`` follows this handle's convention.
-        See :py:meth:`grid_rbd.RobotHandle.tool_fext`."""
+        """World-aligned tool-tip wrench -> ``f_ext`` rows ``(B, 6*num_bodies)``,
+        ready to pass as ``f_ext=`` to the dynamics of this handle in its
+        convention: link-frame wrenches in the standard one, MuJoCo
+        ``xfrc_applied`` rows under ``output_convention="mujoco"``. ``q`` follows
+        this handle's convention. Delegates to the base handle (returns a numpy
+        array). See :py:meth:`grid_rbd.RobotHandle.tool_fext`."""
         return self._base.tool_fext(q, wrench, joint=joint, offset=offset,
                                     _convention=self._resolve_convention(_convention))
 
@@ -837,10 +839,12 @@ class BaseDelegateMixin(ConventionMixin):
         return self._base.contact_frames
 
     def contact_fext(self, q, f_c, *, _convention=None):
-        """Per-registered-contact-frame world-aligned wrenches -> joint-local f_ext
-        ``(B, 6*num_bodies)``, ready to pass as ``f_ext=`` to the dynamics ops.
-        Delegates to the base handle (returns a numpy array). ``q`` follows this
-        handle's convention. See :py:meth:`grid_rbd.RobotHandle.contact_fext`."""
+        """Per-registered-contact-frame world-aligned wrenches -> ``f_ext`` rows
+        ``(B, 6*num_bodies)``, ready to pass as ``f_ext=`` to the dynamics of this
+        handle in its convention: link-frame wrenches in the standard one, MuJoCo
+        ``xfrc_applied`` rows under ``output_convention="mujoco"``. ``q`` follows
+        this handle's convention. Delegates to the base handle (returns a numpy
+        array). See :py:meth:`grid_rbd.RobotHandle.contact_fext`."""
         return self._base.contact_fext(q, f_c, _convention=self._resolve_convention(_convention))
 
     def close(self) -> None:
