@@ -290,3 +290,182 @@ def test_the_finite_differences_see_the_inertia_table(torch_operators, model, ar
         call = lambda moved: float(_torch_first(                                                       # noqa: E731
             torch_operators["forward_dynamics_wrt_params"], moved, first, along[first], False, {first})[0])
         assert abs(_difference(model, arrays, "params", along["params"], call)) > 1e-2
+
+
+# ── JAX ──────────────────────────────────────────────────────────────────────
+
+# JAX raises its own error when a kernel input carries a tangent, so a second derivative
+# in q, qd, qdd, u or a link-frame load is never silent. ``params`` reaches no kernel:
+# without a guard the result is an exact zero. The zero is the right answer for these
+# two only, and only when the loss is linear in the value (the bias is linear in params).
+JAX_ZERO_IN_PARAMS = {("inverse_dynamics_wrt_params", "params"), ("inverse_dynamics_wrt_params", "f_ext")}
+
+
+@pytest.fixture
+def jax_operators(model, monkeypatch):
+    """Operator name -> call on a dictionary of arrays, through the real registry of the JAX handle.
+
+    The foreign calls are host callbacks, which JAX refuses to differentiate as it does an FFI call."""
+    jax = pytest.importorskip("jax", reason="jax not installed")
+    from types import SimpleNamespace
+
+    import grid_rbd.jax as grid_jax
+    m = model
+    halves = lambda pair: np.concatenate([_column_major(x) for x in pair], axis=-1)                   # noqa: E731
+    flat = lambda x: x.reshape(len(x), -1)                                                            # noqa: E731
+    dt = 0.1
+    host = {
+        "inverse_dynamics": lambda q, qd, qdd, f: m.inverse(q, qd, qdd, f),
+        "inverse_dynamics_gradient": lambda q, qd, qdd, f: halves(m.inverse_gradient(q, qd, qdd, f)),
+        "crba": lambda q: flat(_diagonal(m.mass(q))),
+        "minv": lambda q: flat(_diagonal(1 / m.mass(q))),
+        "forward_dynamics": lambda q, qd, u, f: m.forward(q, qd, u, f),
+        "forward_dynamics_gradient": lambda q, qd, u, f: halves(m.forward_gradient(q, qd, u, f)),
+        "inverse_dynamics_regressor": lambda q, qd, qdd: flat(m.regressor(q, qd, qdd)),
+        "forward_dynamics_parameter_gradient": lambda q, qd, u, f: flat(m.parameter_gradient(q, qd, u, f)),
+        "integrator": lambda q, qd, u, f: m.step(q, qd, u, dt, f),
+        "integrator_gradient": lambda q, qd, u, f: _column_major(m.step_gradient(q, qd, u, dt, f)),
+        "end_effector_pose": m.pose,
+        "end_effector_pose_gradient": lambda q: _column_major(m.pose_gradient(q)),
+        "link_jacobian": m.link,
+    }
+    host["aba"] = host["forward_dynamics"]
+    monkeypatch.setattr(grid_jax, "_register_method_target", lambda so, cache, method, symbol: method)
+
+    def callback(name, out, *buffers):
+        def run(*values):
+            values = [np.asarray(v) for v in values]
+            lead = values[0].shape[:-1]                      # any leading axes, as broadcast_all presents them
+            result = host[name](*(np.broadcast_to(v, (*lead, v.shape[-1])).reshape(-1, v.shape[-1]) for v in values))
+            return np.ascontiguousarray(result.reshape(*lead, *result.shape[1:]), dtype=np.float64)
+        return jax.pure_callback(run, out, *buffers, vmap_method="broadcast_all")
+
+    def ffi(target, out, *, vmap_method=None):
+        name, _, kind = target.partition("_stamped")
+        checked = name.endswith("_checked")
+        name = name.removesuffix("_checked")
+
+        def call(*buffers, **attrs):
+            buffers = buffers[1:] if checked else buffers     # the stamp comes first
+            if not isinstance(out, tuple):
+                return callback(name, out, *buffers)
+            return callback(name, out[0], *buffers), jax.numpy.zeros(out[1].shape, out[1].dtype)
+        return call
+
+    handle = object.__new__(grid_jax.JaxRobotHandle)
+    handle._base = SimpleNamespace(num_joints=NV, num_vel=NV, num_ees=1, num_bodies=1, max_batch=16, floating_base=False,
+                                   configuration_layout=None, ctx_id=0)
+    handle._so_path = handle._cache_key = "stand_in"
+    handle._np_dt, handle._output_convention, handle._ffi = np.float64, "pinocchio", ffi
+    handle._link_force_jacobian = lambda key, q, *_, **__: callback(
+        "link_jacobian", jax.ShapeDtypeStruct((*q.shape[:-1], NV, 6), np.float64), q)
+    with jax.enable_x64():
+        yield {
+            "inverse_dynamics": lambda d: handle.inverse_dynamics(d["q"], d["qd"], d["qdd"], f_ext=d["f_ext"]),
+            "forward_dynamics": lambda d: handle.forward_dynamics(d["q"], d["qd"], d["u"], f_ext=d["f_ext"]),
+            "aba": lambda d: handle.aba(d["q"], d["qd"], d["u"], f_ext=d["f_ext"]),
+            "integrator": lambda d: handle.integrator(d["q"], d["qd"], d["u"], dt, f_ext=d["f_ext"]),
+            "end_effector_pose": lambda d: handle.end_effector_pose(d["q"]),
+            "inverse_dynamics_wrt_params": lambda d: handle.inverse_dynamics_wrt_params(
+                d["q"], d["qd"], d["params"], f_ext=d["f_ext"]),
+            "forward_dynamics_wrt_params": lambda d: handle.forward_dynamics_wrt_params(
+                d["q"], d["qd"], d["u"], d["params"], f_ext=d["f_ext"]),
+        }
+
+
+def _jax_loss(value, curved):
+    import jax.numpy as jnp
+    weights = jnp.linspace(-1.0, 2.0, value.size).reshape(value.shape)
+    return (weights * value).sum() + (0.5 * ((1.5 - weights) * value ** 2).sum() if curved else 0.0)
+
+
+def _jax_first(call, first, along, curved):
+    """``arrays -> <dL/d(first), along>``."""
+    import jax
+
+    def scalar(arrays):
+        gradient = jax.grad(lambda x: _jax_loss(call({**arrays, first: x}), curved))(arrays[first])
+        return (gradient * along).sum()
+    return scalar
+
+
+@pytest.mark.parametrize("transform", ["eager", "jit"])
+@pytest.mark.parametrize("curved", [False, True], ids=["linear loss", "curved loss"])
+@pytest.mark.parametrize("operator,first,second", PAIRS)
+def test_jax_pair_is_right_or_refused(jax_operators, model, arrays, operator, first, second, curved, transform):
+    import jax
+    import jax.numpy as jnp
+    along = _directions(arrays)
+    scalar = _jax_first(jax_operators[operator], first, jnp.asarray(along[first]), curved)
+    state = {name: jnp.asarray(a) for name, a in arrays.items()}
+    differentiate = jax.grad(lambda x: scalar({**state, second: x}))
+    differentiate = jax.jit(differentiate) if transform == "jit" else differentiate
+    if second == "params":
+        difference = _difference(model, arrays, second, along[second], lambda moved: float(scalar(
+            {name: jnp.asarray(a) for name, a in moved.items()})))
+        if (operator, first) in JAX_ZERO_IN_PARAMS and not curved:
+            _assert_right(float((differentiate(state[second]) * along[second]).sum()), difference, abs(float(scalar(state))))
+            return
+        assert abs(difference) > 1e-3                      # zero would be wrong
+        with pytest.raises(NotImplementedError) as refusal:
+            differentiate(state[second])
+        assert "first derivatives only" in str(refusal.value) and operator in str(refusal.value)
+    else:
+        with pytest.raises(ValueError, match="(?i)callbacks do not support"):     # JAX's own refusal
+            differentiate(state[second])
+
+
+@pytest.mark.parametrize("operator", ["inverse_dynamics_wrt_params", "forward_dynamics_wrt_params"])
+def test_jax_every_way_to_a_second_derivative_in_params_is_refused(jax_operators, arrays, operator):
+    import jax
+    import jax.numpy as jnp
+    state = {name: jnp.asarray(a) for name, a in arrays.items()}
+    loss = lambda p, s=state: _jax_loss(jax_operators[operator]({**s, "params": p}), True)            # noqa: E731
+    params = state["params"]
+    sample = lambda p, q, qd, u, f: jax_operators[operator](                                          # noqa: E731
+        dict(q=q, qd=qd, u=u, f_ext=f, params=p)) @ jnp.array([1.0, -2.0])
+    per_sample = lambda p: jax.vmap(jax.grad(lambda *a: sample(*a) ** 2))(                            # noqa: E731
+        p, state["q"], state["qd"], state["u"], state["f_ext"]).sum()
+    ways = {
+        "hessian": lambda: jax.hessian(loss)(params),
+        "jitted hessian": lambda: jax.jit(jax.hessian(loss))(params),
+        "forward over reverse": lambda: jax.jvp(jax.grad(loss), (params,), (params,)),
+        "reverse over reverse": lambda: jax.jacrev(jax.grad(loss))(params),
+        "jitted inner function": lambda: jax.grad(lambda p: jax.grad(jax.jit(loss))(p).sum())(params),
+        "vmap of the first gradient": lambda: jax.grad(per_sample)(params),
+        "vmap of the second": lambda: jax.vmap(jax.grad(lambda *a: jax.grad(lambda *b: sample(*b) ** 2)(*a).sum()))(
+            params, state["q"], state["qd"], state["u"], state["f_ext"]),
+        "mixed into a loss": lambda: jax.grad(lambda p: (jax.grad(loss)(p) ** 2).sum() + (p ** 2).sum())(params),
+    }
+    for way, call in ways.items():
+        with pytest.raises(NotImplementedError, match="first derivatives only"):
+            call()
+            pytest.fail(way)
+
+
+@pytest.mark.parametrize("operator", ["inverse_dynamics_wrt_params", "forward_dynamics_wrt_params"])
+def test_jax_first_gradients_and_the_cotangent_alone_are_untouched(jax_operators, model, arrays, operator):
+    """First gradients agree with finite differences under eager, jit, vmap, scan and remat; the derivative of a
+    first gradient in the cotangent alone is exact in both modes, also while params is being differentiated."""
+    import jax
+    import jax.numpy as jnp
+    call, along = jax_operators[operator], _directions(arrays)
+    state = {name: jnp.asarray(a) for name, a in arrays.items()}
+    loss = lambda d: _jax_loss(call(d), True)                                                         # noqa: E731
+    eager = jax.grad(loss)(state)
+    for name in INPUTS[operator]:
+        got = float((eager[name] * along[name]).sum())
+        _assert_right(got, _difference(model, arrays, name, along[name], lambda moved: float(
+            loss({k: jnp.asarray(a) for k, a in moved.items()}))), 0.0)
+    for transformed in (jax.jit(jax.grad(loss)), jax.grad(jax.checkpoint(loss)),
+                        jax.grad(lambda d: jax.lax.scan(lambda c, _: (c + loss(d), None), 0.0, None, length=1)[0])):
+        for name, gradient in transformed(state).items():
+            np.testing.assert_allclose(gradient, eager[name], rtol=1e-13, atol=1e-13)
+    # weights -> gradient in params is linear: its derivative is the transposed Jacobian.
+    weights = jnp.asarray(along["q"])
+    gradient = lambda w: jax.grad(lambda p: (w * call({**state, "params": p})).sum())(state["params"])  # noqa: E731
+    want = np.asarray(gradient(jnp.asarray(along["qd"])))
+    np.testing.assert_allclose(jax.jvp(gradient, (weights,), (jnp.asarray(along["qd"]),))[1], want, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(jax.vjp(gradient, weights)[1](state["params"])[0].shape, weights.shape)
+    along_w = jax.grad(lambda w: (gradient(w) * along["params"]).sum())(weights)
+    np.testing.assert_allclose(float((along_w * along["qd"]).sum()), float((want * along["params"]).sum()), rtol=1e-12)

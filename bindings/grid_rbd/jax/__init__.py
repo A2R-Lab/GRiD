@@ -46,6 +46,7 @@ Surface (parity with the plain ``RobotHandle``):
 from __future__ import annotations
 
 import ctypes
+import functools
 import threading
 from pathlib import Path
 from typing import Any
@@ -161,6 +162,69 @@ def _register_method_target(
         jax.ffi.register_ffi_target(target_name, capsule, platform="CUDA")
         _REGISTERED[(cache_key, method)] = True
     return target_name
+
+
+# ─── second differentiation in the inertial parameters ───────────────────────
+
+_SECOND_DIFFERENTIATION_IN_PARAMS = (
+    "{name}: the jax handle provides first derivatives only. Differentiating this gradient again with "
+    "respect to params needs the derivative of the value, or of an analytic gradient kernel, in the "
+    "inertial parameters. The kernels read the inertia table of the library and not the params array, so "
+    "JAX would return zero, which is a wrong number. Use finite differences of the first gradient in the "
+    "table (set_inertia_params). The first gradient and its derivative in the cotangent alone are "
+    "unaffected.")
+
+
+@functools.lru_cache(maxsize=None)
+def _params_guard():
+    """``guard(name, value, params)``: ``value`` unchanged, with a derivative in ``params`` that raises.
+
+    A kernel result carries no trace of ``params``, so differentiating it in ``params``
+    gives a silent zero. (In any other input JAX itself refuses: the input reaches an
+    FFI call.) The guard gives the result a tangent that depends on ``params`` and
+    cannot be evaluated or transposed. It is a primitive so that this happens only
+    where the derivative is used: a reverse pass that sends no cotangent here returns
+    its exact zero, and a derivative in the cotangent alone passes through in both
+    modes. Forward mode outside ``jit`` evaluates every tangent as it goes, so there
+    the refusal comes as soon as a guarded result is differentiated in ``params``."""
+    import jax
+    from jax.extend.core import Primitive
+    from jax.interpreters import ad, batching, mlir
+
+    def refuse(*_, name, **__):
+        raise NotImplementedError(_SECOND_DIFFERENTIATION_IN_PARAMS.format(name=name))
+
+    def transpose(cotangent, tangent, *, name, shape):
+        if isinstance(cotangent, ad.Zero):
+            return [None]
+        refuse(name=name)
+
+    def batch(operands, axes, *, name, shape):
+        (tangent,), (axis,) = operands, axes
+        return missing.bind(tangent, name=name, shape=(tangent.shape[axis], *shape)), 0
+
+    missing = Primitive("grid_rbd_missing_derivative_in_params")
+    missing.def_impl(refuse)
+    missing.def_abstract_eval(lambda tangent, *, name, shape: jax.core.ShapedArray(shape, tangent.dtype))
+    ad.primitive_jvps[missing] = refuse
+    ad.primitive_transposes[missing] = transpose
+    batching.primitive_batchers[missing] = batch
+    mlir.register_lowering(missing, refuse)
+
+    @functools.partial(jax.custom_jvp, nondiff_argnums=(0,))
+    def guard(name, value, params):
+        return value
+
+    @functools.partial(guard.defjvp, symbolic_zeros=True)
+    def guard_jvp(name, primals, tangents):
+        (value, _), (d_value, d_params) = primals, tangents
+        zero = jax.custom_derivatives.SymbolicZero
+        if isinstance(d_params, zero):
+            return value, d_value
+        lost = missing.bind(d_params, name=name, shape=value.shape)
+        return value, lost if isinstance(d_value, zero) else d_value + lost
+
+    return guard
 
 
 # ─── mjx view ────────────────────────────────────────────────────────────────
@@ -477,6 +541,9 @@ class JaxRobotHandle(BaseDelegateMixin):
             def forward(*args):
                 head, primals = args[:len(scalars)], args[len(scalars):]
                 out, residual = evaluate(True, (*head, *(p.value for p in primals)))
+                if recipe.param_grad_op:
+                    params = primals[-1].value
+                    out, residual = _params_guard()(key, out, params), (*residual, params)
                 return out, (residual, tuple(() if p.perturbed else None for p in primals))
 
             def pullback(*args):
@@ -484,7 +551,16 @@ class JaxRobotHandle(BaseDelegateMixin):
                 if isinstance(ct, jax.custom_derivatives.SymbolicZero):
                     ct = jnp.zeros(ct.shape, ct.dtype)
                 wanted = frozenset(n for n, mark in zip(operands, marks, strict=True) if mark is not None)
-                return backward(*head, residual, ct, wanted)
+                if not recipe.param_grad_op:
+                    return backward(*head, residual, ct, wanted)
+                *residual, params = residual
+                grads = backward(*head, tuple(residual), ct, wanted)
+                # The state gradients depend on the inertial parameters, and in the forward form
+                # (Minv is a factor) every gradient does. In the inverse form the regressor and
+                # the load map do not: what is left is the cotangent, guarded with the value.
+                return tuple(_params_guard()(key, g, params)
+                             if g is not None and (recipe.u_via_minv or n in recipe.wrt) else g
+                             for n, g in zip(operands, grads, strict=True))
 
             value.defvjp(forward, pullback, symbolic_zeros=True)
             return value
@@ -941,7 +1017,9 @@ class JaxRobotHandle(BaseDelegateMixin):
         exists so ``jax.grad``/``jax.vjp`` can flow the analytic
         ``∂c/∂π = Y(q,qd,qdd=0)`` (regressor) to ``params``. This is the
         linearization of the bias around the compiled model — the outer-loop
-        system-ID gradient. ``q``/``qd`` gradients are unchanged.
+        system-ID gradient. ``q``/``qd`` gradients are unchanged. First derivatives
+        only: a second differentiation that needs the derivative of a kernel result
+        in ``params`` raises ``NotImplementedError``.
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention, the value is :py:meth:`inverse_dynamics` at zero MuJoCo
@@ -969,7 +1047,9 @@ class JaxRobotHandle(BaseDelegateMixin):
         The forward value is independent of ``params`` (baked-in inertia); the
         VJP flows the analytic ``∂qdd/∂π = -M⁻¹·Y`` (the
         ``forward_dynamics_parameter_gradient`` kernel) to ``params``.
-        ``q``/``qd``/``u`` gradients are unchanged.
+        ``q``/``qd``/``u`` gradients are unchanged. First derivatives only: a second
+        differentiation that needs the derivative of a kernel result in ``params``
+        raises ``NotImplementedError``.
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd``/``u`` are
         MuJoCo-convention, the value is :py:meth:`forward_dynamics` there and every
