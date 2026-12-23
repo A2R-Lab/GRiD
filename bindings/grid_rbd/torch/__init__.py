@@ -487,16 +487,29 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
 
     def forward_dynamics_wrt_params_backward(ctx, grad_qdd, wanted):
         q, qd, u, stamp = ctx.saved_tensors
+
+        def minv():
+            return apply_out_layout(
+                _op("minv")(q, stamp_expect=stamp), ("minv",), None, nv=nv, mjx=mujoco,
+                eye=torch.eye(nv, dtype=q.dtype, device=q.device))
+
+        def param_grad():
+            if not mujoco:
+                return _op("forward_dynamics_parameter_gradient")(
+                    q, qd, u, ctx.gravity, ctx.f_ext, stamp_expect=stamp).reshape(q.shape[0], nv, -1)
+            # The parameter gradient has no MuJoCo kernel: -Minv Y(qpos, qvel, qacc)
+            # from the twins that exist, qacc being the forward dynamics of the call.
+            qacc = _op("forward_dynamics")(q, qd, u, ctx.gravity, ctx.f_ext)
+            regressor = _op("inverse_dynamics_regressor")(
+                q, qd, qacc, ctx.gravity, stamp_expect=stamp).reshape(q.shape[0], nv, -1)
+            return -(minv()[:, :, :, None] * regressor[:, None, :, :]).sum(-2)
+
         g = vjp_backward(ABI_SPECS["forward_dynamics_wrt_params"].vjp, grad_qdd, {
             "grad": lambda: apply_out_layout(
-                ops.forward_dynamics_gradient(q, qd, u, ctx.gravity, ctx.f_ext, stamp_expect=stamp),
+                _op("forward_dynamics_gradient")(q, qd, u, ctx.gravity, ctx.f_ext, stamp_expect=stamp),
                 ("grad_concat",), None, nv=nv),
-            # wrt_params is pin-only (mjx omits it) → always the pin symmetrize.
-            "minv": lambda: apply_out_layout(
-                ops.minv(q, stamp_expect=stamp), ("minv",), None, nv=nv,
-                eye=torch.eye(nv, dtype=q.dtype, device=q.device)),
-            "param_grad": lambda: ops.forward_dynamics_parameter_gradient(
-                q, qd, u, ctx.gravity, ctx.f_ext, stamp_expect=stamp).reshape(q.shape[0], nv, -1),
+            "minv": minv,
+            "param_grad": param_grad,
             "load": lambda: load_jacobian("forward_dynamics_wrt_params", q, stamp=stamp),
         }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout, wanted=wanted)
         return g["q"], g["qd"], g["u"], g["params"], None, g["f_ext"]
@@ -535,10 +548,10 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
 
     fns = {"inverse_dynamics": InverseDynamicsFn, "fd": FDFn, "aba": AbaFn,
            "integrator": IntegratorFn, "ee_pose": EndEffectorPoseFn}
-    # The bias and its regressor have MuJoCo twins: the same closure serves both conventions.
+    # The same closures serve both conventions: the bias and its regressor have
+    # MuJoCo twins, and the forward form composes its parameter gradient from twins.
     fns["id_wrt_params"] = IDWrtParamsFn
-    if not mujoco:
-        fns["fd_wrt_params"] = FDWrtParamsFn
+    fns["fd_wrt_params"] = FDWrtParamsFn
     return fns
 
 
@@ -1037,7 +1050,8 @@ class TorchRobotHandle(BaseDelegateMixin):
         self._refuse_mjx_f_ext("inverse_dynamics", f_ext, convention)
         return self._fns_for(convention)["id_wrt_params"].apply(q, qd, params, float(gravity), f_ext)
 
-    def forward_dynamics_wrt_params(self, q, qd, u, params, *, gravity: float = -9.81, f_ext=None, wrench_convention=None):
+    def forward_dynamics_wrt_params(self, q, qd, u, params, *, gravity: float = -9.81, f_ext=None, wrench_convention=None,
+                                    _convention=None):
         """Forward dynamics qdd = FD(q, qd, u) (B, NV), differentiable wrt the
         per-link inertial parameters ``params`` (π) AND ``q``/``qd``/``u``.
 
@@ -1046,11 +1060,17 @@ class TorchRobotHandle(BaseDelegateMixin):
         flows the analytic ``∂qdd/∂π = -M⁻¹·Y`` (the
         ``forward_dynamics_parameter_gradient`` kernel) to ``params``.
         ``q``/``qd``/``u`` gradients are unchanged. Mirrors the JAX
-        ``forward_dynamics_wrt_params`` custom_vjp."""
-        self._refuse_world_wrench("forward_dynamics_wrt_params", f_ext, wrench_convention, None)
+        ``forward_dynamics_wrt_params`` custom_vjp.
+
+        With ``output_convention="mujoco"`` (floating base) ``q``/``qd``/``u`` are
+        MuJoCo-convention, the value is :py:meth:`forward_dynamics` there and every
+        gradient is in MuJoCo coordinates. A load is not accepted there."""
+        convention = self._resolve_convention(_convention)
+        self._refuse_world_wrench("forward_dynamics_wrt_params", f_ext, wrench_convention, convention)
         _check_params_shape("forward_dynamics_wrt_params", q.shape, getattr(params, "shape", ()), self.num_bodies)
         f_ext = self._prep_f_ext(q, f_ext)
-        return self._fns["fd_wrt_params"].apply(q, qd, u, params, float(gravity), f_ext)
+        self._refuse_mjx_f_ext("forward_dynamics", f_ext, convention)
+        return self._fns_for(convention)["fd_wrt_params"].apply(q, qd, u, params, float(gravity), f_ext)
 
     def integrator(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81,
                    f_ext=None, wrench_convention=None, point=None, _convention=None):

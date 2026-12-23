@@ -574,18 +574,33 @@ class JaxRobotHandle(BaseDelegateMixin):
         #    exactly as the plain fd VJP. ───────────────────────────────────────
         def fd_pi_bwd(gravity, res, ct, wanted):
             q, qd, u, fe, stamp = res
+
+            def param_grad():
+                if not mjx:
+                    return self._shape_out(
+                        "forward_dynamics_parameter_gradient",
+                        checked("forward_dynamics_parameter_gradient", nv * npar, stamp, q, qd, u, fe,
+                                gravity=self._np_dt(gravity)))
+                # The parameter gradient has no MuJoCo kernel: -Minv Y(qpos, qvel, qacc)
+                # from the twins that exist, qacc being the forward dynamics of the call.
+                state = dict(q=q, qd=qd, u=u, f_ext=fe)
+                qacc = self._ffi(_t("forward_dynamics", "grid_rbd_jax_forward_dynamics"), self._out(q, nv),
+                                 vmap_method=VM)(*(state[n] for n in jax_buffer_inputs_for(ABI_SPECS["forward_dynamics"])),
+                                                 gravity=self._np_dt(gravity))
+                regressor = self._shape_out(
+                    "inverse_dynamics_regressor",
+                    checked("inverse_dynamics_regressor", nv * npar, stamp, q, qd, qacc, gravity=self._np_dt(gravity)))
+                minv = self._shape_out("minv", checked("minv", nv * nv, stamp, q), mjx=True)
+                return -(minv[..., :, :, None] * regressor[..., None, :, :]).sum(-2)
+
             g = vjp_backward(ABI_SPECS["forward_dynamics_wrt_params"].vjp, ct, {
                 "grad": lambda: self._shape_out(
                     "forward_dynamics_gradient",
                     checked("forward_dynamics_gradient", 2 * nv * nv, stamp, q, qd, u, fe,
                             gravity=self._np_dt(gravity))),
-                # wrt_params is pin-only → always the pin symmetrize (no mjx=).
                 # minv declares NO gravity attr (BIND_1IN) — do not pass one.
-                "minv": lambda: self._shape_out("minv", checked("minv", nv * nv, stamp, q)),
-                "param_grad": lambda: self._shape_out(
-                    "forward_dynamics_parameter_gradient",
-                    checked("forward_dynamics_parameter_gradient", nv * npar, stamp, q, qd, u, fe,
-                            gravity=self._np_dt(gravity))),
+                "minv": lambda: self._shape_out("minv", checked("minv", nv * nv, stamp, q), mjx=mjx),
+                "param_grad": param_grad,
                 "load": lambda: self._link_force_jacobian("forward_dynamics_wrt_params", q, stamp=stamp),
             }, nv=nv, nq=nj, q=q, mjx=mjx, configuration_layout=configuration_layout, wanted=wanted)
             return (g["q"], g["qd"], g["u"], g["f_ext"], g["params"])
@@ -945,7 +960,8 @@ class JaxRobotHandle(BaseDelegateMixin):
         return self._differentiable(convention)["inverse_dynamics_wrt_params"](
             gravity, q, qd, self._f_ext_or_zeros(q, f_ext), params)
 
-    def forward_dynamics_wrt_params(self, q, qd, u, params, *, gravity: float = -9.81, f_ext=None, wrench_convention=None):
+    def forward_dynamics_wrt_params(self, q, qd, u, params, *, gravity: float = -9.81, f_ext=None, wrench_convention=None,
+                                    _convention=None):
         """Forward dynamics qdd = FD(q, qd, u), differentiable w.r.t. the per-link
         inertial parameters ``params`` (π) as well as ``q``/``qd``/``u``.
 
@@ -955,14 +971,21 @@ class JaxRobotHandle(BaseDelegateMixin):
         ``forward_dynamics_parameter_gradient`` kernel) to ``params``.
         ``q``/``qd``/``u`` gradients are unchanged.
 
+        With ``output_convention="mujoco"`` (floating base) ``q``/``qd``/``u`` are
+        MuJoCo-convention, the value is :py:meth:`forward_dynamics` there and every
+        cotangent is in MuJoCo coordinates. A load is not accepted there.
+
         Returns (B, NV). ``jax.vmap``-able over the leading batch axis.
         """
-        self._refuse_world_wrench("forward_dynamics_wrt_params", f_ext, wrench_convention, None)
+        convention = self._resolve_convention(_convention)
+        self._refuse_world_wrench("forward_dynamics_wrt_params", f_ext, wrench_convention, convention)
+        self._refuse_mjx_f_ext("forward_dynamics", f_ext, convention)
         (q, qd, u) = self._prep_2d("forward_dynamics_wrt_params", q, qd, u)
         import jax.numpy as jnp
         params = jnp.asarray(params, dtype=self._np_dt)
         _check_params_shape("forward_dynamics_wrt_params", q.shape, params.shape, self.num_bodies)
-        return self._differentiable()["forward_dynamics_wrt_params"](gravity, q, qd, u, self._f_ext_or_zeros(q, f_ext), params)
+        return self._differentiable(convention)["forward_dynamics_wrt_params"](
+            gravity, q, qd, u, self._f_ext_or_zeros(q, f_ext), params)
 
     def inverse_dynamics_regressor(self, q, qd, qdd=None, *, gravity: float = -9.81,
                                    _convention=None):
