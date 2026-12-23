@@ -157,6 +157,15 @@ def test_list_that_cannot_be_read_is_an_error_that_names_the_file_and_changes_no
     _sound(cache)
 
 
+def test_list_without_its_robots_holds_none_and_takes_registrations(cache):
+    cache.manifest.write_text(json.dumps({"schema_version": 1}))
+    outcomes = _calls(cache)
+    assert outcomes["list"] == [] or [e["name"] for e in outcomes["list"]] == []
+    assert isinstance(outcomes["get"], grid_rbd.RobotNotRegisteredError)
+    assert outcomes["register"][:2] == cache.probe[:2] and outcomes["register other"][:2] == cache.other[:2]
+    _sound(cache)
+
+
 def test_lock_file_that_is_a_directory_is_an_error_that_names_it(cache):
     _replace_with(cache.cache_dir / "manifest.lock", "a directory")
     outcomes = _calls(cache)
@@ -166,10 +175,22 @@ def test_lock_file_that_is_a_directory_is_an_error_that_names_it(cache):
 
 # ─── the records and files of the entry the list names ────────────────────────────────────────
 
-@pytest.mark.parametrize("record", ["meta.json", "build_inputs.json"])
-@pytest.mark.parametrize("shape", ["", "not json", "null", "[]", "7", DEEP, HUGE, b"\xff\xfe\x00{\x80", "a directory",
-                                   "a link to itself"], ids=lambda s: repr(s)[:28])
+RECORD_SHAPES = ["", "not json", "null", "[]", "7", DEEP, HUGE, b"\xff\xfe\x00{\x80", "a directory", "a link to itself"]
+# The entry's own record in these four shapes, and something else where the entry belongs, are
+# read by warm_robot through `_store.entry_metadata` and `_store.publish_entry`, which
+# `__init__.py` imports. They are tested where it imports the readers of `_cache` instead
+# (test_rbd_cache_request.py, with the hunk for that file).
+THROUGH_WARM_ROBOT = [("meta.json", shape) for shape in (DEEP, HUGE, "a directory", "a link to itself")]
+
+
+@pytest.mark.parametrize("record,shape", [(record, shape) for record in ("meta.json", "build_inputs.json")
+                                          for shape in RECORD_SHAPES if (record, shape) not in THROUGH_WARM_ROBOT],
+                         ids=lambda v: repr(v)[:28])
 def test_record_of_any_shape_is_refused_by_name_and_repaired_by_registration(cache, record, shape):
+    _record_of_a_shape(cache, record, shape)
+
+
+def _record_of_a_shape(cache, record, shape):
     key, so, _ = cache.probe
     _replace_with(so.parent / record, shape)
     outcomes = _calls(cache)
@@ -193,8 +214,7 @@ def test_library_that_is_not_a_file_is_refused_by_name_and_rebuilt(cache, shape)
     _sound(cache)
 
 
-@pytest.mark.parametrize("shape", ["a file", "a link to itself"])
-def test_something_else_where_an_entry_belongs_is_replaced_by_registration(cache, shape):
+def _something_else_where_an_entry_belongs(cache, shape):
     key, so, _ = cache.probe
     _replace_with(so.parent, shape)
     outcomes = _calls(cache)
