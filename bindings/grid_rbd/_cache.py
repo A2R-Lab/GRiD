@@ -155,13 +155,17 @@ def publish_entry(staged: Path, entry: Path, artifact: str, *, force: bool = Fal
     try:
         return _store.publish_entry(staged, entry, artifact, force=force)
     except UNREADABLE as exc:
+        # What was displaced and is no tree: a file, or a link (to itself, to nowhere, or to
+        # another entry, which stays as it is: only the link is removed).
+        left = [p for p in entry.parent.glob(f".replaced_{entry.name}_*") if p.is_symlink() or not p.is_dir()]
+        if not os.path.lexists(staged) and left:
+            # Published. The failure was in clearing what was displaced, where a tree was expected.
+            for path in left:
+                path.unlink(missing_ok=True)
+            return entry_metadata(entry, artifact)
         if not is_damage(exc):
             raise
     if not os.path.lexists(staged):
-        # Published. The failure was in clearing what was displaced: a file, where a tree was expected.
-        for left in entry.parent.glob(f".replaced_{entry.name}_*"):
-            if not left.is_dir() or left.is_symlink():
-                left.unlink(missing_ok=True)
         return entry_metadata(entry, artifact)
     if os.path.lexists(entry):
         aside = entry.with_name(f".damaged_{entry.name}_{os.getpid()}_{os.urandom(4).hex()}")
