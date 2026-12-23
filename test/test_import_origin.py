@@ -22,6 +22,7 @@ import grid_rbd._core as core
 
 ROOT = Path(__file__).resolve().parents[1]
 GUARD = ROOT / "tools/check_import_origin.py"
+IN_SESSION = ROOT / "tools/loaded_origin.py"
 CORE = Path(core.__file__).resolve()
 SO = CORE.name
 VERSION = re.search(r'^version = "(.+)"$', (ROOT / "pyproject.toml").read_text(), re.M)[1]
@@ -373,7 +374,7 @@ def test_an_option_for_the_other_kind_of_root_is_refused(checkout, site, tmp_pat
 
 IN_PROCESS = """
 import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location("check_import_origin", sys.argv[1])
+spec = importlib.util.spec_from_file_location("loaded_origin", sys.argv[1])
 origin = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(origin)
 if sys.argv[2] == "load":
@@ -391,7 +392,7 @@ assert not {"grid_rbd", "grid_codegen", "grid_assets"} & (set(sys.modules) - loa
 def in_process(path, cwd, *, load=True, declared=None):
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     env.update(PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=os.pathsep.join(map(str, path)))
-    run = subprocess.run([sys.executable, "-c", IN_PROCESS, str(GUARD), "load" if load else "look", json.dumps(declared or {})],
+    run = subprocess.run([sys.executable, "-c", IN_PROCESS, str(IN_SESSION), "load" if load else "look", json.dumps(declared or {})],
                          cwd=cwd, env=env, capture_output=True, text=True)
     assert run.returncode == 0, run.stdout + run.stderr
     return run.stdout
@@ -433,6 +434,14 @@ def test_in_process_reports_what_is_absent(tmp_path):
     (tmp_path / "bare").mkdir()
     blank = "import sys\nsys.meta_path[:] = [f for f in sys.meta_path if 'editable' not in repr(f).lower()]\n"
     env = {**{k: v for k, v in os.environ.items() if k != "PYTHONPATH"}, "PYTHONDONTWRITEBYTECODE": "1"}
-    run = subprocess.run([sys.executable, "-S", "-c", blank + IN_PROCESS, str(GUARD), "look", "{}"],
+    run = subprocess.run([sys.executable, "-S", "-c", blank + IN_PROCESS, str(IN_SESSION), "look", "{}"],
                          cwd=tmp_path / "bare", env=env, capture_output=True, text=True)
     assert run.returncode == 0 and "grid_rbd not found" in run.stdout and "REFUSED" not in run.stdout, run.stdout + run.stderr
+
+
+def test_the_session_part_never_imports_the_bindings():
+    """test/conftest.py may import it, and what conftest imports is an input of every GPU shard."""
+    from test.shard_inputs import _references
+
+    names, members, _, unresolved, _ = _references("tools/loaded_origin.py", IN_SESSION.read_bytes())
+    assert not [n for n in names | members if n.startswith("grid_")] and not unresolved
