@@ -281,7 +281,8 @@ def main(argv=None):
     core_path = Path(_core.__file__).resolve()
     core_sha = sha256(core_path)
     print(f"grid_rbd.__file__ {grid_rbd.__file__}\n_core             {core_path}\n_core sha256      {core_sha}", flush=True)
-    rep.add("PASS" if core_path == ext.resolve() else "FAIL", "origin grid_rbd._core", f"{core_path}")
+    rep.add("PASS" if core_path == ext.resolve() else "FAIL", "origin grid_rbd._core",
+            f"{core_path}" + ("" if core_path == ext.resolve() else f" was loaded, expected {ext.resolve()}"))
     for name in ("wrapper_template.cu", "wrapper_common.cuh"):
         path = want["grid_rbd"] / name
         rep.add("PASS" if path.is_file() else "FAIL", f"template {name}", f"{path} {sha256(path)[:16] if path.is_file() else 'missing'}")

@@ -202,6 +202,32 @@ def test_a_missing_extension_is_named(checkout, tmp_path):
     assert rc == 1 and "no built extension" in out, out
 
 
+def test_an_extension_loaded_from_elsewhere_is_refused(checkout, tmp_path):
+    """An import hook, as an editable install has one, can hand out another file than the one beside the package."""
+    other = tmp_path / "other" / SO
+    other.parent.mkdir()
+    shutil.copy2(CORE, other)
+    (tmp_path / "record/grid_rbd_hook.py").write_text(
+        "import importlib.util, sys\nclass Hook:\n"
+        "    @staticmethod\n    def find_spec(name, path=None, target=None):\n"
+        f"        return importlib.util.spec_from_file_location(name, {str(other)!r}) if name == 'grid_rbd._core' else None\n"
+        "sys.meta_path.insert(0, Hook)\n")
+    init = checkout.root / "bindings/grid_rbd/__init__.py"
+    init.write_text(init.read_text().replace("from __future__ import annotations\n", "from __future__ import annotations\nimport grid_rbd_hook\n", 1))
+    assert "import grid_rbd_hook" in init.read_text()
+    rc, out = guard(checkout.root, "--skip-generated", path=checkout.path, cwd=tmp_path)
+    (line,) = rows(out, "FAIL origin grid_rbd._core")
+    assert rc == 1 and str(other) in line, out
+
+
+@pytest.mark.parametrize("name", ["wrapper_template.cu", "wrapper_common.cuh"])
+def test_a_missing_template_is_named(checkout, tmp_path, name):
+    (checkout.root / "bindings/grid_rbd" / name).unlink()
+    rc, out = guard(checkout.root, "--skip-generated", path=checkout.path, cwd=tmp_path)
+    (line,) = rows(out, "FAIL template")
+    assert rc == 1 and name in line and "missing" in line, out
+
+
 def test_a_root_that_holds_no_grid_is_refused(tmp_path):
     rc, out = guard(tmp_path, path=[], cwd=tmp_path)
     assert rc == 1 and "neither a GRiD checkout" in out, out
