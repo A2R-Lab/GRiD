@@ -2485,7 +2485,7 @@ class RobotHandle(ConventionMixin):
         q = np.ascontiguousarray(q, dtype=self._dt)
         return self._runner.end_effector_pose(q)
 
-    def fk_batched(self, q, *, use_warp: bool = False) -> np.ndarray:
+    def fk_batched(self, q, *, use_warp: bool = False, _convention=None) -> np.ndarray:
         """Large-batch forward kinematics, one block (thread variant) or warp
         (warp variant) per sample.
 
@@ -2494,10 +2494,17 @@ class RobotHandle(ConventionMixin):
         frame, where the last four are the unit quaternion (w, x, y, z).
 
         `use_warp=True` runs the warp-cooperative per-sample inner; both
-        variants return identical poses. Fixed AND floating base supported
-        (floating q = [x,y,z, qx,qy,qz,qw, joints], pin convention); mimic
-        joints fold inline. Raises only for spherical-joint or >32-joint
-        robots (those route through end_effector_pose)."""
+        variants return identical poses. Fixed AND floating base supported;
+        mimic joints fold inline. Raises only for spherical-joint or >32-joint
+        robots (those route through end_effector_pose).
+
+        ``q`` follows the handle's convention: on a floating base it is
+        ``[x,y,z, qx,qy,qz,qw, joints]`` in the standard convention and
+        ``[x,y,z, qw,qx,qy,qz, joints]`` with ``output_convention="mujoco"``.
+        The pose returned is the same in both."""
+        if self._mjx_active(_convention):
+            from . import _mujoco
+            q = _mujoco.q_mjx_to_pin(np.asarray(q, dtype=np.float64), True)
         q = np.ascontiguousarray(q, dtype=self._dt)
         return self._runner.fk_batched(q, use_warp)
 
