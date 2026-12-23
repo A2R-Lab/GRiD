@@ -1,0 +1,210 @@
+"""`_cache.source_reasons`: the generated sources stored in a robot entry are the ones its key was
+computed from for this request, and its record describes the model the stored header carries.
+
+`library_reasons` binds the library to its record and the record to the entry's name
+(test_rbd_cache_identity.py). The complete entry of another robot, copied in with its record
+edited to name its new place, passes that: every file agrees with every other, and only the
+directory name is wrong. The key computed again from what is stored says so. The check is for
+the lookups of a build; a named lookup has no request and asks the manifest instead.
+
+CPU only: the store, the keys and the records are real, generation and compilation are stand-ins.
+"""
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+import grid_rbd
+from grid_assets import robot_urdf
+from grid_rbd import _cache
+
+from test.wrapper_build_stubs import ARCH, BuildStubs, _clean_generation_env  # noqa: F401  (autouse fixture)
+
+NV = {"iiwa14": 7, "go2": 12}
+
+
+class DescribedStubs(BuildStubs):
+    """Stand-ins whose header carries the real model metadata of the URDF, as grid.cuh does."""
+
+    def generate_sources(self, urdf_path, options, out_dir):
+        from grid_codegen.model_metadata_cpp import emit_model_metadata
+        self.generate_calls += 1
+        out_dir = Path(out_dir)
+        descriptor = grid_rbd.describe_model(urdf_path, floating_base=options.get("floating_base", False))
+        double = "// T = double\n" if options.get("dtype") == "float64" else ""
+        (out_dir / "grid.cuh").write_text(emit_model_metadata(descriptor) + double)
+        (out_dir / "model_descriptor.json").write_text(json.dumps(descriptor))
+        (out_dir / "wrapper.cu").write_text("// wrapper\n")
+        (out_dir / "wrapper_common.cuh").write_text("// common\n")
+        (out_dir / "wrapper_core.cu").write_text("// core unit\n")
+        return {"model_descriptor": descriptor, "num_vel": descriptor["nv"]}
+
+    def compile_sources(self, gen_dir, meta, options, **kw):
+        self.library = b"\x7fELF-stub nv=%d" % meta["num_vel"]
+        return super().compile_sources(gen_dir, meta, options, **kw)
+
+
+@pytest.fixture
+def robots(monkeypatch, tmp_path):
+    st = DescribedStubs()
+    monkeypatch.setattr(grid_rbd, "generate_sources", st.generate_sources)
+    monkeypatch.setattr(grid_rbd, "compile_sources", st.compile_sources)
+    monkeypatch.setattr(grid_rbd, "_warn_if_no_ffi_autotune", lambda *a, **k: None)
+    st.cache_dir = tmp_path / "cache"
+
+    def warm(robot, name=None, **kw):
+        return grid_rbd.warm_robot(name or robot, robot_urdf(robot), cache_dir=st.cache_dir, cuda_arch=ARCH, **kw)
+
+    def reasons(robot, entry_dir, **kw):
+        """What a build of this request asks of the entry."""
+        plan = warm(robot, plan_only=True, **kw)
+        return _cache.source_reasons(Path(entry_dir), plan["code_options"], plan["cuda_arch"],
+                                     plan["code_options"]["max_batch"], identity=plan["build_identity"])
+
+    st.warm, st.reasons = warm, reasons
+    return st
+
+
+def _relabel(entry_dir):
+    record = Path(entry_dir) / "meta.json"
+    record.write_text(json.dumps(dict(json.loads(record.read_text()), content_key=Path(entry_dir).name)))
+
+
+def _copy_in(source, target, names=None):
+    for path in source.iterdir():
+        if path.is_file() and (names is None or path.name in names):
+            shutil.copyfile(path, target / path.name)
+
+
+def test_entry_of_this_request_has_nothing_against_it_also_after_the_store_moved(robots, tmp_path):
+    for robot in ("iiwa14", "go2"):
+        key, so, meta = robots.warm(robot)
+        assert meta["num_vel"] == NV[robot] and so.parent.name == key
+        assert robots.reasons(robot, so.parent) == []
+    moved = tmp_path / "elsewhere" / "cache"
+    moved.parent.mkdir()
+    shutil.move(robots.cache_dir, moved)
+    robots.cache_dir = moved
+    for robot in ("iiwa14", "go2"):
+        plan = robots.warm(robot, plan_only=True)
+        assert plan["cached"] and robots.reasons(robot, plan["store_dir"]) == []
+
+
+def test_whole_entry_of_another_robot_relabelled_for_this_one_is_named(robots):
+    (key, so, _), (_, dog_so, _) = robots.warm("iiwa14"), robots.warm("go2")
+    _copy_in(dog_so.parent, so.parent)
+    assert any("another store entry" in r for r in _cache.library_reasons(so.parent))
+    _relabel(so.parent)
+    # Every file agrees with every other, and the record names the entry: the gap.
+    assert _cache.library_reasons(so.parent) == []
+    assert _cache.stale_hit_reasons(so.parent, robots.warm("iiwa14", plan_only=True)["build_identity"]) == []
+    found = robots.reasons("iiwa14", so.parent)
+    assert len(found) == 1 and found[0].startswith("generated sources:") and "copied from another robot" in found[0]
+    assert robots.reasons("go2", dog_so.parent) == []
+
+
+def test_library_and_record_of_another_robot_beside_the_right_sources_are_named(robots):
+    (key, so, _), (_, dog_so, _) = robots.warm("iiwa14"), robots.warm("go2")
+    _copy_in(dog_so.parent, so.parent, names=("robot.so", "meta.json"))
+    _relabel(so.parent)
+    assert _cache.library_reasons(so.parent) == []
+    assert json.loads((so.parent / "meta.json").read_text())["num_vel"] == 12
+    found = robots.reasons("iiwa14", so.parent)
+    assert len(found) == 1 and found[0].startswith("model descriptor:") and "another model" in found[0]
+
+
+def test_another_precision_of_the_same_robot_is_not_this_requests_entry(robots):
+    """Same model descriptor; the sources and the compile options differ."""
+    (key, so, _), (double_key, double_so, _) = robots.warm("iiwa14"), robots.warm("iiwa14", "double", dtype="float64")
+    assert key != double_key
+    assert robots.reasons("iiwa14", so.parent) == [] == robots.reasons("iiwa14", double_so.parent, dtype="float64")
+    assert robots.reasons("iiwa14", double_so.parent)[0].startswith("generated sources:")
+    _copy_in(double_so.parent, so.parent)
+    _relabel(so.parent)
+    assert _cache.library_reasons(so.parent) == []
+    assert robots.reasons("iiwa14", so.parent)[0].startswith("generated sources:")
+
+
+@pytest.mark.parametrize("change", ["header edited", "unit edited", "unit added", "common header missing",
+                                    "record missing", "record not an object"])
+def test_source_or_record_changed_in_the_entry_is_named(robots, change):
+    key, so, _ = robots.warm("iiwa14")
+    entry = so.parent
+    if change == "header edited":
+        (entry / "grid.cuh").write_text((entry / "grid.cuh").read_text() + "// edited\n")
+    elif change == "unit edited":
+        (entry / "wrapper_core.cu").write_text("// another core unit\n")
+    elif change == "unit added":
+        (entry / "wrapper_extra.cu").write_text("// one more unit\n")
+    elif change == "common header missing":
+        (entry / "wrapper_common.cuh").unlink()
+    elif change == "record missing":
+        (entry / "meta.json").unlink()
+    else:
+        (entry / "meta.json").write_text("[]")
+    found = robots.reasons("iiwa14", entry)
+    assert len(found) == 1 and found[0].startswith("generated sources:"), found
+
+
+@pytest.mark.parametrize("damage", ["no descriptor in the record", "descriptor of the record edited",
+                                    "two descriptors in the header"])
+def test_record_and_header_must_carry_one_and_the_same_descriptor(robots, damage):
+    key, so, _ = robots.warm("iiwa14")
+    record = so.parent / "meta.json"
+    meta = json.loads(record.read_text())
+    if damage == "no descriptor in the record":
+        del meta["model_descriptor"]
+    elif damage == "descriptor of the record edited":
+        meta["model_descriptor"]["model_name"] = "another"
+    record.write_text(json.dumps(meta))
+    if damage == "two descriptors in the header":
+        # Cannot happen to a header that hashes to its key; the parser must still not pick one.
+        plan = robots.warm("iiwa14", plan_only=True)
+        header = (so.parent / "grid.cuh").read_text()
+        line = next(l for l in header.splitlines() if "descriptor_json[]" in l)
+        (so.parent / "grid.cuh").write_text(header + line + "\n")
+        key = _cache.compute_content_key(so.parent, plan["code_options"], ARCH, 256, identity=plan["build_identity"])
+        target = so.parent.with_name(key)
+        shutil.move(so.parent, target)
+        found = robots.reasons("iiwa14", target)
+    else:
+        found = robots.reasons("iiwa14", so.parent)
+    assert len(found) == 1 and found[0].startswith("model descriptor:"), found
+
+
+def test_header_without_model_metadata_states_nothing_to_contradict(tmp_path):
+    """The plain stand-ins of wrapper_build_stubs, and any header from before the metadata."""
+    identity = {"numerics": _cache._NUMERICS, "nvcc": "stub"}
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    for name, text in (("grid.cuh", "// grid.cuh v1\n"), ("wrapper.cu", "// wrapper\n"), ("wrapper_common.cuh", "// c\n")):
+        (staged / name).write_text(text)
+    (staged / "meta.json").write_text(json.dumps({"NUM_VEL": 1}))
+    entry = tmp_path / _cache.compute_content_key(staged, {}, ARCH, 256, identity=identity)
+    shutil.move(staged, entry)
+    assert _cache.source_reasons(entry, {}, ARCH, 256, identity=identity) == []
+    assert _cache.source_reasons(entry, {}, ARCH, 128, identity=identity)[0].startswith("generated sources:")
+    assert _cache.source_reasons(entry, {}, ARCH + 1, 256, identity=dict(identity, nvcc="other"))[0].startswith("generated sources:")
+
+
+def test_sampled_overlap_report_is_part_of_the_key_that_is_computed_again(tmp_path):
+    """The key of a build with sphere-overlap sampling also covers the report, read back from the record."""
+    identity = {"numerics": _cache._NUMERICS}
+    report = {"pose_count": 66, "margin_m": 0.02, "excluded_pairs": [[0, 1], [0, 2]], "named_poses": {"first": 64},
+              "sampled_poses": [[0.005, 0.0, 1e-17], [1 / 3, -0.0, 2.5]], "artifact_identity": {"urdf_sha256": "ab"}}
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    for name in ("grid.cuh", "wrapper.cu", "wrapper_common.cuh"):
+        (staged / name).write_text("// " + name + "\n")
+    (staged / "meta.json").write_text(json.dumps({"sphere_overlap": report}))
+    plain = _cache.compute_content_key(staged, {}, ARCH, 256, identity=identity)
+    entry = tmp_path / _cache.overlap_content_key(plain, report, True)      # as warm_robot computes it
+    shutil.move(staged, entry)
+    check = lambda exclude: _cache.source_reasons(entry, {}, ARCH, 256, identity=identity, overlap_exclude=exclude)
+    assert check(True) == []
+    assert check(False)[0].startswith("generated sources:") and check(None)[0].startswith("generated sources:")
+    (entry / "meta.json").write_text(json.dumps({"sphere_overlap": dict(report, margin_m=0.03)}))
+    assert check(True)[0].startswith("generated sources:")
+    (entry / "meta.json").write_text(json.dumps({}))
+    assert check(True)[0].startswith("generated sources:")

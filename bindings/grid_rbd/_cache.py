@@ -824,6 +824,50 @@ def compute_content_key(source_dir: Path, options: dict[str, Any],
     return h.hexdigest()
 
 
+def source_reasons(entry_dir: Path, options: dict[str, Any], cuda_arch: int, max_batch: int, *,
+                   identity: dict[str, Any], overlap_exclude: bool | None = None) -> list[str]:
+    """Why a build must not reuse the entry in `entry_dir` for this request: [] = the generated
+    sources stored there are the ones its key was computed from, and its record describes them.
+
+    `library_reasons` binds the library to its record and the record to the entry's name. A
+    complete entry of another robot, copied here with its record edited to name its new place,
+    passes that. So the content key is computed again, from the stored sources and the request's
+    compile inputs, and must be the entry's name. The record's model must then be the one the
+    stored header carries: a library and record copied in beside the right sources are
+    another robot's too. `overlap_exclude` is `exclude_always_overlapping` for a build with
+    sphere-overlap sampling, whose key also covers the sampled report, and None otherwise.
+
+    For the two lookups of a build and its last look before publication. A named lookup has no
+    request to compute from: it compares the entry with the manifest (`registration_reasons`).
+    Nothing here can tell that the library was compiled from these sources."""
+    from grid_codegen.model_descriptor import canonical_bytes, validate_descriptor
+    from ._model_artifact import _header_string
+    try:
+        meta = json.loads((entry_dir / "meta.json").read_text())
+        if not isinstance(meta, dict):
+            raise ValueError("not an object")
+        key = compute_content_key(entry_dir, options, cuda_arch, max_batch, identity=identity)
+        if overlap_exclude is not None:
+            key = overlap_content_key(key, meta.get("sphere_overlap"), overlap_exclude)
+        header = (entry_dir / "grid.cuh").read_text()
+    except (OSError, ValueError) as exc:
+        return [f"generated sources: the entry's sources or record are missing or damaged ({exc})"]
+    if key != entry_dir.name:
+        return ["generated sources: the sources stored in the entry are not the ones its key was computed from "
+                "for this request (the entry was copied from another robot or build, or a source was replaced)"]
+    if "inline constexpr char descriptor_json[]" not in header:
+        return []       # a header without model metadata states nothing the record could contradict
+    try:
+        embedded = validate_descriptor(json.loads(_header_string(header, "descriptor_json")))
+        recorded = validate_descriptor(meta.get("model_descriptor"))
+    except (ValueError, TypeError, KeyError) as exc:
+        return [f"model descriptor: the header or the record (meta.json) does not carry a valid one ({exc})"]
+    if canonical_bytes(embedded) != canonical_bytes(recorded):
+        return ["model descriptor: the record (meta.json) describes another model than the stored header "
+                "(the library and its record were copied from another robot)"]
+    return []
+
+
 def keymap_lookup(cache_dir: Path, input_key: str) -> str | None:
     """input-key -> content-key pointer, or None if unrecorded."""
     path = cache_dir / "bykey" / input_key
