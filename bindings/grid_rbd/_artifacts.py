@@ -590,7 +590,7 @@ def _registration_reasons(registered: dict[str, Any], meta: dict[str, Any]) -> l
     """Why the entry is not the build the manifest registered under a name: [] = the same
     descriptor, header and artifact. The manifest sits outside the entry, so this also
     refuses a copied entry whose record was edited to name its new place."""
-    if registered.get("model_association") != meta.get("model_association"):
+    if canonical_options(registered.get("model_association")) != canonical_options(meta.get("model_association")):
         return ["model_association: the entry is not the build that was registered under this name (it was "
                 "replaced or copied in afterwards; building the name again binds it to the entry)"]
     return []

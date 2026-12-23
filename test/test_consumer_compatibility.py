@@ -478,3 +478,23 @@ def test_record_no_parser_takes_costs_only_its_own_entry_a_verdict(store, record
     assert verdicts["go2"]["verdict"] == "compatible"
     assert verdicts["iiwa14"]["verdict"] == "incompatible" and verdicts["iiwa14"]["reasons"] == list(
         _refusal_of_a_load(store, "iiwa14").reasons)
+
+
+@pytest.mark.parametrize("where", ["the record", "the record and the list"])
+@pytest.mark.parametrize("field,value", [("schema", True), ("schema", 1.0), ("schema", "1"), ("artifact_sha256", 7),
+                                         ("header_sha256", "not a digest"), ("descriptor_id", None)], ids=repr)
+def test_association_that_only_compares_equal_to_a_real_one_is_incompatible_as_the_load_says(store, where, field, value):
+    """`True == 1` in Python; the loader compares the association as JSON. The listing must not
+    call compatible what the loader then refuses for its records."""
+    built = store.build("iiwa14")
+    association = dict(built.meta["model_association"], **{field: value})
+    _edit_record(built.store_dir, model_association=association)
+    if where == "the record and the list":
+        manifest = store.root / "manifest.json"
+        data = json.loads(manifest.read_text())
+        data["artifacts"]["iiwa14"]["model_association"] = association
+        manifest.write_text(json.dumps(data))
+    refusal = _refusal_of_a_load(store, "iiwa14")
+    verdict = _verdicts(store, cuda_arch=120)["iiwa14"]
+    assert verdict["verdict"] == "incompatible"
+    assert verdict["reasons"] == list(refusal.reasons) and "model descriptor" in verdict["reasons"][0]

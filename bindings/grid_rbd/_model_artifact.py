@@ -72,7 +72,12 @@ def validate_recorded_descriptor(entry, meta, expected=None):
     try:
         descriptor=_read_descriptor(entry)
         recorded=meta.get('model_association')
-        if not isinstance(recorded, dict) or recorded.get('descriptor_id') != descriptor['descriptor_id']:
+        # The association as record_model_association writes it: anything else is not one,
+        # whatever it compares equal to (True is not schema 1).
+        if (not isinstance(recorded, dict) or type(recorded.get('schema')) is not int or recorded['schema'] != 1
+                or any(type(recorded.get(k)) is not str or not re.fullmatch('[0-9a-f]{64}', recorded[k])
+                       for k in ('descriptor_id', 'header_sha256', 'artifact_sha256'))
+                or recorded['descriptor_id'] != descriptor['descriptor_id']):
             raise ValueError('descriptor/header/binary association mismatch')
         if expected is not None and descriptor['descriptor_id'] != expected:
             raise ValueError('expected_descriptor_id does not match artifact')
