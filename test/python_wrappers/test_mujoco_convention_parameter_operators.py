@@ -55,7 +55,7 @@ OPTIONS = dict(
 NAMES = {"float64": "go2_mujoco_convention_coverage_f64_pytest", "float32": "go2_mujoco_convention_coverage_pytest"}
 BATCH = 2
 # Per entry, absolute, in units of the largest entry of the reference.
-RULE = {"float64": 1e-9, "float32": 2e-3}
+RULE = {"float64": 1e-9, "float32": 1e-5}      # measured: 1e-16 and 1.4e-7
 FINITE_DIFFERENCE = 1e-5
 SAME_KERNELS = 1e-12
 NOT_A_NO_OP = 1e-5
