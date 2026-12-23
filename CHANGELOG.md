@@ -122,8 +122,10 @@ repository. Everything below describes the packaged A2R-Lab releases.
   artifacts. A complete entry copied from another robot or build is refused on
   load, planned as stale and replaced by an ordinary `build_artifact`; before,
   it loaded under the wrong name and an ordinary build reused it. Consumer
-  entries written by a development build of 0.7.8 are refused once and relinked
-  from the cached objects. A build holds the consumer's lock from publication to
+  entries written by a development build of 0.7.8 are refused once, and an
+  ordinary `build_artifact` replaces them: it links again from the cached
+  objects where the generated header is unchanged and compiles again where it
+  is not. A build holds the consumer's lock from publication to
   registration, so a named load during a rebuild in place waits instead of
   failing.
 
