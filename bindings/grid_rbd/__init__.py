@@ -54,7 +54,10 @@ from ._cache import (
     write_build_inputs,
 )
 from ._compile import _model_code_options, _model_inputs, compile_sources, generate_sources
-from ._store import REBUILD_HELP, atomic_write_text, entry_metadata, publish_entry, staging_dir
+from ._store import REBUILD_HELP, atomic_write_text, staging_dir
+# The readers that take a damaged record, or something else in an entry's place, for a miss
+# (they wrap _store's; _store.py itself is part of every robot's key and stays as it is).
+from ._cache import entry_metadata, publish_entry
 from ._handle import RobotHandle, SecondOrderID, SecondOrderFD
 from ._model import describe_model
 

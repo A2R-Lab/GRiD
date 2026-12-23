@@ -307,3 +307,19 @@ def test_whole_entry_copied_in_from_another_store_of_the_same_request_is_bound_w
     assert robots.warm("iiwa14", plan_only=True)["cached"]
     assert robots.warm("iiwa14")[:2] == (key, so) and _calls(robots) == before
     assert Path(_get(here, monkeypatch, "iiwa14").so_path).read_bytes().endswith(b" linked elsewhere")
+
+
+# ─── damaged shapes that warm_robot itself reads (the lane's test_rbd_cache_malformed.py has the rest) ──
+
+from test.test_rbd_cache_malformed import (THROUGH_WARM_ROBOT, _record_of_a_shape,  # noqa: E402
+                                           _something_else_where_an_entry_belongs, cache)  # noqa: F401
+
+
+@pytest.mark.parametrize("record,shape", THROUGH_WARM_ROBOT, ids=lambda v: repr(v)[:28])
+def test_entry_record_no_parser_takes_is_refused_by_name_and_repaired_by_registration(cache, record, shape):
+    _record_of_a_shape(cache, record, shape)
+
+
+@pytest.mark.parametrize("shape", ["a file", "a link to itself"])
+def test_something_else_where_an_entry_belongs_is_replaced_by_registration(cache, shape):
+    _something_else_where_an_entry_belongs(cache, shape)
