@@ -332,6 +332,10 @@ class ConventionMixin:
         (``(B, num_bodies, 3)``)."""
         import numpy as np
         nb = int(self.num_bodies)
+        if hasattr(point, "detach"):
+            # A PyTorch tensor: the methods composed on the host hand it over as
+            # given, and a CUDA tensor refuses np.asarray with a bare TypeError.
+            point = point.detach().cpu().numpy()
         table = np.asarray(point, dtype=np.float64)
         if table.shape == (nb, 3) or table.shape == (3 * nb,):
             return table.reshape(1, 3 * nb)
