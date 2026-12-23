@@ -787,11 +787,9 @@ def warm_robot(
             meta = dict(meta, numerics=identity["numerics"], content_key=content_key,
                         library_sha256=library_sha256(gen_dir / "robot.so"))
             atomic_write_text(gen_dir / "meta.json", json.dumps(meta, indent=2))
-            if not (force_rebuild or untracked_inputs):
-                # What is in the entry now decides, not what was there before the compile: keep a
-                # repair another process published meanwhile, displace what must not be adopted.
-                found = entry_metadata(entry_dir, "robot.so")
-                replace = (replace and found is None) or (found is not None and unusable())
+            if replace and not (force_rebuild or untracked_inputs):
+                # Another process may have repaired the entry during this compile. Keep its library.
+                replace = entry_metadata(entry_dir, "robot.so") is None or unusable()
             meta = publish_entry(gen_dir, entry_dir, "robot.so", force=replace)
             if (gen_dir / "meta.json").exists() and unusable():
                 # The entry adopted appeared after that look and is not this build.
