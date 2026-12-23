@@ -2684,9 +2684,11 @@ def gen_ee_pos_cost_kernel(self):
 def gen_barrier_kernel(self, base, count, var_offset):
     """`<base>_kernel` — one block/timestep value+grad+hess-diag for a barrier.
 
-    `count` bounded DOFs, reading the var slice at `var_offset`. Grad/hess are
-    written into standalone packed buffers (offset 0) since the Python surface
-    returns the per-DOF gradient/hessian-diagonal directly.
+    `d_var`, `d_lower` and `d_upper` hold `count` entries a sample: the bounded
+    variable itself, not the packed state. `var_offset` is where the variable
+    sits in the packed state, the default of the device functions; the kernel
+    does not use it, because every read here is on a sample's own view.
+    The gradient and Hessian diagonal are returned per entry.
     """
     N = str(count)
     self.gen_add_func_doc(base + "_kernel: value + grad + hess-diagonal per timestep",
@@ -2713,8 +2715,7 @@ def gen_barrier_kernel(self, base, count, var_offset):
     # s_var is one sample of the caller's own array, so name both: the whole view, from 0.
     self.gen_add_code_line(base + "<T, " + N + ", 0>(&d_out[k], s_var, s_lo, s_hi, mu, s_scratch);")
     self.gen_add_sync()
-    # grad/hess templates default VAR_OFFSET to the packed slice offset; we pass an
-    # offset-0 view of s_var and want offset-0 writes, so force both offsets to 0.
+    # The gradient and Hessian diagonal call the scalar helpers on the view directly.
     self.gen_add_parallel_loop("i", N)
     self.gen_add_code_line("d_grad[size_t(k)*" + N + " + i] = grid_plant_log_barrier_grad<T>(s_var[i], s_lo[i], s_hi[i], mu);")
     self.gen_add_code_line("d_hess_diag[size_t(k)*" + N + " + i] = grid_plant_log_barrier_hess<T>(s_var[i], s_lo[i], s_hi[i], mu);")
