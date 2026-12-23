@@ -208,3 +208,162 @@ def test_list_that_is_not_a_list_of_artifacts_is_an_artifact_error(tmp_path, doc
                  lambda: artifacts.load_artifact("demo", "example", cache_dir=tmp_path, cuda_arch=120)):
         with pytest.raises(artifacts.ConsumerArtifactError, match="manifest.json"):
             call()
+
+
+# ─── shapes no parser or file system takes (the independent review's generator, December 23) ──
+
+DEEP = "[" * 100000 + "]" * 100000        # RecursionError in json
+HUGE = "9" * 6000                         # ValueError in json: an integer of more than 4,300 digits
+
+
+def _calls(store, name="example"):
+    """Every public call on the name; each returns or raises the artifact error, nothing else."""
+    outcomes = {}
+    for label, call in (("list", lambda: artifacts.list_artifacts("probe", cache_dir=store.cache)),
+                        ("verdicts", lambda: artifacts.list_artifacts("probe", cache_dir=store.cache, compatibility=True)),
+                        ("load", lambda: store.load(name)),
+                        ("plan", lambda: store.build(name, plan_only=True)),
+                        ("build", lambda: store.build(name))):
+        try:
+            outcomes[label] = call()
+        except artifacts.ConsumerArtifactError as error:
+            outcomes[label] = error
+        except BaseException as error:      # noqa: BLE001  (the point: which exception)
+            pytest.fail(f"{label} raised {type(error).__name__}: {str(error)[:200]}")
+    return outcomes
+
+
+def _replace_with(path, shape):
+    path = Path(path)
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+    if shape == "a directory":
+        path.mkdir()
+    elif shape == "a link to itself":
+        path.symlink_to(path.name)
+    elif shape == "a dangling link":
+        path.symlink_to("nowhere")
+    elif shape == "a file":
+        path.write_text("x")
+    elif shape == "nested too deep":
+        path.write_text(DEEP)
+    elif shape == "a number too long":
+        path.write_text(HUGE)
+    elif shape == "not text":
+        path.write_bytes(b"\xff\xfe\x00{\x80")
+    else:
+        raise AssertionError(shape)
+
+
+@pytest.mark.parametrize("record", ["meta.json", "build_inputs.json", "model_descriptor.json"])
+@pytest.mark.parametrize("shape", ["a directory", "a link to itself", "a dangling link", "nested too deep",
+                                   "a number too long", "not text"])
+def test_record_of_a_shape_nothing_can_parse_is_refused_by_name_and_repaired_by_a_build(store, record, shape):
+    built = store.build("example")
+    healthy = store.build("go2", robot="go2")
+    _replace_with(built.store_dir / record, shape)
+    outcomes = _calls(store)
+    assert isinstance(outcomes["load"], artifacts.ArtifactIncompatibleError), outcomes["load"]
+    assert "'example' of 'probe'" in str(outcomes["load"]) and "build_artifact" in str(outcomes["load"])
+    assert not outcomes["plan"]["cached"]
+    verdicts = {a["name"]: a["compatibility"]["verdict"] for a in outcomes["verdicts"]}
+    assert verdicts == {"example": "incompatible", "go2": "compatible"}
+    assert [a["name"] for a in outcomes["list"]] == ["example", "go2"]
+    # The ordinary build is the remedy, and it works.
+    assert outcomes["build"].compiled and _probe(outcomes["build"])["nv"] == 7
+    assert _probe(store.load("example"))["nv"] == 7 and store.build("example", plan_only=True)["cached"]
+    assert _probe(store.load("go2"))["link"] == _probe(healthy)["link"]
+
+
+@pytest.mark.parametrize("shape", ["a file", "a link to itself", "a dangling link"])
+def test_something_else_where_an_entry_belongs_is_refused_by_name_and_replaced_by_a_build(store, shape):
+    built = store.build("example")
+    _replace_with(built.store_dir, shape)
+    outcomes = _calls(store)
+    assert isinstance(outcomes["load"], artifacts.ArtifactIncompatibleError) and "'example' of 'probe'" in str(outcomes["load"])
+    assert outcomes["build"].compiled and Path(outcomes["build"].store_dir).is_dir() and not Path(built.store_dir).is_symlink()
+    assert _probe(store.load("example"))["nv"] == 7
+    assert not list((store.root / "store").glob(".replaced_*")), "what stood there is gone"
+
+
+@pytest.mark.parametrize("content", [b"", b"\xff\xfe", b"../../manifest.json\n", b"/etc\n", b"a" * 100000, b"ab\x00cd\n", b".\n", b"..\n",
+                                     b"0" * 64 + b"\n", "a directory", "a link to itself"], ids=lambda c: repr(c)[:24])
+def test_pointer_that_is_not_a_content_key_is_no_pointer(store, content):
+    """Its content becomes a directory name. Anything but a key is a miss, and the build writes it again."""
+    built = store.build("example")
+    pointer = store.root / "bykey" / built.input_key
+    if isinstance(content, bytes):
+        pointer.write_bytes(content)
+    else:
+        _replace_with(pointer, content)
+    outcomes = _calls(store)
+    assert _probe(outcomes["load"])["nv"] == 7, "the list still names the entry"
+    assert not outcomes["plan"]["cached"] and outcomes["plan"]["content_key"] is None
+    again = outcomes["build"]
+    assert not again.compiled and again.content_key == built.content_key, "found again by its content"
+    assert pointer.read_text().strip() == built.content_key and store.build("example", plan_only=True)["cached"]
+
+
+def test_pointer_whose_content_names_a_second_key_on_another_line_is_no_pointer(store):
+    built = store.build("example")
+    pointer = store.root / "bykey" / built.input_key
+    pointer.write_text(built.content_key + "\nx\n")
+    assert not store.build("example", plan_only=True)["cached"]
+    assert store.build("example").content_key == built.content_key and pointer.read_text() == built.content_key + "\n"
+
+
+@pytest.mark.parametrize("field", ["content_key", "artifact"])
+def test_name_in_the_list_longer_than_a_file_name_is_refused_by_name(store, field):
+    store.build("example")
+    manifest = store.root / "manifest.json"
+    data = json.loads(manifest.read_text())
+    data["artifacts"]["example"][field] = "a" * 70000
+    manifest.write_text(json.dumps(data))
+    outcomes = _calls(store)
+    assert isinstance(outcomes["load"], artifacts.ArtifactIncompatibleError)
+    assert "'example' of 'probe'" in str(outcomes["load"]) and len(str(outcomes["load"])) < 2000
+    assert _probe(outcomes["build"])["nv"] == 7 and _probe(store.load("example"))["nv"] == 7
+
+
+@pytest.mark.parametrize("what,shape", [("manifest.json", "a directory"), ("manifest.json", "nested too deep"),
+                                        ("manifest.json", "a number too long"), ("manifest.json", "not text"),
+                                        ("manifest.lock", "a directory"), ("bykey", "a file"), ("store", "a file"),
+                                        (".", "a file")])
+def test_something_else_where_the_store_keeps_its_files_is_an_artifact_error_that_names_the_path(store, what, shape):
+    store.build("example")
+    path = store.root / what
+    _replace_with(path, shape)
+    outcomes = _calls(store)
+    errors = {label: o for label, o in outcomes.items() if isinstance(o, artifacts.ConsumerArtifactError)}
+    assert "build" in errors or _probe(outcomes["build"])["nv"] == 7
+    for label, error in errors.items():
+        assert str(store.root) in str(error) or "'example'" in str(error), (label, str(error))
+        if not isinstance(error, artifacts.ArtifactNotFoundError):       # "no artifact of that name" needs no remedy
+            assert any(word in str(error) for word in ("emove", "restore", "cache_dir", "build_artifact")), (label, str(error))
+    if what in ("manifest.lock", "bykey", "store", "."):
+        assert "build" in errors and "cannot be used for artifact 'example' of 'probe'" in str(errors["build"])
+        assert str(path if what != "." else store.root) in str(errors["build"]), "the build names what is in the way"
+
+
+def test_record_that_cannot_be_read_for_its_permissions_is_said_so_and_never_taken_for_missing(store):
+    """A permission failure is not a missing record: nothing is rebuilt over a store that cannot be read."""
+    import os
+    assert os.geteuid() != 0, "run as an ordinary user: root reads everything"
+    built = store.build("example")
+    store.build("go2", robot="go2")
+    before = _probe(built)["link"]
+    (built.store_dir / "meta.json").chmod(0)
+    try:
+        outcomes = _calls(store)
+    finally:
+        (built.store_dir / "meta.json").chmod(0o644)
+    assert isinstance(outcomes["load"], artifacts.ArtifactIncompatibleError) and outcomes["load"].unreadable
+    assert "'example' of 'probe' cannot be read" in str(outcomes["load"]) and "force_rebuild" in str(outcomes["load"])
+    verdicts = {a["name"]: a["compatibility"]["verdict"] for a in outcomes["verdicts"]}
+    assert verdicts == {"example": "unchecked", "go2": "compatible"}
+    for label in ("plan", "build"):
+        assert isinstance(outcomes[label], artifacts.ConsumerArtifactError), label
+        assert "'example' of 'probe'" in str(outcomes[label]) and "PermissionError" in str(outcomes[label])
+    assert _probe(store.load("example"))["link"] == before, "nothing was rebuilt meanwhile"

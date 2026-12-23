@@ -497,8 +497,9 @@ def test_read_only_store_refuses_the_edited_copy_and_changes_nothing(store):
         assert _probe(store.load("go2"))["nv"] == 12
         plan = store.build("iiwa14", plan_only=True)
         assert not plan["cached"] and any("stored header is not the one" in r for r in plan["stale_reasons"])
-        with pytest.raises(PermissionError):
-            store.build("iiwa14")       # it would have to be rebuilt, and nothing can be written here
+        # It would have to be rebuilt, and nothing can be written here: said as an artifact error.
+        with pytest.raises(artifacts.ConsumerArtifactError, match="cannot be used for artifact 'iiwa14' of 'probe'.*PermissionError"):
+            store.build("iiwa14")
         assert {p: p.read_bytes() for p in sorted(store.cache.rglob("*")) if p.is_file()} == snapshot
     finally:
         for path in writable:

@@ -298,8 +298,10 @@ def test_records_that_cannot_be_read_are_unchecked_and_the_other_entries_are_jud
     assert verdicts["iiwa14"]["verdict"] == "unchecked" and set(verdicts["iiwa14"]) == {"verdict", "reasons"}
     assert "Permission denied" in verdicts["iiwa14"]["reasons"][0]
     assert verdicts["go2"]["verdict"] == "compatible"
-    with pytest.raises(PermissionError):
-        store.load("iiwa14")       # the load does not call that a refusal either
+    # The load says the same of it: not a verdict on the entry, and by name.
+    with pytest.raises(artifacts.ArtifactIncompatibleError, match="artifact 'iiwa14' of 'probe' cannot be read.*Permission denied") as refused:
+        store.load("iiwa14")
+    assert refused.value.unreadable and list(refused.value.reasons) == verdicts["iiwa14"]["reasons"]
 
 
 def test_entry_directory_without_permission_is_unchecked(store):
@@ -461,3 +463,18 @@ def test_refusal_carries_its_reasons_one_sentence_each(store):
     assert len(refusal.reasons) == 3 and all(r in str(refusal) for r in refusal.reasons)
     assert [r.split(":")[0] for r in refusal.reasons] == ["numerics", "artifact_schema", "artifact_schema"]
     assert artifacts.ArtifactIncompatibleError("made elsewhere").reasons == ()
+
+
+# ─── from the independent review of December 23 ───────────────────────────────────────────────
+
+@pytest.mark.parametrize("record", ["meta.json", "build_inputs.json", "model_descriptor.json"])
+@pytest.mark.parametrize("content", ["[" * 100000 + "]" * 100000, "9" * 6000], ids=["nested too deep", "a number too long"])
+def test_record_no_parser_takes_costs_only_its_own_entry_a_verdict(store, record, content):
+    built = store.build("iiwa14")
+    store.build("go2", robot="go2")
+    (built.store_dir / record).write_text(content)
+    listed = artifacts.list_artifacts("probe", cache_dir=store.cache, compatibility=True, cuda_arch=120)
+    verdicts = {a["name"]: a["compatibility"] for a in listed}
+    assert verdicts["go2"]["verdict"] == "compatible"
+    assert verdicts["iiwa14"]["verdict"] == "incompatible" and verdicts["iiwa14"]["reasons"] == list(
+        _refusal_of_a_load(store, "iiwa14").reasons)

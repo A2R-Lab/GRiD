@@ -77,7 +77,7 @@ def validate_recorded_descriptor(entry, meta, expected=None):
         if expected is not None and descriptor['descriptor_id'] != expected:
             raise ValueError('expected_descriptor_id does not match artifact')
         return descriptor
-    except (OSError,ValueError,TypeError,KeyError) as exc:
+    except (OSError,ValueError,TypeError,KeyError,RecursionError) as exc:
         raise ValueError(f'model descriptor association invalid; rebuild artifact: {exc}') from exc
 
 
@@ -93,5 +93,5 @@ def validate_model_association(entry, meta, artifact_name, expected=None):
         if expected is not None and descriptor['descriptor_id'] != expected:
             raise ValueError('expected_descriptor_id does not match artifact')
         return descriptor
-    except (OSError,ValueError,TypeError,KeyError) as exc:
+    except (OSError,ValueError,TypeError,KeyError,RecursionError) as exc:
         raise ValueError(f'model descriptor association invalid; rebuild artifact: {exc}') from exc

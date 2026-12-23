@@ -71,7 +71,7 @@ from pathlib import Path
 from typing import Any
 
 from ._consumer_toolchain import _host_selection
-from ._store import atomic_write_text
+from ._store import UNREADABLE, atomic_write_text, is_damage, read_record
 
 try:
     import platformdirs
@@ -670,10 +670,7 @@ def write_build_inputs(entry_dir: Path, identity: dict[str, Any]) -> None:
 
 
 def read_build_inputs(entry_dir: Path) -> dict[str, Any] | None:
-    try:
-        recorded = json.loads((entry_dir / BUILD_INPUTS_FILE).read_text())
-    except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError):
-        return None
+    recorded = read_record(entry_dir / BUILD_INPUTS_FILE)   # missing or damaged in any shape: no identity record
     return recorded if isinstance(recorded, dict) else None
 
 
@@ -868,19 +865,30 @@ def source_reasons(entry_dir: Path, options: dict[str, Any], cuda_arch: int, max
     return []
 
 
+_CONTENT_KEY = re.compile(r"[0-9a-f]{64}")
+
+
 def keymap_lookup(cache_dir: Path, input_key: str) -> str | None:
-    """input-key -> content-key pointer, or None if unrecorded."""
+    """input-key -> content-key pointer, or None if unrecorded. A pointer file is a hint:
+    one that is damaged, or holds anything but a content key, is no pointer. Its content
+    becomes a directory name, so nothing else is let through."""
     path = cache_dir / "bykey" / input_key
     try:
-        return path.read_text().strip() or None
-    except FileNotFoundError:
+        mapped = path.read_text().strip()
+    except UNREADABLE as exc:
+        if not is_damage(exc):
+            raise       # a permission failure is not a missing pointer
         return None
+    return mapped if _CONTENT_KEY.fullmatch(mapped) else None
 
 
 def keymap_record(cache_dir: Path, input_key: str, content_key: str) -> None:
     bykey = cache_dir / "bykey"
     bykey.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(bykey / input_key, content_key + "\n")
+    pointer = bykey / input_key
+    if pointer.is_dir() and not pointer.is_symlink():
+        shutil.rmtree(pointer)      # a directory where the pointer file belongs: no rename replaces it
+    atomic_write_text(pointer, content_key + "\n")
 
 
 def load_manifest(cache_dir: Path) -> dict[str, Any]:

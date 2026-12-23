@@ -38,7 +38,9 @@ from ._cache_events import record_cache_event
 import concurrent.futures
 import contextlib
 import fcntl
+import functools
 import hashlib
+import inspect
 import itertools
 import json
 import logging
@@ -61,7 +63,8 @@ from ._cache import (_KEY_SCHEMA, _arch_loadable, _sweep_dead_staging_dirs, cano
                      keymap_record, package_version, read_build_inputs, stale_hit_reasons,
                      write_build_inputs)
 from ._compile import _model_code_options, _model_inputs, _nvcc_default_flags, _build_jobs, find_nvcc, generate_grid_cuh
-from ._store import REBUILD_HELP, atomic_write_text, entry_metadata, publish_entry, publish_object, staging_dir
+from ._store import (REBUILD_HELP, UNREADABLE, atomic_write_text, entry_fault, entry_metadata, publish_entry,
+                     publish_object, staging_dir)
 from ._consumer_toolchain import resolve_consumer_toolchain
 from ._consumer_dependencies import discover_dependencies
 from ._model_artifact import (check_expected_id, file_digest, record_model_association,
@@ -90,12 +93,40 @@ class ArtifactIncompatibleError(ConsumerArtifactError):
     """The recorded artifact cannot be loaded here (another device or key schema). `reasons`
     holds why, one sentence each, as `list_artifacts(compatibility=True)` reports them."""
     reasons: tuple[str, ...] = ()
+    unreadable = False      # the entry's files could not be read at all: nothing is known about it
 
 
 def _refusal(reason: str, reasons: Sequence[str] | None = None) -> ArtifactIncompatibleError:
     error = ArtifactIncompatibleError(f"{reason}. Rebuild it with build_artifact. {REBUILD_HELP}")
     error.reasons = (reason,) if reasons is None else tuple(reasons)
     return error
+
+
+def _store_faults(operation):
+    """A failure of the cache directory itself is an artifact error that names the artifact,
+    the path and what to do: something else stands where the store, its lock, its list or
+    an entry belongs, or the directory cannot be read or written. A consumer that catches
+    `ConsumerArtifactError` must not be passed a bare OSError for it. Failures to read the
+    caller's own files (the URDF, the sources) are the caller's and stay as they are."""
+    @functools.wraps(operation)
+    def call(*args, **kwargs):
+        try:
+            return operation(*args, **kwargs)
+        except OSError as exc:
+            given = inspect.signature(operation).bind_partial(*args, **kwargs).arguments
+            consumer, name, cache_dir = given.get("consumer"), given.get("name"), given.get("cache_dir")
+            cache_root = str(Path(cache_dir).expanduser() if cache_dir else default_cache_dir())
+            inside = [f for f in (exc.filename, exc.filename2) if isinstance(f, (str, os.PathLike))
+                      and os.path.abspath(os.fspath(f)).startswith(os.path.abspath(cache_root))]
+            if isinstance(exc, ConsumerArtifactError) or not inside:
+                raise
+            what = f"artifact {name!r} of {consumer!r}" if isinstance(name, str) else f"the artifacts of {consumer!r}"
+            raise ConsumerArtifactError(
+                f"the cache directory {cache_root} cannot be used for {what}: {type(exc).__name__}: "
+                f"{exc.strerror or exc} at {inside[0]}. It must be a directory this user can read and, to build, "
+                "write, with nothing else in the place of the store, its list and its lock. Remove what is in the "
+                "way or use another cache_dir=; build_artifact(force_rebuild=True) replaces a damaged entry.") from exc
+    return call
 
 
 def _unloadable(consumer: str, name: str, reasons: Sequence[str]) -> ArtifactIncompatibleError:
@@ -584,11 +615,11 @@ def _listed_entry(root: Path, consumer: str, name: str, entry: Any) -> tuple[Pat
     if not isinstance(entry, dict):
         raise _refusal(f"{where} is malformed: {_manifest_path(root)} holds {_json_kind(entry)} there, not a record")
     key = entry.get("content_key")
-    if not isinstance(key, str) or not _NAME_RE.fullmatch(key):
+    if not isinstance(key, str) or not _NAME_RE.fullmatch(key) or len(key) > 128:
         raise _refusal(f"{where} names no content key")
     artifact_name = entry.get("artifact", "artifact.so")
-    if not isinstance(artifact_name, str) or not _NAME_RE.fullmatch(artifact_name):
-        raise _refusal(f"{where} names no artifact file (it holds {artifact_name!r} in {_manifest_path(root)})")
+    if not isinstance(artifact_name, str) or not _NAME_RE.fullmatch(artifact_name) or len(artifact_name) > 255:
+        raise _refusal(f"{where} names no artifact file (it holds {str(artifact_name)[:80]!r} in {_manifest_path(root)})")
     return root / "store" / key, artifact_name
 
 
@@ -602,7 +633,14 @@ def _manifest_lock(root: Path, *, shared: bool = False):
         root.mkdir(parents=True, exist_ok=True)
         stream = (root / "manifest.lock").open("a+")
     with stream as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+        except OSError as exc:
+            if shared:
+                raise       # the reader goes on without the second look
+            raise ConsumerArtifactError(
+                f"the lock {root / 'manifest.lock'} of the consumer's store cannot be taken ({exc}). Building "
+                "needs a cache directory on a filesystem with file locks; use another cache_dir=.") from exc
         try:
             yield
         finally:
@@ -613,12 +651,15 @@ def _load_manifest(root: Path, *, for_build: bool = False) -> dict[str, Any]:
     """The consumer's list. A build may start a current one in place of an older schema's
     (_manifest_register keeps that file). Everything else refuses it."""
     path = _manifest_path(root)
-    if not path.exists():
+    if not os.path.lexists(path):
         return {"artifact_schema": ARTIFACT_SCHEMA, "artifacts": {}}
     try:
         data = json.loads(path.read_text())
-    except ValueError as exc:
-        raise ConsumerArtifactError(f"{path} is damaged and cannot be read: {exc}") from exc
+    except UNREADABLE as exc:
+        raise ConsumerArtifactError(
+            f"{path} is damaged and cannot be read ({type(exc).__name__}: {str(exc)[:200]}). Nothing was "
+            "changed; restore that file or remove it, or use a separate cache_dir=. After removing it, "
+            "build_artifact lists each artifact again without compiling.") from exc
     schema = data.get("artifact_schema") if isinstance(data, dict) else None
     if type(schema) is int and 1 <= schema < ARTIFACT_SCHEMA:
         if for_build:
@@ -675,6 +716,7 @@ def _manifest_register(root: Path, name: str, content_key: str, meta: dict[str, 
 
 
 # ─── public operations ───────────────────────────────────────────────────────
+@_store_faults
 def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
                    sources: Sequence[str | Path],
                    headers: Sequence[str | Path] = (),
@@ -1080,6 +1122,7 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
                             entry_dir, content_key, input_key, cuda_arch, meta, compiled)
 
 
+@_store_faults
 def load_artifact(consumer: str, name: str, cache_dir: str | Path | None = None,
                   cuda_arch: int | None = None, *, expected_descriptor_id: str | None = None) -> ConsumerArtifact:
     """The prepared artifact `name` of `consumer`, without a toolchain: the manifest names it,
@@ -1151,12 +1194,23 @@ def _checked_records(root: Path, consumer: str, name: str, entry: Any, device) -
     its artifact file name and both records, or raises the refusal. The load and
     `list_artifacts(compatibility=True)` share it, so they cannot disagree on these."""
     entry_dir, artifact_name = _listed_entry(root, consumer, name, entry)
-    meta = entry_metadata(entry_dir, artifact_name)
+    try:
+        meta = entry_metadata(entry_dir, artifact_name)
+        recorded = None if meta is None else read_build_inputs(entry_dir)
+    except OSError as exc:
+        # Not a statement about the entry: its files cannot be read here at all.
+        refusal = ArtifactIncompatibleError(
+            f"artifact {name!r} of {consumer!r} cannot be read at {entry_dir} ({type(exc).__name__}: {exc}). Make "
+            "the store readable for this user, or replace the entry with build_artifact(force_rebuild=True). "
+            + REBUILD_HELP)
+        refusal.reasons, refusal.unreadable = (f"the entry's records cannot be read ({type(exc).__name__}: {exc})",), True
+        raise refusal from exc
     if meta is None:
-        raise _refusal(f"artifact {name!r} of {consumer!r} is incomplete at {entry_dir}")
-    recorded = read_build_inputs(entry_dir)
+        raise _refusal(f"artifact {name!r} of {consumer!r} is incomplete at {entry_dir}: "
+                       + entry_fault(entry_dir, artifact_name))
     if recorded is None:
-        raise _refusal(f"artifact {name!r} of {consumer!r} predates the identity record")
+        raise _refusal(f"artifact {name!r} of {consumer!r} predates the identity record "
+                       f"(no readable {_cache.BUILD_INPUTS_FILE} at {entry_dir})")
     cuda_arch = device()
     reasons = []
     if "python_abi" not in recorded:
@@ -1206,14 +1260,15 @@ def _compatibility(root: Path, consumer: str, name: str, entry: Any, cuda_arch: 
             raise _unloadable(consumer, name, [str(exc)]) from exc
         _check_registration(consumer, name, entry, meta)
     except ArtifactIncompatibleError as refusal:
-        return {"verdict": "incompatible", "reasons": list(refusal.reasons)}
-    except OSError as exc:
-        return {"verdict": "unchecked", "reasons": [f"the entry's records could not be read ({exc})"]}
+        return {"verdict": "unchecked" if refusal.unreadable else "incompatible", "reasons": list(refusal.reasons)}
+    except UNREADABLE as exc:      # nothing a record can hold may take the other entries' verdicts with it
+        return {"verdict": "unchecked", "reasons": [f"the entry's records cannot be read ({type(exc).__name__}: {str(exc)[:200]})"]}
     return {"verdict": "compatible", "reasons": [],
             "checked": [*RECORD_CHECKS, *(["cuda_arch"] if cuda_arch else [])],
             "not_checked": [*([] if cuda_arch else ["cuda_arch"]), "file_contents"]}
 
 
+@_store_faults
 def list_artifacts(consumer: str, cache_dir: str | Path | None = None, *, compatibility: bool = False,
                    cuda_arch: int | None = None) -> list[dict[str, Any]]:
     """Every artifact the consumer's manifest names, with its metadata. Entries that are not
