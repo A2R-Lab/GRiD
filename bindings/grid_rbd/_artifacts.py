@@ -78,6 +78,10 @@ _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 # load a prepared artifact on a box that never had them.
 LOAD_IDENTITY_KEYS = ("key_schema", "numerics", "artifact_schema", "cuda_arch", "python_abi")
 _SOURCE_SUFFIXES = (".cu", ".cpp", ".cc", ".cxx")
+# The fields of the identity record that the content key also covers (through the compile
+# command and the toolchain tag). An entry found under this request's content key states them
+# as this request has them, or it is not that entry.
+_KEYED_IDENTITY = ("nvcc", "host_cxx", "glass_content", "nvcc_kernel_flags", "cuda_archs")
 
 
 class ConsumerArtifactError(RuntimeError):
@@ -1037,6 +1041,10 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
                     or recorded.get("numerics") != _cache._NUMERICS
                     or found.get("numerics") != _cache._NUMERICS
                     or type(recorded.get("cuda_arch")) is not int or not _arch_loadable(recorded, int(cuda_arch))
+                    # What the identity record states of the content key's own inputs is this
+                    # request's: the compilers, GLASS, the shared flags and the device list. (Its
+                    # other fields are provenance: an entry of another provenance is adopted.)
+                    or any(recorded.get(k) != identity.get(k) for k in _KEYED_IDENTITY)
                     or _binding_reasons(content_key, found)
                     or _stated_reasons(found, built_from, "{}")):
                 return True
