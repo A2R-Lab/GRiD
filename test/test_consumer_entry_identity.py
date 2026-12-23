@@ -68,7 +68,10 @@ def store(tmp_path, monkeypatch):
     def request(name, robot="iiwa14", source="kernel", **kw):
         path = work / f"{source}.cu"
         if not path.exists():
-            path.write_text(f"// consumer source {source}\n")
+            # Whole or not there: a concurrent first request must never hash a file another is still writing.
+            partial = work / f".{source}.{threading.get_ident()}.partial"
+            partial.write_text(f"// consumer source {source}\n")
+            os.replace(partial, path)
         return artifacts.build_artifact("probe", name, robot_urdf(robot), sources=[path], cuda_arch=120,
                                         cache_dir=state.cache, **kw)
 
