@@ -29,15 +29,15 @@ import pytest
 
 from grid_assets import robot_urdf
 from grid_rbd import _artifacts as artifacts
-from test._consumer_model_fixture import FakeToolchain, generate_metadata_header
+from test._consumer_model_fixture import FakeToolchain, compile_command, generate_metadata_header
 from test.test_consumer_entry_identity import _copy_over, _edit_record, _fresh_interpreter, _probe
 
 
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     """Two robots and several builds of one of them, with real descriptors and headers. Unlike the
-    stand-in of test_consumer_entry_identity, the compile command carries the include directories
-    and the defines as the real one does, so they reach the content key."""
+    stand-in of test_consumer_entry_identity, the compile command carries the include directories,
+    the defines and the toolchain's flags as the real one does, so they reach the content key."""
     work = tmp_path / "work"
     work.mkdir()
     serial, lock = itertools.count(), threading.Lock()
@@ -46,11 +46,10 @@ def store(tmp_path, monkeypatch):
     monkeypatch.setattr(artifacts, "artifact_identity", lambda arch: {
         "numerics": artifacts._cache._NUMERICS, "key_schema": artifacts._KEY_SCHEMA,
         "artifact_schema": artifacts.ARTIFACT_SCHEMA, "cuda_arch": arch})
-    monkeypatch.setattr(artifacts, "_compile_command", lambda gen, arch, incs, defs, toolchain: [
-        "fake-nvcc", f"-I{gen}", *(f"-I{d}" for d in incs), *(f"-D{d}" for d in defs)])
+    monkeypatch.setattr(artifacts, "_compile_command", compile_command)
     monkeypatch.setattr(artifacts, "_toolchain_tag", lambda: "fake-toolchain")
     monkeypatch.setattr(artifacts, "_validate_python_exports", lambda *a: None)
-    monkeypatch.setattr(artifacts, "resolve_consumer_toolchain", lambda *a: FakeToolchain())
+    monkeypatch.setattr(artifacts, "resolve_consumer_toolchain", lambda extra, link: FakeToolchain(extra, link))
     monkeypatch.setattr(artifacts, "discover_dependencies", lambda gen, sources, *a: {
         "schema": 1, "mode": "nvcc-MM", "units": {str(s): [] for s in sources}})
 
@@ -71,7 +70,8 @@ def store(tmp_path, monkeypatch):
             "nv": json.loads((gen / "model_descriptor.json").read_text())["nv"],
             "double": (gen / "grid.cuh").read_text().endswith("// T = double\n"),
             "source": sources[0].read_text(), "headers": [h.read_text() for h in headers],
-            "command": [a for a in cmd[2:]], "link_flags": list(flags), "link": next(serial)}))
+            "command": [a for a in cmd[2:]], "link_flags": list(flags), "link": next(serial),
+            "host": kw["toolchain"].identity, "toolchain": artifacts._toolchain_tag()}))
         if state.during_build is not None:
             state.during_build(gen)
         return {"compiled_units": 1, "units": {}}
@@ -231,6 +231,21 @@ def _two_builds(store, differing):
         other["include_dirs"] = [include]
     elif differing == "link flag":
         one["link_flags"], other["link_flags"] = ["-lone"], ["-lother"]
+    elif differing == "extra flag":
+        one["extra_flags"], other["extra_flags"] = ["-use_fast_math"], ["-use_fast_math", "-DXF=1"]
+    elif differing in ("host compiler", "toolchain version"):
+        # Both reach the content key and neither is an argument: the other build is made under them.
+        built_one = store.build("one", **one)
+        host, tag = FakeToolchain.identity, artifacts._toolchain_tag
+        try:
+            if differing == "host compiler":
+                FakeToolchain.identity = {"host": "another-g++", "family": "fake"}
+            else:
+                artifacts._toolchain_tag = lambda: "another nvcc, another GLASS"
+            built_other = store.build("other", **other)
+        finally:
+            FakeToolchain.identity, artifacts._toolchain_tag = host, tag
+        return built_one, built_other, one
     elif differing == "declared header":
         declared.write_text("// one\n")
         built_one = store.build("one", headers=[declared], **one)
@@ -243,12 +258,12 @@ def _two_builds(store, differing):
 
 def _what_was_built(artifact):
     probe = _probe(artifact)
-    return probe["source"], probe["headers"], probe["command"], probe["link_flags"]
+    return probe["source"], probe["headers"], probe["command"], probe["link_flags"], probe["host"], probe["toolchain"]
 
 
 @pytest.mark.parametrize("lookup", ["pointer", "content key"])
 @pytest.mark.parametrize("differing", ["source file", "source text", "define", "include directory", "link flag",
-                                       "declared header"])
+                                       "declared header", "extra flag", "host compiler", "toolchain version"])
 def test_copy_from_another_build_of_the_same_model_is_rebuilt_for_this_request(store, monkeypatch, differing, lookup):
     one, other, request = _two_builds(store, differing)
     assert one.content_key != other.content_key and one.header.read_bytes() == other.header.read_bytes()
@@ -258,8 +273,9 @@ def test_copy_from_another_build_of_the_same_model_is_rebuilt_for_this_request(s
     _copy_over(store, other, one)
     _name_its_place(one.store_dir)
     plan = store.build("one", plan_only=True, **request)
-    # Another source file also changes the dependency capture, which was compared before.
-    reason = "dependencies:" if differing == "source file" else "build inputs:"
+    # Another source file also changes the dependency capture, and another host compiler the
+    # identity record, which are compared before the record's build inputs.
+    reason = {"source file": "dependencies:", "host compiler": "host_cxx:"}.get(differing, "build inputs:")
     assert not plan["cached"] and any(r.startswith(reason) for r in plan["stale_reasons"]), plan["stale_reasons"]
     with monkeypatch.context() as patch:
         if lookup == "content key":
@@ -302,6 +318,40 @@ def test_header_changed_in_place_with_its_digest_rewritten_in_the_record_is_rebu
     assert rebuilt.compiled and rebuilt.content_key == first.content_key
     assert rebuilt.header.read_bytes() == original
     _sound_afterwards(store, "iiwa14", first.content_key)
+
+
+# ─── the identity record: a hit is never an entry that a named load refuses ───────────────────
+
+@pytest.mark.parametrize("device", [90, None, "120", [120], True], ids=repr)
+def test_entry_whose_identity_record_names_no_loadable_device_is_relinked_not_reported_as_a_hit(store, device):
+    """The content key covers the device, so an honest entry is recorded for it. A record that
+    says otherwise is refused by a named load; a build that adopted the entry left it refused."""
+    first = store.build("iiwa14")
+    path = first.store_dir / "build_inputs.json"
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), cuda_arch=device)))
+    with pytest.raises(artifacts.ArtifactIncompatibleError, match="cuda_arch"):
+        store.load("iiwa14")
+    assert not store.build("iiwa14", plan_only=True)["cached"]
+    rebuilt = store.build("iiwa14")
+    assert rebuilt.compiled and store.reuse_objects[-1] is True and rebuilt.content_key == first.content_key
+    assert _probe(store.load("iiwa14"))["link"] == _probe(rebuilt)["link"]
+    _sound_afterwards(store, "iiwa14", first.content_key)
+
+
+def test_entry_of_a_multi_device_build_is_a_hit_for_each_of_its_devices(store, monkeypatch):
+    monkeypatch.setenv("GRID_RBD_CUDA_ARCHS", "86,120")
+    monkeypatch.setattr(artifacts, "artifact_identity", lambda arch: {
+        "numerics": artifacts._cache._NUMERICS, "key_schema": artifacts._KEY_SCHEMA,
+        "artifact_schema": artifacts.ARTIFACT_SCHEMA, "cuda_arch": arch, "cuda_archs": [86, 120]})
+    first = store.build("iiwa14")
+    before = _counts(store)
+    assert not store.build("iiwa14").compiled and _counts(store) == before
+    assert artifacts.load_artifact("probe", "iiwa14", cache_dir=store.cache, cuda_arch=86).content_key == first.content_key
+    # The same header and flags requested for the other device of the list: found by content, adopted.
+    monkeypatch.setattr(artifacts, "_code_options", lambda urdf, arch, **kw: {"floating_base": kw["floating_base"]})
+    other = artifacts.build_artifact("probe", "iiwa14", robot_urdf("iiwa14"), sources=[store.work / "kernel.cu"],
+                                     cuda_arch=86, cache_dir=store.cache)
+    assert other.content_key == first.content_key and not other.compiled and store.compiled == before[1]
 
 
 # ─── the pointer: it is a hint to an entry, not proof that the entry is the request's ─────────
@@ -447,9 +497,86 @@ def test_read_only_store_refuses_the_edited_copy_and_changes_nothing(store):
         assert _probe(store.load("go2"))["nv"] == 12
         plan = store.build("iiwa14", plan_only=True)
         assert not plan["cached"] and any("stored header is not the one" in r for r in plan["stale_reasons"])
-        with pytest.raises(PermissionError):
-            store.build("iiwa14")       # it would have to be rebuilt, and nothing can be written here
+        # It would have to be rebuilt, and nothing can be written here: said as an artifact error.
+        with pytest.raises(artifacts.ConsumerArtifactError, match="cannot be used for artifact 'iiwa14' of 'probe'.*PermissionError"):
+            store.build("iiwa14")
         assert {p: p.read_bytes() for p in sorted(store.cache.rglob("*")) if p.is_file()} == snapshot
     finally:
         for path in writable:
             path.chmod(0o755 if path.is_dir() else 0o644)
+
+
+# ─── other processes: an ordinary build while one of them rebuilds the entry in place ─────────
+
+def _run_in_processes(jobs, timeout=240):
+    """Run each `(function, repetitions)` in a forked process of its own, all starting together,
+    and return what every call did: the library's robot, the name of an artifact error, or a raw
+    exception. Nothing is left behind: every process is joined, or killed and the test fails."""
+    import multiprocessing
+    context = multiprocessing.get_context("fork")       # the children inherit the stand-in compiler
+    start = context.Event()
+
+    def worker(pipe, function, repetitions):
+        outcomes = []
+        start.wait(60)
+        for _ in range(repetitions):
+            try:
+                outcomes.append(("returned", _probe(function())["nv"]))
+            except artifacts.ConsumerArtifactError as error:
+                outcomes.append(("artifact error", f"{type(error).__name__}: {error}"[:300]))
+            except BaseException as error:      # noqa: BLE001  (the point: which exception)
+                outcomes.append(("raw", f"{type(error).__name__}: {error}"[:300]))
+        pipe.send(outcomes)
+        pipe.close()
+
+    running = []
+    for function, repetitions in jobs:
+        receive, send = context.Pipe(duplex=False)
+        process = context.Process(target=worker, args=(send, function, repetitions), daemon=True)
+        process.start()
+        send.close()
+        running.append((process, receive))
+    start.set()
+    results, stuck = [], 0
+    try:
+        for process, receive in running:
+            results.append(receive.recv() if receive.poll(timeout) else [("raw", "no answer from the process")])
+    finally:
+        for process, receive in running:
+            process.join(10)
+            if process.is_alive():
+                stuck += 1
+                process.kill()
+                process.join(10)
+            receive.close()
+    assert not stuck, f"{stuck} process(es) had to be killed"
+    return results
+
+
+def test_ordinary_builds_succeed_while_another_process_rebuilds_the_entry_in_place(store):
+    """One process replaces the entry again and again (every replacement has other bytes). An
+    ordinary build that read the record just before a replacement used to compare it with the
+    files of the new build and raise a bare ValueError, in about one call in eight."""
+    first = store.build("iiwa14")
+    forced, ordinary, other_name = _run_in_processes([
+        (lambda: store.build("iiwa14", force_rebuild=True), 40),
+        (lambda: store.build("iiwa14"), 80),
+        (lambda: store.build("second"), 80)])
+    for outcomes in (forced, ordinary, other_name):
+        assert [o for o in outcomes if o[0] != "returned"] == [], "every build returns an artifact"
+        assert {o[1] for o in outcomes} == {7}
+    assert len(forced) == 40 and len(ordinary) == len(other_name) == 80
+    # What is left is one sound entry that both names load, in this process and in a new one.
+    for name in ("iiwa14", "second"):
+        loaded = store.load(name)
+        assert loaded.content_key == first.content_key and _probe(loaded)["nv"] == 7
+        assert _fresh_interpreter(store, name)["key"] == first.content_key
+    assert store.build("iiwa14", plan_only=True)["cached"] and not store.build("iiwa14").compiled
+    assert not list((store.root / "store").glob(".gen_*")), "no staging directory is left"
+
+
+def test_named_loads_are_never_refused_while_another_process_rebuilds_the_entry(store):
+    store.build("iiwa14")
+    forced, loads = _run_in_processes([(lambda: store.build("iiwa14", force_rebuild=True), 30),
+                                       (lambda: store.load("iiwa14"), 300)])
+    assert [o for o in forced + loads if o[0] != "returned"] == []

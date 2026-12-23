@@ -1,0 +1,220 @@
+"""A malformed robot cache list, list entry, record or pointer is an error that names it and says
+what to do, or a miss that registration repairs. It is never a raw TypeError, KeyError,
+AttributeError, JSONDecodeError, RecursionError or UnicodeDecodeError, and it never keeps a healthy
+robot from being registered or loaded.
+
+The independent review of December 23 walked 879 shapes through the robot cache: 59 raised raw
+errors, and a malformed entry under one name made `register_robot` of another robot raise
+`AttributeError`. The consumer store's counterpart is test_consumer_malformed_entries.py.
+
+CPU only: the cache, its list and its records are real, generation and compilation are stand-ins.
+"""
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+import grid_rbd
+from grid_rbd import _cache
+
+from test.wrapper_build_stubs import ARCH, _HandleStub, _clean_generation_env, _warm, stubs  # noqa: F401
+
+OTHER_URDF = "<robot name='other_robot'><link name='base'/><link name='tip'/></robot>"
+DEEP = "[" * 100000 + "]" * 100000        # RecursionError in json
+HUGE = "9" * 6000                         # ValueError in json: an integer of more than 4,300 digits
+EXPECTED = (grid_rbd.StaleRobotError, grid_rbd.RobotNotRegisteredError)
+
+
+@pytest.fixture
+def cache(stubs, monkeypatch):
+    """Two registered robots: "probe", whose entry or record is damaged in each test, and "other"."""
+    monkeypatch.setattr(grid_rbd, "RobotHandle", _HandleStub)
+    monkeypatch.setattr(grid_rbd, "detect_cuda_arch", lambda: ARCH)
+    stubs.probe = _warm(stubs, "probe")
+    stubs.emitted, stubs.library, stubs.joints = "// grid.cuh of the other robot\n", b"\x7fELF-other robot", 2
+    stubs.other = grid_rbd.warm_robot("other", urdf_string=OTHER_URDF, cache_dir=stubs.cache_dir, cuda_arch=ARCH)
+    stubs.emitted, stubs.library, stubs.joints = "// grid.cuh v1\n", b"\x7fELF-stub", 1
+    stubs.manifest = stubs.cache_dir / "manifest.json"
+    return stubs
+
+
+def _other(cache, **kw):
+    cache.emitted, cache.library, cache.joints = "// grid.cuh of the other robot\n", b"\x7fELF-other robot", 2
+    try:
+        return grid_rbd.warm_robot("other", urdf_string=OTHER_URDF, cache_dir=cache.cache_dir, cuda_arch=ARCH, **kw)
+    finally:
+        cache.emitted, cache.library, cache.joints = "// grid.cuh v1\n", b"\x7fELF-stub", 1
+
+
+def _calls(cache, name="probe"):
+    """Every entry point on the name: each returns, or raises one of the robot errors or a
+    RuntimeError that says what to do. Anything else fails the test."""
+    outcomes = {}
+    for label, call in (("list", lambda: grid_rbd.list_registered(cache_dir=cache.cache_dir)),
+                        ("get", lambda: grid_rbd.get_robot(name, cache_dir=cache.cache_dir)),
+                        ("get other", lambda: grid_rbd.get_robot("other", cache_dir=cache.cache_dir)),
+                        ("plan", lambda: _warm(cache, name, plan_only=True)),
+                        ("register other", lambda: _other(cache)),
+                        ("register", lambda: _warm(cache, name))):
+        try:
+            outcomes[label] = call()
+        except EXPECTED as error:
+            outcomes[label] = error
+        except RuntimeError as error:
+            assert type(error) is RuntimeError, f"{label} raised {type(error).__name__}: {str(error)[:200]}"
+            outcomes[label] = error
+        except BaseException as error:      # noqa: BLE001  (the point: which exception)
+            pytest.fail(f"{label} raised {type(error).__name__}: {str(error)[:200]}")
+    return outcomes
+
+
+def _replace_with(path, shape):
+    path = Path(path)
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+    if shape == "a directory":
+        path.mkdir()
+    elif shape == "a link to itself":
+        path.symlink_to(path.name)
+    elif shape == "a file":
+        path.write_text("x")
+    else:
+        path.write_bytes(shape if isinstance(shape, bytes) else shape.encode())
+
+
+def _sound(cache):
+    """Registration is the remedy: afterwards both robots load as themselves and nothing more is built."""
+    built = cache.compile_calls
+    assert _warm(cache, "probe")[:2] == cache.probe[:2] and cache.compile_calls == built
+    assert Path(grid_rbd.get_robot("probe", cache_dir=cache.cache_dir).so_path).read_bytes() == b"\x7fELF-stub"
+    assert Path(grid_rbd.get_robot("other", cache_dir=cache.cache_dir).so_path).read_bytes() == b"\x7fELF-other robot"
+    assert sorted(e["name"] for e in grid_rbd.list_registered(cache_dir=cache.cache_dir)) == ["other", "probe"]
+
+
+# ─── an entry of the list ─────────────────────────────────────────────────────────────────────
+
+ENTRIES = [None, True, 0, 1.5, "", "text", "../../x", "a" * 70000, [], ["x"], {}, {"x": 1}, {"cache_key": None},
+           {"cache_key": 5}, {"cache_key": ""}, {"cache_key": "../../x"}, {"cache_key": "a/b"}, {"cache_key": "a" * 70000},
+           {"cache_key": ["x"]}, {"cache_key": "0" * 64, "cuda_arch": "120"}, {"cache_key": "0" * 64, "cuda_arch": [120]}]
+
+
+@pytest.mark.parametrize("entry", ENTRIES, ids=lambda e: repr(e)[:28])
+def test_list_entry_that_is_no_registration_is_named_and_blocks_no_other_robot(cache, entry):
+    data = json.loads(cache.manifest.read_text())
+    data["robots"]["probe"] = entry
+    cache.manifest.write_text(json.dumps(data))
+    outcomes = _calls(cache)
+    # The robot is not registered, said by name with the way to register it.
+    assert isinstance(outcomes["get"], grid_rbd.RobotNotRegisteredError) and "'probe'" in str(outcomes["get"])
+    assert "register_robot" in str(outcomes["get"])
+    assert type(outcomes["list"]) is RuntimeError and "'probe'" in str(outcomes["list"])
+    assert str(cache.manifest) in str(outcomes["list"]) and "register_robot" in str(outcomes["list"])
+    # The healthy robot loads and registers as before.
+    assert Path(outcomes["get other"].so_path).read_bytes() == b"\x7fELF-other robot"
+    assert outcomes["register other"][:2] == cache.other[:2]
+    # Registering the name again replaces the entry; the compiled entry was sound and is reused.
+    assert outcomes["register"][:2] == cache.probe[:2]
+    _sound(cache)
+
+
+def test_malformed_entry_under_a_third_name_blocks_neither_robot(cache):
+    data = json.loads(cache.manifest.read_text())
+    data["robots"].update(ghost=None, phantom=[1])
+    cache.manifest.write_text(json.dumps(data))
+    outcomes = _calls(cache)
+    assert Path(outcomes["get"].so_path).read_bytes() == b"\x7fELF-stub"
+    assert outcomes["register"][:2] == cache.probe[:2] and outcomes["register other"][:2] == cache.other[:2]
+    assert type(outcomes["list"]) is RuntimeError and "'ghost', 'phantom'" in str(outcomes["list"])
+    assert json.loads(cache.manifest.read_text())["robots"]["ghost"] is None, "left as it is: it is nobody's registration"
+    with pytest.raises(grid_rbd.RobotNotRegisteredError, match="'ghost'"):
+        grid_rbd.get_robot("ghost", cache_dir=cache.cache_dir)
+
+
+# ─── the list as a file ───────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("shape", ["", "not json", "null", "[]", "7", '"text"', '{"schema_version": 1, "robots": []}',
+                                   '{"schema_version": 1, "robots": null}', DEEP, HUGE, b"\xff\xfe\x00{\x80",
+                                   "a directory", "a link to itself"], ids=lambda s: repr(s)[:28])
+def test_list_that_cannot_be_read_is_an_error_that_names_the_file_and_changes_nothing(cache, shape):
+    _replace_with(cache.manifest, shape)
+    entries = sorted(p.name for p in (cache.cache_dir / "store").iterdir())
+    outcomes = _calls(cache)
+    for label, outcome in outcomes.items():
+        if label == "plan":
+            continue        # a plan reads no list
+        assert type(outcome) is RuntimeError, (label, outcome)
+        assert str(cache.manifest) in str(outcome) and "emove" in str(outcome), (label, str(outcome))
+    assert sorted(p.name for p in (cache.cache_dir / "store").iterdir()) == entries
+    # The remedy in the message: remove the file, register again, nothing is compiled.
+    _replace_with(cache.manifest, "a file")
+    cache.manifest.unlink()
+    built = cache.compile_calls
+    assert _warm(cache, "probe")[:2] == cache.probe[:2] and _other(cache)[:2] == cache.other[:2]
+    assert cache.compile_calls == built
+    _sound(cache)
+
+
+def test_lock_file_that_is_a_directory_is_an_error_that_names_it(cache):
+    _replace_with(cache.cache_dir / "manifest.lock", "a directory")
+    outcomes = _calls(cache)
+    assert Path(outcomes["get"].so_path).read_bytes() == b"\x7fELF-stub", "reading takes no lock"
+    assert type(outcomes["register"]) is RuntimeError and str(cache.cache_dir / "manifest.lock") in str(outcomes["register"])
+
+
+# ─── the records and files of the entry the list names ────────────────────────────────────────
+
+@pytest.mark.parametrize("record", ["meta.json", "build_inputs.json"])
+@pytest.mark.parametrize("shape", ["", "not json", "null", "[]", "7", DEEP, HUGE, b"\xff\xfe\x00{\x80", "a directory",
+                                   "a link to itself"], ids=lambda s: repr(s)[:28])
+def test_record_of_any_shape_is_refused_by_name_and_repaired_by_registration(cache, record, shape):
+    key, so, _ = cache.probe
+    _replace_with(so.parent / record, shape)
+    outcomes = _calls(cache)
+    assert isinstance(outcomes["get"], grid_rbd.StaleRobotError) and "'probe'" in str(outcomes["get"])
+    assert "register_robot" in str(outcomes["get"])
+    assert not outcomes["plan"]["cached"]
+    assert Path(outcomes["get other"].so_path).read_bytes() == b"\x7fELF-other robot"
+    assert outcomes["register"][:2] == (key, so) and so.read_bytes() == b"\x7fELF-stub"
+    assert json.loads((so.parent / record).read_text()), "the record is whole again"
+    _sound(cache)
+
+
+@pytest.mark.parametrize("shape", ["a directory", "a link to itself", ""])
+def test_library_that_is_not_a_file_is_refused_by_name_and_rebuilt(cache, shape):
+    key, so, _ = cache.probe
+    _replace_with(so, shape)
+    outcomes = _calls(cache)
+    assert isinstance(outcomes["get"], (grid_rbd.StaleRobotError, RuntimeError)) and "'probe'" in str(outcomes["get"])
+    assert not outcomes["plan"]["cached"]
+    assert outcomes["register"][:2] == (key, so) and so.read_bytes() == b"\x7fELF-stub"
+    _sound(cache)
+
+
+@pytest.mark.parametrize("shape", ["a file", "a link to itself"])
+def test_something_else_where_an_entry_belongs_is_replaced_by_registration(cache, shape):
+    key, so, _ = cache.probe
+    _replace_with(so.parent, shape)
+    outcomes = _calls(cache)
+    assert not isinstance(outcomes["get"], _HandleStub) and "'probe'" in str(outcomes["get"])
+    assert outcomes["register"][:2] == (key, so) and so.is_file() and not so.parent.is_symlink()
+    _sound(cache)
+
+
+@pytest.mark.parametrize("content", [b"", b"\xff\xfe", b"../../manifest.json\n", b"/etc\n", b"a" * 100000, b"ab\x00cd\n", b".\n",
+                                     b"..\n", b"0" * 64 + b"\n", "a directory", "a link to itself"], ids=lambda c: repr(c)[:24])
+def test_pointer_that_is_not_a_content_key_is_no_pointer(cache, content):
+    key, so, _ = cache.probe
+    plan = _warm(cache, "probe", plan_only=True)
+    pointer = cache.cache_dir / "bykey" / plan["input_key"]
+    assert plan["cached"] and pointer.read_text().strip() == key
+    _replace_with(pointer, content)
+    outcomes = _calls(cache)
+    assert Path(outcomes["get"].so_path).read_bytes() == b"\x7fELF-stub", "the list still names the entry"
+    assert not outcomes["plan"]["cached"]
+    built = cache.compile_calls - 0
+    assert outcomes["register"][:2] == (key, so), "found again by its content"
+    assert pointer.read_text().strip() == key and _warm(cache, "probe", plan_only=True)["cached"]
+    assert cache.compile_calls == built

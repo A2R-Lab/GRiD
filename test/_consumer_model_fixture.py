@@ -12,15 +12,26 @@ def generate_metadata_header(urdf, options, out):
 
 
 class FakeToolchain:
-    """A resolved consumer toolchain for CPU tests: no host compiler is probed."""
+    """A resolved consumer toolchain for CPU tests: no host compiler is probed. Like the real
+    one it carries the caller's extra flags into every compile command."""
     identity = {"host": "fake-host", "family": "fake"}
     prepend = []
 
+    def __init__(self, extra_flags=(), link_flags=()):
+        self.extra = [str(flag) for flag in extra_flags]
+
     def compile_flags(self):
-        return []
+        return list(self.extra)
 
     def environment(self):
         return None
 
     def link_command(self, nvcc, out, objects):
         return [nvcc, "--shared", "-o", str(out), *objects]
+
+
+def compile_command(gen, arch, incs, defs, toolchain):
+    """A stand-in shaped like `_artifacts._compile_command`: the staging directory, the
+    consumer's include directories and defines, then the toolchain's flags, so that each of
+    them reaches the content key as it does with nvcc."""
+    return ["fake-nvcc", f"-I{gen}", *(f"-I{d}" for d in incs), *(f"-D{d}" for d in defs), *toolchain.compile_flags()]
