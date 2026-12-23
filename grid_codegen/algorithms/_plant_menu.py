@@ -850,6 +850,15 @@ def _gen_tracking_cost_menu_arena(self):
     ])
 
 
+def _gen_cost_frame_index_check(self, function):
+    """First statement of a menu preset: refuse at compile time a cost-frame index the header
+    has no frame for. CF and CF2 are template arguments that select a baked frame
+    (GRID_PLANT_NUM_COST_FRAMES of them); CF2 = -1 leaves the second frame term out."""
+    self.gen_add_code_line('static_assert(CF >= 0 && CF < GRID_PLANT_NUM_COST_FRAMES && CF2 >= -1 && CF2 < GRID_PLANT_NUM_COST_FRAMES, "'
+                           + function + ': CF and CF2 are cost-frame indices, 0 to GRID_PLANT_NUM_COST_FRAMES - 1 (CF2 = -1 for no second frame). '
+                           'The template arguments are ' + function + '<T, MX, MU, CF, CF2, ACCUMULATE>.");')
+
+
 def gen_tracking_cost_menu(self):
     """The menu preset. Fixed base: the state is x = [q; qd] (NUM_POS == NUM_VEL)
     and the input u is NUM_VEL wide. Floating base: the state term is the tangent
@@ -908,6 +917,7 @@ def gen_tracking_cost_menu(self):
     self.gen_add_code_line(tmpl)
     self.gen_add_code_line("__device__")
     self.gen_add_code_line("void tracking_cost_menu(T *s_out, const T *s_x, const T *s_u, const cost_menu_params<T> &p, T *s_frame, T *s_scratch, const grid::robotModel<T> *d_robotModel) {", True)
+    _gen_cost_frame_index_check(self, "tracking_cost_menu")
     self.gen_add_code_line("if (!ACCUMULATE) { if (threadIdx.x == 0 && threadIdx.y == 0) { s_out[0] = static_cast<T>(0); } }")
     self.gen_add_sync()
     terms = [
@@ -965,6 +975,7 @@ def gen_tracking_cost_menu(self):
             self.gen_add_code_line(tmpl)
             self.gen_add_code_line("__device__")
             self.gen_add_code_line("void tracking_cost_menu_gradient(T *s_qk, T *s_rk, const T *s_x, const T *s_u, const cost_menu_params<T> &p, T *s_frame, T *s_scratch, const grid::robotModel<T> *d_robotModel) {", True)
+            _gen_cost_frame_index_check(self, "tracking_cost_menu_gradient")
             nqk, nrk = TN, NU
             fn = lambda base: base + "_gradient"
         else:
@@ -974,6 +985,7 @@ def gen_tracking_cost_menu(self):
             self.gen_add_code_line(tmpl)
             self.gen_add_code_line("__device__")
             self.gen_add_code_line("void tracking_cost_menu_hessian(T *s_qk, T *s_rk, const T *s_x, const T *s_u, const cost_menu_params<T> &p, T *s_frame, T *s_scratch, const grid::robotModel<T> *d_robotModel) {", True)
+            _gen_cost_frame_index_check(self, "tracking_cost_menu_hessian")
             nqk, nrk = str(tn * tn), str(nu * nu)
             fn = lambda base: base + "_hessian"
         self.gen_add_code_line("if (!ACCUMULATE) {", True)
