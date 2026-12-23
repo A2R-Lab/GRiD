@@ -286,6 +286,29 @@ def test_copy_from_another_build_of_the_same_model_is_rebuilt_for_this_request(s
     _sound_afterwards(store, "one", one.content_key, **request)
 
 
+@pytest.mark.parametrize("lookup", ["pointer", "content key"])
+@pytest.mark.parametrize("differing", ["extra flag", "host compiler", "toolchain version"])
+def test_copy_of_another_build_beside_this_entrys_own_identity_record_is_rebuilt(store, monkeypatch, differing, lookup):
+    """As above, but the identity record of the place is kept (it states this request's compilers
+    and flags), so only what the entry's own record states of its build inputs can tell."""
+    one, other, request = _two_builds(store, differing)
+    wanted = _what_was_built(one)
+    assert wanted != _what_was_built(other)
+    identity = (one.store_dir / "build_inputs.json").read_bytes()
+    _copy_over(store, other, one)
+    (one.store_dir / "build_inputs.json").write_bytes(identity)
+    _name_its_place(one.store_dir)
+    plan = store.build("one", plan_only=True, **request)
+    assert not plan["cached"] and plan["stale_reasons"][0].startswith("build inputs:"), plan["stale_reasons"]
+    with monkeypatch.context() as patch:
+        if lookup == "content key":
+            patch.setattr(artifacts, "keymap_lookup", lambda *a: None)
+        rebuilt = store.build("one", **request)
+    assert rebuilt.compiled and rebuilt.content_key == one.content_key
+    assert _what_was_built(rebuilt) == wanted == _what_was_built(store.load("one"))
+    _sound_afterwards(store, "one", one.content_key, **request)
+
+
 def test_record_that_does_not_state_its_build_inputs_is_relinked_once(store):
     first = store.build("iiwa14", defines=["MODE=1"])
     _edit_record(first.store_dir, defines=None)
@@ -338,30 +361,23 @@ def test_entry_whose_identity_record_names_no_loadable_device_is_relinked_not_re
     _sound_afterwards(store, "iiwa14", first.content_key)
 
 
-@pytest.mark.parametrize("field", ["nvcc", "host_cxx", "glass_content", "nvcc_kernel_flags", "cuda_archs"])
-def test_entry_whose_identity_record_states_other_compilers_or_flags_is_relinked_and_the_store_settles(store, field):
-    """These fields of the identity record are inputs of the content key too. The pointer was
-    refused for them, the entry adopted all the same, and every later build generated again."""
+@pytest.mark.parametrize("field", ["nvcc", "host_cxx", "glass_content", "nvcc_kernel_flags", "codegen_tree", "artifacts_py",
+                                   "grid_rbd"])
+def test_entry_whose_identity_record_was_edited_is_planned_stale_and_adopted_by_its_content_key(store, field):
+    """The identity record is compared at the pointer only. The header generated again hashes to the
+    same key with the request's real compilers and flags, the entry's files are checked against its
+    record, and the entry is adopted: nothing is compiled, and the record stays the entry's. The
+    real-compiler suite pins this for `nvcc` (test_tampered_identity_is_refused_and_the_content_key_rehits)."""
     first = store.build("iiwa14")
     path = first.store_dir / "build_inputs.json"
-    path.write_text(json.dumps(dict(json.loads(path.read_text()), **{field: "of another build"})))
+    edited = json.dumps(dict(json.loads(path.read_text()), **{field: "of another build"}))
+    path.write_text(edited)
     plan = store.build("iiwa14", plan_only=True)
     assert not plan["cached"] and any(r.startswith(field + ":") for r in plan["stale_reasons"]), plan["stale_reasons"]
-    rebuilt = store.build("iiwa14")
-    assert rebuilt.compiled and store.reuse_objects[-1] is True and rebuilt.content_key == first.content_key
-    _sound_afterwards(store, "iiwa14", first.content_key)
-
-
-@pytest.mark.parametrize("field", ["codegen_tree", "compile_py", "artifacts_py", "grid_rbd", "generation_env"])
-def test_entry_of_another_provenance_is_adopted_without_compiling(store, field):
-    """Provenance is not in the content key: the same header from another generator is the same entry."""
-    first = store.build("iiwa14")
-    path = first.store_dir / "build_inputs.json"
-    path.write_text(json.dumps(dict(json.loads(path.read_text()), **{field: "of another release"})))
     before = _counts(store)
     again = store.build("iiwa14")
     assert not again.compiled and again.content_key == first.content_key and _counts(store) == (before[0] + 1, before[1])
-    assert _probe(store.load("iiwa14"))["link"] == _probe(first)["link"]
+    assert path.read_text() == edited and _probe(store.load("iiwa14"))["link"] == _probe(first)["link"]
 
 
 def test_entry_of_a_multi_device_build_is_a_hit_for_each_of_its_devices(store, monkeypatch):
@@ -577,6 +593,38 @@ def _run_in_processes(jobs, timeout=240):
             receive.close()
     assert not stuck, f"{stuck} process(es) had to be killed"
     return results
+
+
+@pytest.mark.parametrize("lookup", ["pointer", "content key"])
+def test_record_an_ordinary_build_returns_is_checked_behind_the_consumers_lock(store, monkeypatch, lookup):
+    """What the processes below meet by chance, pinned: the last check of the record against its
+    files, the one whose record is returned and registered, runs while the consumer's lock is held
+    for writing. A rebuild in place holds that lock from publication to registration."""
+    import contextlib
+    first = store.build("iiwa14")
+    held, checks = [], []
+    lock, validate = artifacts._manifest_lock, artifacts.validate_model_association
+
+    @contextlib.contextmanager
+    def watched_lock(root, *, shared=False):
+        with lock(root, shared=shared) as value:
+            held.append(shared)
+            try:
+                yield value
+            finally:
+                held.pop()
+
+    def watched_validate(*args, **kwargs):
+        checks.append("for writing" if held and not held[-1] else "not held")
+        return validate(*args, **kwargs)
+
+    monkeypatch.setattr(artifacts, "_manifest_lock", watched_lock)
+    monkeypatch.setattr(artifacts, "validate_model_association", watched_validate)
+    if lookup == "content key":
+        monkeypatch.setattr(artifacts, "keymap_lookup", lambda *a: None)
+    again = store.build("iiwa14")
+    assert not again.compiled and again.content_key == first.content_key
+    assert checks and checks[-1] == "for writing", checks
 
 
 def test_ordinary_builds_succeed_while_another_process_rebuilds_the_entry_in_place(store):

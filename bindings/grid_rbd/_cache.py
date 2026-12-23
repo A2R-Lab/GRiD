@@ -155,13 +155,17 @@ def publish_entry(staged: Path, entry: Path, artifact: str, *, force: bool = Fal
     try:
         return _store.publish_entry(staged, entry, artifact, force=force)
     except UNREADABLE as exc:
+        # What was displaced and is no tree: a file, or a link (to itself, to nowhere, or to
+        # another entry, which stays as it is: only the link is removed).
+        left = [p for p in entry.parent.glob(f".replaced_{entry.name}_*") if p.is_symlink() or not p.is_dir()]
+        if not os.path.lexists(staged) and left:
+            # Published. The failure was in clearing what was displaced, where a tree was expected.
+            for path in left:
+                path.unlink(missing_ok=True)
+            return entry_metadata(entry, artifact)
         if not is_damage(exc):
             raise
     if not os.path.lexists(staged):
-        # Published. The failure was in clearing what was displaced: a file, where a tree was expected.
-        for left in entry.parent.glob(f".replaced_{entry.name}_*"):
-            if not left.is_dir() or left.is_symlink():
-                left.unlink(missing_ok=True)
         return entry_metadata(entry, artifact)
     if os.path.lexists(entry):
         aside = entry.with_name(f".damaged_{entry.name}_{os.getpid()}_{os.urandom(4).hex()}")
@@ -936,6 +940,25 @@ def registration_reasons(registered: dict[str, Any], entry_dir: Path) -> list[st
     if registered.get("library_sha256") != _recorded_digest(entry_dir):
         return ["robot.so: it is not the build that was registered under this name (the store entry was "
                 "replaced or copied in afterwards; registering the name again binds it to the entry)"]
+    # A registration is the entry's record under the entry's key, and the handle is given the
+    # registration. Whatever the record states, the registration states the same, or one of
+    # the two was edited. (One field differs by design: the URDF that a sampled overlap report
+    # is attributed to is the registration's own.)
+    meta = read_record(entry_dir / "meta.json")
+    if not isinstance(meta, dict):
+        return ["robot.so: its record (meta.json) is missing or damaged"]
+
+    def stated(record: dict[str, Any], field: str) -> str:
+        value = record.get(field)
+        if field == "sphere_overlap" and isinstance(value, dict) and isinstance(value.get("artifact_identity"), dict):
+            attributed = {k: v for k, v in value["artifact_identity"].items() if k != "urdf_sha256"}
+            value = dict(value, artifact_identity=attributed)
+        return json.dumps(value, sort_keys=True)
+
+    other = sorted(k for k in meta if k not in registered or stated(registered, k) != stated(meta, k))
+    if other:
+        return [f"registration: the list states another {', '.join(other[:6])} than the entry's record (meta.json) "
+                "does (one of the two was edited; registering the name again binds it to the entry)"]
     return []
 
 
@@ -1148,12 +1171,15 @@ def manifest_register(
             # One content key holds one library, and two compiles of it differ in bytes. After a
             # rebuild in place, every name bound to the key must record the library that is there:
             # the other names, and this one when another process published after this build.
-            current = _recorded_digest(store_dir(cache_dir, cache_key))
-            if current is not None:
+            # The same holds for the rest of the record: a registration states what the entry's
+            # record states (`registration_reasons`), except the URDF its own sampled overlap
+            # report is attributed to.
+            current = read_record(store_dir(cache_dir, cache_key) / "meta.json")
+            if isinstance(current, dict) and isinstance(current.get("library_sha256"), str):
                 for registered in manifest["robots"].values():
                     # An entry of the list that is not a record is no registration: left as it is.
                     if isinstance(registered, dict) and registered.get("cache_key") == cache_key:
-                        registered["library_sha256"] = current
+                        registered.update({k: v for k, v in current.items() if k != "sphere_overlap"})
             save_manifest(cache_dir, manifest)
         finally:
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)

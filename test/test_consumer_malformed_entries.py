@@ -294,6 +294,24 @@ def test_something_else_where_an_entry_belongs_is_refused_by_name_and_replaced_b
     assert not list((store.root / "store").glob(".replaced_*")), "what stood there is gone"
 
 
+def test_link_to_another_entry_where_an_entry_belongs_is_replaced_and_the_other_entry_is_untouched(store):
+    """The link leads to a whole entry, another robot's. A build of this name removes the link, never
+    what it leads to, and publishes its own entry in the link's place."""
+    built = store.build("example")
+    healthy = store.build("go2", robot="go2")
+    there = sorted(p.name for p in healthy.store_dir.iterdir())
+    shutil.rmtree(built.store_dir)
+    built.store_dir.symlink_to(healthy.store_dir, target_is_directory=True)
+    outcomes = _calls(store)
+    assert isinstance(outcomes["load"], artifacts.ArtifactIncompatibleError) and "'example' of 'probe'" in str(outcomes["load"])
+    assert not outcomes["plan"]["cached"]
+    assert outcomes["build"].compiled and built.store_dir.is_dir() and not built.store_dir.is_symlink()
+    assert _probe(store.load("example"))["nv"] == 7 and store.build("example", plan_only=True)["cached"]
+    assert sorted(p.name for p in healthy.store_dir.iterdir()) == there
+    assert _probe(store.load("go2"))["link"] == _probe(healthy)["link"] and not store.build("go2", robot="go2").compiled
+    assert not list((store.root / "store").glob(".replaced_*")), "what stood there is gone"
+
+
 @pytest.mark.parametrize("content", [b"", b"\xff\xfe", b"../../manifest.json\n", b"/etc\n", b"a" * 100000, b"ab\x00cd\n", b".\n", b"..\n",
                                      b"0" * 64 + b"\n", "a directory", "a link to itself"], ids=lambda c: repr(c)[:24])
 def test_pointer_that_is_not_a_content_key_is_no_pointer(store, content):
