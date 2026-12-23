@@ -19,6 +19,12 @@ the compile-time error as the first statement of its body:
   hands the flag to, has a block that is compiled only for MuJoCo. A timing kernel of
   ``_PINOCCHIO_TIMING_KERNELS`` refuses it also when it has such a block, because it has
   fewer of them than the batched kernel.
+- A timing kernel reloads its raw inputs at the top of every repetition, so it converts
+  only if it does so inside the repetition loop: a conversion ahead of the loop is undone
+  before anything reads it (six kernels up to 0.7.7 accepted the flag that way and
+  returned neither convention). Such a kernel refuses the flag.
+  :func:`timing_kernel_conversions` gives a test what it needs to compare each timing
+  kernel with its batched kernel, block for block.
 - ``CONVENTION_FREE`` kernels return the same numbers in both conventions by definition
   and keep accepting the flag.
 
@@ -46,6 +52,13 @@ CONVENTION_FREE = frozenset({"quadratic_input_cost_kernel"})
 _FUNCTION = re.compile(r"template\s*<([^\n]*)>\s*((?:__\w+__(?:\([^\n]*\))?\s*)+)void\s+(\w+)\s*\(")
 _BLOCK = re.compile(r"\bif\s+constexpr\s*\(\s*MUJOCO_OUTPUT\s*\)\s*(?=\{)")
 _HANDED_ON = re.compile(r"\b(\w+)<[^;{}()]*\bMUJOCO_OUTPUT\b[^;{}()]*>\s*\(")
+# The repetition loop of a timing kernel, up to its opening brace.
+_REPETITION = re.compile(r"\bfor\s*\(\s*int\s+rep\s*=[^{}]*\)\s*\{")
+# The state loop of a batched kernel (one state per block, striding the grid).
+_STATE = re.compile(r"\bfor\s*\(\s*int\s+k\s*=[^{}]*\)\s*\{")
+# A MuJoCo-only statement that points at scratch memory and converts nothing. A timing
+# kernel has one slice, so it may set the pointer once, ahead of its loop.
+_POINTER_SETUP = re.compile(r"\b\w+\s*=\s*reinterpret_cast<T \*>\(&d_workspace\[[^\[\];]*\]\);")
 _REGISTERED = re.compile(r"static_cast<void \(\*\)\(([^()]*)\)>\(&(\w+)<[^<>;()]*\btrue>\)")
 _AGGREGATE = re.compile(r"\binit_grid_kernel_attrs_checked\s*\(")
 
@@ -70,6 +83,62 @@ def _converts(function, by_name, seen=()):
             return True
     return any(callee.flag and _converts(callee, by_name, (*seen, function))
                for name in _HANDED_ON.findall(function.body) for callee in by_name.get(name, ()))
+
+
+def _loops(body, loop):
+    """Spans of the bodies of the loops ``loop`` matches, braces included."""
+    return [(match.end() - 1, _close(body, match.end() - 1)) for match in loop.finditer(body)]
+
+
+def _conversions(body, loop):
+    """The MuJoCo-only parts of a kernel body, split by where they stand: ``(inside, outside)``
+    of the loops ``loop`` matches. A part is the text of a block that does more than point at
+    scratch memory, or ``call <name>`` for a function the flag is handed to."""
+    spans = _loops(body, loop)
+    parts = ([], [])
+    for block in _BLOCK.finditer(body):
+        text = " ".join(_POINTER_SETUP.sub("", body[block.end() + 1:_close(body, block.end()) - 1]).split())
+        if text:
+            parts[not any(a <= block.start() < b for a, b in spans)].append(text)
+    for call in _HANDED_ON.finditer(body):
+        parts[not any(a <= call.start() < b for a, b in spans)].append("call " + call[1])
+    return parts
+
+
+def _converts_in_every_repetition(function, by_name):
+    """Whether a timing kernel converts where a repetition can use it: every MuJoCo-only part
+    stands inside a repetition loop, and what stands there converts (:func:`_converts`)."""
+    spans = _loops(function.body, _REPETITION)
+    if not spans or _conversions(function.body, _REPETITION)[1]:
+        return False
+    inside = _Repetitions(function, "".join(function.body[a:b] for a, b in spans))
+    return _converts(inside, by_name)
+
+
+class _Repetitions:
+    """The repetition loops of a timing kernel, read as a body of their own."""
+    def __init__(self, function, body):
+        self.name, self.kernel, self.flag, self.count, self.body = function.name, True, function.flag, function.count, body
+
+
+def timing_kernel_conversions(code):
+    """For every timing kernel of the header ``code`` that declares the flag and does not
+    refuse it: ``(name, arguments, inside, outside, batched)``. ``inside`` and ``outside`` are
+    its MuJoCo-only parts in and out of its repetition loops (:func:`_conversions`), and
+    ``batched`` the parts of the kernel of the same name and argument count without
+    ``_single_timing``, inside its state loop (``None`` if there is no such kernel). A timing
+    kernel returns what its batched kernel returns only if ``outside`` is empty and ``inside``
+    has the parts of ``batched``."""
+    plain = _COMMENT.sub(lambda comment: re.sub(r"[^\n]", " ", comment[0]), code)
+    kernels = [f for f in (_Function(plain, match) for match in _FUNCTION.finditer(plain)) if f.kernel]
+    rows = []
+    for kernel in kernels:
+        if not (kernel.name.endswith("_single_timing") and kernel.flag) or re.match(r"\s*static_assert\(!MUJOCO_OUTPUT\b", kernel.body):
+            continue
+        inside, outside = _conversions(kernel.body, _REPETITION)
+        twins = [k for k in kernels if k.name == kernel.name.removesuffix("_single_timing") and k.count == kernel.count]
+        rows.append((kernel.name, kernel.count, inside, outside, _conversions(twins[0].body, _STATE)[0] if twins else None))
+    return rows
 
 
 def _message(kernel, kernels, converting, ball):
@@ -111,7 +180,9 @@ def refuse_unconverted_kernels(code, *, floating_base, ball_joint):
     converting = set()
     if not ball_joint:
         converting = {k for k in declared if _converts(k, by_name) and not (
-            k.name.endswith("_single_timing") and k.name.split("_kernel")[0] in _PINOCCHIO_TIMING_KERNELS)}
+            k.name.endswith("_single_timing") and (
+                k.name.split("_kernel")[0] in _PINOCCHIO_TIMING_KERNELS
+                or not _converts_in_every_repetition(k, by_name)))}
     refused = [k for k in declared if k not in converting]
     aggregate = _AGGREGATE.search(plain)
     if aggregate:
