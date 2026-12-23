@@ -806,13 +806,17 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
     store = root / "store"
     # What the record of an entry states about its request. The content key hashes every
     # input in `built_from`, so each request that reaches an entry states the same ones and
-    # a record that states others is another build's. `requested` reaches the key only
-    # through the generated header: two requests can differ there and share an entry.
+    # a record that states others is another build's: the consumer's files, defines and link
+    # flags, the flags every unit is compiled with as the toolchain resolved them (the
+    # caller's extra flags among them), the host compiler, and nvcc and GLASS by the tag the
+    # key carries. `requested` reaches the key only through the generated header: two
+    # requests can differ there and share an entry.
     built_from = {"artifact": artifact_name, "sources": {p.name: file_digest(p) for p in srcs},
                   "source_paths": [str(p) for p in srcs], "headers": {p.name: file_digest(p) for p in hdrs},
-                  "include_dirs": [str(d) for d in incs], "defines": defs, "link_flags": lflags}
-    requested = {"urdf_sha256": hashlib.sha256(urdf_bytes).hexdigest(), "code_options": code_options,
-                 "extra_flags": xflags}
+                  "include_dirs": [str(d) for d in incs], "defines": defs, "link_flags": lflags,
+                  "compile_flags": toolchain.compile_flags(), "consumer_toolchain": toolchain.identity,
+                  "toolchain_tag": _toolchain_tag()}
+    requested = {"urdf_sha256": hashlib.sha256(urdf_bytes).hexdigest(), "code_options": code_options}
     sampled = exclude_always_overlapping or overlap_named_poses is not None or overlap_margin_m is not None
 
     def key_of(header_dir: Path, compile_cmd: list[str], dependencies, sphere_overlap) -> str:
@@ -870,8 +874,13 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
         if meta.get("dependencies") != current:
             return ["dependencies: selected files or contents changed (or no capture recorded)"]
         # The record agrees with the files beside it and names this entry. That is also true of
-        # another entry copied here whose record was edited to name its new place, so the
-        # key is computed again from the header that is stored: it must be this entry's.
+        # another entry copied here whose record was edited to name its new place. So the
+        # record must state this request's build inputs, and the key is computed again from
+        # the header that is stored: with those inputs it must be this entry's.
+        other_build = _stated_reasons(meta, built_from, "build inputs: the record (meta.json) is of a build with "
+                                                        "other {} (copied from another build)")
+        if other_build:
+            return other_build
         try:
             stored = key_of(entry_dir, command, current, meta.get("sphere_overlap"))
         except OSError as exc:
@@ -879,10 +888,8 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
         if stored != entry_dir.name:
             return ["grid.cuh: the stored header is not the one this entry's key was computed from for this "
                     "request (the entry was copied from another robot or build, or its header was replaced)"]
-        return (_stated_reasons(meta, built_from, "build inputs: the record (meta.json) is of a build with other {} "
-                                                  "(copied from another build)")
-                or _stated_reasons(meta, requested, "request: the entry was built for another {}; generating the "
-                                                    "header again decides whether it is the same code"))
+        return _stated_reasons(meta, requested, "request: the entry was built for another {}; generating the "
+                                                "header again decides whether it is the same code")
 
     if plan_only:
         mapped = keymap_lookup(root, input_key)
@@ -994,9 +1001,8 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
             compiled = True   # nvcc linked, even when every unit came from the object cache
             meta = {
                 **built_from, **requested,
-                "consumer": consumer, "name": name, "urdf": str(urdf_p),
+                "consumer": consumer, "name": name, "urdf": str(urdf_p), "extra_flags": xflags,
                 "python_extension": python_extension, "python_abi": python_abi,
-                "consumer_toolchain": toolchain.identity,
                 "dependencies": dependencies, "cuda_arch": int(cuda_arch),
                 "grid_rbd": package_version(), "artifact_schema": ARTIFACT_SCHEMA,
                 "numerics": _cache._NUMERICS, "content_key": content_key,

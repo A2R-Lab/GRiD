@@ -70,7 +70,8 @@ def store(tmp_path, monkeypatch):
             "nv": json.loads((gen / "model_descriptor.json").read_text())["nv"],
             "double": (gen / "grid.cuh").read_text().endswith("// T = double\n"),
             "source": sources[0].read_text(), "headers": [h.read_text() for h in headers],
-            "command": [a for a in cmd[2:]], "link_flags": list(flags), "link": next(serial)}))
+            "command": [a for a in cmd[2:]], "link_flags": list(flags), "link": next(serial),
+            "host": kw["toolchain"].identity, "toolchain": artifacts._toolchain_tag()}))
         if state.during_build is not None:
             state.during_build(gen)
         return {"compiled_units": 1, "units": {}}
@@ -230,6 +231,21 @@ def _two_builds(store, differing):
         other["include_dirs"] = [include]
     elif differing == "link flag":
         one["link_flags"], other["link_flags"] = ["-lone"], ["-lother"]
+    elif differing == "extra flag":
+        one["extra_flags"], other["extra_flags"] = ["-use_fast_math"], ["-use_fast_math", "-DXF=1"]
+    elif differing in ("host compiler", "toolchain version"):
+        # Both reach the content key and neither is an argument: the other build is made under them.
+        built_one = store.build("one", **one)
+        host, tag = FakeToolchain.identity, artifacts._toolchain_tag
+        try:
+            if differing == "host compiler":
+                FakeToolchain.identity = {"host": "another-g++", "family": "fake"}
+            else:
+                artifacts._toolchain_tag = lambda: "another nvcc, another GLASS"
+            built_other = store.build("other", **other)
+        finally:
+            FakeToolchain.identity, artifacts._toolchain_tag = host, tag
+        return built_one, built_other, one
     elif differing == "declared header":
         declared.write_text("// one\n")
         built_one = store.build("one", headers=[declared], **one)
@@ -242,12 +258,12 @@ def _two_builds(store, differing):
 
 def _what_was_built(artifact):
     probe = _probe(artifact)
-    return probe["source"], probe["headers"], probe["command"], probe["link_flags"]
+    return probe["source"], probe["headers"], probe["command"], probe["link_flags"], probe["host"], probe["toolchain"]
 
 
 @pytest.mark.parametrize("lookup", ["pointer", "content key"])
 @pytest.mark.parametrize("differing", ["source file", "source text", "define", "include directory", "link flag",
-                                       "declared header"])
+                                       "declared header", "extra flag", "host compiler", "toolchain version"])
 def test_copy_from_another_build_of_the_same_model_is_rebuilt_for_this_request(store, monkeypatch, differing, lookup):
     one, other, request = _two_builds(store, differing)
     assert one.content_key != other.content_key and one.header.read_bytes() == other.header.read_bytes()
@@ -257,8 +273,9 @@ def test_copy_from_another_build_of_the_same_model_is_rebuilt_for_this_request(s
     _copy_over(store, other, one)
     _name_its_place(one.store_dir)
     plan = store.build("one", plan_only=True, **request)
-    # Another source file also changes the dependency capture, which was compared before.
-    reason = "dependencies:" if differing == "source file" else "build inputs:"
+    # Another source file also changes the dependency capture, and another host compiler the
+    # identity record, which are compared before the record's build inputs.
+    reason = {"source file": "dependencies:", "host compiler": "host_cxx:"}.get(differing, "build inputs:")
     assert not plan["cached"] and any(r.startswith(reason) for r in plan["stale_reasons"]), plan["stale_reasons"]
     with monkeypatch.context() as patch:
         if lookup == "content key":
