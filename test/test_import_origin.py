@@ -1,0 +1,272 @@
+"""tools/check_import_origin.py: controls, wrong copies, stale extensions, foreign versions. CPU only.
+
+Every case builds its own copy of this checkout, or a directory laid out like an installed
+wheel, and runs the guard on it in a fresh interpreter. No compiler, network or second
+checkout is needed. A stale extension is this one with the text of one message changed,
+which is what an extension built before that message was reworded looks like.
+"""
+import base64
+import hashlib
+import importlib.util
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+import grid_rbd._core as core
+
+ROOT = Path(__file__).resolve().parents[1]
+GUARD = ROOT / "tools/check_import_origin.py"
+CORE = Path(core.__file__).resolve()
+SO = CORE.name
+VERSION = re.search(r'^version = "(.+)"$', (ROOT / "pyproject.toml").read_text(), re.M)[1]
+_spec = importlib.util.spec_from_file_location("check_import_origin", GUARD)
+origin = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(origin)
+
+
+def guard(root, *extra, path, cwd):
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    env.update(PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=os.pathsep.join(map(str, path)))
+    run = subprocess.run([sys.executable, str(GUARD), "--root", str(root), *map(str, extra)],
+                         cwd=cwd, env=env, capture_output=True, text=True)
+    return run.returncode, run.stdout + run.stderr
+
+
+def rows(out, start):
+    return [line for line in out.splitlines() if line.startswith(start)]
+
+
+def metadata(folder, version=VERSION):
+    """The record an installed grid-rbd leaves, which decides grid_rbd.__version__."""
+    info = folder / f"grid_rbd-{version}.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: grid-rbd\nVersion: {version}\n")
+    return info
+
+
+def copy_packages(places):
+    skip = shutil.ignore_patterns("__pycache__", ".git", "tests", "docs", "equivalents", "robot_assets", ".github", "_core*.so")
+    for name, target in places.items():
+        shutil.copytree(ROOT / origin.CHECKOUT_DIRS[name], target, ignore=skip)
+    shutil.copy2(CORE, places["grid_rbd"] / SO)
+
+
+class Checkout:
+    """A copy of this checkout with its extension, first on the import path with its own version."""
+
+    def __init__(self, folder):
+        self.root = folder / "checkout"
+        copy_packages({n: self.root / d for n, d in origin.CHECKOUT_DIRS.items()})
+        shutil.copytree(ROOT / "bindings/src", self.root / "bindings/src")
+        shutil.copy2(ROOT / "pyproject.toml", self.root / "pyproject.toml")
+        self.source = self.root / "bindings/src/_core.cpp"
+        self.core = self.root / "bindings/grid_rbd" / SO
+        self.age_source(-10)      # a clone dates its files by the clone, not by the build
+        metadata(folder / "record")
+        self.tree = [self.root, self.root / "bindings", self.root / "external"]
+        self.path = [folder / "record", *self.tree]
+
+    def age_source(self, seconds):
+        when = self.core.stat().st_mtime + seconds
+        os.utime(self.source, (when, when))
+
+
+@pytest.fixture
+def checkout(tmp_path):
+    return Checkout(tmp_path)
+
+
+@pytest.fixture
+def site(tmp_path):
+    """The packages and the record of an installed wheel."""
+    folder = tmp_path / "site"
+    copy_packages({n: folder / n for n in origin.PACKAGES})
+    info = metadata(folder)
+    record = []
+    for path in sorted(p for p in folder.rglob("*") if p.is_file()):
+        digest = base64.urlsafe_b64encode(hashlib.sha256(path.read_bytes()).digest()).rstrip(b"=").decode()
+        record.append(f"{path.relative_to(folder).as_posix()},sha256={digest},{path.stat().st_size}")
+    (info / "RECORD").write_text("\n".join([*record, f"{info.name}/RECORD,,"]) + "\n")
+    return folder
+
+
+def make_stale(library):
+    """Change one message in the binary. Its length, and so the file, stays loadable."""
+    wanted = {s for s in origin.string_literals((ROOT / "bindings/src/_core.cpp").read_text()) if len(s) >= origin.MIN_LITERAL}
+    data = library.read_bytes()
+    message = max((s for s in wanted if s.encode() in data), key=len).encode()
+    library.write_bytes(data.replace(message, b"#" + message[1:]))
+
+
+# ---- the right copy ----
+
+def test_checkout_passes(checkout, tmp_path):
+    digest = hashlib.sha256(CORE.read_bytes()).hexdigest()
+    rc, out = guard(checkout.root, "--expect-core-sha256", digest, path=checkout.path, cwd=tmp_path)
+    assert rc == 0 and "ORIGIN GUARD: PASS" in out and not rows(out, "FAIL"), out
+    assert len(rows(out, "PASS origin")) == 5 and rows(out, "PASS extension strings") and rows(out, "PASS generated regions"), out
+
+
+def test_installed_wheel_passes_and_equals_its_sources(site, tmp_path):
+    rc, out = guard(site, "--sources", ROOT, path=[site], cwd=tmp_path)
+    assert rc == 0 and rows(out, "PASS installed files") and rows(out, "PASS extension strings"), out
+    assert len(rows(out, "PASS template")) == 4, out
+
+
+# ---- a wrong copy ----
+
+def test_another_checkout_is_refused_before_its_code_runs(checkout, tmp_path):
+    ran = tmp_path / "ran"
+    for package in ("bindings/grid_rbd", "grid_codegen", "external/URDFParser", "external/RBDReference"):
+        (checkout.root / package / "__init__.py").write_text(f"open({str(ran)!r}, 'w')\n")
+    rc, out = guard(ROOT, path=checkout.path, cwd=tmp_path)
+    assert rc == 1 and len(rows(out, "FAIL origin")) == 4 and "Nothing was imported" in out, out
+    assert str(checkout.root / "bindings/grid_rbd") in out and not ran.exists(), out
+
+
+def test_a_partial_path_mixes_two_checkouts(checkout, tmp_path):
+    rc, out = guard(checkout.root, path=[checkout.root / "bindings", ROOT, ROOT / "external"], cwd=tmp_path)
+    assert rc == 1 and rows(out, "PASS origin grid_rbd:"), out
+    assert str(ROOT / "grid_codegen") in "".join(rows(out, "FAIL origin grid_codegen")), out
+
+
+def test_a_checkout_on_the_path_shadows_the_installed_wheel(checkout, site, tmp_path):
+    rc, out = guard(site, path=[*checkout.tree, site], cwd=tmp_path)
+    assert rc == 1 and len(rows(out, "FAIL origin")) == 4 and str(checkout.root) in out, out
+
+
+def test_a_missing_extension_is_named(checkout, tmp_path):
+    checkout.core.unlink()
+    rc, out = guard(checkout.root, path=checkout.path, cwd=tmp_path)
+    assert rc == 1 and "no built extension" in out, out
+
+
+def test_a_root_that_holds_no_grid_is_refused(tmp_path):
+    rc, out = guard(tmp_path, path=[], cwd=tmp_path)
+    assert rc == 1 and "neither a GRiD checkout" in out, out
+
+
+# ---- a stale extension ----
+
+def test_a_stale_extension_with_a_new_file_time_is_caught_by_its_messages(checkout, tmp_path):
+    make_stale(checkout.core)
+    rc, out = guard(checkout.root, "--skip-generated", path=checkout.path, cwd=tmp_path)
+    assert rc == 1 and rows(out, "PASS extension age"), out       # the file time alone would have passed it
+    assert "strings of _core.cpp are not in the binary" in "".join(rows(out, "FAIL extension strings")), out
+    assert "setup.py build_ext --inplace" in out
+
+
+def test_an_extension_older_than_its_source_fails_unless_something_better_decides(checkout, tmp_path):
+    checkout.age_source(+10)
+    rc, out = guard(checkout.root, "--skip-generated", path=checkout.path, cwd=tmp_path)
+    assert rc == 1 and "is OLDER than" in "".join(rows(out, "FAIL extension age")), out
+    digest = hashlib.sha256(CORE.read_bytes()).hexdigest()
+    rc, out = guard(checkout.root, "--skip-generated", "--expect-core-sha256", digest[:12], path=checkout.path, cwd=tmp_path)
+    assert rc == 0 and rows(out, "WARN extension age"), out
+    rc, out = guard(checkout.root, "--skip-generated", "--expect-core-sha256", "0" * 12, path=checkout.path, cwd=tmp_path)
+    assert rc == 1 and rows(out, "FAIL extension age") and rows(out, "FAIL extension digest"), out
+
+
+def test_generated_regions_are_checked_in_the_checkout_and_not_in_the_working_directory(checkout, tmp_path):
+    text = checkout.source.read_text()
+    marker = "    // ── END GENERATED PYBIND METHOD BODIES ──"
+    assert text.count(marker) == 1
+    checkout.source.write_text(text.replace(marker, "    // edited by hand\n" + marker))
+    checkout.age_source(-10)
+    # From a clean checkout: `python -m` would find the clean generator and sources there first.
+    rc, out = guard(checkout.root, path=checkout.path, cwd=ROOT)
+    assert rc == 1 and "core_body_gen" in "".join(rows(out, "FAIL generated regions")), out
+    assert rows(out, "PASS extension age") and rows(out, "PASS extension strings"), out
+
+
+def test_a_digest_pin_and_a_too_short_one(checkout, tmp_path):
+    digest = hashlib.sha256(CORE.read_bytes()).hexdigest()
+    for pin in ("ef35345c", digest[:4]):
+        rc, out = guard(checkout.root, "--skip-generated", "--expect-core-sha256", pin, path=checkout.path, cwd=tmp_path)
+        assert rc == 1 and rows(out, "FAIL extension digest"), out
+
+
+def test_a_rebuild_compares_bytes_and_settles_the_file_time(checkout, tmp_path):
+    """The build is replaced by a copy here: this checks the comparison, not the compiler."""
+    fresh = tmp_path / "fresh.so"
+    shutil.copy2(CORE, fresh)
+    (checkout.root / "setup.py").write_text(
+        "import shutil, sys\nfrom pathlib import Path\n"
+        "lib = Path(sys.argv[sys.argv.index('--build-lib') + 1]) / 'grid_rbd'\nlib.mkdir(parents=True)\n"
+        f"shutil.copy({str(fresh)!r}, lib / {SO!r})\n")
+    checkout.age_source(+10)
+    rc, out = guard(checkout.root, "--skip-generated", "--rebuild-in", tmp_path / "one", path=checkout.path, cwd=tmp_path)
+    assert rc == 0 and "equals" in "".join(rows(out, "PASS rebuild")) and rows(out, "WARN extension age"), out
+    rc, out = guard(checkout.root, "--skip-generated", "--rebuild-in", tmp_path / "one", path=checkout.path, cwd=tmp_path)
+    assert rc == 1 and "is not empty" in "".join(rows(out, "FAIL rebuild")), out
+    make_stale(fresh)
+    rc, out = guard(checkout.root, "--skip-generated", "--rebuild-in", tmp_path / "two", path=checkout.path, cwd=tmp_path)
+    assert rc == 1 and "DIFFERS" in "".join(rows(out, "FAIL rebuild")), out
+    (checkout.root / "setup.py").write_text("raise SystemExit('no compiler')\n")
+    rc, out = guard(checkout.root, "--skip-generated", "--rebuild-in", tmp_path / "three", path=checkout.path, cwd=tmp_path)
+    assert rc == 1 and "no compiler" in "".join(rows(out, "FAIL rebuild")), out
+
+
+@pytest.mark.parametrize("change", ["extension", "module", "missing"])
+def test_an_installed_file_that_changed_since_the_install(site, tmp_path, change):
+    target = site / "grid_rbd" / (SO if change == "extension" else "_cache.py" if change == "module" else "py.typed")
+    if change == "extension":
+        make_stale(target)
+    elif change == "module":
+        target.write_text(target.read_text() + "# local edit\n")
+    else:
+        target.unlink()
+    rc, out = guard(site, path=[site], cwd=tmp_path)
+    assert rc == 1 and f"grid_rbd/{target.name}" in "".join(rows(out, "FAIL installed files")), out
+
+
+def test_a_wheel_built_with_a_stale_extension_needs_the_sources_to_be_caught(site, tmp_path):
+    """`python -m build --wheel` in a used tree ships what build/ holds, and RECORD then vouches for it."""
+    library, record = site / "grid_rbd" / SO, next(site.glob("*.dist-info")) / "RECORD"
+    make_stale(library)
+    digest = base64.urlsafe_b64encode(hashlib.sha256(library.read_bytes()).digest()).rstrip(b"=").decode()
+    record.write_text(re.sub(rf"(grid_rbd/{re.escape(SO)},sha256=)[^,]+", rf"\g<1>{digest}", record.read_text()))
+    rc, out = guard(site, path=[site], cwd=tmp_path)
+    assert rc == 0 and rows(out, "PASS installed files"), out
+    rc, out = guard(site, "--sources", ROOT, path=[site], cwd=tmp_path)
+    assert rc == 1 and "the wheel was built from other sources" in "".join(rows(out, "FAIL extension strings")), out
+
+
+# ---- a version from somewhere else ----
+
+def test_expected_version(checkout, tmp_path):
+    rc, out = guard(checkout.root, "--skip-generated", "--expect-version", "0.0.1", path=checkout.path, cwd=tmp_path)
+    (fail,) = rows(out, "FAIL version")
+    assert rc == 1 and "'0.0.1'" in fail and f"'{VERSION}'" in fail, out
+
+
+def test_a_checkout_that_reports_the_version_of_a_foreign_install(checkout, tmp_path):
+    """A checkout on PYTHONPATH of an environment that holds another grid-rbd reports that one's version."""
+    foreign = metadata(tmp_path / "foreign", "0.0.1")
+    path = [foreign.parent, *checkout.path]
+    rc, out = guard(checkout.root, "--skip-generated", path=path, cwd=tmp_path)
+    (fail,) = rows(out, "FAIL version")
+    assert rc == 1 and "'0.0.1'" in fail and str(foreign) in fail, out
+    assert len(rows(out, "PASS origin")) == 5 and rows(out, "WARN metadata"), out
+    rc, out = guard(checkout.root, "--skip-generated", "--warn-version", path=path, cwd=tmp_path)
+    assert rc == 0 and rows(out, "WARN version"), out
+
+
+def test_wheel_metadata_shadowed_by_another_record(site, tmp_path):
+    other = metadata(tmp_path / "other", "0.0.1").parent
+    rc, out = guard(site, path=[other, site], cwd=tmp_path)
+    assert rc == 1 and rows(out, "FAIL version") and rows(out, "FAIL metadata"), out
+
+
+# ---- an option that would not be used ----
+
+def test_an_option_for_the_other_kind_of_root_is_refused(checkout, site, tmp_path):
+    rc, out = guard(checkout.root, "--sources", ROOT, path=checkout.path, cwd=tmp_path)
+    assert rc == 1 and "--sources does not apply" in "".join(rows(out, "FAIL options")), out
+    rc, out = guard(site, "--rebuild-in", tmp_path / "new", path=[site], cwd=tmp_path)
+    assert rc == 1 and "--rebuild-in does not apply" in "".join(rows(out, "FAIL options")), out
