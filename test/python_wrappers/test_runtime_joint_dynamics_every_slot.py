@@ -40,7 +40,8 @@ pytestmark = pytest.mark.python_wrappers
 
 _FIRST_ORDER = ["inverse_dynamics", "forward_dynamics", "aba", "inverse_dynamics_gradient",
                 "forward_dynamics_gradient", "integrator", "integrator_gradient"]
-_SECOND_ORDER = _FIRST_ORDER + ["idsva_so", "fdsva_so"]
+# idsva_so is served by the body-frame kernel on a fixed base and the world-frame kernel on a floating one
+_SECOND_ORDER = _FIRST_ORDER + ["idsva_so_body_frame", "fdsva_so"]
 _B = 4
 _DT = 0.01
 _WIDTH = 0.5   # tanh width used by the tests: the samples then sit on the curved part of tanh
@@ -73,7 +74,8 @@ class _Case:
             name=f"jd_every_slot_{self.robot}_{int(self.use)}_{self.model}_{self.dtype}",
             urdf_path=str(robot_urdf(self.robot)), floating_base=self.floating, max_batch_size=8,
             dtype=self.dtype, runtime_joint_dynamics=True, enable_mujoco_kernels=False,
-            algorithm_list=_SECOND_ORDER if tanh else _FIRST_ORDER, **options)
+            algorithm_list=(_SECOND_ORDER + (["idsva_so_world_frame"] if self.floating else [])) if tanh else _FIRST_ORDER,
+            **options)
         h = self.h
         self.nq, self.nv = h.nq, h.nv
         rng = np.random.default_rng(11)
