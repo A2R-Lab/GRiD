@@ -577,3 +577,64 @@ def test_copy_from_another_build_of_the_same_model_with_its_record_edited_is_reb
     assert (reload("one")["value"], reload("two")["value"]) == (1, 2)
     assert _build(cache, name="one", tag=1, cuda_arch=arch, plan_only=True)["cached"]
     assert not _build(cache, name="one", tag=1, cuda_arch=arch).compiled
+
+
+def test_grid_headers_installed_at_another_path_reuse_the_artifact_and_a_changed_byte_does_not(tmp_path, monkeypatch):
+    """The keys name the headers GRiD ships by what they are, not by where grid_rbd is installed:
+    the same bytes at another path are the same entry and the same objects, and one byte changed
+    in any header a unit includes is another entry. Before 0.7.8 a wheel in a new environment
+    compiled every consumer entry again."""
+    from grid_rbd import _artifacts
+    from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
+    arch, cache = int(_detect_cuda_arch()), tmp_path / "cache"
+    shipped_collision, shipped_glass = _artifacts._collision_include_dir(), _artifacts._glass_include_dirs()[0]
+    source = tmp_path / "probe.cu"
+    # A kinematics header includes neither on its own: the unit names one header of each tree GRiD ships.
+    source.write_text('#include "grid.cuh"\n#include "glass.cuh"\n#include "grid_collision_geometry.cuh"\n'
+                      'extern "C" __attribute__((visibility("default"))) int probe() { return grid::NUM_VEL; }\n')
+
+    def installed(name):
+        """A copy of the two header trees every consumer unit is compiled against, as another environment holds them."""
+        site = tmp_path / name
+        shutil.copytree(shipped_collision, site / "collision", ignore=shutil.ignore_patterns("assets", "*.md"))
+        (site / "GLASS").mkdir()
+        for header in shipped_glass.glob("*.cuh"):
+            shutil.copy(header, site / "GLASS" / header.name)
+        shutil.copytree(shipped_glass / "src", site / "GLASS" / "src")
+        monkeypatch.setattr(_artifacts, "_collision_include_dir", lambda: site / "collision")
+        monkeypatch.setattr(_artifacts, "_glass_include_dirs", lambda: [site / "GLASS", site / "GLASS" / "src"])
+        return site
+
+    def build(**kw):
+        return _grid_rbd.build_artifact("moved", "iiwa14", _URDF, sources=[source], cache_dir=cache, cuda_arch=arch,
+                                        algorithm_list=["kinematics"], **kw)
+
+    installed("environment A")
+    first = build()
+    assert first.compiled and first.meta["build"]["units"][source.name]["compiled"] is True
+    rows = first.meta["dependencies"]["units"][str(source)]
+    paths = [row["path"] for row in rows]
+    assert "@grid_codegen/collision/grid_collision_geometry.cuh" in paths and "@GLASS/glass.cuh" in paths
+    in_src = next(row["path"] for row in rows if row["path"].startswith("@GLASS/src/") and "/../" not in row["path"])
+    assert str(tmp_path / "environment A") not in json.dumps(first.meta["dependencies"])
+    artifact_bytes = first.path.read_bytes()
+
+    site = installed("environment B")
+    plan = build(plan_only=True)
+    assert plan["cached"] and plan["stale_reasons"] == [] and plan["content_key"] == first.content_key
+    again = build()
+    assert not again.compiled and again.content_key == first.content_key and again.path.read_bytes() == artifact_bytes
+    assert ctypes.CDLL(str(again.path)).probe() == 7
+
+    for header in (site / "collision" / "grid_collision_geometry.cuh", site / "GLASS" / "glass.cuh",
+                   site / "GLASS" / in_src[len("@GLASS/"):]):
+        original = header.read_bytes()
+        header.write_bytes(original + b"\n")
+        plan = build(plan_only=True)
+        assert not plan["cached"] and any("dependencies" in reason for reason in plan["stale_reasons"]), (header, plan)
+        changed = build()
+        assert changed.compiled and changed.content_key != first.content_key, header
+        assert changed.meta["build"]["units"][source.name]["compiled"] is True, "another object, not the cached one"
+        header.write_bytes(original)
+        back = build()
+        assert not back.compiled and back.content_key == first.content_key, header
