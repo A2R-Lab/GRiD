@@ -27,6 +27,17 @@ PLANT_TRIGGER_ALGORITHMS = frozenset({
     "end_effector_pose_gradient", "end_effector_pose_hessian", "com", "ccrba", "dccrba"})
 
 
+def require_moving_joint(robot):
+    """Refuse a robot in which nothing moves. URDFParser accepts it, because describe_model can
+    still list its frames, but no algorithm has anything to compute."""
+    if robot.get_num_joints() == 0:
+        from URDFParser import URDFParseError
+        fixed = [f"'{joint.get_name()}'" for joint in robot.fixed_joints]
+        why = "every joint is fixed: " + ", ".join(fixed) if fixed else "it declares no joint"
+        raise URDFParseError(f"robot '{robot.name}' has no moving joint on a fixed base ({why}). "
+                             "Use a floating base for a free body")
+
+
 def plant_block_requested(emit_plant, codegen_profile, algorithm_list, algorithms,
                           cost_frames, contact_frames, multi_target_batch):
     """Whether gen_all_code emits the grid_plant namespace. An explicit emit_plant wins; the 'all'
@@ -216,6 +227,7 @@ class GRiDCodeGenerator:
         self._code_cache = None
 
     def __init__(self, robotObj, DEBUG_MODE = False, NEED_PRINT_MAT = False, FILE_NAMESPACE = "grid", USE_JOINT_DYNAMICS = False, dtype = "float32", MUJOCO_OUTPUT = False, LAUNCH_CONFIG_ROBOT = None, LAUNCH_CONFIG_PROFILE = "host", runtime_joint_dynamics = False, LAUNCH_CONFIG_GPU = None, FRICTION_MODEL = "sign", FRICTION_WIDTH = 0.03, runtime_armature = False, armature = None):
+        require_moving_joint(robotObj)
         self.robot = robotObj
         # runtime_joint_dynamics: when True, the id/fd/aba/*_gradient bias reads
         # the per-DOF damping/friction coefficients from a mutable device table

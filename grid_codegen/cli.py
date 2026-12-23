@@ -244,7 +244,7 @@ def main():
         print(" ".join(kernel_flags()))
         return
     from URDFParser import URDFParser, URDFParseError
-    from grid_codegen import GRiDCodeGenerator
+    from grid_codegen.GRiDCodeGenerator import GRiDCodeGenerator, require_moving_joint
     from grid_codegen._algo_profiles import normalize_codegen_algorithms
 
     args = parseInputs()
@@ -252,6 +252,7 @@ def main():
     try:
         robot = parser.parse(args.urdf_path, floating_base=args.floating_base,
                              planar_base=args.planar_base)
+        require_moving_joint(robot)
     except URDFParseError as exc:
         reportParseError(exc)
 
