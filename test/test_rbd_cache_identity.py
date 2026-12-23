@@ -926,6 +926,13 @@ def test_pair_relabelled_for_the_entry_is_still_refused_by_the_registration(stub
     _copy_in(other_so.parent, so.parent, "pair")
     record = so.parent / "meta.json"
     record.write_text(json.dumps(dict(json.loads(record.read_text()), content_key=key)))
+    # The entry was proved for its request with the arm's library: that alone refuses the pair now.
+    assert "not the library this entry was proved with" in _cache.library_reasons(so.parent)[0]
+    with pytest.raises(grid_rbd.StaleRobotError, match="robot.so.*register_robot"):
+        _get(stubs, monkeypatch, "arm")
+    # An entry written before proofs has none, and there the manifest is what refuses it.
+    import shutil
+    shutil.rmtree(so.parent / "requests")
     assert _cache.library_reasons(so.parent) == []
     with pytest.raises(grid_rbd.StaleRobotError, match="robot.so.*register_robot") as exc:
         _get(stubs, monkeypatch, "arm")
@@ -1039,18 +1046,37 @@ def test_repair_that_landed_during_the_compile_is_adopted_not_displaced(stubs, m
     assert _get(stubs, monkeypatch).so_path == str(so)
 
 
-def test_registration_of_another_build_is_refused_on_named_lookup_and_bound_again_without_compiling(stubs, monkeypatch):
+def test_registration_of_another_build_is_refused_on_named_lookup_and_bound_again_without_compiling(stubs, monkeypatch, tmp_path):
     """A store entry copied in over a manifest from another build of the same content: sound, but not what was registered."""
+    import shutil
     key, so, _ = _warm(stubs)
-    so.write_bytes(b"\x7fELF-stub, built elsewhere")
-    record = so.parent / "meta.json"
-    record.write_text(json.dumps(dict(json.loads(record.read_text()), library_sha256=_cache.library_sha256(so))))
+    here, stubs.cache_dir, stubs.library = stubs.cache_dir, tmp_path / "another machine", b"\x7fELF-stub, built elsewhere"
+    other_key, other_so, _ = _warm(stubs)       # the same request built there: the same key, other bytes
+    stubs.cache_dir, stubs.library = here, b"\x7fELF-stub"
+    assert other_key == key and (stubs.generate_calls, stubs.compile_calls) == (2, 2)
+    shutil.rmtree(so.parent)
+    shutil.copytree(other_so.parent, so.parent)     # the whole entry, with its record and the proof of its request
     with pytest.raises(grid_rbd.StaleRobotError, match="robot.so.*register_robot") as exc:
         _get(stubs, monkeypatch)
     assert exc.value.reasons == [ANOTHER_BUILD]
     assert _warm(stubs, plan_only=True)["cached"]
-    assert _warm(stubs)[:2] == (key, so) and (stubs.generate_calls, stubs.compile_calls) == (1, 1)
-    assert _get(stubs, monkeypatch).so_path == str(so)
+    assert _warm(stubs)[:2] == (key, so) and (stubs.generate_calls, stubs.compile_calls) == (2, 2)
+    assert _get(stubs, monkeypatch).so_path == str(so) and so.read_bytes() == b"\x7fELF-stub, built elsewhere"
+
+
+def test_library_replaced_in_an_entry_with_its_digest_rewritten_is_refused_and_rebuilt(stubs, monkeypatch):
+    """Not a copied entry: one file put into this one, and the record edited to agree with it. The
+    entry was proved for its request with another library, so it is rebuilt, not bound again."""
+    key, so, _ = _warm(stubs)
+    so.write_bytes(b"\x7fELF-stub, from somewhere")
+    record = so.parent / "meta.json"
+    record.write_text(json.dumps(dict(json.loads(record.read_text()), library_sha256=_cache.library_sha256(so))))
+    with pytest.raises(grid_rbd.StaleRobotError, match="robot.so.*register_robot") as exc:
+        _get(stubs, monkeypatch)
+    assert "not the library this entry was proved with" in exc.value.reasons[0]
+    assert not _warm(stubs, plan_only=True)["cached"]
+    assert _warm(stubs)[:2] == (key, so) and (stubs.generate_calls, stubs.compile_calls) == (2, 2)
+    assert so.read_bytes() == b"\x7fELF-stub" and _get(stubs, monkeypatch).so_path == str(so)
 
 
 def test_entry_from_before_the_binding_is_refused_with_the_reason_and_rebuilt_once(stubs, monkeypatch):

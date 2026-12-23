@@ -674,7 +674,10 @@ def warm_robot(
         if mapped:
             entry_dir = store_dir(cache_dir, mapped)
             mapped_meta = entry_metadata(entry_dir, "robot.so")
+            # A pointer file is a hint. The entry it leads to must hold the proof that this
+            # request was generated and led there, or the sources are generated again.
             stale = (stale_hit_reasons(entry_dir, identity) or library_reasons(entry_dir) or source_reasons(entry_dir)
+                     or _cache.request_reasons(entry_dir, input_key)
                      if mapped_meta is not None
                      else ["entry incomplete (robot.so or meta.json missing)"])
     cached = mapped_meta is not None and not stale
@@ -787,6 +790,7 @@ def warm_robot(
             meta = dict(meta, numerics=identity["numerics"], content_key=content_key,
                         library_sha256=library_sha256(gen_dir / "robot.so"))
             atomic_write_text(gen_dir / "meta.json", json.dumps(meta, indent=2))
+            _cache.record_request(gen_dir, input_key, lock=False)   # the entry is published with its proof
             if replace and not (force_rebuild or untracked_inputs):
                 # Another process may have repaired the entry during this compile. Keep its library.
                 replace = entry_metadata(entry_dir, "robot.so") is None or unusable()
@@ -798,6 +802,8 @@ def warm_robot(
         _shutil.rmtree(gen_dir, ignore_errors=True)  # no-op when published
 
     if not untracked_inputs:
+        # The sources this request generates hashed to this entry: say so in the entry, then point at it.
+        _cache.record_request(entry_dir, input_key)
         keymap_record(cache_dir, input_key, content_key)
     return bind_registration(content_key, so_path, meta)
 
