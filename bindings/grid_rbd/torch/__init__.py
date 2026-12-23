@@ -474,9 +474,10 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
         # the grad op's qdd slot and the regressor.
         g = vjp_backward(ABI_SPECS["inverse_dynamics_wrt_params"].vjp, grad_c, {
             "grad": lambda: apply_out_layout(
-                ops.inverse_dynamics_gradient(q, qd, ctx.gravity, None, ctx.f_ext, stamp_expect=stamp),
+                _op("inverse_dynamics_gradient")(q, qd, ctx.gravity, None, ctx.f_ext, stamp_expect=stamp),
                 ("grad_concat",), None, nv=nv),
-            "param_grad": lambda: ops.inverse_dynamics_regressor(
+            # Zero acceleration in the coordinates of the call, as in the forward.
+            "param_grad": lambda: _op("inverse_dynamics_regressor")(
                 q, qd, torch.zeros_like(qd), ctx.gravity, stamp_expect=stamp).reshape(q.shape[0], nv, -1),
             "load": lambda: load_jacobian("inverse_dynamics_wrt_params", q, stamp=stamp),
         }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout, wanted=wanted)
@@ -534,11 +535,9 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
 
     fns = {"inverse_dynamics": InverseDynamicsFn, "fd": FDFn, "aba": AbaFn,
            "integrator": IntegratorFn, "ee_pose": EndEffectorPoseFn}
+    # The bias and its regressor have MuJoCo twins: the same closure serves both conventions.
+    fns["id_wrt_params"] = IDWrtParamsFn
     if not mujoco:
-        # sysID (inverse/forward_dynamics_wrt_params) has NO _mujoco kernel; omit
-        # in mjx mode so a caller hitting it gets a clean KeyError, not a
-        # missing-symbol crash.
-        fns["id_wrt_params"] = IDWrtParamsFn
         fns["fd_wrt_params"] = FDWrtParamsFn
     return fns
 
@@ -1013,7 +1012,8 @@ class TorchRobotHandle(BaseDelegateMixin):
         self._refuse_mjx_f_ext("aba", f_ext, _convention)
         return self._fns_for(_convention)["aba"].apply(q, qd, u, float(gravity), f_ext)
 
-    def inverse_dynamics_wrt_params(self, q, qd, params, *, gravity: float = -9.81, f_ext=None, wrench_convention=None):
+    def inverse_dynamics_wrt_params(self, q, qd, params, *, gravity: float = -9.81, f_ext=None, wrench_convention=None,
+                                    _convention=None):
         """Inverse-dynamics bias c = ID(q, qd, qdd=0) (B, NV), differentiable wrt
         the per-link inertial parameters ``params`` (π) AND ``q``/``qd``.
 
@@ -1024,11 +1024,18 @@ class TorchRobotHandle(BaseDelegateMixin):
         exists so ``torch.autograd`` flows the analytic ``∂c/∂π = Y(q,qd,qdd=0)``
         (regressor) to ``params`` — the outer-loop system-ID gradient.
         ``q``/``qd`` gradients are unchanged. Mirrors the JAX
-        ``inverse_dynamics_wrt_params`` custom_vjp."""
-        self._refuse_world_wrench("inverse_dynamics_wrt_params", f_ext, wrench_convention, None)
+        ``inverse_dynamics_wrt_params`` custom_vjp.
+
+        With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
+        MuJoCo-convention, the value is :py:meth:`inverse_dynamics` at zero MuJoCo
+        acceleration and every gradient is in MuJoCo coordinates. A load is not
+        accepted there."""
+        convention = self._resolve_convention(_convention)
+        self._refuse_world_wrench("inverse_dynamics_wrt_params", f_ext, wrench_convention, convention)
         _check_params_shape("inverse_dynamics_wrt_params", q.shape, getattr(params, "shape", ()), self.num_bodies)
         f_ext = self._prep_f_ext(q, f_ext)
-        return self._fns["id_wrt_params"].apply(q, qd, params, float(gravity), f_ext)
+        self._refuse_mjx_f_ext("inverse_dynamics", f_ext, convention)
+        return self._fns_for(convention)["id_wrt_params"].apply(q, qd, params, float(gravity), f_ext)
 
     def forward_dynamics_wrt_params(self, q, qd, u, params, *, gravity: float = -9.81, f_ext=None, wrench_convention=None):
         """Forward dynamics qdd = FD(q, qd, u) (B, NV), differentiable wrt the

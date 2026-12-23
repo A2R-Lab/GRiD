@@ -914,7 +914,8 @@ class JaxRobotHandle(BaseDelegateMixin):
         return self._differentiable(self._resolve_convention(_convention))["forward_dynamics"](
             gravity, q, qd, u, fe)
 
-    def inverse_dynamics_wrt_params(self, q, qd, params, *, gravity: float = -9.81, f_ext=None, wrench_convention=None):
+    def inverse_dynamics_wrt_params(self, q, qd, params, *, gravity: float = -9.81, f_ext=None, wrench_convention=None,
+                                    _convention=None):
         """Inverse-dynamics bias c = ID(q, qd, qdd=0), differentiable w.r.t. the
         per-link inertial parameters ``params`` (π) as well as ``q``/``qd``.
 
@@ -927,14 +928,22 @@ class JaxRobotHandle(BaseDelegateMixin):
         linearization of the bias around the compiled model — the outer-loop
         system-ID gradient. ``q``/``qd`` gradients are unchanged.
 
+        With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
+        MuJoCo-convention, the value is :py:meth:`inverse_dynamics` at zero MuJoCo
+        acceleration and every cotangent is in MuJoCo coordinates. A load is not
+        accepted there.
+
         Returns (B, NV). ``jax.vmap``-able over the leading batch axis.
         """
-        self._refuse_world_wrench("inverse_dynamics_wrt_params", f_ext, wrench_convention, None)
+        convention = self._resolve_convention(_convention)
+        self._refuse_world_wrench("inverse_dynamics_wrt_params", f_ext, wrench_convention, convention)
+        self._refuse_mjx_f_ext("inverse_dynamics", f_ext, convention)
         (q, qd) = self._prep_2d("inverse_dynamics_wrt_params", q, qd)
         import jax.numpy as jnp
         params = jnp.asarray(params, dtype=self._np_dt)
         _check_params_shape("inverse_dynamics_wrt_params", q.shape, params.shape, self.num_bodies)
-        return self._differentiable()["inverse_dynamics_wrt_params"](gravity, q, qd, self._f_ext_or_zeros(q, f_ext), params)
+        return self._differentiable(convention)["inverse_dynamics_wrt_params"](
+            gravity, q, qd, self._f_ext_or_zeros(q, f_ext), params)
 
     def forward_dynamics_wrt_params(self, q, qd, u, params, *, gravity: float = -9.81, f_ext=None, wrench_convention=None):
         """Forward dynamics qdd = FD(q, qd, u), differentiable w.r.t. the per-link
