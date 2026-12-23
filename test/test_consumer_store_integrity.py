@@ -29,15 +29,15 @@ import pytest
 
 from grid_assets import robot_urdf
 from grid_rbd import _artifacts as artifacts
-from test._consumer_model_fixture import FakeToolchain, generate_metadata_header
+from test._consumer_model_fixture import FakeToolchain, compile_command, generate_metadata_header
 from test.test_consumer_entry_identity import _copy_over, _edit_record, _fresh_interpreter, _probe
 
 
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     """Two robots and several builds of one of them, with real descriptors and headers. Unlike the
-    stand-in of test_consumer_entry_identity, the compile command carries the include directories
-    and the defines as the real one does, so they reach the content key."""
+    stand-in of test_consumer_entry_identity, the compile command carries the include directories,
+    the defines and the toolchain's flags as the real one does, so they reach the content key."""
     work = tmp_path / "work"
     work.mkdir()
     serial, lock = itertools.count(), threading.Lock()
@@ -46,11 +46,10 @@ def store(tmp_path, monkeypatch):
     monkeypatch.setattr(artifacts, "artifact_identity", lambda arch: {
         "numerics": artifacts._cache._NUMERICS, "key_schema": artifacts._KEY_SCHEMA,
         "artifact_schema": artifacts.ARTIFACT_SCHEMA, "cuda_arch": arch})
-    monkeypatch.setattr(artifacts, "_compile_command", lambda gen, arch, incs, defs, toolchain: [
-        "fake-nvcc", f"-I{gen}", *(f"-I{d}" for d in incs), *(f"-D{d}" for d in defs)])
+    monkeypatch.setattr(artifacts, "_compile_command", compile_command)
     monkeypatch.setattr(artifacts, "_toolchain_tag", lambda: "fake-toolchain")
     monkeypatch.setattr(artifacts, "_validate_python_exports", lambda *a: None)
-    monkeypatch.setattr(artifacts, "resolve_consumer_toolchain", lambda *a: FakeToolchain())
+    monkeypatch.setattr(artifacts, "resolve_consumer_toolchain", lambda extra, link: FakeToolchain(extra, link))
     monkeypatch.setattr(artifacts, "discover_dependencies", lambda gen, sources, *a: {
         "schema": 1, "mode": "nvcc-MM", "units": {str(s): [] for s in sources}})
 

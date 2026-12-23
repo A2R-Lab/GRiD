@@ -63,10 +63,11 @@ def install(tmp_path, monkeypatch):
     # As _compile_command builds it: the staging directory, GRiD's own directories, then the consumer's.
     monkeypatch.setattr(artifacts, "_compile_command", lambda gen, arch, incs, defs, toolchain: [
         "fake-nvcc", f"-I{gen}", f"-I{artifacts._collision_include_dir()}",
-        *(f"-I{d}" for d in artifacts._glass_include_dirs()), *(f"-I{d}" for d in incs), *(f"-D{d}" for d in defs)])
+        *(f"-I{d}" for d in artifacts._glass_include_dirs()), *(f"-I{d}" for d in incs), *(f"-D{d}" for d in defs),
+        *toolchain.compile_flags()])
     monkeypatch.setattr(artifacts, "_toolchain_tag", lambda: "fake-toolchain")
     monkeypatch.setattr(artifacts, "_validate_python_exports", lambda *a: None)
-    monkeypatch.setattr(artifacts, "resolve_consumer_toolchain", lambda *a: FakeToolchain())
+    monkeypatch.setattr(artifacts, "resolve_consumer_toolchain", lambda extra, link: FakeToolchain(extra, link))
 
     def scan(gen, sources, command, toolchain=None):
         """As discover_dependencies reports it: every header the unit includes, by path and digest."""
