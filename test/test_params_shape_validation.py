@@ -21,7 +21,11 @@ BODIES = 7
 BATCH = 3
 WIDTH = 10 * BODIES
 WRONG = {"short width": (BATCH, WIDTH - 1), "long width": (BATCH, WIDTH + 1), "short batch": (BATCH - 1, WIDTH),
-         "batch of one": (1, WIDTH), "no batch axis": (WIDTH,), "extra axis": (BATCH, 1, WIDTH)}
+         "extra axis": (BATCH, 1, WIDTH), "short shared vector": (WIDTH - 1,)}
+# One parameter vector for the whole batch. PyTorch sums a (B, W) gradient back onto
+# it, which is the gradient of the shared vector, so it is accepted there. JAX needs
+# the cotangent in the shape of the input and refuses it.
+SHARED = {"batch of one": (1, WIDTH), "no batch axis": (WIDTH,)}
 METHODS = {"inverse_dynamics_wrt_params": 2, "forward_dynamics_wrt_params": 3}      # number of state arguments
 
 
@@ -92,3 +96,43 @@ def test_documented_params_shapes_reach_the_operator(backend, method):
         assert reached[-1] == (WIDTH,)
         with pytest.raises(ValueError, match="params"):
             getattr(handle, method)(*sample, *_arrays(backend, (BATCH, WIDTH)))
+
+
+@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize("kind", SHARED)
+def test_one_parameter_vector_shared_by_the_batch(backend, method, kind):
+    reached = []
+    handle = (_jax_handle if backend == "jax" else _torch_handle)(reached)
+    state = _arrays(backend, (BATCH, NQ), *[(BATCH, NV)] * (METHODS[method] - 1))
+    (params,) = _arrays(backend, SHARED[kind])
+    if backend == "jax":
+        with pytest.raises(ValueError, match="params"):
+            getattr(handle, method)(*state, params)
+        assert reached == []
+    else:
+        getattr(handle, method)(*state, params)
+        assert reached == [(BATCH, WIDTH)]           # expanded: autograd sums the rows back
+
+
+def test_shared_parameter_vector_gets_the_summed_gradient():
+    """PyTorch, real autograd: the gradient of a shared vector is the sum of the per-sample rows."""
+    torch = pytest.importorskip("torch", reason="torch not installed")
+    reached = []
+    handle = _torch_handle(reached)
+    rows = torch.arange(float(BATCH * WIDTH)).reshape(BATCH, WIDTH)
+
+    class Linear(torch.autograd.Function):
+        @staticmethod
+        def forward(ctx, q, qd, params, gravity, f_ext):
+            return q.new_zeros(BATCH, NV)
+
+        @staticmethod
+        def backward(ctx, ct):
+            return None, None, rows * ct.sum(), None, None
+
+    handle._fns_cache = {"pinocchio": {"id_wrt_params": Linear}}
+    q, qd = torch.zeros(BATCH, NQ), torch.zeros(BATCH, NV)
+    for shape in SHARED.values():
+        shared = torch.zeros(shape, requires_grad=True)
+        handle.inverse_dynamics_wrt_params(q, qd, shared).sum().backward()
+        assert torch.equal(shared.grad.reshape(-1), rows.sum(0) * BATCH * NV)

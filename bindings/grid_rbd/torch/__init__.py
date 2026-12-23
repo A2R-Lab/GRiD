@@ -303,6 +303,17 @@ class _CtxOps:
         return _call
 
 
+def _batch_params(params, q, num_bodies):
+    """One inertial parameter vector for the whole batch, ``(W,)`` or ``(1, W)``,
+    as ``(B, W)`` rows. Autograd sums the rows of the gradient back onto it, which
+    is the gradient of the shared vector. Any other shape is left for the check."""
+    shape = tuple(getattr(params, "shape", ()))
+    shared = len(shape) == 1 or (len(shape) == 2 and shape[0] == 1)
+    if shared and shape[-1] == 10 * num_bodies and hasattr(params, "expand") and q.ndim == 2:
+        return params.expand(q.shape[0], shape[-1])
+    return params
+
+
 _SECOND_DIFFERENTIATION = (
     "{name}: the torch handle provides first derivatives only. Differentiating this gradient again with "
     "respect to an input of the operator needs the derivative of its analytic gradient kernel. Autograd "
@@ -1045,6 +1056,7 @@ class TorchRobotHandle(BaseDelegateMixin):
         accepted there."""
         convention = self._resolve_convention(_convention)
         self._refuse_world_wrench("inverse_dynamics_wrt_params", f_ext, wrench_convention, convention)
+        params = _batch_params(params, q, self.num_bodies)
         _check_params_shape("inverse_dynamics_wrt_params", q.shape, getattr(params, "shape", ()), self.num_bodies)
         f_ext = self._prep_f_ext(q, f_ext)
         self._refuse_mjx_f_ext("inverse_dynamics", f_ext, convention)
@@ -1067,6 +1079,7 @@ class TorchRobotHandle(BaseDelegateMixin):
         gradient is in MuJoCo coordinates. A load is not accepted there."""
         convention = self._resolve_convention(_convention)
         self._refuse_world_wrench("forward_dynamics_wrt_params", f_ext, wrench_convention, convention)
+        params = _batch_params(params, q, self.num_bodies)
         _check_params_shape("forward_dynamics_wrt_params", q.shape, getattr(params, "shape", ()), self.num_bodies)
         f_ext = self._prep_f_ext(q, f_ext)
         self._refuse_mjx_f_ext("forward_dynamics", f_ext, convention)
