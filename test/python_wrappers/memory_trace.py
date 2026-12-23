@@ -137,12 +137,17 @@ def build_recorder(folder):
     return out
 
 
+# A helper may have to build its robot first. From an empty cache, beside other builds, Go2 alone
+# took more than ten minutes; the limit only stops a process that hangs.
+HELPER_LIMIT_S = 3600
+
+
 def run_handle(recorder, robot, selection, dtype, backend, out):
     """Use one compiled handle in a fresh process under the recorder and return its observations."""
     env = dict(os.environ, LD_PRELOAD=str(recorder), XLA_PYTHON_CLIENT_PREALLOCATE="false")
     env.pop("GRID_WORKSPACE_TIMESTEP_SLOTS", None)
     subprocess.run([sys.executable, "-W", "ignore", "-m", "test.python_wrappers.memory_trace", "handle", robot, selection, dtype,
-                    backend, str(out)], check=True, env=env, cwd=HERE.parents[1], timeout=600)
+                    backend, str(out)], check=True, env=env, cwd=HERE.parents[1], timeout=HELPER_LIMIT_S)
     return json.loads(Path(out).read_text())
 
 
@@ -176,7 +181,7 @@ def run_slots(robot, selection, dtype, out, setting=None, slab_limit=None, capac
         env[SETTING] = setting
     subprocess.run([sys.executable, "-W", "ignore", "-m", "test.python_wrappers.memory_trace", "slots", robot, selection, dtype,
                     str(out), "-" if slab_limit is None else str(slab_limit), str(capacity)], check=True, env=env, cwd=HERE.parents[1],
-                   timeout=600)
+                   timeout=HELPER_LIMIT_S)
     return json.loads(Path(out).read_text())
 
 
