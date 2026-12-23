@@ -204,12 +204,12 @@ def test_a_missing_extension_is_named(checkout, tmp_path):
     assert rc == 1 and "no built extension" in out, out
 
 
-def test_an_extension_loaded_from_elsewhere_is_refused(checkout, tmp_path):
+def load_extension_from_elsewhere(checkout, folder):
     """An import hook, as an editable install has one, can hand out another file than the one beside the package."""
-    other = tmp_path / "other" / SO
+    other = folder / "other" / SO
     other.parent.mkdir()
     shutil.copy2(CORE, other)
-    (tmp_path / "record/grid_rbd_hook.py").write_text(
+    (folder / "record/grid_rbd_hook.py").write_text(
         "import importlib.util, sys\nclass Hook:\n"
         "    @staticmethod\n    def find_spec(name, path=None, target=None):\n"
         f"        return importlib.util.spec_from_file_location(name, {str(other)!r}) if name == 'grid_rbd._core' else None\n"
@@ -217,6 +217,11 @@ def test_an_extension_loaded_from_elsewhere_is_refused(checkout, tmp_path):
     init = checkout.root / "bindings/grid_rbd/__init__.py"
     init.write_text(init.read_text().replace("from __future__ import annotations\n", "from __future__ import annotations\nimport grid_rbd_hook\n", 1))
     assert "import grid_rbd_hook" in init.read_text()
+    return other
+
+
+def test_an_extension_loaded_from_elsewhere_is_refused(checkout, tmp_path):
+    other = load_extension_from_elsewhere(checkout, tmp_path)
     rc, out = guard(checkout.root, "--skip-generated", path=checkout.path, cwd=tmp_path)
     (line,) = rows(out, "FAIL origin grid_rbd._core")
     assert rc == 1 and str(other) in line, out
@@ -428,6 +433,12 @@ def test_in_process_takes_a_declared_mix_and_only_that_one(checkout, site, tmp_p
     assert "REFUSED" in out and "grid_assets was declared" in out, out          # a declaration that no longer applies
     out = in_process([site], checkout.root, declared={"numpy": "/"})
     assert "REFUSED" in out and "numpy" in out, out
+
+
+def test_in_process_sees_an_extension_loaded_from_elsewhere(checkout, tmp_path):
+    other = load_extension_from_elsewhere(checkout, tmp_path)
+    out = in_process(checkout.path, tmp_path)
+    assert "REFUSED" in out and f"grid_rbd._core loaded from {other}" in out, out
 
 
 def test_in_process_reports_what_is_absent(tmp_path):
