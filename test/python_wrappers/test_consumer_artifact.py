@@ -512,3 +512,68 @@ def test_entry_copied_from_another_build_of_the_same_model_is_refused_and_restor
     reload = lambda name: _named_reload_without_a_compiler(tmp_path, "gate", name, cache, arch, "consumer_build_tag")
     assert (reload("one")["value"], reload("two")["value"]) == (1, 2)
     assert not _build(cache, name="one", tag=1, cuda_arch=arch).compiled
+
+
+def _name_its_place(entry_dir):
+    """The copied record edited by hand to name the entry it now sits in."""
+    record = Path(entry_dir) / "meta.json"
+    record.write_text(json.dumps(dict(json.loads(record.read_text()), content_key=Path(entry_dir).name)))
+
+
+@pytest.mark.parametrize("manifest", ["kept", "lost"])
+def test_copied_entry_with_its_record_edited_to_name_its_place_is_rebuilt_by_an_ordinary_build(tmp_path, manifest):
+    """The residual of the copied-entry fix (night/w1-a/log/residual-edited-record.log): with the
+    record edited as well, a named load refused the entry but an ordinary build reported a hit and
+    returned the Go2 library, 12 velocity coordinates, for the iiwa14 request."""
+    from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
+    arch, cache = int(_detect_cuda_arch()), tmp_path / "cache"
+    source = tmp_path / "probe.cu"
+    source.write_text('#include "grid.cuh"\n'
+                      'extern "C" __attribute__((visibility("default"))) int probe() { return grid::NUM_VEL; }\n')
+
+    def build(robot, **kw):
+        return _grid_rbd.build_artifact("swap", robot, robot_urdf(robot), sources=[source], cache_dir=cache,
+                                        cuda_arch=arch, algorithm_list=["kinematics"], **kw)
+
+    def reload(robot):
+        return _named_reload_without_a_compiler(tmp_path, "swap", robot, cache, arch, "probe")
+
+    arm, dog = build("iiwa14"), build("go2")
+    assert (reload("iiwa14")["value"], reload("go2")["value"]) == (7, 12)
+    _copy_entry_over(dog, arm, tmp_path / "original")
+    _name_its_place(arm.store_dir)
+    if manifest == "kept":
+        assert "not the build that was registered" in reload("iiwa14")["refused"]
+    else:
+        (cache / "consumers" / "swap" / "manifest.json").unlink()
+
+    plan = build("iiwa14", plan_only=True)
+    assert not plan["cached"] and plan["would"] != "load"
+    assert any("stored header is not the one" in reason for reason in plan["stale_reasons"]), plan["stale_reasons"]
+    repaired = build("iiwa14")       # no force_rebuild
+    assert repaired.compiled and repaired.content_key == arm.content_key
+    assert repaired.model_descriptor["nv"] == 7 and ctypes.CDLL(str(repaired.path)).probe() == 7
+    # A repair is a link: the unit comes from the object cache.
+    assert repaired.meta["build"]["units"][source.name]["compiled"] is False
+    assert reload("iiwa14") == {"value": 7, "nv": 7}
+    assert build("iiwa14", plan_only=True)["cached"] and not build("iiwa14").compiled
+    assert not build("go2").compiled and reload("go2") == {"value": 12, "nv": 12}
+
+
+def test_copy_from_another_build_of_the_same_model_with_its_record_edited_is_rebuilt(tmp_path):
+    """One URDF, one header, one descriptor: only the record's build inputs say whose library it is."""
+    from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
+    arch, cache = int(_detect_cuda_arch()), tmp_path / "cache"
+    one, two = _build(cache, name="one", tag=1, cuda_arch=arch), _build(cache, name="two", tag=2, cuda_arch=arch)
+    assert one.content_key != two.content_key and one.header.read_bytes() == two.header.read_bytes()
+    _copy_entry_over(two, one, tmp_path / "original")
+    _name_its_place(one.store_dir)
+    plan = _build(cache, name="one", tag=1, cuda_arch=arch, plan_only=True)
+    assert not plan["cached"] and any("build inputs" in r and "defines" in r for r in plan["stale_reasons"]), plan
+    repaired = _build(cache, name="one", tag=1, cuda_arch=arch)
+    assert repaired.compiled and repaired.content_key == one.content_key
+    assert ctypes.CDLL(str(repaired.path)).consumer_build_tag() == 1
+    reload = lambda name: _named_reload_without_a_compiler(tmp_path, "gate", name, cache, arch, "consumer_build_tag")
+    assert (reload("one")["value"], reload("two")["value"]) == (1, 2)
+    assert _build(cache, name="one", tag=1, cuda_arch=arch, plan_only=True)["cached"]
+    assert not _build(cache, name="one", tag=1, cuda_arch=arch).compiled
