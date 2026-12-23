@@ -10,11 +10,11 @@ arrays and raised nothing.
                      forward_dynamics_parameter_gradient,
                      forward_dynamics_wrt_params, inverse_dynamics_wrt_params
 
-``fk_batched``, ``tool_fext`` and ``contact_fext`` convert now. The three
-parameter operators do not yet: their six tests fail, and are meant to stay
-visible until the conversion is written and proven. The controls show that the
-state, its MuJoCo form and the reference answers are right: methods that
-already convert agree with them.
+All six convert now. This module is the float32 check on compiled go2 kernels,
+with controls that show the state, its MuJoCo form and the reference answers
+are right. The double-precision proof of the three parameter operators is
+test_mujoco_convention_parameter_operators.py; the bit-exact proof of the three
+that take only ``q`` is test/test_mujoco_convention_q_only_methods.py.
 
 Run with:
     pytest test/python_wrappers/test_mujoco_convention_coverage.py -m python_wrappers -v
@@ -134,7 +134,7 @@ def _relative_error(value, answer):
 
 def _converted_or_refused(call, answer):
     """The answer for the physical state, from MuJoCo arrays. (The name is from
-    before the decision to convert: a refusal is no longer accepted.)"""
+    before the decision to convert: a refusal is not accepted.)"""
     error = _relative_error(call(), answer)
     assert error < RTOL, (
         f"relative error {error:.3g} against the answer for the physical state: the MuJoCo arrays "
