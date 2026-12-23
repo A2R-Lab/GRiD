@@ -8,6 +8,7 @@ which is what an extension built before that message was reworded looks like.
 import base64
 import hashlib
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -366,3 +367,72 @@ def test_an_option_for_the_other_kind_of_root_is_refused(checkout, site, tmp_pat
     assert rc == 1 and "--sources does not apply" in "".join(rows(out, "FAIL options")), out
     rc, out = guard(site, "--rebuild-in", tmp_path / "new", path=[site], cwd=tmp_path)
     assert rc == 1 and "--rebuild-in needs --sources" in "".join(rows(out, "FAIL options")), out
+
+
+# ---- inside a running process ----
+
+IN_PROCESS = """
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("check_import_origin", sys.argv[1])
+origin = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(origin)
+if sys.argv[2] == "load":
+    import grid_rbd._core, grid_codegen
+declared = json.loads(sys.argv[3])
+loaded = set(sys.modules)
+try:
+    print("\\n".join(origin.require_one_installation(declared)))
+except origin.MixedInstallation as error:
+    print("REFUSED", error)
+assert not {"grid_rbd", "grid_codegen", "grid_assets"} & (set(sys.modules) - loaded), "looking must not import"
+"""
+
+
+def in_process(path, cwd, *, load=True, declared=None):
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    env.update(PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=os.pathsep.join(map(str, path)))
+    run = subprocess.run([sys.executable, "-c", IN_PROCESS, str(GUARD), "load" if load else "look", json.dumps(declared or {})],
+                         cwd=cwd, env=env, capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+    return run.stdout
+
+
+@pytest.mark.parametrize("load", [True, False], ids=["loaded", "not-yet-loaded"])
+def test_in_process_report_of_one_checkout(checkout, tmp_path, load):
+    shutil.copytree(ROOT / "grid_assets", checkout.root / "grid_assets", ignore=shutil.ignore_patterns("robots", "__pycache__"))
+    out = in_process(checkout.path, tmp_path, load=load)
+    assert "REFUSED" not in out and f"_core sha256 {hashlib.sha256(CORE.read_bytes()).hexdigest()}" in out, out
+    state = "loaded from" if load else "would load from"
+    for line in (f"grid_rbd {state} {checkout.root / 'bindings/grid_rbd'}", f"grid_codegen {state} {checkout.root / 'grid_codegen'}",
+                 f"grid_assets would load from {checkout.root / 'grid_assets'}", f"grid_rbd._core {state} {checkout.core}"):
+        assert line in out, out
+
+
+def test_in_process_sees_the_mix_that_the_separate_guard_cannot(checkout, site, tmp_path):
+    """The wheel on PYTHONPATH and a checkout first on this process's own path: what pytest in a checkout does."""
+    rc, out = guard(site, path=[site], cwd=checkout.root)
+    assert rc == 0, out                                 # another process, another path: nothing to see
+    out = in_process([site], checkout.root)             # -c puts the working directory first, as python -m pytest does
+    assert "REFUSED" in out, out
+    assert f"{site}: RBDReference, URDFParser, grid_rbd, grid_rbd._core" in out, out
+    assert f"{checkout.root}: grid_codegen" in out, out
+
+
+def test_in_process_takes_a_declared_mix_and_only_that_one(checkout, site, tmp_path):
+    out = in_process([site], checkout.root, declared={"grid_codegen": str(checkout.root)})
+    assert "REFUSED" not in out and "grid_codegen declared from" in out, out
+    out = in_process([site], checkout.root, declared={"grid_codegen": str(tmp_path / "elsewhere")})
+    assert "REFUSED" in out and "declared from" in out, out
+    out = in_process([site], checkout.root, declared={"grid_codegen": str(checkout.root), "grid_assets": str(checkout.root)})
+    assert "REFUSED" in out and "grid_assets was declared" in out, out          # a declaration that no longer applies
+    out = in_process([site], checkout.root, declared={"numpy": "/"})
+    assert "REFUSED" in out and "numpy" in out, out
+
+
+def test_in_process_reports_what_is_absent(tmp_path):
+    (tmp_path / "bare").mkdir()
+    blank = "import sys\nsys.meta_path[:] = [f for f in sys.meta_path if 'editable' not in repr(f).lower()]\n"
+    env = {**{k: v for k, v in os.environ.items() if k != "PYTHONPATH"}, "PYTHONDONTWRITEBYTECODE": "1"}
+    run = subprocess.run([sys.executable, "-S", "-c", blank + IN_PROCESS, str(GUARD), "look", "{}"],
+                         cwd=tmp_path / "bare", env=env, capture_output=True, text=True)
+    assert run.returncode == 0 and "grid_rbd not found" in run.stdout and "REFUSED" not in run.stdout, run.stdout + run.stderr

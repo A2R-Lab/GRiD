@@ -31,6 +31,9 @@ The last lines say in words what the run established and what it did not. Only a
 these sources build this extension: an edit of code that changes no message, with the file times in
 order, passes every other check.
 
+This runs as its own process and answers for its own import path. For the path of a running process,
+such as a test session, call require_one_installation() in it.
+
 Exit status 0 only if nothing failed. A clean `git status` proves none of this: the extension is
 an ignored build product. CPU only; needs a compiler only with --rebuild-in.
 """
@@ -227,6 +230,64 @@ def rebuild(root, into):
         return None, (r.stdout + r.stderr)[-400:]
     built = find_extension(into / "lib/grid_rbd")
     return (sha256(built), str(built)) if built else (None, "no extension produced")
+
+
+class MixedInstallation(RuntimeError):
+    """The packages of this process come from more than one installation of GRiD."""
+
+
+def installation_of(name, folder):
+    """The checkout or site directory that the package folder belongs to."""
+    root = folder
+    for _ in Path(CHECKOUT_DIRS.get(name, name)).parts:
+        root = root.parent
+    return root if kind_of(root) == "checkout" else folder.parent
+
+
+def require_one_installation(declared=None):
+    """Where THIS process has loaded, or would load, each part of GRiD from. Returns one line each.
+
+    The command above answers for its own process. A test session puts its checkout first on its own
+    path and can then take grid_codegen from there and grid_rbd from an installed wheel. Call this in
+    the process that matters. It imports nothing. Raises MixedInstallation, with the same lines, when
+    the parts belong to different installations. `declared` names the parts that are meant to come from
+    elsewhere and from where, for example {"grid_assets": "/path/to/checkout"}; a declaration that does
+    not hold is refused too. It says nothing about versions or about how old the extension is."""
+    declared = {name: Path(root).resolve() for name, root in (declared or {}).items()}
+    lines, groups, wrong = [], {}, []
+
+    def place(name, path, installation, state):
+        if name not in declared:
+            groups.setdefault(installation, []).append(name)
+        elif installation != declared[name]:
+            wrong.append(f"{name} was declared from {declared[name]} and comes from {installation}")
+        else:
+            state = f"declared from {installation}, {state}"
+        lines.append(f"{name} {state} {path}")
+
+    for name in (*PACKAGES, "grid_assets"):
+        module = sys.modules.get(name)
+        folder = Path(module.__file__).resolve().parent if getattr(module, "__file__", None) else spec_dir(name)
+        if folder is None:
+            lines.append(f"{name} not found")
+            continue
+        place(name, folder, installation_of(name, folder), "loaded from" if module else "would load from")
+        if name == "grid_rbd":
+            core = sys.modules.get("grid_rbd._core")
+            path = Path(core.__file__).resolve() if core else find_extension(folder)
+            if path is None:
+                lines.append("grid_rbd._core not found")
+            else:
+                place("grid_rbd._core", path, installation_of(name, path.parent), "loaded from" if core else "would load from")
+                lines.append(f"grid_rbd._core sha256 {sha256(path)}")
+    known = {line.split()[0] for line in lines if not line.endswith("not found")}
+    wrong += [f"{name} was declared and is not there to check" for name in declared if name not in known]
+    if len(groups) > 1:
+        wrong.append("GRiD comes from more than one installation. "
+                     + "; ".join(f"{root}: {', '.join(sorted(names))}" for root, names in sorted(groups.items())))
+    if wrong:
+        raise MixedInstallation("\n".join([*wrong, *lines]))
+    return lines
 
 
 def main(argv=None):
