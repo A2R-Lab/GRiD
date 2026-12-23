@@ -335,7 +335,9 @@ def _first_order_only(name, backward, depends):
     kernel result therefore raises instead of dropping a term; one that does
     not is untouched and exact: in the cotangent alone, or in an input the
     operator is affine in (``u`` of forward dynamics, ``qdd`` of inverse
-    dynamics, a link-frame load) while the configuration is data.
+    dynamics, a link-frame load) while the configuration is data. For
+    ``forward_dynamics_wrt_params`` the inertial parameters must be data too:
+    they enter the inverse mass.
     ``torch.autograd.function.once_differentiable`` does not do this: its error
     node hangs on a new leaf, which ``torch.autograd.grad(..., inputs=...)``
     never reaches.
@@ -441,14 +443,20 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
             """Per returned gradient, the inputs its kernel factor was evaluated at."""
             inputs = ctx.operator_inputs
             everything, configuration = list(inputs.values()), [inputs["q"]]
+            # Minv and the parameter gradient of the forward form are functions of the inertial
+            # parameters too. The operator reads the library's table, not ``params``, so nothing
+            # else ties them to it. Twice in ``params`` is refused with them: the part autograd
+            # can give (Gauss-Newton) is the second derivative of the linearization, not of the
+            # dynamics. The inverse form is linear in the parameters and needs none of this.
+            model = [inputs["params"]] if "params" in inputs and recipe.u_via_minv else []
             rows = []
             for n in names:
                 if (n == "u" and recipe.u_via_minv) or (n == "qdd" and recipe.qdd_via_mass):
-                    rows.append(configuration)           # ct Minv(q); ct M(q)
+                    rows.append(configuration + model)   # ct Minv(q; params); ct M(q)
                 elif n == "f_ext" and (recipe.f_ext_via == "output" or recipe.u_via_minv):
-                    rows.append(configuration)           # ct J(q)^T; ct Minv(q) J(q)^T
+                    rows.append(configuration + model)   # ct J(q)^T; ct Minv(q; params) J(q)^T
                 elif n == "params":
-                    rows.append([t for k, t in inputs.items() if k != "params"])
+                    rows.append([t for k, t in inputs.items() if k != "params"] + model)
                 else:
                     rows.append(everything)
             return rows
