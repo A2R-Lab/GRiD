@@ -23,7 +23,11 @@ artifact equals the current one. An entry's meta.json names the content key it w
 under, and every lookup compares it with the key that led there: a complete entry copied
 from another robot or build agrees with itself, not with its address. The key is never a
 path or a name, so a store moved or copied whole stays valid, and so do two names for one
-entry. `load_artifact` returns a prepared artifact without a
+entry. A build has the request as well, and reuses an entry only when the request leads to
+it again: the key computed from the stored header and the request's compile inputs is the
+entry's, the record states those inputs, and after generation the header generated is the
+one stored. The artifact itself is known by the digest in its record; nothing tells that it
+was compiled from that header. `load_artifact` returns a prepared artifact without a
 toolchain, refusing one recorded for incompatible numerics, architecture or key schema. The caller loads the
 artifact itself (dlopen, ctypes, its own binding); GRiD never binds the consumer's symbols.
 """
@@ -502,6 +506,14 @@ def _binding_reasons(content_key: str, meta: dict[str, Any]) -> list[str]:
     return []
 
 
+def _stated_reasons(meta: dict[str, Any], stated: dict[str, Any], reason: str) -> list[str]:
+    """Why the record of an entry does not state these inputs: [] = it states every one. The
+    comparison is of canonical JSON, which is how the record holds them."""
+    differing = sorted(k for k, v in stated.items()
+                       if k not in meta or canonical_options(meta[k]) != canonical_options(v))
+    return [reason.format(", ".join(differing))] if differing else []
+
+
 def _registration_reasons(registered: dict[str, Any], meta: dict[str, Any]) -> list[str]:
     """Why the entry is not the build the manifest registered under a name: [] = the same
     descriptor, header and artifact. The manifest sits outside the entry, so this also
@@ -734,6 +746,22 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
     identity["python_abi"] = python_abi
     input_key = _input_key(urdf_bytes, code_options, srcs, hdrs, incs, defs, xflags, lflags, artifact_name, identity)
     store = root / "store"
+    # What the record of an entry states about its request. The content key hashes every
+    # input in `built_from`, so each request that reaches an entry states the same ones and
+    # a record that states others is another build's. `requested` reaches the key only
+    # through the generated header: two requests can differ there and share an entry.
+    built_from = {"artifact": artifact_name, "sources": {p.name: file_digest(p) for p in srcs},
+                  "source_paths": [str(p) for p in srcs], "headers": {p.name: file_digest(p) for p in hdrs},
+                  "include_dirs": [str(d) for d in incs], "defines": defs, "link_flags": lflags}
+    requested = {"urdf_sha256": hashlib.sha256(urdf_bytes).hexdigest(), "code_options": code_options,
+                 "extra_flags": xflags}
+    sampled = exclude_always_overlapping or overlap_named_poses is not None or overlap_margin_m is not None
+
+    def key_of(header_dir: Path, compile_cmd: list[str], dependencies, sphere_overlap) -> str:
+        """The content key of this request compiled against the header in `header_dir`."""
+        key = _content_key(header_dir, srcs, hdrs, compile_cmd, lflags, artifact_name, python_abi=python_abi,
+                           toolchain=toolchain.identity, dependencies=dependencies)
+        return _cache.overlap_content_key(key, sphere_overlap, exclude_always_overlapping) if sampled else key
 
     def check_inputs_unchanged():
         toolchain.environment()
@@ -780,7 +808,20 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
         check_inputs_unchanged()
         if meta.get("dependencies") != current:
             return ["dependencies: selected files or contents changed (or no capture recorded)"]
-        return []
+        # The record agrees with the files beside it and names this entry. That is also true of
+        # another entry copied here whose record was edited to name its new place, so the
+        # key is computed again from the header that is stored: it must be this entry's.
+        try:
+            stored = key_of(entry_dir, command, current, meta.get("sphere_overlap"))
+        except OSError as exc:
+            return [f"grid.cuh: the entry changed while it was checked ({exc})"]
+        if stored != entry_dir.name:
+            return ["grid.cuh: the stored header is not the one this entry's key was computed from for this "
+                    "request (the entry was copied from another robot or build, or its header was replaced)"]
+        return (_stated_reasons(meta, built_from, "build inputs: the record (meta.json) is of a build with other {} "
+                                                  "(copied from another build)")
+                or _stated_reasons(meta, requested, "request: the entry was built for another {}; generating the "
+                                                    "header again decides whether it is the same code"))
 
     if plan_only:
         mapped = keymap_lookup(root, input_key)
@@ -841,12 +882,8 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
                                    "retry with immutable inputs")
 
         check_build_inputs()
-        content_key = _content_key(gen_dir, srcs, hdrs, compile_cmd, lflags, artifact_name,
-                                   python_abi=python_abi, toolchain=toolchain.identity,
-                                   dependencies=dependencies)
-        if exclude_always_overlapping or overlap_named_poses is not None or overlap_margin_m is not None:
-            content_key = _cache.overlap_content_key(content_key, generated["sphere_overlap"],
-                                                     exclude_always_overlapping)
+        content_key = key_of(gen_dir, compile_cmd, dependencies, generated["sphere_overlap"] if sampled else None)
+        generated_header = file_digest(gen_dir / "grid.cuh")
         entry_dir = store / content_key
 
         def unusable(found: dict[str, Any]) -> bool:
@@ -862,7 +899,13 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
                     or recorded.get("key_schema") != _KEY_SCHEMA
                     or recorded.get("numerics") != _cache._NUMERICS
                     or found.get("numerics") != _cache._NUMERICS
-                    or _binding_reasons(content_key, found)):
+                    or _binding_reasons(content_key, found)
+                    or _stated_reasons(found, built_from, "{}")):
+                return True
+            # The header this request generates is the one the key was computed from. The
+            # record must name it; the association check below reads the stored header.
+            association = found.get("model_association")
+            if not isinstance(association, dict) or association.get("header_sha256") != generated_header:
                 return True
             try:
                 validate_model_association(entry_dir, found, artifact_name, expected_descriptor_id)
@@ -888,17 +931,11 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
             check_build_inputs()
             compiled = True   # nvcc linked, even when every unit came from the object cache
             meta = {
-                "consumer": consumer, "name": name, "artifact": artifact_name,
-                "urdf": str(urdf_p), "urdf_sha256": hashlib.sha256(urdf_bytes).hexdigest(),
-                "sources": {p.name: file_digest(p) for p in srcs},
-                "source_paths": [str(p) for p in srcs],
-                "headers": {p.name: file_digest(p) for p in hdrs},
-                "include_dirs": [str(d) for d in incs], "defines": defs,
-                "extra_flags": xflags, "link_flags": lflags,
+                **built_from, **requested,
+                "consumer": consumer, "name": name, "urdf": str(urdf_p),
                 "python_extension": python_extension, "python_abi": python_abi,
                 "consumer_toolchain": toolchain.identity,
-                "dependencies": dependencies,
-                "code_options": code_options, "cuda_arch": int(cuda_arch),
+                "dependencies": dependencies, "cuda_arch": int(cuda_arch),
                 "grid_rbd": package_version(), "artifact_schema": ARTIFACT_SCHEMA,
                 "numerics": _cache._NUMERICS, "content_key": content_key,
                 "build_seconds": round(time.monotonic() - t0, 1), "build": record,
