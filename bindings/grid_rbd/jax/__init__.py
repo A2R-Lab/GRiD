@@ -202,11 +202,11 @@ class JaxRobotHandle(BaseDelegateMixin):
 
     def _direct_call(self, key, convention, *inputs, width, gravity=None, frame=None, shape_output=False):
         from grid_codegen.abi_specs import ABI_SPECS
-        target = self._mt(convention, key, "grid_rbd_jax_" + key)
         attrs = {}
-        if frame is not None:
-            tj, rf = _resolve_frame_args(self._base._meta, *frame)
+        if frame is not None:   # checked first: nothing is registered or launched for an invalid frame
+            tj, rf = _resolve_frame_args(self._base._meta, *frame, self._base.num_bodies)
             attrs.update(target_jid=np.int64(tj), reference_frame=np.int64(rf))
+        target = self._mt(convention, key, "grid_rbd_jax_" + key)
         if ABI_SPECS[key].takes_gravity:
             attrs["gravity"] = self._np_dt(gravity)
         arrays = self._prep_2d(key, *inputs)

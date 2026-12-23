@@ -174,12 +174,26 @@ def _finalize_context(runner, cid):
         pass
 
 
-def _frame_args(target_jid, reference_frame):
-    """Normalize the frame_jacobian[_dot] runtime frame kwargs to the C ABI's
-    (int target_jid, int reference_frame), where -1 means "use the codegen
-    leaf-EE / LWA default baked into the host wrapper". ``reference_frame`` may
-    be an int (0/1/2) or one of LOCAL / WORLD / LOCAL_WORLD_ALIGNED."""
-    tj = -1 if target_jid is None else int(target_jid)
+def _frame_args(target_jid, reference_frame, num_joints):
+    """Check the frame_jacobian[_dot] runtime frame kwargs and normalize them to
+    the C ABI's (int target_jid, int reference_frame), where -1 means "use the
+    codegen leaf-EE / LWA default baked into the host wrapper" and is what
+    ``None`` becomes. ``reference_frame`` may be an int (0/1/2) or one of
+    LOCAL / WORLD / LOCAL_WORLD_ALIGNED.
+
+    ``target_jid`` indexes per-joint tables in the kernel, and the JAX and
+    PyTorch operators launch it without a check of their own: an id outside
+    ``0 .. num_joints - 1`` raises ``ValueError`` here, before any launch. The
+    native bound is the configuration width, which is not the joint count on a
+    floating base."""
+    if target_jid is None:
+        tj = -1
+    else:
+        tj = int(target_jid)
+        if not 0 <= tj < num_joints:
+            raise ValueError(
+                f"target_jid must be a joint id from 0 to {num_joints - 1} (this robot has "
+                f"{num_joints} joints), or None for the default end-effector joint; got {target_jid!r}")
     if reference_frame is None:
         rf = -1
     elif isinstance(reference_frame, str):
@@ -192,10 +206,14 @@ def _frame_args(target_jid, reference_frame):
         rf = _REFERENCE_FRAME_CODES[key]
     else:
         rf = int(reference_frame)
+        if rf not in (0, 1, 2):
+            raise ValueError(
+                "reference_frame must be LOCAL (0), WORLD (1) or LOCAL_WORLD_ALIGNED (2), or None "
+                f"for LOCAL_WORLD_ALIGNED; got {reference_frame!r}")
     return tj, rf
 
 
-def _resolve_frame_args(meta, target_jid, reference_frame):
+def _resolve_frame_args(meta, target_jid, reference_frame, num_joints):
     """Like :func:`_frame_args` but resolves the ``-1`` "use default" sentinels
     to concrete values for the jax/torch DIRECT-kernel FFI path.
 
@@ -204,7 +222,7 @@ def _resolve_frame_args(meta, target_jid, reference_frame):
     and ``reference_frame<0`` -> ``LOCAL_WORLD_ALIGNED`` (2) before the launch.
     The FFI/torch handlers launch the kernel directly and do NOT resolve, so the
     Python wrapper must substitute the same defaults the launcher bakes in."""
-    tj, rf = _frame_args(target_jid, reference_frame)
+    tj, rf = _frame_args(target_jid, reference_frame, num_joints)
     if tj < 0:
         leaf = meta.get("leaf_jids")
         if not leaf:
@@ -375,7 +393,7 @@ class RobotHandle(ConventionMixin):
     def _direct_call(self, key, convention, *inputs, gravity=None, frame=None, shape_output=False):
         """Call a native state-input operator through its active convention."""
         from grid_codegen.abi_specs import ABI_SPECS, torch_tensor_args
-        scalars = _frame_args(*frame) if frame is not None else ()
+        scalars = _frame_args(*frame, self.num_bodies) if frame is not None else ()
         arrays = [np.ascontiguousarray(value, dtype=self._dt) for value in inputs]
         mujoco = self._mjx_active(convention)
         if mujoco:

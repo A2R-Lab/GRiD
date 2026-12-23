@@ -625,7 +625,7 @@ class TorchRobotHandle(BaseDelegateMixin):
     def _direct_call(self, key, convention, *inputs, gravity=None, frame=None, shape_output=False):
         from grid_codegen.abi_specs import ABI_SPECS
         from .._handle import _resolve_frame_args
-        scalars = _resolve_frame_args(self._base._meta, *frame) if frame is not None else ()
+        scalars = _resolve_frame_args(self._base._meta, *frame, self._base.num_bodies) if frame is not None else ()
         if ABI_SPECS[key].takes_gravity:
             scalars += (float(gravity),)
         raw = self._op(convention, key)(*inputs, *scalars)
