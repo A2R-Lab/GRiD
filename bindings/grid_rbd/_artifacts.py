@@ -65,7 +65,7 @@ from ._store import REBUILD_HELP, atomic_write_text, entry_metadata, publish_ent
 from ._consumer_toolchain import resolve_consumer_toolchain
 from ._consumer_dependencies import discover_dependencies
 from ._model_artifact import (check_expected_id, file_digest, record_model_association,
-                              validate_model_association)
+                              validate_model_association, validate_recorded_descriptor)
 
 _log = logging.getLogger("grid_rbd")
 
@@ -87,11 +87,15 @@ class ArtifactNotFoundError(ConsumerArtifactError, KeyError):
 
 
 class ArtifactIncompatibleError(ConsumerArtifactError):
-    """The recorded artifact cannot be loaded here (another device or key schema)."""
+    """The recorded artifact cannot be loaded here (another device or key schema). `reasons`
+    holds why, one sentence each, as `list_artifacts(compatibility=True)` reports them."""
+    reasons: tuple[str, ...] = ()
 
 
-def _refusal(reason: str) -> ArtifactIncompatibleError:
-    return ArtifactIncompatibleError(f"{reason}. Rebuild it with build_artifact. {REBUILD_HELP}")
+def _refusal(reason: str, reasons: Sequence[str] | None = None) -> ArtifactIncompatibleError:
+    error = ArtifactIncompatibleError(f"{reason}. Rebuild it with build_artifact. {REBUILD_HELP}")
+    error.reasons = (reason,) if reasons is None else tuple(reasons)
+    return error
 
 
 @dataclass(frozen=True)
@@ -1011,8 +1015,17 @@ def load_artifact(consumer: str, name: str, cache_dir: str | Path | None = None,
     check_expected_id(expected_descriptor_id)
     cache_root = Path(cache_dir).expanduser() if cache_dir else default_cache_dir()
     root = consumer_root(cache_root, consumer)
+    probed: list[int] = []
+
+    def device() -> int:
+        # Asked once for both looks, and only when there are records to compare it with:
+        # detecting the device starts nvidia-smi.
+        if not probed:
+            probed.append(detect_cuda_arch() if cuda_arch is None else cuda_arch)
+        return probed[0]
+
     try:
-        return _load_registered(root, cache_root, consumer, name, cuda_arch, expected_descriptor_id)
+        return _load_registered(root, cache_root, consumer, name, device, expected_descriptor_id)
     except ArtifactIncompatibleError as refusal:
         refused = refusal
     # A build that replaces an entry holds the consumer's lock until the list names the new
@@ -1025,10 +1038,10 @@ def load_artifact(consumer: str, name: str, cache_dir: str | Path | None = None,
         # file), or it cannot be locked here. The refusal stands.
         raise refused from None
     with behind:
-        return _load_registered(root, cache_root, consumer, name, cuda_arch, expected_descriptor_id)
+        return _load_registered(root, cache_root, consumer, name, device, expected_descriptor_id)
 
 
-def _load_registered(root: Path, cache_root: Path, consumer: str, name: str, cuda_arch: int | None,
+def _load_registered(root: Path, cache_root: Path, consumer: str, name: str, device,
                      expected_descriptor_id: str | None) -> ConsumerArtifact:
     listed = _load_manifest(root)["artifacts"] if _manifest_path(root).exists() else {}
     if name not in listed:
@@ -1036,6 +1049,31 @@ def _load_registered(root: Path, cache_root: Path, consumer: str, name: str, cud
                         for p in sorted(root.glob("manifest.schema-*.json"))[:1])
         raise ArtifactNotFoundError(f"no artifact {name!r} for consumer {consumer!r} under {cache_root}{older}")
     entry = listed[name]
+    entry_dir, artifact_name, meta, recorded = _checked_records(root, consumer, name, entry, device)
+    try:
+        validate_model_association(entry_dir, meta, artifact_name, expected_descriptor_id)
+    except ValueError as exc:
+        raise _refusal(str(exc)) from exc
+    # The files agree with the record. The record must be the one registered under the name.
+    _check_registration(consumer, name, entry, meta)
+    return ConsumerArtifact(consumer, name, entry_dir / artifact_name, entry_dir / "grid.cuh", entry_dir,
+                            entry["content_key"], None, recorded["cuda_arch"], meta, False)
+
+
+def _check_registration(consumer: str, name: str, entry: dict[str, Any], meta: dict[str, Any]) -> None:
+    reasons = _registration_reasons(entry, meta)
+    if reasons:
+        raise _refusal(f"artifact {name!r} of {consumer!r} cannot be loaded here: " + "; ".join(reasons), reasons)
+
+
+def _checked_records(root: Path, consumer: str, name: str, entry: Any, device) -> tuple[Path, str, dict, dict]:
+    """What a named load checks before it reads the header and the artifact: the list entry,
+    that the entry's files are there, and what its two records say about the Python ABI, the
+    numerical version, the schemas, the device and the key the record was published under.
+    `device()` gives the compute capability to compare with (0 or None: the recorded one is
+    trusted); it is called only when there are records to compare it with. Returns the entry,
+    its artifact file name and both records, or raises the refusal. The load and
+    `list_artifacts(compatibility=True)` share it, so they cannot disagree on these."""
     entry_dir, artifact_name = _listed_entry(root, consumer, name, entry)
     meta = entry_metadata(entry_dir, artifact_name)
     if meta is None:
@@ -1043,8 +1081,7 @@ def _load_registered(root: Path, cache_root: Path, consumer: str, name: str, cud
     recorded = read_build_inputs(entry_dir)
     if recorded is None:
         raise _refusal(f"artifact {name!r} of {consumer!r} predates the identity record")
-    if cuda_arch is None:
-        cuda_arch = detect_cuda_arch()
+    cuda_arch = device()
     reasons = []
     if "python_abi" not in recorded:
         reasons.append("python_abi: no extension declaration recorded")
@@ -1072,28 +1109,84 @@ def _load_registered(root: Path, cache_root: Path, consumer: str, name: str, cud
     # entry's address, before the artifact itself is read.
     reasons = reasons or _binding_reasons(entry["content_key"], meta)
     if reasons:
-        raise _refusal(f"artifact {name!r} of {consumer!r} cannot be loaded here: " + "; ".join(reasons))
+        raise _refusal(f"artifact {name!r} of {consumer!r} cannot be loaded here: " + "; ".join(reasons), reasons)
+    return entry_dir, artifact_name, meta, recorded
+
+
+# The checks of a named load that read records only, in the load's order. `cuda_arch` joins them
+# when a device is given. The load also reads the header and the artifact; a listing never does.
+RECORD_CHECKS = ("list_entry", "entry_files", "identity_record", "python_abi", "numerics", "key_schema",
+                 "artifact_schema", "content_key", "model_descriptor", "registration")
+
+
+def _compatibility(root: Path, consumer: str, name: str, entry: Any, cuda_arch: int | None) -> dict[str, Any]:
+    """One list entry's verdict from the records alone: the checks of a named load, in its
+    order, without the ones that read the header and the artifact."""
     try:
-        validate_model_association(entry_dir, meta, artifact_name, expected_descriptor_id)
-    except ValueError as exc:
-        raise _refusal(str(exc)) from exc
-    # The files agree with the record. The record must be the one registered under the name.
-    reasons = _registration_reasons(entry, meta)
-    if reasons:
-        raise _refusal(f"artifact {name!r} of {consumer!r} cannot be loaded here: " + "; ".join(reasons))
-    return ConsumerArtifact(consumer, name, entry_dir / artifact_name, entry_dir / "grid.cuh", entry_dir,
-                            entry["content_key"], None, recorded["cuda_arch"], meta, False)
+        entry_dir, _, meta, _ = _checked_records(root, consumer, name, entry, lambda: cuda_arch)
+        try:
+            validate_recorded_descriptor(entry_dir, meta)
+        except ValueError as exc:
+            raise _refusal(str(exc)) from exc
+        _check_registration(consumer, name, entry, meta)
+    except ArtifactIncompatibleError as refusal:
+        return {"verdict": "incompatible", "reasons": list(refusal.reasons)}
+    except OSError as exc:
+        return {"verdict": "unchecked", "reasons": [f"the entry's records could not be read ({exc})"]}
+    return {"verdict": "compatible", "reasons": [],
+            "checked": [*RECORD_CHECKS, *(["cuda_arch"] if cuda_arch else [])],
+            "not_checked": [*([] if cuda_arch else ["cuda_arch"]), "file_contents"]}
 
 
-def list_artifacts(consumer: str, cache_dir: str | Path | None = None) -> list[dict[str, Any]]:
+def list_artifacts(consumer: str, cache_dir: str | Path | None = None, *, compatibility: bool = False,
+                   cuda_arch: int | None = None) -> list[dict[str, Any]]:
     """Every artifact the consumer's manifest names, with its metadata. Entries that are not
     records are an `ArtifactIncompatibleError` naming them; `build_artifact` under such a name
-    replaces its entry."""
+    replaces its entry.
+
+    `compatibility=True` adds a `"compatibility"` record to each entry, from the records in the
+    store alone (the list, `meta.json`, `build_inputs.json`, `model_descriptor.json`). Nothing is
+    loaded, no file's contents are hashed and no device is probed. Its `"verdict"` is one of
+
+    - `"incompatible"`: `load_artifact` would refuse the entry; `"reasons"` holds the refusal's
+      reasons. A malformed list entry is reported this way instead of raising.
+    - `"compatible"`: every check performed passed. `"checked"` names them (`RECORD_CHECKS`,
+      and `"cuda_arch"` when one is given) and `"not_checked"` names what a load checks
+      besides: `"cuda_arch"` unless given, and always `"file_contents"`, the digests of the
+      header and the artifact. It is not a promise that `load_artifact` succeeds or that the
+      artifact runs on the device.
+    - `"unchecked"`: the entry's records could not be read (`"reasons"` says why), so nothing
+      is known about it.
+
+    The checks are the ones `load_artifact` makes, in its order. `cuda_arch` (for example 120)
+    is compared with the recorded device only when given, and is accepted only together with
+    `compatibility=True`. As a named load does, a listing that finds an incompatible entry looks
+    once more behind the lock a build holds while it replaces an entry."""
     _check_name(consumer, "consumer")
+    if type(compatibility) is not bool:
+        raise TypeError("compatibility must be a bool")
+    if cuda_arch is not None and (type(cuda_arch) is not int or cuda_arch <= 0 or not compatibility):
+        raise ValueError("cuda_arch must be a compute capability such as 120, given with compatibility=True")
     cache_root = Path(cache_dir).expanduser() if cache_dir else default_cache_dir()
     root = consumer_root(cache_root, consumer)
     if not _manifest_path(root).exists():
         return []
+    if compatibility:
+        def judged():
+            return [{"name": n, **({k: v for k, v in e.items() if k != "name"} if isinstance(e, dict) else {}),
+                     "compatibility": _compatibility(root, consumer, n, e, cuda_arch)}
+                    for n, e in _load_manifest(root)["artifacts"].items()]
+
+        found = judged()
+        if all(a["compatibility"]["verdict"] != "incompatible" for a in found):
+            return found
+        behind = contextlib.ExitStack()
+        try:
+            behind.enter_context(_manifest_lock(root, shared=True))
+        except OSError:
+            return found        # no lock to wait behind (see load_artifact): the verdicts stand
+        with behind:
+            return judged()
     listed = _load_manifest(root)["artifacts"]
     malformed = [n for n, e in listed.items() if not isinstance(e, dict)]
     if len(malformed) == 1:

@@ -64,9 +64,27 @@ def record_model_association(entry, artifact_name):
     return _association_snapshot(entry, artifact_name)[1]
 
 
+def validate_recorded_descriptor(entry, meta, expected=None):
+    """The part of validate_model_association that reads records only: the descriptor file
+    is valid and is the one the record's association names. Says nothing about the header
+    or the binary. Returns the descriptor or raises ValueError with the same guidance."""
+    check_expected_id(expected)
+    try:
+        descriptor=_read_descriptor(entry)
+        recorded=meta.get('model_association')
+        if not isinstance(recorded, dict) or recorded.get('descriptor_id') != descriptor['descriptor_id']:
+            raise ValueError('descriptor/header/binary association mismatch')
+        if expected is not None and descriptor['descriptor_id'] != expected:
+            raise ValueError('expected_descriptor_id does not match artifact')
+        return descriptor
+    except (OSError,ValueError,TypeError,KeyError) as exc:
+        raise ValueError(f'model descriptor association invalid; rebuild artifact: {exc}') from exc
+
+
 def validate_model_association(entry, meta, artifact_name, expected=None):
     """Return validated descriptor or raise ValueError with rebuild guidance."""
-    check_expected_id(expected)
+    # First what the records alone show, in the words a listing reports it with.
+    validate_recorded_descriptor(entry, meta, expected)
     try:
         descriptor, actual=_association_snapshot(entry, artifact_name)
         recorded=meta.get('model_association')
