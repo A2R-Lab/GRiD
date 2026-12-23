@@ -61,7 +61,26 @@ repository. Everything below describes the packaged A2R-Lab releases.
   must be an `int`. **Migration:** a call that passes a tier to one of those
   wrappers adds `false` before it: `wrapper<..., KIND, tier>` becomes
   `wrapper<..., KIND, false, tier>`. Python calls are unaffected. Regenerate
-  headers and rebuild.
+  headers and rebuild. `ee_pose_fk_batched<T, USE_WARP, MUJOCO_OUTPUT>` has no
+  `KIND` and no tier; it now has the flag on a fixed base too, where it changes
+  nothing.
+- **Kernels launched directly (behaviour change).** A `*_kernel` template
+  instantiated with `MUJOCO_OUTPUT=true` now returns the MuJoCo convention or
+  does not compile. Through 0.7.7 the overloads without `qdd`, most
+  `_single_timing` kernels, the gradient and second-order kernels of a robot
+  with a mimic joint, and every kernel of a robot with a ball joint accepted the
+  flag and returned the Pinocchio convention, or a conversion of the root only.
+  The error is the first statement of the kernel and names the launch to use.
+  `init_grid_kernel_attrs` registers only the MuJoCo kernels that convert on the
+  robot. The kernel order is not the host order: most kernels are
+  `kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>`. The `grid_plant` kernels and
+  `ee_pose_fk_batched_kernel` have their own orders and now check the type of
+  both arguments: `momentum_cost_kernel<T, grid::TIER_LITE>` used to be the
+  MuJoCo convention at the default tier and no longer compiles. In the other
+  kernels a Boolean in the tier's place still compiles (`kernel<T, true>` is
+  `TIER_LITE` with the Pinocchio convention); write the arguments in the
+  kernel's order. No kernel's device code changes. Regenerate headers and
+  rebuild.
 - **Compiled robots and prepared consumer artifacts from 0.7.7 and earlier are
   refused and need one rebuild.** They keep the code they were compiled with,
   including the integrator gradient and force map defects fixed below, and GRiD
@@ -97,8 +116,16 @@ repository. Everything below describes the packaged A2R-Lab releases.
   `manifest.json` with the entry. A store moved or copied as a whole directory
   is accepted as before, and one build can still be registered under several
   names. Entries written by a development build of 0.7.8 are refused once;
-  `register_robot` relinks them from the cached objects. Prepared consumer
-  artifacts are not affected.
+  `register_robot` relinks them from the cached objects.
+
+- `load_artifact` and `build_artifact` do the same for prepared consumer
+  artifacts. A complete entry copied from another robot or build is refused on
+  load, planned as stale and replaced by an ordinary `build_artifact`; before,
+  it loaded under the wrong name and an ordinary build reused it. Consumer
+  entries written by a development build of 0.7.8 are refused once and relinked
+  from the cached objects. A build holds the consumer's lock from publication to
+  registration, so a named load during a rebuild in place waits instead of
+  failing.
 
 - `ConsumerArtifact.compiled` is true when nvcc only linked, for example to
   replace a missing library from cached objects. It was false before, although
@@ -114,7 +141,16 @@ repository. Everything below describes the packaged A2R-Lab releases.
   public method. The build notice gives the path of `robot.build.log` while the
   build runs. `load_robot` explains a missing URDF file as `register_robot`
   does. A wrong `ee_joint_names` entry is reported under that name, not as a
-  cost frame.
+  cost frame. A launch that the GPU refuses is explained for what it is: error 2
+  from a NumPy call names both stages, context creation and the kernel launch,
+  with the stderr line that tells them apart, and says that the block size does
+  not change what a launch reserves. A shared-memory request above the device
+  limit (`rc=109`) points to the stderr line with the request and the limit; on
+  JAX and PyTorch the error itself gives both numbers. `plant_step_gradient`
+  (`rc=209`) no longer suggests a thread count or a tier, which its kernel does
+  not have, and names `integrator_gradient`. The pose Hessian's refusal prints
+  the request, the header's target and the device limit on one line and no
+  longer suggests a deeper fallback that does not exist.
 
 - Fixed direct C++ cost accumulation with MuJoCo output. Raw state,
   end-effector position and center-of-mass costs now rotate only the new
