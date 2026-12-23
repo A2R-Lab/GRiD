@@ -303,6 +303,58 @@ class _CtxOps:
         return _call
 
 
+_SECOND_DIFFERENTIATION = (
+    "{name}: the torch handle provides first derivatives only. Differentiating this gradient again with "
+    "respect to an input of the operator needs the derivative of its analytic gradient kernel. Autograd "
+    "cannot take it and would treat the kernel result as a constant, which gives a wrong number. Use the "
+    "explicit second-order methods (idsva_so, fdsva_so, end_effector_pose_hessian, plant_step_hessian) or "
+    "finite differences of the first gradient. The first gradient and its derivative in the cotangent "
+    "alone (torch.autograd.functional.jvp) are unaffected.")
+
+
+def _first_order_only(name, backward):
+    """Guard the backward of one autograd Function against a second differentiation.
+
+    A backward contracts the cotangent with the result of a gradient kernel,
+    and that result has no graph. Under ``create_graph=True`` autograd would
+    differentiate the backward as if the kernel result did not depend on the
+    operator's inputs. The guard adds to every gradient a zero that does depend
+    on them and raises when it is differentiated, so a second differentiation
+    in an input raises instead of dropping a term. The dependence on the
+    cotangent is linear and keeps its graph. ``torch.autograd.function.
+    once_differentiable`` does not do this: its error node hangs on a new leaf,
+    which ``torch.autograd.grad(..., inputs=...)`` never reaches.
+
+    The Function's forward stores its tensor arguments as ``ctx.operator_inputs``.
+    An ordinary backward (grad mode off) is returned untouched."""
+    import torch
+
+    class _FirstOrderOnly(torch.autograd.Function):
+        @staticmethod
+        def forward(ctx, like, *inputs):
+            return like.new_zeros(())
+
+        @staticmethod
+        def backward(ctx, ct):
+            raise NotImplementedError(_SECOND_DIFFERENTIATION.format(name=name))
+
+    def guarded(ctx, *cotangents):
+        grads = backward(ctx, *cotangents)
+        if not torch.is_grad_enabled():
+            return grads
+        inputs = [t for t in ctx.operator_inputs if t.requires_grad]
+        kept = [g for g in (grads if isinstance(grads, tuple) else (grads,)) if g is not None]
+        if not inputs or not kept:
+            return grads
+        zero = _FirstOrderOnly.apply(kept[0].detach(), *inputs)
+        if not isinstance(grads, tuple):
+            return grads + zero
+        return tuple(None if g is None else g + zero for g in grads)
+
+    guarded._first_order_only = True
+    return guarded
+
+
 def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_id_fn=lambda: 0,
                    load_jacobian=None):
     import torch
@@ -354,6 +406,7 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
         class NativeVjp(torch.autograd.Function):
             @staticmethod
             def forward(ctx, *args):
+                ctx.operator_inputs = tuple(a for a in args if isinstance(a, torch.Tensor))
                 values = dict(zip(names, args, strict=True))
                 if recipe.param_grad_op and native == "inverse_dynamics":
                     values["qdd"] = None  # bias linearization
@@ -368,7 +421,7 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
                 ctx.save_for_backward(*saved)
                 return result
 
-        NativeVjp.backward = staticmethod(lambda ctx, ct: backward(ctx, ct, wanted(ctx)))
+        NativeVjp.backward = staticmethod(_first_order_only(key, lambda ctx, ct: backward(ctx, ct, wanted(ctx))))
         return NativeVjp
 
     def dynamics_vjp(key):
@@ -847,16 +900,19 @@ class TorchRobotHandle(BaseDelegateMixin):
                 stamp = torch.zeros(1, dtype=torch.int32, device=q.device)
                 jacobian = handle._world_form("world_wrench_jacobian", q, None, points, stamp_out=stamp)
                 ctx.points = points
+                ctx.operator_inputs = (q, rows)
                 ctx.save_for_backward(q, rows, jacobian, stamp)
                 return _contract(rows, jacobian.transpose(1, 2))
 
-            @staticmethod
-            def backward(ctx, ct):
-                q, rows, jacobian, stamp = ctx.saved_tensors
-                g = _contract(ct, handle._world_form("world_wrench_gradient", q, rows, ctx.points, stamp=stamp))
-                if nq != nv:
-                    g = _configuration_cotangent(g, q, mjx=False, layout=layout)
-                return g, _contract(ct, jacobian), None
+        def backward(ctx, ct):
+            q, rows, jacobian, stamp = ctx.saved_tensors
+            g = _contract(ct, handle._world_form("world_wrench_gradient", q, rows, ctx.points, stamp=stamp))
+            if nq != nv:
+                g = _configuration_cotangent(g, q, mjx=False, layout=layout)
+            return g, _contract(ct, jacobian), None
+
+        WorldForce.backward = staticmethod(_first_order_only(
+            "a world-fixed load (wrench_convention='mujoco_world_com')", backward))
 
         self._world_force_cache = WorldForce
         return WorldForce
