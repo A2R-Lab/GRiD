@@ -272,7 +272,7 @@ def test_entry_written_before_proofs_is_reused_with_one_generation_and_no_compil
     assert robots.warm("iiwa14")[0] == robots.warm("iiwa14", "second name")[0] == key and _calls(robots) == (before[0] + 1, before[1])
 
 
-def test_entry_is_published_with_the_proof_of_its_request_and_a_rebuild_keeps_only_its_own(robots, tmp_path):
+def test_registered_entry_holds_the_proof_of_its_request_and_a_rebuild_keeps_only_its_own(robots, tmp_path):
     key, so, meta = robots.warm("iiwa14")
     input_key = robots.warm("iiwa14", plan_only=True)["input_key"]
     assert _proofs(so.parent) == {input_key: {"content_key": key, "library_sha256": meta["library_sha256"]}}

@@ -793,7 +793,6 @@ def warm_robot(
             meta = dict(meta, numerics=identity["numerics"], content_key=content_key,
                         library_sha256=library_sha256(gen_dir / "robot.so"))
             atomic_write_text(gen_dir / "meta.json", json.dumps(meta, indent=2))
-            _cache.record_request(gen_dir, input_key, lock=False)   # the entry is published with its proof
             if replace and not (force_rebuild or untracked_inputs):
                 # Another process may have repaired the entry during this compile. Keep its library.
                 replace = entry_metadata(entry_dir, "robot.so") is None or unusable()
