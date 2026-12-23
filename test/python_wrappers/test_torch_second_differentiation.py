@@ -115,3 +115,21 @@ def test_the_cotangent_alone_can_still_be_differentiated(handle):
     jacobian = handle.inverse_dynamics_gradient(q, qd, qdd)[..., handle.nv:]          # d tau / d qd
     expected = torch.einsum("bij,bj->bi", jacobian, direction)
     assert torch.allclose(product, expected, rtol=1e-4, atol=1e-4 * float(expected.abs().max()))
+
+
+@pytest.mark.parametrize("operator", ["forward_dynamics", "aba", "inverse_dynamics"])
+def test_second_derivative_in_an_affine_input_stays_exact(handle, operator):
+    """With ``q`` and ``qd`` as data the operator is affine in ``u`` (in ``qdd`` for
+    inverse dynamics): the Hessian of ``sum(value**2)`` is ``2 K^T K`` with ``K`` the
+    inverse mass (the mass). No kernel derivative is needed, so it is not refused."""
+    x = _inputs(handle)
+    q, qd = x["q"].detach(), x["qd"].detach()
+    if operator == "inverse_dynamics":
+        variable, value, matrix = x["qdd"], (lambda v: handle.inverse_dynamics(q, qd, v)), handle.crba(q)
+    else:
+        variable, value, matrix = x["u"], (lambda v: getattr(handle, operator)(q, qd, v)), handle.minv(q)
+    direction = torch.linspace(-1.0, 1.0, handle.nv, device="cuda").expand(BATCH, handle.nv)
+    (gradient,) = torch.autograd.grad((value(variable) ** 2).sum(), variable, create_graph=True)
+    (product,) = torch.autograd.grad((gradient * direction).sum(), variable)
+    expected = 2 * torch.einsum("bki,bkj,bj->bi", matrix, matrix, direction)
+    assert torch.allclose(product, expected, rtol=1e-4, atol=1e-4 * float(expected.abs().max()))

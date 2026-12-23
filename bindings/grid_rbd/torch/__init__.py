@@ -323,21 +323,26 @@ _SECOND_DIFFERENTIATION = (
     "alone (torch.autograd.functional.jvp) are unaffected.")
 
 
-def _first_order_only(name, backward):
+def _first_order_only(name, backward, depends):
     """Guard the backward of one autograd Function against a second differentiation.
 
     A backward contracts the cotangent with the result of a gradient kernel,
     and that result has no graph. Under ``create_graph=True`` autograd would
     differentiate the backward as if the kernel result did not depend on the
-    operator's inputs. The guard adds to every gradient a zero that does depend
-    on them and raises when it is differentiated, so a second differentiation
-    in an input raises instead of dropping a term. The dependence on the
-    cotangent is linear and keeps its graph. ``torch.autograd.function.
-    once_differentiable`` does not do this: its error node hangs on a new leaf,
-    which ``torch.autograd.grad(..., inputs=...)`` never reaches.
+    operator's inputs. The guard adds to each gradient a zero that depends on
+    the inputs its kernel factor was evaluated at and raises when it is
+    differentiated. A second differentiation that needs the derivative of a
+    kernel result therefore raises instead of dropping a term; one that does
+    not is untouched and exact: in the cotangent alone, or in an input the
+    operator is affine in (``u`` of forward dynamics, ``qdd`` of inverse
+    dynamics, a link-frame load) while the configuration is data.
+    ``torch.autograd.function.once_differentiable`` does not do this: its error
+    node hangs on a new leaf, which ``torch.autograd.grad(..., inputs=...)``
+    never reaches.
 
-    The Function's forward stores its tensor arguments as ``ctx.operator_inputs``.
-    An ordinary backward (grad mode off) is returned untouched."""
+    ``depends(ctx)`` gives, for each gradient the backward returns, the tensors
+    its kernel factor depends on. An ordinary backward (grad mode off) is
+    returned untouched."""
     import torch
 
     class _FirstOrderOnly(torch.autograd.Function):
@@ -353,14 +358,14 @@ def _first_order_only(name, backward):
         grads = backward(ctx, *cotangents)
         if not torch.is_grad_enabled():
             return grads
-        inputs = [t for t in ctx.operator_inputs if t.requires_grad]
-        kept = [g for g in (grads if isinstance(grads, tuple) else (grads,)) if g is not None]
-        if not inputs or not kept:
-            return grads
-        zero = _FirstOrderOnly.apply(kept[0].detach(), *inputs)
-        if not isinstance(grads, tuple):
-            return grads + zero
-        return tuple(None if g is None else g + zero for g in grads)
+        single = not isinstance(grads, tuple)
+        out = []
+        for grad, inputs in zip((grads,) if single else grads, depends(ctx), strict=True):
+            tied = [t for t in inputs if t.requires_grad]
+            if grad is not None and tied:
+                grad = grad + _FirstOrderOnly.apply(grad.detach(), *tied)
+            out.append(grad)
+        return out[0] if single else tuple(out)
 
     guarded._first_order_only = True
     return guarded
@@ -417,7 +422,7 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
         class NativeVjp(torch.autograd.Function):
             @staticmethod
             def forward(ctx, *args):
-                ctx.operator_inputs = tuple(a for a in args if isinstance(a, torch.Tensor))
+                ctx.operator_inputs = {n: a for n, a in zip(names, args, strict=True) if isinstance(a, torch.Tensor)}
                 values = dict(zip(names, args, strict=True))
                 if recipe.param_grad_op and native == "inverse_dynamics":
                     values["qdd"] = None  # bias linearization
@@ -432,7 +437,24 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
                 ctx.save_for_backward(*saved)
                 return result
 
-        NativeVjp.backward = staticmethod(_first_order_only(key, lambda ctx, ct: backward(ctx, ct, wanted(ctx))))
+        def depends(ctx):
+            """Per returned gradient, the inputs its kernel factor was evaluated at."""
+            inputs = ctx.operator_inputs
+            everything, configuration = list(inputs.values()), [inputs["q"]]
+            rows = []
+            for n in names:
+                if (n == "u" and recipe.u_via_minv) or (n == "qdd" and recipe.qdd_via_mass):
+                    rows.append(configuration)           # ct Minv(q); ct M(q)
+                elif n == "f_ext" and (recipe.f_ext_via == "output" or recipe.u_via_minv):
+                    rows.append(configuration)           # ct J(q)^T; ct Minv(q) J(q)^T
+                elif n == "params":
+                    rows.append([t for k, t in inputs.items() if k != "params"])
+                else:
+                    rows.append(everything)
+            return rows
+
+        NativeVjp.backward = staticmethod(_first_order_only(
+            key, lambda ctx, ct: backward(ctx, ct, wanted(ctx)), depends))
         return NativeVjp
 
     def dynamics_vjp(key):
@@ -934,8 +956,10 @@ class TorchRobotHandle(BaseDelegateMixin):
                 g = _configuration_cotangent(g, q, mjx=False, layout=layout)
             return g, _contract(ct, jacobian), None
 
+        # The configuration gradient is ct C(q, rows); the gradient in the rows is ct G(q).
         WorldForce.backward = staticmethod(_first_order_only(
-            "a world-fixed load (wrench_convention='mujoco_world_com')", backward))
+            "a world-fixed load (wrench_convention='mujoco_world_com')", backward,
+            lambda ctx: (list(ctx.operator_inputs), [ctx.operator_inputs[0]], [])))
 
         self._world_force_cache = WorldForce
         return WorldForce
