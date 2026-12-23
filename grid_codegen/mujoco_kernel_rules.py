@@ -94,14 +94,16 @@ def refuse_unconverted_kernels(code, *, floating_base, ball_joint):
     """``code`` with a ``static_assert(!MUJOCO_OUTPUT, ...)`` in every kernel that declares
     the flag and would not return the MuJoCo convention. Raises if a kernel cannot be read
     or if the registration of every kernel would instantiate one that refuses the flag."""
+    if not (floating_base or ball_joint):
+        # Nothing to refuse, so nothing is read: this pass cannot stop the generation of a
+        # header it would leave as it is.
+        return code
     # Comments become spaces, so that an offset is the same in both texts.
     plain = _COMMENT.sub(lambda comment: re.sub(r"[^\n]", " ", comment[0]), code)
     functions = [_Function(plain, match) for match in _FUNCTION.finditer(plain)]
     kernels = [f for f in functions if f.kernel]
     if len(kernels) != len(re.findall(r"\b__global__\b", plain)):
         raise RuntimeError("a kernel's declaration was not recognised, so its MUJOCO_OUTPUT could not be checked")
-    if not (floating_base or ball_joint):
-        return code
     by_name = {}
     for function in functions:
         by_name.setdefault(function.name, []).append(function)

@@ -344,6 +344,18 @@ def test_a_fixed_base_kernel_takes_the_flag_and_is_the_same_kernel(tmp_path):
         assert kernel.refusal is None and not header.converts(kernel), label(kernel)
 
 
+def test_the_kernel_pass_reads_nothing_where_it_refuses_nothing():
+    """On a fixed base without a ball joint the pass leaves the header as it is, so it must
+    not be able to stop the generation of one either: text it cannot read comes back whole.
+    Where it does refuse, a kernel it cannot read is an error."""
+    from grid_codegen.mujoco_kernel_rules import refuse_unconverted_kernels
+    unreadable = "__global__ void odd_kernel(int n) {\n}\n"
+    assert refuse_unconverted_kernels(unreadable, floating_base=False, ball_joint=False) == unreadable
+    for floating_base, ball_joint in ((True, False), (False, True)):
+        with pytest.raises(RuntimeError, match="declaration was not recognised"):
+            refuse_unconverted_kernels(unreadable, floating_base=floating_base, ball_joint=ball_joint)
+
+
 def test_the_cost_of_an_input_is_the_same_kernel_in_both_conventions(go2):
     kernel = go2.kernel("quadratic_input_cost_kernel", 7)
     assert kernel.flag and kernel.refusal is None and not go2.converts(kernel)
