@@ -117,6 +117,17 @@ def test_a_missing_and_an_unexpected_file_are_named(tree, tmp_path, capsys):
     assert "SDIST FILES: FAIL" in capsys.readouterr().out
 
 
+def test_the_files_setuptools_writes_are_judged_by_rule_and_not_by_name():
+    """Which files egg-info holds is a matter of the setuptools version, and CI installs the newest."""
+    own = EXPECTED + ["grid_rbd.egg-info/PKG-INFO", "grid_rbd.egg-info/SOURCES.txt"]
+    assert not [n for n in EXPECTED if "egg-info" in n or n == "setup.cfg"]
+    assert tool.differences(own, EXPECTED) == []
+    assert tool.differences([*own, "setup.cfg", "grid_rbd.egg-info/a_new_file.txt", "grid_rbd.egg-info/a_new_file.json"], EXPECTED) == []
+    for name in ("grid_rbd.egg-info/sub/notes.txt", "grid_rbd.egg-info/_core.so", "other.egg-info/PKG-INFO", "tools/setup.cfg"):
+        assert tool.differences([*own, name], EXPECTED) == [f"unexpected: {name}"]
+    assert tool.differences(EXPECTED, EXPECTED) == ["missing: grid_rbd.egg-info/PKG-INFO", "missing: grid_rbd.egg-info/SOURCES.txt"]
+
+
 def test_the_list_carries_what_a_build_without_git_needs():
     assert EXPECTED == sorted(set(EXPECTED))
     needed = {"LICENSE", "MANIFEST.in", "PKG-INFO", "README.md", "_build_resources.py", "pyproject.toml", "setup.py",

@@ -243,12 +243,5 @@ grid_codegen/wrapper_body_gen.py
 grid_codegen/wrapper_mjx_docs.py
 grid_codegen/wrapper_plant_gen.py
 grid_codegen/wrapper_surface_docs.py
-grid_rbd.egg-info/PKG-INFO
-grid_rbd.egg-info/SOURCES.txt
-grid_rbd.egg-info/dependency_links.txt
-grid_rbd.egg-info/entry_points.txt
-grid_rbd.egg-info/requires.txt
-grid_rbd.egg-info/top_level.txt
 pyproject.toml
-setup.cfg
 setup.py
