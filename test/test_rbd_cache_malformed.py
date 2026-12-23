@@ -120,6 +120,69 @@ def test_list_entry_that_is_no_registration_is_named_and_blocks_no_other_robot(c
     _sound(cache)
 
 
+# ─── a registration that states something else than the entry's record ────────────────────────
+
+@pytest.mark.parametrize("field", ["NUM_VEL", "max_batch", "cuda_arch", "dtype", "content_key"])
+@pytest.mark.parametrize("value", ["deleted", None, True, 0, 1.5, "text", [1], {"x": 1}], ids=repr)
+def test_registration_that_states_another_value_than_the_record_is_refused_by_name_and_bound_again(cache, field, value):
+    """The handle is given the list's entry and believes it. The list sits outside the store entry,
+    whose record is checked against the library and the sources; an edited list was returned as it was."""
+    key, so, meta = cache.probe
+    assert field in meta
+    data = json.loads(cache.manifest.read_text())
+    assert data["robots"]["probe"] == {"cache_key": key, **meta}, "a registration is the record, under the entry's key"
+    if value == "deleted":
+        del data["robots"]["probe"][field]
+    else:
+        data["robots"]["probe"][field] = value
+    cache.manifest.write_text(json.dumps(data))
+    if field == "cuda_arch" and type(value) is not int:
+        return _sound_after_registration(cache)       # no registration at all: covered above
+    with pytest.raises(grid_rbd.StaleRobotError, match="'probe'.*register_robot") as refused:
+        grid_rbd.get_robot("probe", cache_dir=cache.cache_dir)
+    assert any(r.startswith("registration:") and field in r for r in refused.value.reasons), refused.value.reasons
+    assert Path(grid_rbd.get_robot("other", cache_dir=cache.cache_dir).so_path).read_bytes() == b"\x7fELF-other robot"
+    _sound_after_registration(cache)
+
+
+def _sound_after_registration(cache):
+    built = (cache.generate_calls, cache.compile_calls)
+    assert _warm(cache, "probe")[:2] == cache.probe[:2] and (cache.generate_calls, cache.compile_calls) == built
+    assert json.loads(cache.manifest.read_text())["robots"]["probe"] == {"cache_key": cache.probe[0], **cache.probe[2]}
+    _sound(cache)
+
+
+def test_rebuild_in_place_under_one_name_keeps_the_other_names_of_the_entry_registered(cache):
+    """Two names on one entry; the entry is rebuilt under one of them and its record changes with it
+    (two URDF revisions can emit the same code). The other name states the record that is there."""
+    key, so, meta = cache.probe
+    assert _warm(cache, "second")[0] == key
+    cache.joints = 3                                    # the same sources, another record
+    try:
+        rebuilt = _warm(cache, "second", force_rebuild=True)
+    finally:
+        cache.joints = 1
+    assert rebuilt[0] == key and rebuilt[2]["NUM_VEL"] == 3 != meta["NUM_VEL"]
+    first = grid_rbd.get_robot("probe", cache_dir=cache.cache_dir)
+    assert first.entry == {"cache_key": key, **rebuilt[2]} == grid_rbd.get_robot("second", cache_dir=cache.cache_dir).entry
+
+
+def test_registration_attributes_the_sampled_report_to_its_own_urdf(cache):
+    """The one field a registration states differently by design: the URDF a sampled overlap report is attributed to."""
+    key, so, meta = cache.probe
+    report = {"margin_m": 0.02, "artifact_identity": {"urdf_sha256": "0" * 64, "content": "c"}}
+    record = so.parent / "meta.json"
+    record.write_text(json.dumps(dict(json.loads(record.read_text()), sphere_overlap=report)))
+    data = json.loads(cache.manifest.read_text())
+    mine = dict(report, artifact_identity=dict(report["artifact_identity"], urdf_sha256="1" * 64))
+    data["robots"]["probe"]["sphere_overlap"] = mine
+    cache.manifest.write_text(json.dumps(data))
+    entry = data["robots"]["probe"]
+    assert _cache.registration_reasons(entry, so.parent) == []
+    entry["sphere_overlap"] = dict(mine, margin_m=0.03)
+    assert _cache.registration_reasons(entry, so.parent)[0].startswith("registration:")
+
+
 def test_malformed_entry_under_a_third_name_blocks_neither_robot(cache):
     data = json.loads(cache.manifest.read_text())
     data["robots"].update(ghost=None, phantom=[1])
