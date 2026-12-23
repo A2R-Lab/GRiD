@@ -811,11 +811,13 @@ class BaseDelegateMixin(ConventionMixin):
         """The currently attached tool dict or ``None``."""
         return self._base.tool
 
-    def tool_fext(self, q, wrench, *, joint=None, offset=None):
+    def tool_fext(self, q, wrench, *, joint=None, offset=None, _convention=None):
         """World-aligned tool-tip wrench -> joint-local f_ext ``(B, 6*num_bodies)``,
         ready to pass as ``f_ext=`` to the dynamics. Delegates to the base handle
-        (returns a numpy array). See :py:meth:`grid_rbd.RobotHandle.tool_fext`."""
-        return self._base.tool_fext(q, wrench, joint=joint, offset=offset)
+        (returns a numpy array). ``q`` follows this handle's convention.
+        See :py:meth:`grid_rbd.RobotHandle.tool_fext`."""
+        return self._base.tool_fext(q, wrench, joint=joint, offset=offset,
+                                    _convention=self._resolve_convention(_convention))
 
     @property
     def contact_frames(self):

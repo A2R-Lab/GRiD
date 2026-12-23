@@ -873,7 +873,7 @@ class RobotHandle(ConventionMixin):
         """The currently attached tool dict ``{joint, row, Xtool}`` or ``None``."""
         return getattr(self, "_tool", None)
 
-    def tool_fext(self, q, wrench, *, joint=None, offset=None):
+    def tool_fext(self, q, wrench, *, joint=None, offset=None, _convention=None):
         """Map a world-aligned tool-tip wrench to a joint-local ``f_ext`` array.
 
         ``wrench`` is ``(B, 6)`` = ``[n_w; f_w]`` (moment about the tool tip; world axes)
@@ -884,7 +884,11 @@ class RobotHandle(ConventionMixin):
 
         With a tool attached (via :py:meth:`attach_tool`) the contact body + tip offset
         default to that tool; otherwise pass ``joint`` (a joint name) and ``offset``
-        (the 3-vector tip point in the joint frame). Needs an ``enable_tool`` .so."""
+        (the 3-vector tip point in the joint frame). Needs an ``enable_tool`` .so.
+
+        ``q`` follows the handle's convention. The rows returned are link-frame
+        wrenches in both conventions: under ``output_convention="mujoco"`` pass
+        them on with ``wrench_convention="grid_link_origin"``."""
         if not getattr(self._runner, "has_tool_fext", False):
             raise NotImplementedError(
                 "tool_fext needs an enable_tool .so (re-register with "
@@ -900,6 +904,9 @@ class RobotHandle(ConventionMixin):
         if offset is None:
             offset = np.zeros(3)
         jid = int(self._resolve_ee_jids(joint)[0])
+        if self._mjx_active(_convention):
+            from . import _mujoco
+            q = _mujoco.q_mjx_to_pin(np.asarray(q, dtype=np.float64), True)
         q = np.ascontiguousarray(q, dtype=self._dt)
         w = np.ascontiguousarray(wrench, dtype=self._dt)
         rc = np.ascontiguousarray(np.asarray(offset, dtype=self._dt).reshape(-1)[:3])
