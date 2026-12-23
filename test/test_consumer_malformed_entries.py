@@ -149,7 +149,7 @@ def test_store_record_with_a_field_of_any_shape_loads_or_is_an_artifact_error(st
         loaded = load()
     except Exception as error:      # noqa: BLE001  (the point: which exception)
         assert isinstance(error, artifacts.ArtifactIncompatibleError), repr(error)
-        assert "'example'" in str(error) or "model descriptor" in str(error), str(error)
+        assert "'example'" in str(error) and "'probe'" in str(error), "a refusal names the artifact and its consumer"
         assert "build_artifact" in str(error)
     else:
         # Accepted: then nothing the caller is handed back depends on the changed field's shape.
@@ -165,9 +165,26 @@ def test_store_record_with_a_field_of_any_shape_loads_or_is_an_artifact_error(st
 def test_store_record_that_is_not_a_record_is_an_artifact_error(store, record, content):
     built = store.build("example")
     (built.store_dir / record).write_text(content)
-    with pytest.raises(artifacts.ArtifactIncompatibleError, match="build_artifact"):
+    with pytest.raises(artifacts.ArtifactIncompatibleError, match="'example' of 'probe'.*build_artifact"):
         store.load("example")
     assert _probe(store.build("example"))["nv"] == 7 and _probe(store.load("example"))["nv"] == 7
+
+
+@pytest.mark.parametrize("damage", ["descriptor file", "header", "artifact", "association in the record"])
+def test_refusal_for_the_model_association_names_the_artifact(store, damage):
+    built = store.build("example")
+    if damage == "association in the record":
+        record = built.store_dir / "meta.json"
+        record.write_text(json.dumps({k: v for k, v in json.loads(record.read_text()).items() if k != "model_association"}))
+    else:
+        path = {"descriptor file": built.store_dir / "model_descriptor.json", "header": built.header, "artifact": built.path}[damage]
+        path.write_bytes(b"{}" if damage == "descriptor file" else path.read_bytes() + b" ")
+    with pytest.raises(artifacts.ArtifactIncompatibleError, match="artifact 'example' of 'probe'.*model descriptor.*build_artifact") as refused:
+        store.load("example")
+    assert refused.value.reasons and all("model descriptor" in reason for reason in refused.value.reasons)
+    if damage != "association in the record":       # the artifact in hand still holds the record it was built with
+        with pytest.raises(artifacts.ArtifactIncompatibleError, match="artifact 'example' of 'probe'.*model descriptor.*build_artifact"):
+            built.model_descriptor
 
 
 def test_entry_directory_replaced_by_a_file_is_an_artifact_error(store):

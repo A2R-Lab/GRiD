@@ -98,6 +98,12 @@ def _refusal(reason: str, reasons: Sequence[str] | None = None) -> ArtifactIncom
     return error
 
 
+def _unloadable(consumer: str, name: str, reasons: Sequence[str]) -> ArtifactIncompatibleError:
+    """The refusal of one artifact for these reasons. Every refusal names the artifact and its
+    consumer: a caller that loads several must be able to tell which to build again."""
+    return _refusal(f"artifact {name!r} of {consumer!r} cannot be loaded here: " + "; ".join(reasons), reasons)
+
+
 @dataclass(frozen=True)
 class ConsumerArtifact:
     consumer: str
@@ -117,7 +123,7 @@ class ConsumerArtifact:
         try:
             return validate_model_association(self.store_dir, self.meta, self.path.name)
         except ValueError as exc:
-            raise _refusal(str(exc)) from exc
+            raise _unloadable(self.consumer, self.name, [str(exc)]) from exc
 
 
 # ─── paths ──────────────────────────────────────────────────────────────────
@@ -1123,7 +1129,7 @@ def _load_registered(root: Path, cache_root: Path, consumer: str, name: str, dev
     try:
         validate_model_association(entry_dir, meta, artifact_name, expected_descriptor_id)
     except ValueError as exc:
-        raise _refusal(str(exc)) from exc
+        raise _unloadable(consumer, name, [str(exc)]) from exc
     # The files agree with the record. The record must be the one registered under the name.
     _check_registration(consumer, name, entry, meta)
     return ConsumerArtifact(consumer, name, entry_dir / artifact_name, entry_dir / "grid.cuh", entry_dir,
@@ -1133,7 +1139,7 @@ def _load_registered(root: Path, cache_root: Path, consumer: str, name: str, dev
 def _check_registration(consumer: str, name: str, entry: dict[str, Any], meta: dict[str, Any]) -> None:
     reasons = _registration_reasons(entry, meta)
     if reasons:
-        raise _refusal(f"artifact {name!r} of {consumer!r} cannot be loaded here: " + "; ".join(reasons), reasons)
+        raise _unloadable(consumer, name, reasons)
 
 
 def _checked_records(root: Path, consumer: str, name: str, entry: Any, device) -> tuple[Path, str, dict, dict]:
@@ -1179,7 +1185,7 @@ def _checked_records(root: Path, consumer: str, name: str, entry: Any, device) -
     # entry's address, before the artifact itself is read.
     reasons = reasons or _binding_reasons(entry["content_key"], meta)
     if reasons:
-        raise _refusal(f"artifact {name!r} of {consumer!r} cannot be loaded here: " + "; ".join(reasons), reasons)
+        raise _unloadable(consumer, name, reasons)
     return entry_dir, artifact_name, meta, recorded
 
 
@@ -1197,7 +1203,7 @@ def _compatibility(root: Path, consumer: str, name: str, entry: Any, cuda_arch: 
         try:
             validate_recorded_descriptor(entry_dir, meta)
         except ValueError as exc:
-            raise _refusal(str(exc)) from exc
+            raise _unloadable(consumer, name, [str(exc)]) from exc
         _check_registration(consumer, name, entry, meta)
     except ArtifactIncompatibleError as refusal:
         return {"verdict": "incompatible", "reasons": list(refusal.reasons)}
