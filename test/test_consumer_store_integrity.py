@@ -286,6 +286,29 @@ def test_copy_from_another_build_of_the_same_model_is_rebuilt_for_this_request(s
     _sound_afterwards(store, "one", one.content_key, **request)
 
 
+@pytest.mark.parametrize("lookup", ["pointer", "content key"])
+@pytest.mark.parametrize("differing", ["extra flag", "host compiler", "toolchain version"])
+def test_copy_of_another_build_beside_this_entrys_own_identity_record_is_rebuilt(store, monkeypatch, differing, lookup):
+    """As above, but the identity record of the place is kept (it states this request's compilers
+    and flags), so only what the entry's own record states of its build inputs can tell."""
+    one, other, request = _two_builds(store, differing)
+    wanted = _what_was_built(one)
+    assert wanted != _what_was_built(other)
+    identity = (one.store_dir / "build_inputs.json").read_bytes()
+    _copy_over(store, other, one)
+    (one.store_dir / "build_inputs.json").write_bytes(identity)
+    _name_its_place(one.store_dir)
+    plan = store.build("one", plan_only=True, **request)
+    assert not plan["cached"] and plan["stale_reasons"][0].startswith("build inputs:"), plan["stale_reasons"]
+    with monkeypatch.context() as patch:
+        if lookup == "content key":
+            patch.setattr(artifacts, "keymap_lookup", lambda *a: None)
+        rebuilt = store.build("one", **request)
+    assert rebuilt.compiled and rebuilt.content_key == one.content_key
+    assert _what_was_built(rebuilt) == wanted == _what_was_built(store.load("one"))
+    _sound_afterwards(store, "one", one.content_key, **request)
+
+
 def test_record_that_does_not_state_its_build_inputs_is_relinked_once(store):
     first = store.build("iiwa14", defines=["MODE=1"])
     _edit_record(first.store_dir, defines=None)
