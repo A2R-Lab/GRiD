@@ -213,6 +213,18 @@ def _frame_args(target_jid, reference_frame, num_joints):
     return tj, rf
 
 
+def _check_params_shape(name, q_shape, params_shape, num_bodies):
+    """``params`` of a ``*_wrt_params`` operator: ``10*num_bodies`` wide, with the
+    leading axes of ``q``. The forward value does not read it, so nothing else
+    would notice a wrong shape before a gradient is taken."""
+    width = 10 * num_bodies
+    want = (*q_shape[:-1], width)
+    if tuple(params_shape) != want:
+        raise ValueError(
+            f"{name}: params must have shape {want}: the batch of q and 10*num_bodies = {width} "
+            f"inertial parameters per sample; got {tuple(params_shape)}")
+
+
 def _resolve_frame_args(meta, target_jid, reference_frame, num_joints):
     """Like :func:`_frame_args` but resolves the ``-1`` "use default" sentinels
     to concrete values for the jax/torch DIRECT-kernel FFI path.

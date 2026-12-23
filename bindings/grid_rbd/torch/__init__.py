@@ -64,7 +64,7 @@ from pathlib import Path
 from typing import Any
 
 import grid_rbd as _grid_rbd
-from grid_rbd._handle import RobotHandle, SecondOrderID, SecondOrderFD, _integrator_code
+from grid_rbd._handle import RobotHandle, SecondOrderID, SecondOrderFD, _check_params_shape, _integrator_code
 from .._out_transform import apply_out_layout
 from .._surface_common import BaseDelegateMixin, MujocoDerivativeViewMixin, MujocoViewBase, _external_force_rows, _registered_artifact
 
@@ -1026,6 +1026,7 @@ class TorchRobotHandle(BaseDelegateMixin):
         ``q``/``qd`` gradients are unchanged. Mirrors the JAX
         ``inverse_dynamics_wrt_params`` custom_vjp."""
         self._refuse_world_wrench("inverse_dynamics_wrt_params", f_ext, wrench_convention, None)
+        _check_params_shape("inverse_dynamics_wrt_params", q.shape, getattr(params, "shape", ()), self.num_bodies)
         f_ext = self._prep_f_ext(q, f_ext)
         return self._fns["id_wrt_params"].apply(q, qd, params, float(gravity), f_ext)
 
@@ -1040,6 +1041,7 @@ class TorchRobotHandle(BaseDelegateMixin):
         ``q``/``qd``/``u`` gradients are unchanged. Mirrors the JAX
         ``forward_dynamics_wrt_params`` custom_vjp."""
         self._refuse_world_wrench("forward_dynamics_wrt_params", f_ext, wrench_convention, None)
+        _check_params_shape("forward_dynamics_wrt_params", q.shape, getattr(params, "shape", ()), self.num_bodies)
         f_ext = self._prep_f_ext(q, f_ext)
         return self._fns["fd_wrt_params"].apply(q, qd, u, params, float(gravity), f_ext)
 

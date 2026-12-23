@@ -52,7 +52,7 @@ from typing import Any
 
 import numpy as np
 
-from .._handle import _integrator_code, _resolve_frame_args
+from .._handle import _check_params_shape, _integrator_code, _resolve_frame_args
 from .._surface_common import BaseDelegateMixin, MujocoDerivativeViewMixin, MujocoViewBase, _registered_artifact, _external_force_rows
 
 # 2026-11-03: the MuJoCo-convention integrator_gradient twin's velocity rows
@@ -933,6 +933,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         (q, qd) = self._prep_2d("inverse_dynamics_wrt_params", q, qd)
         import jax.numpy as jnp
         params = jnp.asarray(params, dtype=self._np_dt)
+        _check_params_shape("inverse_dynamics_wrt_params", q.shape, params.shape, self.num_bodies)
         return self._differentiable()["inverse_dynamics_wrt_params"](gravity, q, qd, self._f_ext_or_zeros(q, f_ext), params)
 
     def forward_dynamics_wrt_params(self, q, qd, u, params, *, gravity: float = -9.81, f_ext=None, wrench_convention=None):
@@ -951,6 +952,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         (q, qd, u) = self._prep_2d("forward_dynamics_wrt_params", q, qd, u)
         import jax.numpy as jnp
         params = jnp.asarray(params, dtype=self._np_dt)
+        _check_params_shape("forward_dynamics_wrt_params", q.shape, params.shape, self.num_bodies)
         return self._differentiable()["forward_dynamics_wrt_params"](gravity, q, qd, u, self._f_ext_or_zeros(q, f_ext), params)
 
     def inverse_dynamics_regressor(self, q, qd, qdd=None, *, gravity: float = -9.81,
