@@ -102,7 +102,7 @@ def test_a_file_finder_plugin_adds_nothing(tree, tmp_path):
 def test_the_file_list_of_an_earlier_build_adds_nothing(tree, tmp_path):
     build(tree, tmp_path / "first")
     sources = tree / "grid_rbd.egg-info/SOURCES.txt"
-    sources.write_text(sources.read_text() + "Makefile\ntools/byte_gate.py\n")
+    sources.write_text("\n".join([*sources.read_text().splitlines(), "Makefile", "grid_codegen/README.md"]) + "\n")
     assert tool.differences(tool.members(build(tree, tmp_path / "second")), EXPECTED) == [], HINT
 
 
