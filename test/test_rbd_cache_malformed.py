@@ -301,3 +301,25 @@ def test_pointer_that_is_not_a_content_key_is_no_pointer(cache, content):
     assert outcomes["register"][:2] == (key, so), "found again by its content"
     assert pointer.read_text().strip() == key and _warm(cache, "probe", plan_only=True)["cached"]
     assert cache.compile_calls == built
+
+
+def test_pointer_that_leads_out_of_the_store_is_no_pointer(cache, tmp_path):
+    """A pointer names an entry of its own store by its key. One that spells a path leads to an entry
+    of another cache, a whole and sound one for the same request, which every check of the entry passes."""
+    key, so, _ = cache.probe
+    here, cache.cache_dir = cache.cache_dir, tmp_path / "another cache"
+    try:
+        elsewhere = _warm(cache, "probe")
+    finally:
+        cache.cache_dir = here
+    assert elsewhere[0] == key and elsewhere[1] != so
+    plan = _warm(cache, "probe", plan_only=True)
+    pointer = here / "bykey" / plan["input_key"]
+    import os
+    pointer.write_text(os.path.relpath(elsewhere[1].parent, here / "store") + "\n")
+    assert (here / "store" / pointer.read_text().strip() / "robot.so").samefile(elsewhere[1])
+    assert _cache.keymap_lookup(here, plan["input_key"]) is None
+    again = _warm(cache, "probe")
+    assert again[:2] == (key, so), "the entry of this store, by its key"
+    assert json.loads(cache.manifest.read_text())["robots"]["probe"]["cache_key"] == key
+    assert pointer.read_text().strip() == key
