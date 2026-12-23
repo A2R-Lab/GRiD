@@ -1445,10 +1445,19 @@ class TorchRobotHandle(BaseDelegateMixin):
         return self._op(_convention, "inverse_dynamics_regressor")(
             q, qd, qdd, float(gravity)).reshape(-1, nv, npar)
 
-    def forward_dynamics_parameter_gradient(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, wrench_convention=None):
+    def forward_dynamics_parameter_gradient(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, wrench_convention=None,
+                                            _convention=None):
         """FD inertial-parameter gradient ∂qdd/∂π = -M⁻¹·Y. Returns
-        (B, NV, 10*num_bodies), row-major (NV, 10*NB) per sample."""
-        self._refuse_world_wrench("forward_dynamics_parameter_gradient", f_ext, wrench_convention, None)
+        (B, NV, 10*num_bodies), row-major (NV, 10*NB) per sample.
+
+        With ``output_convention="mujoco"`` (floating base) ``q``/``qd``/``u`` are
+        MuJoCo-convention and the rows are those of ``qacc``: the base-linear rows
+        are in the world frame. A load is not accepted there."""
+        convention = self._resolve_convention(_convention)
+        self._refuse_world_wrench("forward_dynamics_parameter_gradient", f_ext, wrench_convention, convention)
+        if self._mjx_active(convention):
+            self._refuse_mjx_f_ext("forward_dynamics", f_ext, convention)
+            return self._parameter_gradient_mujoco(q, qd, u, gravity, convention)
         op = _resolve_core_op(self._ops, "forward_dynamics_parameter_gradient")
         return self._shape_out("forward_dynamics_parameter_gradient",
                                op(q, qd, u, float(gravity), self._prep_f_ext(q, f_ext)))

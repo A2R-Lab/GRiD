@@ -679,6 +679,18 @@ class BaseDelegateMixin(ConventionMixin):
             return type(result)(*(self._surface_array(value, like) for value in result))
         return self._surface_array(result, like)
 
+    def _parameter_gradient_mujoco(self, q, qd, u, gravity, convention):
+        """``d qacc / d pi`` in MuJoCo coordinates on a floating base:
+        ``-Minv Y(qpos, qvel, qacc)``, with ``qacc`` the forward dynamics of the
+        call. The parameter gradient has no MuJoCo kernel of its own; the three
+        factors are this surface's operators that already work in MuJoCo
+        coordinates, so no second conversion is written here. Multiply and sum,
+        not a matrix product (see ``_vjp_common._contract``)."""
+        qacc = self.forward_dynamics(q, qd, u, gravity=gravity, _convention=convention)
+        regressor = self.inverse_dynamics_regressor(q, qd, qacc, gravity=gravity, _convention=convention)
+        minv = self.minv(q, _convention=convention)
+        return -(minv[..., :, :, None] * regressor[..., None, :, :]).sum(-2)
+
     @staticmethod
     def _host_rows(key, q):
         """``q`` of a method composed on the host, as rows for the numpy handle: one
