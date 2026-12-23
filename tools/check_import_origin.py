@@ -20,8 +20,10 @@ What is checked, in this order:
              wrapper_template.cu equal what the imported generator renders. With --rebuild-in DIR
              the extension is compiled again into DIR and compared byte for byte.
              install: every file the wheel recorded still has its recorded hash. That record cannot
-             show a wheel that was built with a stale extension; give --sources <checkout> (or
-             --expect-core-sha256) to compare the installed extension with the sources.
+             show what the wheel was built from. --sources <checkout> compares every package file
+             that is a copy of a source file with that file, names modules that only one side has,
+             and looks for the messages of _core.cpp in the extension. With --rebuild-in as well the
+             extension is compiled from those sources and compared byte for byte.
              Both: --expect-core-sha256 pins the extension to a known digest. That proves which
              binary is loaded and says nothing about the sources.
 
@@ -164,6 +166,45 @@ def record_mismatches(root):
     return bad, count
 
 
+def source_of(name, sources):
+    """The file of the checkout `sources` that the build copies to `name` in an install, or None."""
+    package, _, rest = name.partition("/")
+    if package == "grid_codegen" and rest.startswith("_data/") and not (sources / name).is_file():
+        kind, _, inner = rest[len("_data/"):].partition("/")
+        folder = {"GLASS": "external/GLASS", "launch_configs": "grid_assets/launch_configs", "licenses": "external"}.get(kind)
+        return sources / folder / inner if folder else None
+    return sources / CHECKOUT_DIRS[package] / rest
+
+
+def against_sources(root, sources):
+    """Compare each package file of an install with its source: (problems, files compared, files without a counterpart).
+
+    The extension has no counterpart here: it is compiled, and only a rebuild compares it."""
+    wrong, compared, alone, installed = [], 0, [], set()
+    for package in PACKAGES:
+        for path in sorted((root / package).rglob("*")):
+            name = path.relative_to(root).as_posix()
+            if not path.is_file() or path.suffix == ".pyc" or path == find_extension(root / "grid_rbd"):
+                continue
+            installed.add(name)
+            source = source_of(name, sources)
+            if source is None:
+                alone.append(name)
+            elif not source.is_file():
+                wrong.append(f"not in the sources: {name}")
+            else:
+                compared += 1
+                if source.read_bytes() != path.read_bytes():
+                    wrong.append(f"differ: {name}")
+    for package in PACKAGES:      # the peers ship their top-level modules only
+        base = sources / CHECKOUT_DIRS[package]
+        for path in sorted(base.rglob("*.py") if package.startswith("grid_") else base.glob("*.py")):
+            name = f"{package}/{path.relative_to(base).as_posix()}"
+            if name not in installed:
+                wrong.append(f"not installed: {name}")
+    return wrong, compared, alone
+
+
 def generated_drift(root):
     """Run both generators' drift checks with the grid_codegen of the checkout.
 
@@ -194,8 +235,8 @@ def main(argv=None):
     ap.add_argument("--expect-version")
     ap.add_argument("--expect-core-sha256", help="full digest or a prefix of at least 8 hex digits")
     ap.add_argument("--warn-version", action="store_true", help="report a version mismatch without failing")
-    ap.add_argument("--rebuild-in", type=Path, help="checkout only: compile _core again into this empty directory and compare bytes")
-    ap.add_argument("--sources", type=Path, help="install only: the checkout the wheel was built from; its _core.cpp and templates are compared with the installed files")
+    ap.add_argument("--rebuild-in", type=Path, help="compile _core again, from the checkout or from --sources, into this empty directory and compare bytes")
+    ap.add_argument("--sources", type=Path, help="install only: the checkout the wheel was built from; the installed files are compared with it")
     ap.add_argument("--accept-older-extension", action="store_true",
                     help="checkout only: go on with an extension older than _core.cpp. The verdict says what stays open")
     ap.add_argument("--skip-generated", action="store_true")
@@ -208,11 +249,13 @@ def main(argv=None):
     if kind is None:
         rep.add("FAIL", "root", f"{root} is neither a GRiD checkout nor a directory holding an installed grid_rbd")
         return finish(rep, args)
-    misplaced = [flag for flag, value, wanted in (("--rebuild-in", args.rebuild_in, "checkout"),
-                                                              ("--accept-older-extension", args.accept_older_extension, "checkout"), ("--sources", args.sources, "install"))
+    misplaced = [flag for flag, value, wanted in (("--accept-older-extension", args.accept_older_extension, "checkout"), ("--sources", args.sources, "install"))
                  if value and kind != wanted]
     if misplaced:      # never let a check that was asked for pass by not running
         rep.add("FAIL", "options", f"{' and '.join(misplaced)} does not apply to a root that is a {kind}")
+        return finish(rep, args)
+    if kind == "install" and args.rebuild_in and not args.sources:
+        rep.add("FAIL", "options", "--rebuild-in needs --sources when the root is an install: there is nothing to compile in it")
         return finish(rep, args)
 
     # origin: nothing is imported until every package resolves inside the root
@@ -281,9 +324,14 @@ def main(argv=None):
             rep.add("FAIL" if missing else "PASS", "extension strings",
                     (f"{len(missing)} of {total} strings of {src} are not in the installed binary, so the wheel was built from other sources; first: "
                      + " | ".join(repr(x[:70]) for x in missing[:3])) if missing else f"all {total} strings of {src} present in the installed binary")
-            for name in ("wrapper_template.cu", "wrapper_common.cuh"):
-                same = sha256(args.sources.resolve() / "bindings/grid_rbd" / name) == sha256(want["grid_rbd"] / name)
-                rep.add("PASS" if same else "FAIL", f"template {name} against sources", "equal" if same else "differs from the checkout")
+            wrong, compared, alone = against_sources(root, args.sources.resolve())
+            rep.add("FAIL" if wrong else "PASS", "files against sources",
+                    f"{len(wrong)} problem(s): " + "; ".join(wrong[:8]) if wrong else
+                    f"{compared} equal; {len(alone)} without a counterpart" + (f": {', '.join(alone)}" if alone else ""))
+            if not wrong:
+                rep.established.append("installed files equal the sources")
+        else:
+            rep.open.append("that the installed files are those of any sources (--sources compares them)")
     else:
         src = root / "bindings/src/_core.cpp"
         older = core_path.stat().st_mtime_ns < src.stat().st_mtime_ns
@@ -301,17 +349,17 @@ def main(argv=None):
             rep.add("FAIL" if drift else "PASS", "generated regions", "; ".join(drift) if drift else "_core.cpp and wrapper_template.cu equal the generator's output")
         else:
             rep.open.append("that the generated regions are current (--skip-generated)")
-        if args.rebuild_in:
-            if args.rebuild_in.exists() and any(args.rebuild_in.iterdir()):
-                rep.add("FAIL", "rebuild", f"{args.rebuild_in} is not empty")
+    if args.rebuild_in:
+        if args.rebuild_in.exists() and any(args.rebuild_in.iterdir()):
+            rep.add("FAIL", "rebuild", f"{args.rebuild_in} is not empty")
+        else:
+            digest, where_built = rebuild(root if kind == "checkout" else args.sources.resolve(), args.rebuild_in)
+            if digest is None:
+                rep.add("FAIL", "rebuild", f"compile failed: {where_built}")
             else:
-                digest, where_built = rebuild(root, args.rebuild_in)
-                if digest is None:
-                    rep.add("FAIL", "rebuild", f"compile failed: {where_built}")
-                else:
-                    rep.add("PASS" if digest == core_sha else "FAIL", "rebuild", f"fresh build {digest[:16]} {'equals' if digest == core_sha else 'DIFFERS from'} imported {core_sha[:16]}")
-                    if digest == core_sha:
-                        rep.established.append("matches a rebuild of these sources")
+                rep.add("PASS" if digest == core_sha else "FAIL", "rebuild", f"fresh build {digest[:16]} {'equals' if digest == core_sha else 'DIFFERS from'} imported {core_sha[:16]}")
+                if digest == core_sha:
+                    rep.established.append("matches a rebuild of these sources")
     if rep.failed() and kind == "checkout":
         print("Rebuild the extension from this checkout: <python> setup.py build_ext --inplace")
     return finish(rep, args)

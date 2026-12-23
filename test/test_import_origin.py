@@ -86,13 +86,25 @@ def site(tmp_path):
     """The packages and the record of an installed wheel."""
     folder = tmp_path / "site"
     copy_packages({n: folder / n for n in origin.PACKAGES})
-    info = metadata(folder)
-    record = []
-    for path in sorted(p for p in folder.rglob("*") if p.is_file()):
-        digest = base64.urlsafe_b64encode(hashlib.sha256(path.read_bytes()).digest()).rstrip(b"=").decode()
-        record.append(f"{path.relative_to(folder).as_posix()},sha256={digest},{path.stat().st_size}")
-    (info / "RECORD").write_text("\n".join([*record, f"{info.name}/RECORD,,"]) + "\n")
+    bundle = folder / "grid_codegen/_data"      # what the build adds, one file of each kind
+    for name, source in (("GLASS/glass.cuh", "external/GLASS/glass.cuh"), ("licenses/GLASS/LICENSE", "external/GLASS/LICENSE"),
+                         ("launch_configs/iiwa14/rtx5090_sm120.json", "grid_assets/launch_configs/iiwa14/rtx5090_sm120.json")):
+        (bundle / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / source, bundle / name)
+    (bundle / "provenance.json").write_text("{}")
+    metadata(folder)
+    rewrite_record(folder)
     return folder
+
+
+def rewrite_record(site):
+    """Make the wheel's record vouch for the files as they are now, as a wheel built from them would."""
+    info, = site.glob("*.dist-info")
+    lines = []
+    for path in sorted(p for p in site.rglob("*") if p.is_file() and p.name != "RECORD" and "__pycache__" not in p.parts):
+        digest = base64.urlsafe_b64encode(hashlib.sha256(path.read_bytes()).digest()).rstrip(b"=").decode()
+        lines.append(f"{path.relative_to(site).as_posix()},sha256={digest},{path.stat().st_size}")
+    (info / "RECORD").write_text("\n".join([*lines, f"{info.name}/RECORD,,"]) + "\n")
 
 
 def make_stale(library):
@@ -101,6 +113,13 @@ def make_stale(library):
     data = library.read_bytes()
     message = max((s for s in wanted if s.encode() in data), key=len).encode()
     library.write_bytes(data.replace(message, b"#" + message[1:]))
+
+
+def copying_setup(library):
+    """A setup.py whose build is a copy: these tests check the comparison, not the compiler."""
+    return ("import shutil, sys\nfrom pathlib import Path\n"
+            "lib = Path(sys.argv[sys.argv.index('--build-lib') + 1]) / 'grid_rbd'\nlib.mkdir(parents=True)\n"
+            f"shutil.copy({str(library)!r}, lib / {SO!r})\n")
 
 
 # ---- the right copy ----
@@ -115,7 +134,44 @@ def test_checkout_passes(checkout, tmp_path):
 def test_installed_wheel_passes_and_equals_its_sources(site, tmp_path):
     rc, out = guard(site, "--sources", ROOT, path=[site], cwd=tmp_path)
     assert rc == 0 and rows(out, "PASS installed files") and rows(out, "PASS extension strings"), out
-    assert len(rows(out, "PASS template")) == 4, out
+    (line,) = rows(out, "PASS files against sources")
+    assert "1 without a counterpart: grid_codegen/_data/provenance.json" in line, out
+    assert "installed files equal the sources" in "".join(rows(out, "ESTABLISHED")), out
+
+
+@pytest.mark.parametrize("name", ["grid_rbd/_memory.py", "grid_rbd/wrapper_template.cu", "grid_codegen/memory_plan.py",
+                                  "URDFParser/URDFParser.py", "grid_codegen/_data/GLASS/glass.cuh",
+                                  "grid_codegen/_data/launch_configs/iiwa14/rtx5090_sm120.json"])
+def test_a_wheel_built_from_other_files_is_caught_by_the_sources(site, tmp_path, name):
+    with open(site / name, "a") as target:
+        target.write("\n")
+    rewrite_record(site)
+    rc, out = guard(site, path=[site], cwd=tmp_path)
+    assert rc == 0 and "that the installed files are those of any sources" in "".join(rows(out, "NOT ESTABLISHED")), out
+    rc, out = guard(site, "--sources", ROOT, path=[site], cwd=tmp_path)
+    assert rc == 1 and f"differ: {name}" in "".join(rows(out, "FAIL files against sources")), out
+
+
+def test_a_module_or_a_source_file_that_only_one_side_has(site, tmp_path):
+    (site / "grid_codegen/memory_plan.py").unlink()
+    (site / "grid_rbd/scratch.py").write_text("")
+    rewrite_record(site)
+    rc, out = guard(site, "--sources", ROOT, path=[site], cwd=tmp_path)
+    (line,) = rows(out, "FAIL files against sources")
+    assert rc == 1 and "not installed: grid_codegen/memory_plan.py" in line and "not in the sources: grid_rbd/scratch.py" in line, out
+
+
+def test_a_rebuild_decides_for_an_install_too(checkout, site, tmp_path):
+    shutil.copy2(CORE, tmp_path / "fresh.so")
+    (checkout.root / "setup.py").write_text(copying_setup(tmp_path / "fresh.so"))
+    for part in ("external/GLASS/glass.cuh", "external/GLASS/LICENSE", "grid_assets/launch_configs/iiwa14/rtx5090_sm120.json"):
+        (checkout.root / part).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / part, checkout.root / part)
+    rc, out = guard(site, "--sources", checkout.root, "--rebuild-in", tmp_path / "one", path=[site], cwd=tmp_path)
+    assert rc == 0 and "matches a rebuild of these sources" in "".join(rows(out, "ESTABLISHED")), out
+    make_stale(tmp_path / "fresh.so")
+    rc, out = guard(site, "--sources", checkout.root, "--rebuild-in", tmp_path / "two", path=[site], cwd=tmp_path)
+    assert rc == 1 and "DIFFERS" in "".join(rows(out, "FAIL rebuild")), out
 
 
 # ---- a wrong copy ----
@@ -211,13 +267,9 @@ def test_a_digest_pin_and_a_too_short_one(checkout, tmp_path):
 
 
 def test_a_rebuild_compares_bytes_and_settles_the_file_time(checkout, tmp_path):
-    """The build is replaced by a copy here: this checks the comparison, not the compiler."""
     fresh = tmp_path / "fresh.so"
     shutil.copy2(CORE, fresh)
-    (checkout.root / "setup.py").write_text(
-        "import shutil, sys\nfrom pathlib import Path\n"
-        "lib = Path(sys.argv[sys.argv.index('--build-lib') + 1]) / 'grid_rbd'\nlib.mkdir(parents=True)\n"
-        f"shutil.copy({str(fresh)!r}, lib / {SO!r})\n")
+    (checkout.root / "setup.py").write_text(copying_setup(fresh))
     checkout.age_source(+10)
     rc, out = guard(checkout.root, "--skip-generated", "--rebuild-in", tmp_path / "one", path=checkout.path, cwd=tmp_path)
     assert rc == 0 and "equals" in "".join(rows(out, "PASS rebuild")) and rows(out, "WARN extension age"), out
@@ -247,10 +299,8 @@ def test_an_installed_file_that_changed_since_the_install(site, tmp_path, change
 
 def test_a_wheel_built_with_a_stale_extension_needs_the_sources_to_be_caught(site, tmp_path):
     """`python -m build --wheel` in a used tree ships what build/ holds, and RECORD then vouches for it."""
-    library, record = site / "grid_rbd" / SO, next(site.glob("*.dist-info")) / "RECORD"
-    make_stale(library)
-    digest = base64.urlsafe_b64encode(hashlib.sha256(library.read_bytes()).digest()).rstrip(b"=").decode()
-    record.write_text(re.sub(rf"(grid_rbd/{re.escape(SO)},sha256=)[^,]+", rf"\g<1>{digest}", record.read_text()))
+    make_stale(site / "grid_rbd" / SO)
+    rewrite_record(site)
     rc, out = guard(site, path=[site], cwd=tmp_path)
     assert rc == 0 and rows(out, "PASS installed files"), out
     rc, out = guard(site, "--sources", ROOT, path=[site], cwd=tmp_path)
@@ -289,4 +339,4 @@ def test_an_option_for_the_other_kind_of_root_is_refused(checkout, site, tmp_pat
     rc, out = guard(checkout.root, "--sources", ROOT, path=checkout.path, cwd=tmp_path)
     assert rc == 1 and "--sources does not apply" in "".join(rows(out, "FAIL options")), out
     rc, out = guard(site, "--rebuild-in", tmp_path / "new", path=[site], cwd=tmp_path)
-    assert rc == 1 and "--rebuild-in does not apply" in "".join(rows(out, "FAIL options")), out
+    assert rc == 1 and "--rebuild-in needs --sources" in "".join(rows(out, "FAIL options")), out
