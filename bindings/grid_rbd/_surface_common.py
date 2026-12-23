@@ -824,12 +824,12 @@ class BaseDelegateMixin(ConventionMixin):
         """The registered contact frames ``[{name, jid, offset}]`` or ``None``."""
         return self._base.contact_frames
 
-    def contact_fext(self, q, f_c):
+    def contact_fext(self, q, f_c, *, _convention=None):
         """Per-registered-contact-frame world-aligned wrenches -> joint-local f_ext
         ``(B, 6*num_bodies)``, ready to pass as ``f_ext=`` to the dynamics ops.
-        Delegates to the base handle (returns a numpy array). See
-        :py:meth:`grid_rbd.RobotHandle.contact_fext`."""
-        return self._base.contact_fext(q, f_c)
+        Delegates to the base handle (returns a numpy array). ``q`` follows this
+        handle's convention. See :py:meth:`grid_rbd.RobotHandle.contact_fext`."""
+        return self._base.contact_fext(q, f_c, _convention=self._resolve_convention(_convention))
 
     def close(self) -> None:
         """Release the underlying .so handle (delegates to the base RobotHandle).

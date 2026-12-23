@@ -921,7 +921,7 @@ class RobotHandle(ConventionMixin):
         order == the ``contact_fext`` ``f_c`` column order) or ``None``."""
         return self._meta.get("contact_frames")
 
-    def contact_fext(self, q, f_c):
+    def contact_fext(self, q, f_c, *, _convention=None):
         """Map per-contact-frame world-aligned wrenches to joint-local ``f_ext``.
 
         ``f_c`` is ``(B, 6*num_contact_frames)``: per registered frame (in
@@ -931,12 +931,19 @@ class RobotHandle(ConventionMixin):
         ``(B, 6*num_bodies)`` joint-local f_ext ready to pass as ``f_ext=`` to
         :py:meth:`inverse_dynamics` / :py:meth:`forward_dynamics` /
         :py:meth:`aba` and their gradients — e.g. stance-foot reaction forces
-        on a quadruped/humanoid. Needs a ``contact_frames=[...]`` .so."""
+        on a quadruped/humanoid. Needs a ``contact_frames=[...]`` .so.
+
+        ``q`` follows the handle's convention. The rows returned are link-frame
+        wrenches in both conventions: under ``output_convention="mujoco"`` pass
+        them on with ``wrench_convention="grid_link_origin"``."""
         frames = self._meta.get("contact_frames")
         if not frames or not getattr(self._runner, "has_contact_fext", False):
             raise NotImplementedError(
                 "contact_fext needs a contact_frames .so (re-register with "
                 "register_robot(..., contact_frames=[...], force_rebuild=True)).")
+        if self._mjx_active(_convention):
+            from . import _mujoco
+            q = _mujoco.q_mjx_to_pin(np.asarray(q, dtype=np.float64), True)
         q = np.ascontiguousarray(q, dtype=self._dt)
         fc = np.ascontiguousarray(f_c, dtype=self._dt)
         raw = self._runner.contact_fext(q, fc)          # (B, 6*num_bodies)

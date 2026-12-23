@@ -25,7 +25,7 @@ from grid_rbd import conventions
 from grid_rbd._compile import generate_grid_cuh
 
 BATCH = 3
-CONVERTED = ["fk_batched", "tool_fext"]
+CONVERTED = ["fk_batched", "tool_fext", "contact_fext"]
 ROBOTS = {"go2": True, "iiwa14": False}        # model -> floating base
 
 
