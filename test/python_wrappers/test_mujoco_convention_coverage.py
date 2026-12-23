@@ -249,3 +249,33 @@ def test_inverse_dynamics_wrt_params(pair, state):
     arrays = _device(backend, state["qpos"], state["qvel"], state["params"])
     _converted_or_refused(lambda: mujoco.inverse_dynamics_wrt_params(*arrays), mujoco.inverse_dynamics(*arrays[:2]))
 
+
+# ── the same six through ``handle.mujoco`` ────────────────────────────────────
+
+VIEW_CASES = [("numpy", "fk_batched")] + [
+    (backend, method) for backend in ("numpy", "jax", "torch") for method in ("tool_fext", "contact_fext")] + [
+    (backend, method) for backend in ("jax", "torch") for method in (
+        "forward_dynamics_parameter_gradient", "forward_dynamics_wrt_params", "inverse_dynamics_wrt_params")]
+
+
+@pytest.mark.parametrize("pair,method", VIEW_CASES, indirect=["pair"])
+def test_the_view_gives_what_the_handle_with_the_convention_gives(pair, method, state):
+    """``standard.mujoco.<method>`` and ``<method>`` on a handle with ``output_convention="mujoco"``: bit for bit."""
+    backend, standard, mujoco = pair
+    arguments = {"fk_batched": ("qpos",), "tool_fext": ("qpos", "wrench"), "contact_fext": ("qpos", "f_c"),
+                 "forward_dynamics_parameter_gradient": ("qpos", "qvel", "qfrc"),
+                 "forward_dynamics_wrt_params": ("qpos", "qvel", "qfrc", "params"),
+                 "inverse_dynamics_wrt_params": ("qpos", "qvel", "params")}[method]
+    host_only = method in ("fk_batched", "tool_fext", "contact_fext")
+    arrays = [state[name] for name in arguments] if host_only else _device(backend, *(state[name] for name in arguments))
+    options = TOOL if method == "tool_fext" else {}
+    view, handle = getattr(standard.mujoco, method), getattr(mujoco, method)
+    result, answer = _host(view(*arrays, **options)), _host(handle(*arrays, **options))
+    assert np.abs(answer).max() > 0 and np.array_equal(result, answer)
+    # Under the convention already, the view changes nothing; and it leaves the standard handle standard.
+    assert np.array_equal(_host(getattr(mujoco.mujoco, method)(*arrays, **options)), answer)
+    assert standard.output_convention == "pinocchio"
+    if method.endswith("_wrt_params"):
+        (weights,) = _device(backend, state["weights"])
+        assert np.array_equal(_host(_parameter_gradient(backend, view, weights, *arrays)),
+                              _host(_parameter_gradient(backend, handle, weights, *arrays)))

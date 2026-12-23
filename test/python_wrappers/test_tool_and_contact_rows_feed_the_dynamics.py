@@ -120,3 +120,29 @@ def test_rows_fed_as_f_ext_give_the_standard_dynamics_in_mujoco_coordinates(robo
         worst = np.abs(got - answer).max() / np.abs(answer).max()
         print(f"MEASURED {backend} {robot['dtype']} {method} forward dynamics: {worst:.3g}")
         assert worst <= LIMIT[robot["dtype"]]
+
+
+@pytest.mark.parametrize("method", ["tool_fext", "contact_fext"])
+@pytest.mark.parametrize("backend", ["numpy", "jax", "torch"])
+def test_the_same_through_the_mujoco_view_of_a_standard_handle(robot, backend, method):
+    """``handle.mujoco.inverse_dynamics(..., f_ext=handle.mujoco.tool_fext(...))``, the handle itself left standard."""
+    if backend != "numpy":
+        pytest.importorskip(backend)
+    real, standard = robot["real"], robot["standard"]
+    scope = contextlib.nullcontext()
+    if backend == "jax" and robot["dtype"] == "float64":
+        import jax
+        scope = jax.enable_x64()
+    with scope:
+        handle = grid_rbd.get_robot(NAMES[robot["dtype"]], backend=backend)
+        load = (robot["wrench"].astype(real), TOOL) if method == "tool_fext" else (robot["f_c"].astype(real), {})
+        q, qpos = robot["q"].astype(real), robot["qpos"].astype(real)
+        link_rows = getattr(standard, method)(q, load[0], **load[1])
+        torque = _host(standard.inverse_dynamics(q, robot["v"].astype(real), robot["a"].astype(real), f_ext=link_rows))
+        answer = robot["rows"](conventions.v_to_mujoco, robot["q"], torque)
+        (rows,) = _device(backend, real, np.asarray(getattr(handle.mujoco, method)(qpos, load[0], **load[1])))
+        got = _host(handle.mujoco.inverse_dynamics(*_device(backend, real, robot["qpos"], robot["qvel"], robot["qacc"]), f_ext=rows))
+        assert handle.output_convention == "pinocchio"
+        worst = np.abs(got - answer).max() / np.abs(answer).max()
+        print(f"MEASURED view {backend} {robot['dtype']} {method}: {worst:.3g}")
+        assert worst <= LIMIT[robot["dtype"]]

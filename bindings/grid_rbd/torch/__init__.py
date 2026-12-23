@@ -66,7 +66,7 @@ from typing import Any
 import grid_rbd as _grid_rbd
 from grid_rbd._handle import RobotHandle, SecondOrderID, SecondOrderFD, _check_params_shape, _integrator_code
 from .._out_transform import apply_out_layout
-from .._surface_common import BaseDelegateMixin, MujocoDerivativeViewMixin, MujocoViewBase, _external_force_rows, _registered_artifact
+from .._surface_common import BaseDelegateMixin, MujocoDerivativeViewMixin, MujocoParameterViewMixin, MujocoViewBase, _external_force_rows, _registered_artifact
 
 # 2026-11-03: the MuJoCo-convention integrator_gradient twin's velocity rows
 # (d qd_{k+1} / dq, d qd_{k+1} / dqd) disagree with finite differences of the
@@ -711,7 +711,7 @@ class GraphCallable:
 # ─── mjx view ────────────────────────────────────────────────────────────────
 
 
-class _TorchMujocoView(MujocoDerivativeViewMixin, MujocoViewBase):
+class _TorchMujocoView(MujocoDerivativeViewMixin, MujocoParameterViewMixin, MujocoViewBase):
     """MuJoCo-native, autograd-aware view over a :class:`TorchRobotHandle`
     (``handle.mujoco``). Method surface shared with the jax view via
     grid_rbd._surface_common; the differentiable methods (inverse_dynamics/

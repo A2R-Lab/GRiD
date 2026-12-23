@@ -263,9 +263,14 @@ class _MujocoView(MujocoDerivativeViewMixin, MujocoViewBase):
     centroidal/energy (now on MujocoViewBase), and the derivative / kinematics
     / integrator / plant methods (MujocoDerivativeViewMixin) — matching the
     jax/torch views method-for-method. Derivative methods need a .so built
-    with the mjx kernel twins on a floating base (clear error otherwise)."""
+    with the mjx kernel twins on a floating base (clear error otherwise).
+    ``fk_batched`` is on this view only, as it is on this handle only."""
 
     __slots__ = ()
+
+    def fk_batched(self, qpos, *, use_warp: bool = False):
+        """Batched end-effector pose ``[xyz, wxyz]`` from mjx-convention qpos."""
+        return self._h.fk_batched(qpos, use_warp=use_warp, _convention="mujoco")
 
 
 

@@ -54,7 +54,7 @@ from typing import Any
 import numpy as np
 
 from .._handle import _check_params_shape, _integrator_code, _resolve_frame_args
-from .._surface_common import BaseDelegateMixin, MujocoDerivativeViewMixin, MujocoViewBase, _registered_artifact, _external_force_rows
+from .._surface_common import BaseDelegateMixin, MujocoDerivativeViewMixin, MujocoParameterViewMixin, MujocoViewBase, _registered_artifact, _external_force_rows
 
 # 2026-11-03: the MuJoCo-convention integrator_gradient twin's velocity rows
 # (d qd_{k+1} / dq, d qd_{k+1} / dqd) disagree with finite differences of the
@@ -230,7 +230,7 @@ def _params_guard():
 # ─── mjx view ────────────────────────────────────────────────────────────────
 
 
-class _JaxMujocoView(MujocoDerivativeViewMixin, MujocoViewBase):
+class _JaxMujocoView(MujocoDerivativeViewMixin, MujocoParameterViewMixin, MujocoViewBase):
     """MuJoCo-native, differentiable view over a :class:`JaxRobotHandle`
     (``handle.mujoco``). Method surface shared with the torch view via
     grid_rbd._surface_common; each method stays ``jax.grad``/``jax.vmap``-able

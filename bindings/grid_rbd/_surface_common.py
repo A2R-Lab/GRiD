@@ -1,6 +1,6 @@
 """Shared machinery for the numpy/jax/torch robot-handle surfaces (C3 fold).
 
-Three mixins, each previously hand-copied per surface:
+Four mixins, shared by the surfaces:
 
 - :class:`MujocoViewBase` — the ``handle.mujoco`` view's shared core: MuJoCo
   parameter names, the mjx output convention applied PER CALL (an explicit
@@ -10,6 +10,8 @@ Three mixins, each previously hand-copied per surface:
 - :class:`MujocoDerivativeViewMixin` — the derivative / kinematics / integrator
   / plant-cost view methods (all THREE views compose it since the A4 roster
   unification, 2026-09-09 — the numpy view used to expose only values).
+- :class:`MujocoParameterViewMixin` — the inertial-parameter operators of the
+  jax and torch views (the numpy handle has none).
 - :class:`BaseDelegateMixin` — jax/torch handle methods that pure-delegate to
   the underlying numpy :class:`~grid_rbd._handle.RobotHandle` (``self._base``):
   tool welding, runtime parameter tables, thread-count control, metadata.
@@ -195,6 +197,15 @@ class MujocoDerivativeViewMixin:
         """Derivatives of the dynamics with respect to ``xfrc_applied`` rows held fixed in the world."""
         return self._h.xfrc_gradient(qpos, point=point, _convention="mujoco")
 
+    # ── loads of a tool and of the registered contacts ────────────────────
+    def tool_fext(self, qpos, wrench, *, joint=None, offset=None):
+        """World-aligned tool-tip wrench to ``xfrc_applied`` rows at ``qpos``, ready to pass as ``f_ext=`` to this view."""
+        return self._h.tool_fext(qpos, wrench, joint=joint, offset=offset, _convention="mujoco")
+
+    def contact_fext(self, qpos, f_c):
+        """World-aligned contact wrenches to ``xfrc_applied`` rows at ``qpos``, ready to pass as ``f_ext=`` to this view."""
+        return self._h.contact_fext(qpos, f_c, _convention="mujoco")
+
     def quadratic_state_cost(self, x, x_des, Q):
         """Quadratic state cost (value/grad/GN-hess) in the mjx convention."""
         return self._h.quadratic_state_cost(x, x_des, Q, _convention="mujoco")
@@ -210,6 +221,25 @@ class MujocoDerivativeViewMixin:
     def momentum_cost(self, qpos, qvel, h_des, W):
         """Centroidal-momentum tracking cost in the mjx convention."""
         return self._h.momentum_cost(qpos, qvel, h_des, W, _convention="mujoco")
+
+
+class MujocoParameterViewMixin:
+    """The inertial-parameter operators of the jax and torch ``handle.mujoco``
+    views. The numpy handle does not have them, so its view does not either."""
+
+    __slots__ = ()
+
+    def forward_dynamics_parameter_gradient(self, qpos, qvel, qfrc, *, gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com"):
+        """∂qacc/∂π in the mjx convention. A load is not accepted on a floating base."""
+        return self._h.forward_dynamics_parameter_gradient(qpos, qvel, qfrc, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, _convention="mujoco")
+
+    def inverse_dynamics_wrt_params(self, qpos, qvel, params, *, gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com"):
+        """Bias at zero ``qacc``, differentiable in ``params``, ``qpos`` and ``qvel``. A load is not accepted on a floating base."""
+        return self._h.inverse_dynamics_wrt_params(qpos, qvel, params, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, _convention="mujoco")
+
+    def forward_dynamics_wrt_params(self, qpos, qvel, qfrc, params, *, gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com"):
+        """qacc, differentiable in ``params``, ``qpos``, ``qvel`` and ``qfrc``. A load is not accepted on a floating base."""
+        return self._h.forward_dynamics_wrt_params(qpos, qvel, qfrc, params, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, _convention="mujoco")
 
 
 # Methods of the MuJoCo interfaces that return a state ``[q; qd]``. Every other
