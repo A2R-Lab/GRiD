@@ -2103,7 +2103,7 @@ extern "C" int grid_rbd_frame_jacobian(long long ctx_id, const T* q, T* out, int
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
-    if (target_jid < -1 || target_jid >= grid::NUM_JOINTS) return 1;
+    if (target_jid < -1 || target_jid >= grid::NUM_BODIES) return 16;
     pack_q_qd_u(g_ctx, q, /*qd=*/q, /*u=*/nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);
     // -1 per arg => "use default" (leaf-EE / LWA); the host resolves each
     // INDEPENDENTLY, so a default target with an explicit frame is honored.
@@ -2124,7 +2124,7 @@ extern "C" int grid_rbd_frame_jacobian_dot(long long ctx_id, const T* q, const T
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
-    if (target_jid < -1 || target_jid >= grid::NUM_JOINTS) return 1;
+    if (target_jid < -1 || target_jid >= grid::NUM_BODIES) return 16;
     pack_q_qd_u(g_ctx, q, qd, nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);
     // -1 per arg => "use default" (leaf-EE / LWA); the host resolves each
     // INDEPENDENTLY, so a default target with an explicit frame is honored.
@@ -2163,7 +2163,7 @@ extern "C" int grid_rbd_frame_velocity(long long ctx_id, const T* q, const T* qd
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
-    if (target_jid < -1 || target_jid >= grid::NUM_JOINTS) return 1;
+    if (target_jid < -1 || target_jid >= grid::NUM_BODIES) return 16;
     pack_q_qd_u(g_ctx, q, qd, nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);
     // -1 per arg => "use default" (leaf-EE / LWA); the host resolves each
     // INDEPENDENTLY, so a default target with an explicit frame is honored.
@@ -2184,7 +2184,7 @@ extern "C" int grid_rbd_frame_acceleration(long long ctx_id, const T* q, const T
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
-    if (target_jid < -1 || target_jid >= grid::NUM_JOINTS) return 1;
+    if (target_jid < -1 || target_jid >= grid::NUM_BODIES) return 16;
     pack_q_qd_u(g_ctx, q, qd, qdd, batch, grid::NUM_JOINTS, grid::NUM_VEL);
     // -1 per arg => "use default" (leaf-EE / LWA); the host resolves each
     // INDEPENDENTLY, so a default target with an explicit frame is honored.
@@ -2205,7 +2205,7 @@ extern "C" int grid_rbd_frame_velocity_gradient(long long ctx_id, const T* q, co
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
-    if (target_jid < -1 || target_jid >= grid::NUM_JOINTS) return 1;
+    if (target_jid < -1 || target_jid >= grid::NUM_BODIES) return 16;
     pack_q_qd_u(g_ctx, q, qd, nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);
     // -1 per arg => "use default" (leaf-EE / LWA); the host resolves each
     // INDEPENDENTLY, so a default target with an explicit frame is honored.
@@ -2226,7 +2226,7 @@ extern "C" int grid_rbd_frame_acceleration_gradient(long long ctx_id, const T* q
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
-    if (target_jid < -1 || target_jid >= grid::NUM_JOINTS) return 1;
+    if (target_jid < -1 || target_jid >= grid::NUM_BODIES) return 16;
     pack_q_qd_u(g_ctx, q, qd, qdd, batch, grid::NUM_JOINTS, grid::NUM_VEL);
     // -1 per arg => "use default" (leaf-EE / LWA); the host resolves each
     // INDEPENDENTLY, so a default target with an explicit frame is honored.
@@ -2769,7 +2769,7 @@ extern "C" int grid_rbd_end_effector_pose_runtime(long long ctx_id, const T* q, 
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
-    if (target_jid < 0 || target_jid >= grid::NUM_JOINTS) return 1;
+    if (target_jid < 0 || target_jid >= grid::NUM_BODIES) return 16;
     pack_q_qd_u(g_ctx, q, /*qd=*/q, /*u=*/nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);
     // stage the runtime offset (frame origin when offset==nullptr):
     // offset is the 4x4 col-major SE(3) tool/tip transform (16 floats); identity => frame origin.
@@ -2795,7 +2795,7 @@ extern "C" int grid_rbd_end_effector_pose_gradient_runtime(long long ctx_id, con
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
-    if (target_jid < 0 || target_jid >= grid::NUM_JOINTS) return 1;
+    if (target_jid < 0 || target_jid >= grid::NUM_BODIES) return 16;
     pack_q_qd_u(g_ctx, q, /*qd=*/q, /*u=*/nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);
     // stage the runtime offset (frame origin when offset==nullptr):
     // offset is the 4x4 col-major SE(3) tool/tip transform (16 floats); identity => frame origin.
@@ -3055,7 +3055,7 @@ extern "C" int grid_rbd_frame_jacobian_mujoco(long long ctx_id, const T* q, T* o
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
-    if (target_jid < -1 || target_jid >= grid::NUM_JOINTS) return 1;
+    if (target_jid < -1 || target_jid >= grid::NUM_BODIES) return 16;
     pack_q_qd_u(g_ctx, q, /*qd=*/q, /*u=*/nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);
     grid::frame_jacobian<T, /*USE_COMPRESSED_MEM=*/false, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/true>(
         g_data, g_robot, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_FRAME_JACOBIAN>(g_ctx, batch), g_streams, target_jid, reference_frame);
@@ -3072,7 +3072,7 @@ extern "C" int grid_rbd_frame_jacobian_dot_mujoco(long long ctx_id, const T* q, 
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
-    if (target_jid < -1 || target_jid >= grid::NUM_JOINTS) return 1;
+    if (target_jid < -1 || target_jid >= grid::NUM_BODIES) return 16;
     pack_q_qd_u(g_ctx, q, qd, nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);
     grid::frame_jacobian_dot<T, /*USE_COMPRESSED_MEM=*/false, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/true>(
         g_data, g_robot, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_FRAME_JACOBIAN_DOT>(g_ctx, batch), g_streams, target_jid, reference_frame);
@@ -3105,7 +3105,7 @@ extern "C" int grid_rbd_frame_velocity_mujoco(long long ctx_id, const T* q, cons
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
-    if (target_jid < -1 || target_jid >= grid::NUM_JOINTS) return 1;
+    if (target_jid < -1 || target_jid >= grid::NUM_BODIES) return 16;
     pack_q_qd_u(g_ctx, q, qd, nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);
     grid::frame_velocity<T, /*USE_COMPRESSED_MEM=*/false, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/true>(
         g_data, g_robot, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_FRAME_VELOCITY>(g_ctx, batch), g_streams, target_jid, reference_frame);
@@ -3122,7 +3122,7 @@ extern "C" int grid_rbd_frame_acceleration_mujoco(long long ctx_id, const T* q, 
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
-    if (target_jid < -1 || target_jid >= grid::NUM_JOINTS) return 1;
+    if (target_jid < -1 || target_jid >= grid::NUM_BODIES) return 16;
     pack_q_qd_u(g_ctx, q, qd, qdd, batch, grid::NUM_JOINTS, grid::NUM_VEL);
     grid::frame_acceleration<T, /*USE_COMPRESSED_MEM=*/false, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/true>(
         g_data, g_robot, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_FRAME_ACCELERATION>(g_ctx, batch), g_streams, target_jid, reference_frame);
@@ -3139,7 +3139,7 @@ extern "C" int grid_rbd_frame_velocity_gradient_mujoco(long long ctx_id, const T
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
-    if (target_jid < -1 || target_jid >= grid::NUM_JOINTS) return 1;
+    if (target_jid < -1 || target_jid >= grid::NUM_BODIES) return 16;
     pack_q_qd_u(g_ctx, q, qd, nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);
     grid::frame_velocity_gradient<T, /*USE_COMPRESSED_MEM=*/false, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/true>(
         g_data, g_robot, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_FRAME_VELOCITY_GRADIENT>(g_ctx, batch), g_streams, target_jid, reference_frame);
@@ -3156,7 +3156,7 @@ extern "C" int grid_rbd_frame_acceleration_gradient_mujoco(long long ctx_id, con
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
-    if (target_jid < -1 || target_jid >= grid::NUM_JOINTS) return 1;
+    if (target_jid < -1 || target_jid >= grid::NUM_BODIES) return 16;
     pack_q_qd_u(g_ctx, q, qd, qdd, batch, grid::NUM_JOINTS, grid::NUM_VEL);
     grid::frame_acceleration_gradient<T, /*USE_COMPRESSED_MEM=*/false, /*KIND=*/grid::GRID_DATA_ALL, /*MUJOCO_OUTPUT=*/true>(
         g_data, g_robot, batch, dim3((unsigned)batch, 1, 1), grid_rbd_launch_threads_n<grid::GRID_ALGO_FRAME_ACCELERATION_GRADIENT>(g_ctx, batch), g_streams, target_jid, reference_frame);
@@ -3579,7 +3579,7 @@ extern "C" int grid_rbd_end_effector_pose_runtime_mujoco(long long ctx_id, const
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
-    if (target_jid < 0 || target_jid >= grid::NUM_JOINTS) return 1;
+    if (target_jid < 0 || target_jid >= grid::NUM_BODIES) return 16;
     pack_q_qd_u(g_ctx, q, /*qd=*/q, /*u=*/nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);
     // stage the runtime offset (frame origin when offset==nullptr):
     // offset is the 4x4 col-major SE(3) tool/tip transform (16 floats); identity => frame origin.
@@ -3612,7 +3612,7 @@ extern "C" int grid_rbd_end_effector_pose_gradient_runtime_mujoco(long long ctx_
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
-    if (target_jid < 0 || target_jid >= grid::NUM_JOINTS) return 1;
+    if (target_jid < 0 || target_jid >= grid::NUM_BODIES) return 16;
     pack_q_qd_u(g_ctx, q, /*qd=*/q, /*u=*/nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);
     // stage the runtime offset (frame origin when offset==nullptr):
     // offset is the 4x4 col-major SE(3) tool/tip transform (16 floats); identity => frame origin.
