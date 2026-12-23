@@ -338,6 +338,32 @@ def test_entry_whose_identity_record_names_no_loadable_device_is_relinked_not_re
     _sound_afterwards(store, "iiwa14", first.content_key)
 
 
+@pytest.mark.parametrize("field", ["nvcc", "host_cxx", "glass_content", "nvcc_kernel_flags", "cuda_archs"])
+def test_entry_whose_identity_record_states_other_compilers_or_flags_is_relinked_and_the_store_settles(store, field):
+    """These fields of the identity record are inputs of the content key too. The pointer was
+    refused for them, the entry adopted all the same, and every later build generated again."""
+    first = store.build("iiwa14")
+    path = first.store_dir / "build_inputs.json"
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), **{field: "of another build"})))
+    plan = store.build("iiwa14", plan_only=True)
+    assert not plan["cached"] and any(r.startswith(field + ":") for r in plan["stale_reasons"]), plan["stale_reasons"]
+    rebuilt = store.build("iiwa14")
+    assert rebuilt.compiled and store.reuse_objects[-1] is True and rebuilt.content_key == first.content_key
+    _sound_afterwards(store, "iiwa14", first.content_key)
+
+
+@pytest.mark.parametrize("field", ["codegen_tree", "compile_py", "artifacts_py", "grid_rbd", "generation_env"])
+def test_entry_of_another_provenance_is_adopted_without_compiling(store, field):
+    """Provenance is not in the content key: the same header from another generator is the same entry."""
+    first = store.build("iiwa14")
+    path = first.store_dir / "build_inputs.json"
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), **{field: "of another release"})))
+    before = _counts(store)
+    again = store.build("iiwa14")
+    assert not again.compiled and again.content_key == first.content_key and _counts(store) == (before[0] + 1, before[1])
+    assert _probe(store.load("iiwa14"))["link"] == _probe(first)["link"]
+
+
 def test_entry_of_a_multi_device_build_is_a_hit_for_each_of_its_devices(store, monkeypatch):
     monkeypatch.setenv("GRID_RBD_CUDA_ARCHS", "86,120")
     monkeypatch.setattr(artifacts, "artifact_identity", lambda arch: {
