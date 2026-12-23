@@ -36,7 +36,8 @@ class DescribedStubs(BuildStubs):
         descriptor = grid_rbd.describe_model(urdf_path, floating_base=options.get("floating_base", False))
         # As the real generator: the precision and the model's parameters, not only its joints, are in the code.
         double = "// T = double\n" if options.get("dtype") == "float64" else ""
-        model = "// model " + hashlib.sha256(Path(urdf_path).read_bytes()).hexdigest() + "\n"
+        model = ("// model " + hashlib.sha256(Path(urdf_path).read_bytes()).hexdigest() + "\n"
+                 + f"// algorithms {options.get('algorithm_list')}\n")
         (out_dir / "grid.cuh").write_text(emit_model_metadata(descriptor) + double + model)
         (out_dir / "model_descriptor.json").write_text(json.dumps(descriptor))
         (out_dir / "wrapper.cu").write_text("// wrapper\n")
