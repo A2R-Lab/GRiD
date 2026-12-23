@@ -233,3 +233,59 @@ def test_no_shipped_header_exposes_its_own_path_to_the_code_it_compiles():
     assert len(shipped) > 50 and any(path.name == "grid_collision_geometry.cuh" for path in shipped)
     for path in shipped:
         assert not forbidden.search(path.read_text(errors="replace")), f"{path} reads its own path"
+
+
+# ─── from the independent review of December 23: properties that held only by reading ──────────
+
+def test_installation_reached_through_a_symlink_is_the_same_installation(install, tmp_path):
+    real = install.at("site A")
+    install.use(real)
+    first = install.build()
+    link = tmp_path / "linked site"
+    link.symlink_to(real, target_is_directory=True)
+    install.use(link)       # the compiler spells the headers through the link and resolves them to the real tree
+    plan = install.build(plan_only=True)
+    assert plan["cached"] and plan["stale_reasons"] == []
+    again = install.build()
+    assert not again.compiled and again.content_key == first.content_key and _counts(install) == (1, 1)
+    rows = again.meta["dependencies"]["units"][str(install.work / "kernel.cu")]
+    assert not [row for row in rows if "site" in row["path"] + row["resolved_path"]]
+
+
+def test_directory_whose_path_only_begins_like_a_shipped_one_keeps_its_path(install):
+    """`<site>/GLASSx` is not inside `<site>/GLASS`: a consumer's header there is the consumer's."""
+    site = install.at("site A")
+    install.use(site)
+    beside = site / "GLASSx"
+    beside.mkdir()
+    (beside / "glass.cuh").write_text("// not glass\n")
+    neutral = artifacts._installation_neutral({"schema": 1, "mode": "nvcc-MM", "units": {"unit": [
+        _row(beside / "glass.cuh"), _row(site / "GLASS" / "glass.cuh"), _row(site / "GLASS" / "src" / "base" / "dot.cuh")]}})
+    rows = {row["path"]: row["resolved_path"] for row in neutral["units"]["unit"]}
+    assert rows == {str(beside / "glass.cuh"): str(beside / "glass.cuh"), "@GLASS/glass.cuh": "@GLASS/glass.cuh",
+                    "@GLASS/src/base/dot.cuh": "@GLASS/src/base/dot.cuh"}
+
+
+def test_shipped_include_directories_enter_the_key_by_name_in_their_place_in_the_order(install):
+    """Named, not dropped: which shipped directory is searched, and before or after the consumer's,
+    decides which header a unit gets."""
+    import hashlib as _hashlib
+    site = install.at("site A")
+    install.use(site)
+    collision, glass, glass_src = (f"-I{path}" for _, path in sorted(artifacts._package_include_dirs()))
+    gen, own = "/staging", "-I/consumer/include"
+
+    def key(command):
+        h = _hashlib.sha256()
+        artifacts._hash_compile_flags(h, ["nvcc", f"-I{gen}", *command], Path(gen))
+        return h.hexdigest()
+
+    whole = key([collision, glass, glass_src, own])
+    assert whole == key([collision, glass, glass_src, own])
+    assert whole != key([glass, glass_src, own]), "the collision directory left out"
+    assert whole != key([collision, glass_src, own]), "a GLASS directory left out"
+    assert whole != key([collision, glass, glass_src]) and whole != key([own, collision, glass, glass_src])
+    assert whole != key([glass, collision, glass_src, own]), "another order among the shipped ones"
+    install.use(install.at("site B"))
+    moved = [f"-I{path}" for _, path in sorted(artifacts._package_include_dirs())]
+    assert key([*moved, own]) == whole, "and the same key wherever the installation is"

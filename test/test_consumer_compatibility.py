@@ -467,19 +467,6 @@ def test_refusal_carries_its_reasons_one_sentence_each(store):
 
 # ─── from the independent review of December 23 ───────────────────────────────────────────────
 
-@pytest.mark.parametrize("record", ["meta.json", "build_inputs.json", "model_descriptor.json"])
-@pytest.mark.parametrize("content", ["[" * 100000 + "]" * 100000, "9" * 6000], ids=["nested too deep", "a number too long"])
-def test_record_no_parser_takes_costs_only_its_own_entry_a_verdict(store, record, content):
-    built = store.build("iiwa14")
-    store.build("go2", robot="go2")
-    (built.store_dir / record).write_text(content)
-    listed = artifacts.list_artifacts("probe", cache_dir=store.cache, compatibility=True, cuda_arch=120)
-    verdicts = {a["name"]: a["compatibility"] for a in listed}
-    assert verdicts["go2"]["verdict"] == "compatible"
-    assert verdicts["iiwa14"]["verdict"] == "incompatible" and verdicts["iiwa14"]["reasons"] == list(
-        _refusal_of_a_load(store, "iiwa14").reasons)
-
-
 @pytest.mark.parametrize("where", ["the record", "the record and the list"])
 @pytest.mark.parametrize("field,value", [("schema", True), ("schema", 1.0), ("schema", "1"), ("artifact_sha256", 7),
                                          ("header_sha256", "not a digest"), ("descriptor_id", None)], ids=repr)
@@ -498,3 +485,52 @@ def test_association_that_only_compares_equal_to_a_real_one_is_incompatible_as_t
     verdict = _verdicts(store, cuda_arch=120)["iiwa14"]
     assert verdict["verdict"] == "incompatible"
     assert verdict["reasons"] == list(refusal.reasons) and "model descriptor" in verdict["reasons"][0]
+
+
+@pytest.mark.parametrize("record", ["meta.json", "build_inputs.json", "model_descriptor.json"])
+@pytest.mark.parametrize("content", ["[" * 100000 + "]" * 100000, "9" * 6000], ids=["nested too deep", "a number too long"])
+def test_record_no_parser_takes_costs_only_its_own_entry_a_verdict(store, record, content):
+    built = store.build("iiwa14")
+    store.build("go2", robot="go2")
+    (built.store_dir / record).write_text(content)
+    listed = artifacts.list_artifacts("probe", cache_dir=store.cache, compatibility=True, cuda_arch=120)
+    verdicts = {a["name"]: a["compatibility"] for a in listed}
+    assert verdicts["go2"]["verdict"] == "compatible"
+    assert verdicts["iiwa14"]["verdict"] == "incompatible" and verdicts["iiwa14"]["reasons"] == list(
+        _refusal_of_a_load(store, "iiwa14").reasons)
+
+
+def test_listing_that_finds_an_incompatible_entry_looks_again_while_it_holds_the_lock(store, monkeypatch):
+    """Waiting behind the lock and then looking after releasing it would let the next rebuild in:
+    the second look itself must be made under the lock, as the named load makes it."""
+    arm, dog = store.build("iiwa14"), store.build("go2", robot="go2")
+    _copy_over(store, dog, arm)
+    events = _watch(monkeypatch)
+    verdicts = _verdicts(store)
+    assert verdicts["iiwa14"]["verdict"] == "incompatible"
+    assert events == ["list read", "list read behind the lock"]
+    del events[:]
+    with pytest.raises(artifacts.ArtifactIncompatibleError):
+        artifacts.load_artifact("probe", "iiwa14", cache_dir=store.cache, cuda_arch=120)
+    assert events == ["list read", "list read behind the lock"]
+
+
+def test_entry_replaced_between_the_two_looks_is_judged_as_it_is_behind_the_lock(store, monkeypatch):
+    """The first look sees a copied entry. Before the second, another builder repairs it and
+    registers the repair. The verdict and the load are of what the lock protects."""
+    arm, dog = store.build("iiwa14"), store.build("go2", robot="go2")
+    _copy_over(store, dog, arm)
+    lock, repaired = artifacts._manifest_lock, []
+
+    def repair_before_the_reader_gets_the_lock(root, *, shared=False):
+        if shared and not repaired:
+            repaired.append(store.build("iiwa14"))      # takes and releases the lock itself
+        return lock(root, shared=shared)
+
+    monkeypatch.setattr(artifacts, "_manifest_lock", repair_before_the_reader_gets_the_lock)
+    assert _verdicts(store)["iiwa14"]["verdict"] == "compatible"
+    assert repaired and repaired[0].compiled
+    _copy_over(store, dog, repaired[0])
+    shutil.rmtree(store.aside)
+    del repaired[:]
+    assert _probe(store.load("iiwa14"))["nv"] == 7 and repaired
