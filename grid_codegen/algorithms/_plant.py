@@ -2708,8 +2708,10 @@ def gen_barrier_kernel(self, base, count, var_offset):
     self.gen_add_end_control_flow()
     self.gen_add_sync()
     self.gen_add_code_line("const T *s_var = &d_var[size_t(k)*" + N + "]; const T *s_lo = &d_lower[size_t(k)*" + N + "]; const T *s_hi = &d_upper[size_t(k)*" + N + "];")
-    # value reads s_var[VAR_OFFSET + i]; we pass an offset-0 view, so call with VAR_OFFSET=0 semantics.
-    self.gen_add_code_line(base + "<T>(&d_out[k], s_var, s_lo, s_hi, mu, s_scratch);")
+    # The value function reads s_var[VAR_OFFSET .. VAR_OFFSET + COUNT) and its defaults are
+    # for the packed state [q; qd] (the velocity barrier defaults to VAR_OFFSET = NUM_POS).
+    # s_var is one sample of the caller's own array, so name both: the whole view, from 0.
+    self.gen_add_code_line(base + "<T, " + N + ", 0>(&d_out[k], s_var, s_lo, s_hi, mu, s_scratch);")
     self.gen_add_sync()
     # grad/hess templates default VAR_OFFSET to the packed slice offset; we pass an
     # offset-0 view of s_var and want offset-0 writes, so force both offsets to 0.
