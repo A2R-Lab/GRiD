@@ -153,6 +153,35 @@ def _glass_include_dirs() -> list[Path]:
     return [root, root / "src"]
 
 
+def _package_include_dirs() -> list[tuple[str, Path]]:
+    """The include directories GRiD itself puts on every consumer compile, each with the name
+    the keys and the dependency record know it by. Where they are is where this grid_rbd is
+    installed, which says nothing about what is compiled: the same wheel in another
+    environment ships the same bytes. What a unit includes from them is in its dependency
+    record digest by digest, so the keys follow the content and not the installation."""
+    glass, glass_src = _glass_include_dirs()
+    return [("@grid_codegen/collision", _collision_include_dir()), ("@GLASS/src", glass_src), ("@GLASS", glass)]
+
+
+def _installation_neutral(dependencies: dict[str, Any]) -> dict[str, Any]:
+    """The dependency capture with every header GRiD ships named by `_package_include_dirs`
+    instead of by its path here, as the generated header already is. The digests are
+    untouched. A header of the consumer, or one found in another directory under the name of
+    a shipped one, keeps its path."""
+    roots = [(name, root) for name, path in _package_include_dirs() for root in {str(path), str(Path(path).resolve())}]
+
+    def neutral(path: Any) -> Any:
+        for name, root in roots:
+            if isinstance(path, str) and (path == root or path.startswith(root + "/")):
+                return name + path[len(root):]
+        return path
+
+    units = {unit: sorted(({**row, "path": neutral(row.get("path")), "resolved_path": neutral(row.get("resolved_path"))}
+                           for row in rows), key=lambda row: str(row["path"]))
+             for unit, rows in dependencies["units"].items()}
+    return {**dependencies, "units": units}
+
+
 def artifact_identity(cuda_arch: int) -> dict[str, Any]:
     """Every artifact-shaping input that is not a caller argument, recorded beside each entry."""
     identity: dict[str, Any] = {
@@ -336,12 +365,14 @@ def _hash_build_context(h, python_abi, toolchain, dependencies) -> None:
 
 
 def _hash_compile_flags(h, compile_cmd: list[str], gen_dir: Path) -> None:
-    """Every nvcc argument except the staging directory's own paths, whose content is hashed."""
+    """Every nvcc argument except the staging directory's own paths, whose content is hashed.
+    GRiD's own include directories enter by name, in their place in the order."""
     src = str(gen_dir)
+    shipped = {f"-I{path}": f"-I{name}" for name, path in _package_include_dirs()}
     for a in compile_cmd[1:]:
         if a == f"-I{src}" or a.startswith(src + "/"):
             continue
-        h.update(a.encode() + b"\0")
+        h.update(shipped.get(a, a).encode() + b"\0")
 
 
 def _content_key(gen_dir: Path, sources: list[Path], headers: list[Path], compile_cmd: list[str],
@@ -790,6 +821,9 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
                            toolchain=toolchain.identity, dependencies=dependencies)
         return _cache.overlap_content_key(key, sphere_overlap, exclude_always_overlapping) if sampled else key
 
+    def dependencies_of(header_dir: Path, units: list[Path], compile_cmd: list[str]):
+        return _installation_neutral(discover_dependencies(header_dir, units, compile_cmd, toolchain))
+
     def check_inputs_unchanged():
         toolchain.environment()
         current_options = dict(code_options)
@@ -831,7 +865,7 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
         if stale:
             return stale
         command = _compile_command(entry_dir, cuda_arch, incs, defs, toolchain)
-        current = discover_dependencies(entry_dir, srcs, command, toolchain)
+        current = dependencies_of(entry_dir, srcs, command)
         check_inputs_unchanged()
         if meta.get("dependencies") != current:
             return ["dependencies: selected files or contents changed (or no capture recorded)"]
@@ -891,11 +925,11 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
         generated = generate_grid_cuh(urdf_p, code_options, gen_dir / "grid.cuh") or {}
         check_inputs_unchanged()
         compile_cmd = _compile_command(gen_dir, cuda_arch, incs, defs, toolchain)
-        dependencies = discover_dependencies(gen_dir, srcs, compile_cmd, toolchain)
+        dependencies = dependencies_of(gen_dir, srcs, compile_cmd)
 
         def check_build_inputs():
             check_inputs_unchanged()
-            if discover_dependencies(gen_dir, srcs, compile_cmd, toolchain) != dependencies:
+            if dependencies_of(gen_dir, srcs, compile_cmd) != dependencies:
                 raise RuntimeError("consumer dependencies changed during build; no artifact published; "
                                    "retry with immutable inputs")
 
@@ -903,7 +937,7 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
             # Check the unit being exposed, not every unrelated unit around each
             # compile. Whole-build checks still bracket final publication.
             check_inputs_unchanged()
-            current = discover_dependencies(gen_dir, [unit], compile_cmd, toolchain)
+            current = dependencies_of(gen_dir, [unit], compile_cmd)
             if current["units"][str(unit)] != dependencies["units"][str(unit)]:
                 raise RuntimeError("consumer dependencies changed during unit compilation; "
                                    "retry with immutable inputs")
