@@ -2617,7 +2617,11 @@ def gen_end_effector_pose_hessian_host(self, mode = 0, fixed_target_name = ""):
     # wrap function call in timing (if needed)
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("if (END_EFFECTOR_POSE_HESSIAN_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>() > GRID_CUDA_TARGET_SHARED_MEM_BYTES) {fprintf(stderr,\"GRID end_effector_pose_hessian shared-memory request %zu exceeds compile target %d; regenerate with a deeper Hessian spill fallback or a higher GRID_CUDA_TARGET_SHARED_MEM_BYTES.\\n\", END_EFFECTOR_POSE_HESSIAN_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>(), GRID_CUDA_TARGET_SHARED_MEM_BYTES); gpuErrchk(cudaErrorInvalidConfiguration);}")
+    # Both limits on ONE line before the check: a default C++ build exits in gpuErrchk and would never reach
+    # the device line below. The remedy depends on the tier, so the text does too: the only placement this
+    # kernel has is the output out of shared memory (_D2EE_PICK_FLAGS), and a higher target only helps on a
+    # device that supports the request.
+    self.gen_add_code_line("if (END_EFFECTOR_POSE_HESSIAN_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>() > GRID_CUDA_TARGET_SHARED_MEM_BYTES) {size_t grid_device_limit = 0; (void)grid_get_max_dynamic_shared_memory_bytes(&grid_device_limit); fprintf(stderr,\"GRID end_effector_pose_hessian needs %zu bytes of shared memory per block at this resource tier. This header was generated for at most %d (GRID_CUDA_TARGET_SHARED_MEM_BYTES) and this device supports %zu. %s\\n\", END_EFFECTOR_POSE_HESSIAN_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>(), GRID_CUDA_TARGET_SHARED_MEM_BYTES, grid_device_limit, D2EE_OUT_IN_SMEM<RESOURCE_TIER>() ? \"This tier keeps the Hessian output in shared memory; TIER_LITE and TIER_MINIMAL ask for less where this header moves it out.\" : \"This tier already keeps the Hessian output out of shared memory, and the generator has no deeper placement for this kernel: it runs only on a device that supports the request, from a header generated with a target at least that large.\"); gpuErrchk(cudaErrorInvalidConfiguration);}")
     self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"end_effector_pose_hessian\", END_EFFECTOR_POSE_HESSIAN_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()));")
     # No L2 persistence: at LITE/MINIMAL the end_effector_pose_hessian spill target IS the output
     # buffer (d_end_effector_pose_hessian), which is written once and read once -- no benefit from

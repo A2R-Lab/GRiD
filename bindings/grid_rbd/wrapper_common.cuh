@@ -92,6 +92,28 @@ static inline int grid_rbd_fail(int rc) { (void)grid_rbd_take_error(); return rc
 static inline int grid_rbd_rc(cudaError_t e) {
     return e == cudaSuccess ? 0 : grid_rbd_fail(((int)e < 100 ? 100 : 2000) + (int)e);
 }
+// The text of a refused launch on the JAX and PyTorch surfaces. `smem` is the shared memory per
+// block that the launch asked for (0: the call site does not say). The text keeps the words
+// "launch failed": test/benchmarks/autotune_ffi.py recognises an unlaunchable kernel by them.
+// A remedy is named only where it holds for every robot: no thread count changes a kernel's
+// shared-memory request or the stack that the driver reserves for it.
+#include <string>
+static inline std::string grid_rbd_launch_refusal(const char *ksym, cudaError_t e, size_t smem) {
+    std::string m = std::string(ksym) + " launch failed: " + cudaGetErrorName(e);
+    size_t limit = 0;
+    if (smem > 0 && grid::grid_get_max_dynamic_shared_memory_bytes(&limit) == cudaSuccess && smem > limit)
+        m += ": the kernel needs " + std::to_string(smem) + " bytes of shared memory per block and this GPU allows "
+             + std::to_string(limit) + ". Nothing was computed. set_threads_per_block(n) does not change the request, "
+             "which the kernel's resource tier and the precision fix when the robot is built; where every tier asks "
+             "for more than the limit, this algorithm does not fit this GPU at this precision";
+    else if (e == cudaErrorMemoryAllocation)
+        m += ": the driver could not reserve memory for the launch, usually the kernel's thread stacks, which it "
+             "sizes for every thread the GPU can run and not for the block, so set_threads_per_block(n) does not "
+             "help. Free device memory and call again";
+    return m;
+}
+static inline size_t grid_rbd_smem_asked() { return 0; }
+static inline size_t grid_rbd_smem_asked(size_t bytes) { return bytes; }
 // After the copy back to the caller: a copy that failed must fail THIS call.
 static inline int grid_rbd_copy_consume() { return grid_rbd_rc(grid_rbd_take_error()); }
 

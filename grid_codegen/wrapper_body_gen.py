@@ -1366,7 +1366,7 @@ def emit_torch_body(key: str) -> str:
           f"    grid::{ksym}<{targs}><<<grid_rbd_grid_for(g_ctx, batch), "
           f"grid_clamp_threads_for({_clamp_target(key, ksym, targs)}, grid_rbd_launch_threads_n<grid::{algo}>(g_ctx, batch)), {smem_bytes_call(spec)}, stream>>>(",
           f"        {kargs});",
-          f'    grid_torch_check_launch("{ksym}");']
+          f'    grid_torch_check_launch("{ksym}", {smem_bytes_call(spec)});']
     out_arg = kernel_launch_args(spec, "torch")[0]
     if spec.out_pitch_expr:
         pitch = _surface_size(spec.__class__(**{**spec.__dict__, "out_size_expr": spec.out_pitch_expr}))[1]
@@ -1497,7 +1497,7 @@ def emit_jax_handler(key: str) -> str:
     L.append(f"    grid::{ksym}<{targs}><<<")
     L.append(f"        grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for({clamp_target}, grid_rbd_launch_threads_n<grid::{algo}>(g_ctx, batch)), {smem_bytes_call(spec)}, stream>>>(")
     L.append(f"            {kargs});")
-    L.append(f'    GRID_RBD_FFI_CHECK_LAUNCH("{ksym}");')
+    L.append(f'    GRID_RBD_FFI_CHECK_LAUNCH("{ksym}", {smem_bytes_call(spec)});')
     out_arg = kernel_launch_args(spec, "jax")[0]
     if spec.hoist_out_size:
         L.append(f"    const int out_size = {spec.out_size_expr};")
