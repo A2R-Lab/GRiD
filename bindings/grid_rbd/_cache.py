@@ -868,20 +868,19 @@ def library_reasons(entry_dir: Path) -> list[str]:
 # A pointer is followed only into an entry that holds the request's proof. And every proof in
 # an entry must name that entry and the library its record names: a library and record put
 # there afterwards from another build, with the record relabelled, contradict the proofs
-# that were written for what stood there before. A rebuild publishes a new directory, with
-# the proof of its own request and none of the old ones. An entry written before proofs
-# existed has none: its first registration generates the sources once to prove the request,
-# compiles nothing, and writes the proof.
+# that were written for what stood there before. A rebuild publishes a new directory,
+# which holds none of the old proofs; the request that rebuilt it is proved for it then.
+# An entry written before proofs existed has none: its first registration generates the
+# sources once to prove the request, compiles nothing, and writes the proof.
 REQUESTS_DIR = "requests"
 
 
-def record_request(entry_dir: Path, input_key: str, *, lock: bool = True) -> None:
+def record_request(entry_dir: Path, input_key: str) -> None:
     """Write the proof that the request with `input_key` leads to the entry in `entry_dir`.
-    Call it when that was established by generation: for the staged directory of a build
-    before it is published (`lock=False`: nobody else sees it), and for the entry a build
+    Call it when that was established by generation: for the entry a build published,
     found by its content key or adopted. It states what the record names, so a record that
     is not whole proves nothing."""
-    def write() -> None:
+    with entry_lock(entry_dir):     # a rebuild replaces the entry under this lock: the proof is of what is there
         meta = read_record(entry_dir / "meta.json")
         if not isinstance(meta, dict) or not all(isinstance(meta.get(k), str) for k in ("content_key", "library_sha256")):
             return
@@ -890,11 +889,6 @@ def record_request(entry_dir: Path, input_key: str, *, lock: bool = True) -> Non
         if read_record(path) != proof:
             path.parent.mkdir(exist_ok=True)
             atomic_write_text(path, json.dumps(proof, sort_keys=True) + "\n")
-
-    if not lock:
-        return write()
-    with entry_lock(entry_dir):     # a rebuild replaces the entry under this lock: the proof is of what is there
-        write()
 
 
 def request_reasons(entry_dir: Path, input_key: str) -> list[str]:
