@@ -844,7 +844,10 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
             raise RuntimeError("consumer build inputs changed during generation or compilation; "
                                "no artifact published; retry with immutable inputs")
 
+    checked: dict[str, Any] = {}     # the record `_entry_state` last found nothing against
+
     def _entry_state(entry_dir: Path) -> list[str]:
+        checked.pop("meta", None)
         meta = entry_metadata(entry_dir, artifact_name)
         if meta is None:
             return ["entry incomplete (artifact or meta.json missing)"]
@@ -888,8 +891,11 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
         if stored != entry_dir.name:
             return ["grid.cuh: the stored header is not the one this entry's key was computed from for this "
                     "request (the entry was copied from another robot or build, or its header was replaced)"]
-        return _stated_reasons(meta, requested, "request: the entry was built for another {}; generating the "
-                                                "header again decides whether it is the same code")
+        reasons = _stated_reasons(meta, requested, "request: the entry was built for another {}; generating the "
+                                                   "header again decides whether it is the same code")
+        if not reasons:
+            checked["meta"] = meta
+        return reasons
 
     if plan_only:
         mapped = keymap_lookup(root, input_key)
@@ -913,14 +919,24 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
             entry_dir = store / mapped
             stale = _entry_state(entry_dir)
             if not stale:
-                meta = json.loads((entry_dir / "meta.json").read_text())
-                validate_model_association(entry_dir, meta, artifact_name, expected_descriptor_id)
-                stale = _binding_reasons(mapped, meta)    # read again: the record returned is the one checked
-            if not stale:
-                _manifest_register(root, name, mapped, meta)
-                record_cache_event("consumer", "hit")
-                return ConsumerArtifact(consumer, name, entry_dir / artifact_name, entry_dir / "grid.cuh",
-                                        entry_dir, mapped, input_key, cuda_arch, meta, False)
+                # Another process may rebuild this entry in place at any moment. It does so
+                # under the consumer's lock and holds it until the list names its build, so
+                # behind that lock the entry stands still: what is returned and registered is
+                # the record that was checked, with the files it describes.
+                with _manifest_lock(root):
+                    meta = entry_metadata(entry_dir, artifact_name)
+                    if meta != checked["meta"]:
+                        stale = ["the entry was replaced by another build while it was checked"]
+                    else:
+                        try:
+                            validate_model_association(entry_dir, meta, artifact_name, expected_descriptor_id)
+                        except ValueError as exc:
+                            stale = [str(exc)]
+                    if not stale:
+                        _manifest_register(root, name, mapped, meta, locked=True)
+                        record_cache_event("consumer", "hit")
+                        return ConsumerArtifact(consumer, name, entry_dir / artifact_name, entry_dir / "grid.cuh",
+                                                entry_dir, mapped, input_key, cuda_arch, meta, False)
             _log.info("grid_rbd: artifact pointer for %s/%s rejected (%s); regenerating", consumer, name, "; ".join(stale))
 
     store.mkdir(parents=True, exist_ok=True)
@@ -985,11 +1001,19 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
         cached_meta = entry_metadata(entry_dir, artifact_name)
         # Rebuild and replace an unusable entry under the publication lock.
         replace = force_rebuild or (cached_meta is not None and unusable(cached_meta))
+        meta = None
         if cached_meta is not None and not replace:
-            record_cache_event("consumer", "hit")
             check_build_inputs()
-            meta = cached_meta
-        else:
+            # As on the pointer: the record that is returned is read behind the lock under
+            # which a rebuild in place replaces an entry, where it stands still.
+            publication.enter_context(_manifest_lock(root))
+            found = entry_metadata(entry_dir, artifact_name)
+            if found is not None and not unusable(found):
+                meta, published = found, True
+                record_cache_event("consumer", "hit")
+            else:
+                publication.close()     # replaced meanwhile by something this request cannot use: build
+        if meta is None:
             record_cache_event("consumer", "bypass" if force_rebuild else "miss")
             _log.info("grid_rbd: building consumer artifact %s/%s (%d unit(s))", consumer, name, len(srcs))
             t0 = time.monotonic()
@@ -1031,10 +1055,16 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
                 # The entry adopted appeared after that look and is not this build.
                 meta = publish_entry(gen_dir, entry_dir, artifact_name, force=True)
         check_inputs_unchanged()
-        validate_model_association(entry_dir, meta, artifact_name, expected_descriptor_id)
-        if _binding_reasons(content_key, meta):
-            raise ConsumerArtifactError(f"the store entry {entry_dir} was replaced while {consumer}/{name} "
-                                        "was built; build it again")
+        try:
+            validate_model_association(entry_dir, meta, artifact_name, expected_descriptor_id)
+            replaced = _binding_reasons(content_key, meta)
+        except ValueError as exc:
+            replaced = [str(exc)]
+        if replaced:
+            # Not reachable while every writer takes the consumer's lock; an older grid_rbd does not.
+            raise ConsumerArtifactError(f"the store entry {entry_dir} for artifact {name!r} of {consumer!r} was "
+                                        f"replaced while it was built ({'; '.join(replaced)}). Build it again with "
+                                        f"build_artifact. {REBUILD_HELP}")
         keymap_record(root, input_key, content_key)
         _manifest_register(root, name, content_key, meta, locked=published)
     finally:

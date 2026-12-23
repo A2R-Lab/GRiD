@@ -503,3 +503,79 @@ def test_read_only_store_refuses_the_edited_copy_and_changes_nothing(store):
     finally:
         for path in writable:
             path.chmod(0o755 if path.is_dir() else 0o644)
+
+
+# ─── other processes: an ordinary build while one of them rebuilds the entry in place ─────────
+
+def _run_in_processes(jobs, timeout=240):
+    """Run each `(function, repetitions)` in a forked process of its own, all starting together,
+    and return what every call did: the library's robot, the name of an artifact error, or a raw
+    exception. Nothing is left behind: every process is joined, or killed and the test fails."""
+    import multiprocessing
+    context = multiprocessing.get_context("fork")       # the children inherit the stand-in compiler
+    start = context.Event()
+
+    def worker(pipe, function, repetitions):
+        outcomes = []
+        start.wait(60)
+        for _ in range(repetitions):
+            try:
+                outcomes.append(("returned", _probe(function())["nv"]))
+            except artifacts.ConsumerArtifactError as error:
+                outcomes.append(("artifact error", f"{type(error).__name__}: {error}"[:300]))
+            except BaseException as error:      # noqa: BLE001  (the point: which exception)
+                outcomes.append(("raw", f"{type(error).__name__}: {error}"[:300]))
+        pipe.send(outcomes)
+        pipe.close()
+
+    running = []
+    for function, repetitions in jobs:
+        receive, send = context.Pipe(duplex=False)
+        process = context.Process(target=worker, args=(send, function, repetitions), daemon=True)
+        process.start()
+        send.close()
+        running.append((process, receive))
+    start.set()
+    results, stuck = [], 0
+    try:
+        for process, receive in running:
+            results.append(receive.recv() if receive.poll(timeout) else [("raw", "no answer from the process")])
+    finally:
+        for process, receive in running:
+            process.join(10)
+            if process.is_alive():
+                stuck += 1
+                process.kill()
+                process.join(10)
+            receive.close()
+    assert not stuck, f"{stuck} process(es) had to be killed"
+    return results
+
+
+def test_ordinary_builds_succeed_while_another_process_rebuilds_the_entry_in_place(store):
+    """One process replaces the entry again and again (every replacement has other bytes). An
+    ordinary build that read the record just before a replacement used to compare it with the
+    files of the new build and raise a bare ValueError, in about one call in eight."""
+    first = store.build("iiwa14")
+    forced, ordinary, other_name = _run_in_processes([
+        (lambda: store.build("iiwa14", force_rebuild=True), 40),
+        (lambda: store.build("iiwa14"), 80),
+        (lambda: store.build("second"), 80)])
+    for outcomes in (forced, ordinary, other_name):
+        assert [o for o in outcomes if o[0] != "returned"] == [], "every build returns an artifact"
+        assert {o[1] for o in outcomes} == {7}
+    assert len(forced) == 40 and len(ordinary) == len(other_name) == 80
+    # What is left is one sound entry that both names load, in this process and in a new one.
+    for name in ("iiwa14", "second"):
+        loaded = store.load(name)
+        assert loaded.content_key == first.content_key and _probe(loaded)["nv"] == 7
+        assert _fresh_interpreter(store, name)["key"] == first.content_key
+    assert store.build("iiwa14", plan_only=True)["cached"] and not store.build("iiwa14").compiled
+    assert not list((store.root / "store").glob(".gen_*")), "no staging directory is left"
+
+
+def test_named_loads_are_never_refused_while_another_process_rebuilds_the_entry(store):
+    store.build("iiwa14")
+    forced, loads = _run_in_processes([(lambda: store.build("iiwa14", force_rebuild=True), 30),
+                                       (lambda: store.load("iiwa14"), 300)])
+    assert [o for o in forced + loads if o[0] != "returned"] == []
