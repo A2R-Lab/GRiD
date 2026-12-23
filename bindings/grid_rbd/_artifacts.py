@@ -528,6 +528,29 @@ def _manifest_path(root: Path) -> Path:
     return root / "manifest.json"
 
 
+def _json_kind(value: Any) -> str:
+    """What a JSON document holds there, in words for a message."""
+    if isinstance(value, bool):
+        return str(value).lower()
+    return {type(None): "null", list: "a list", str: "a string", dict: "a record"}.get(type(value), "a number")
+
+
+def _listed_entry(root: Path, consumer: str, name: str, entry: Any) -> tuple[Path, str]:
+    """The store entry and the artifact file a list entry names. A list is written by
+    `build_artifact` only, but it is a file: an entry of any other shape is refused by name,
+    with the way to replace it, before a field of it becomes a path."""
+    where = f"the list entry for artifact {name!r} of {consumer!r}"
+    if not isinstance(entry, dict):
+        raise _refusal(f"{where} is malformed: {_manifest_path(root)} holds {_json_kind(entry)} there, not a record")
+    key = entry.get("content_key")
+    if not isinstance(key, str) or not _NAME_RE.fullmatch(key):
+        raise _refusal(f"{where} names no content key")
+    artifact_name = entry.get("artifact", "artifact.so")
+    if not isinstance(artifact_name, str) or not _NAME_RE.fullmatch(artifact_name):
+        raise _refusal(f"{where} names no artifact file (it holds {artifact_name!r} in {_manifest_path(root)})")
+    return root / "store" / key, artifact_name
+
+
 @contextlib.contextmanager
 def _manifest_lock(root: Path, *, shared: bool = False):
     """The consumer's lock: around every change of the list, and from the publication of an
@@ -1007,16 +1030,13 @@ def load_artifact(consumer: str, name: str, cache_dir: str | Path | None = None,
 
 def _load_registered(root: Path, cache_root: Path, consumer: str, name: str, cuda_arch: int | None,
                      expected_descriptor_id: str | None) -> ConsumerArtifact:
-    entry = _load_manifest(root)["artifacts"].get(name) if _manifest_path(root).exists() else None
-    if entry is None:
+    listed = _load_manifest(root)["artifacts"] if _manifest_path(root).exists() else {}
+    if name not in listed:
         older = "".join(f"; {p.name} there is an older grid_rbd's list, whose artifacts need a rebuild"
                         for p in sorted(root.glob("manifest.schema-*.json"))[:1])
         raise ArtifactNotFoundError(f"no artifact {name!r} for consumer {consumer!r} under {cache_root}{older}")
-    if not isinstance(entry, dict) or not isinstance(entry.get("content_key"), str) or not _NAME_RE.match(
-            entry["content_key"]):
-        raise _refusal(f"the list entry for artifact {name!r} of {consumer!r} names no content key")
-    entry_dir = root / "store" / entry["content_key"]
-    artifact_name = entry.get("artifact", "artifact.so")
+    entry = listed[name]
+    entry_dir, artifact_name = _listed_entry(root, consumer, name, entry)
     meta = entry_metadata(entry_dir, artifact_name)
     if meta is None:
         raise _refusal(f"artifact {name!r} of {consumer!r} is incomplete at {entry_dir}")
@@ -1044,7 +1064,9 @@ def _load_registered(root: Path, cache_root: Path, consumer: str, name: str, cud
         reasons.append(f"artifact_schema: recorded {recorded.get('artifact_schema')!r} != current {ARTIFACT_SCHEMA!r}")
     if not _schema_ok(meta):
         reasons.append('artifact_schema: metadata is incompatible')
-    if cuda_arch and not _arch_loadable(recorded, int(cuda_arch)):
+    if type(recorded.get("cuda_arch")) is not int:
+        reasons.append(f"cuda_arch: the identity record names no device (it holds {recorded.get('cuda_arch')!r})")
+    elif cuda_arch and not _arch_loadable(recorded, int(cuda_arch)):
         reasons.append(f"cuda_arch: recorded {recorded.get('cuda_arch')!r} (archs {recorded.get('cuda_archs')!r}) != current {cuda_arch!r}")
     # Older versions first, so their refusal names the version. Then the record against the
     # entry's address, before the artifact itself is read.
@@ -1060,14 +1082,24 @@ def _load_registered(root: Path, cache_root: Path, consumer: str, name: str, cud
     if reasons:
         raise _refusal(f"artifact {name!r} of {consumer!r} cannot be loaded here: " + "; ".join(reasons))
     return ConsumerArtifact(consumer, name, entry_dir / artifact_name, entry_dir / "grid.cuh", entry_dir,
-                            entry["content_key"], None, int(recorded.get("cuda_arch", cuda_arch or 0)), meta, False)
+                            entry["content_key"], None, recorded["cuda_arch"], meta, False)
 
 
 def list_artifacts(consumer: str, cache_dir: str | Path | None = None) -> list[dict[str, Any]]:
-    """Every artifact the consumer's manifest names, with its metadata."""
+    """Every artifact the consumer's manifest names, with its metadata. Entries that are not
+    records are an `ArtifactIncompatibleError` naming them; `build_artifact` under such a name
+    replaces its entry."""
     _check_name(consumer, "consumer")
     cache_root = Path(cache_dir).expanduser() if cache_dir else default_cache_dir()
     root = consumer_root(cache_root, consumer)
     if not _manifest_path(root).exists():
         return []
-    return [{"name": n, **e} for n, e in _load_manifest(root)["artifacts"].items()]
+    listed = _load_manifest(root)["artifacts"]
+    malformed = [n for n, e in listed.items() if not isinstance(e, dict)]
+    if len(malformed) == 1:
+        _listed_entry(root, consumer, malformed[0], listed[malformed[0]])
+    if malformed:
+        raise ArtifactIncompatibleError(
+            f"the list entries for artifacts {', '.join(map(repr, malformed))} of {consumer!r} are malformed: "
+            f"{_manifest_path(root)} holds no record for them. Rebuild them with build_artifact. {REBUILD_HELP}")
+    return [{"name": n, **e} for n, e in listed.items()]
