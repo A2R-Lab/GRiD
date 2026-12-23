@@ -111,6 +111,19 @@ def missing_literals(source, binary):
     return [s for s in wanted if s.encode() not in binary], len(wanted)
 
 
+def check_messages(rep, source, binary, rebuilding):
+    """The messages of _core.cpp that the extension lacks. A rebuild outranks this: the compiler drops a
+    message that no call can reach, and an extension built from the same source then lacks it too."""
+    missing, total = missing_literals(source.read_text(), binary.read_bytes())
+    if not missing:
+        rep.add("PASS", "extension strings", f"all {total} strings of {source} present in the extension")
+        return
+    rep.add("WARN" if rebuilding else "FAIL", "extension strings",
+            f"{len(missing)} of {total} strings of {source} are not in the extension: it was built from other sources, "
+            f"or the compiler dropped them; {'the rebuild below decides' if rebuilding else '--rebuild-in decides'}; first: "
+            + " | ".join(repr(s[:70]) for s in missing[:3]))
+
+
 def declared_version(root, kind):
     if kind == "checkout":
         m = re.search(r'^version\s*=\s*"([^"]+)"', (root / "pyproject.toml").read_text(), re.M)
@@ -151,10 +164,19 @@ def source_of(name, sources):
     return sources / CHECKOUT_DIRS[package] / rest
 
 
+def listed_files(sources):
+    """The package files that tools/sdist-files.txt of the checkout lists, by their name in an install. None without a list."""
+    names = sources / "tools/sdist-files.txt"
+    if not names.is_file():
+        return None
+    return {f"{package}/{name[len(folder) + 1:]}" for name in names.read_text().splitlines()
+            for package, folder in CHECKOUT_DIRS.items() if name.startswith(folder + "/")}
+
+
 def against_sources(root, sources):
     """Compare each package file of an install with its source: (problems, files compared, files without a counterpart).
 
-    The extension has no counterpart here: it is compiled, and only a rebuild compares it."""
+    What should be there is every module of the sources and every file of tools/sdist-files.txt. The extension has no counterpart here: it is compiled, and only a rebuild compares it."""
     wrong, compared, alone, installed = [], 0, [], set()
     for package in PACKAGES:
         for path in sorted((root / package).rglob("*")):
@@ -171,12 +193,12 @@ def against_sources(root, sources):
                 compared += 1
                 if source.read_bytes() != path.read_bytes():
                     wrong.append(f"differ: {name}")
+    expected = listed_files(sources) or set()
     for package in PACKAGES:      # the peers ship their top-level modules only
         base = sources / CHECKOUT_DIRS[package]
         for path in sorted(base.rglob("*.py") if package.startswith("grid_") else base.glob("*.py")):
-            name = f"{package}/{path.relative_to(base).as_posix()}"
-            if name not in installed:
-                wrong.append(f"not installed: {name}")
+            expected.add(f"{package}/{path.relative_to(base).as_posix()}")
+    wrong += [f"not installed: {name}" for name in sorted(expected - installed)]
     return wrong, compared, alone
 
 
@@ -295,17 +317,17 @@ def main(argv=None):
         rep.add("FAIL" if bad else "PASS", "installed files", (f"{len(bad)} of {count} differ from the wheel's record: " + ", ".join(bad[:6])) if bad else f"all {count} recorded files unchanged")
         if args.sources:
             # The wheel's own record cannot show that the wheel was BUILT with a stale extension.
-            src = args.sources.resolve() / "bindings/src/_core.cpp"
-            missing, total = missing_literals(src.read_text(), core_path.read_bytes())
-            rep.add("FAIL" if missing else "PASS", "extension strings",
-                    (f"{len(missing)} of {total} strings of {src} are not in the installed binary, so the wheel was built from other sources; first: "
-                     + " | ".join(repr(x[:70]) for x in missing[:3])) if missing else f"all {total} strings of {src} present in the installed binary")
+            check_messages(rep, args.sources.resolve() / "bindings/src/_core.cpp", core_path, args.rebuild_in)
             wrong, compared, alone = against_sources(root, args.sources.resolve())
             rep.add("FAIL" if wrong else "PASS", "files against sources",
                     f"{len(wrong)} problem(s): " + "; ".join(wrong[:8]) if wrong else
                     f"{compared} equal; {len(alone)} without a counterpart" + (f": {', '.join(alone)}" if alone else ""))
             if not wrong:
                 rep.established.append("installed files equal the sources")
+            if alone:
+                rep.open.append(f"that {', '.join(alone)} is what a build writes")
+            if listed_files(args.sources.resolve()) is None:
+                rep.open.append("that no data file is missing (the sources have no tools/sdist-files.txt)")
         else:
             rep.open.append("that the installed files are those of any sources (--sources compares them)")
     else:
@@ -316,10 +338,7 @@ def main(argv=None):
                     + ("the rebuild below decides" if args.rebuild_in else "accepted by --accept-older-extension"))
         else:
             rep.add("FAIL" if older else "PASS", "extension age", f"{core_path.name} is {'OLDER' if older else 'not older'} than {src}")
-        missing, total = missing_literals(src.read_text(), core_path.read_bytes())
-        rep.add("FAIL" if missing else "PASS", "extension strings",
-                (f"{len(missing)} of {total} strings of _core.cpp are not in the binary, so it was built from other sources; first: "
-                 + " | ".join(repr(s[:70]) for s in missing[:3])) if missing else f"all {total} source strings present in the binary")
+        check_messages(rep, src, core_path, args.rebuild_in)
         if not args.skip_generated:
             drift = generated_drift(root)
             rep.add("FAIL" if drift else "PASS", "generated regions", "; ".join(drift) if drift else "_core.cpp and wrapper_template.cu equal the generator's output")
@@ -336,8 +355,11 @@ def main(argv=None):
                 rep.add("PASS" if digest == core_sha else "FAIL", "rebuild", f"fresh build {digest[:16]} {'equals' if digest == core_sha else 'DIFFERS from'} imported {core_sha[:16]}")
                 if digest == core_sha:
                     rep.established.append("matches a rebuild of these sources")
-    if rep.failed() and kind == "checkout":
-        print("Rebuild the extension from this checkout: <python> setup.py build_ext --inplace")
+                else:
+                    print("Either the extension was built from other sources, or from these with another pybind11 or compiler than "
+                          "this environment has, as an isolated build (pip, make build) may be. Both need the same remedy.")
+    if kind == "checkout" and any(check in ("extension age", "extension strings", "rebuild") for _, check, _ in rep.failed()):
+        print(f"Rebuild the extension from this checkout with this environment: {sys.executable} setup.py build_ext --inplace --force")
     return finish(rep, args)
 
 

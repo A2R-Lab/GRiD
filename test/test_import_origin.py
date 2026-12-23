@@ -26,6 +26,7 @@ IN_SESSION = ROOT / "tools/loaded_origin.py"
 CORE = Path(core.__file__).resolve()
 SO = CORE.name
 VERSION = re.search(r'^version = "(.+)"$', (ROOT / "pyproject.toml").read_text(), re.M)[1]
+BUNDLED = [n for n in (ROOT / "tools/sdist-files.txt").read_text().splitlines() if n.startswith("grid_codegen/_data/")]
 _spec = importlib.util.spec_from_file_location("check_import_origin", GUARD)
 origin = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(origin)
@@ -88,12 +89,12 @@ def site(tmp_path):
     """The packages and the record of an installed wheel."""
     folder = tmp_path / "site"
     copy_packages({n: folder / n for n in origin.PACKAGES})
-    bundle = folder / "grid_codegen/_data"      # what the build adds, one file of each kind
-    for name, source in (("GLASS/glass.cuh", "external/GLASS/glass.cuh"), ("licenses/GLASS/LICENSE", "external/GLASS/LICENSE"),
-                         ("launch_configs/iiwa14/rtx5090_sm120.json", "grid_assets/launch_configs/iiwa14/rtx5090_sm120.json")):
-        (bundle / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / source, bundle / name)
-    (bundle / "provenance.json").write_text("{}")
+    for name in BUNDLED:                        # what the build adds
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        if name.endswith("provenance.json"):
+            (folder / name).write_text("{}")
+        else:
+            shutil.copy2(origin.source_of(name, ROOT), folder / name)
     metadata(folder)
     rewrite_record(folder)
     return folder
@@ -139,6 +140,7 @@ def test_installed_wheel_passes_and_equals_its_sources(site, tmp_path):
     (line,) = rows(out, "PASS files against sources")
     assert "1 without a counterpart: grid_codegen/_data/provenance.json" in line, out
     assert "installed files equal the sources" in "".join(rows(out, "ESTABLISHED")), out
+    assert "that grid_codegen/_data/provenance.json is what a build writes" in "".join(rows(out, "NOT ESTABLISHED")), out
 
 
 @pytest.mark.parametrize("name", ["grid_rbd/_memory.py", "grid_rbd/wrapper_template.cu", "grid_codegen/memory_plan.py",
@@ -163,12 +165,31 @@ def test_a_module_or_a_source_file_that_only_one_side_has(site, tmp_path):
     assert rc == 1 and "not installed: grid_codegen/memory_plan.py" in line and "not in the sources: grid_rbd/scratch.py" in line, out
 
 
+@pytest.mark.parametrize("name", ["grid_codegen/_data/GLASS/src/cgrps/l1.cuh", "grid_codegen/_data/provenance.json",
+                                  "grid_codegen/_data/launch_configs/iiwa14/rtx5090_sm120.json", "grid_rbd/example_models/go2.urdf",
+                                  "grid_codegen/_data/licenses/GLASS/LICENSE", "grid_rbd/py.typed"])
+def test_a_data_file_missing_from_the_install_is_named(site, tmp_path, name):
+    (site / name).unlink()
+    rewrite_record(site)
+    rc, out = guard(site, "--sources", ROOT, path=[site], cwd=tmp_path)
+    assert rc == 1 and f"not installed: {name}" in "".join(rows(out, "FAIL files against sources")), out
+
+
+def test_sources_without_the_file_list_leave_missing_data_open(checkout, site, tmp_path):
+    for part in ("external/GLASS", "grid_assets/launch_configs", "external/URDFParser", "external/RBDReference"):
+        shutil.copytree(ROOT / part, checkout.root / part, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git", "tests", "bench"))
+    rc, out = guard(site, "--sources", checkout.root, path=[site], cwd=tmp_path)
+    assert rc == 0 and "that no data file is missing" in "".join(rows(out, "NOT ESTABLISHED")), out
+
+
 def test_a_rebuild_decides_for_an_install_too(checkout, site, tmp_path):
     shutil.copy2(CORE, tmp_path / "fresh.so")
     (checkout.root / "setup.py").write_text(copying_setup(tmp_path / "fresh.so"))
-    for part in ("external/GLASS/glass.cuh", "external/GLASS/LICENSE", "grid_assets/launch_configs/iiwa14/rtx5090_sm120.json"):
-        (checkout.root / part).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / part, checkout.root / part)
+    for name in BUNDLED:
+        source = origin.source_of(name, checkout.root)
+        if source is not None:
+            source.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(origin.source_of(name, ROOT), source)
     rc, out = guard(site, "--sources", checkout.root, "--rebuild-in", tmp_path / "one", path=[site], cwd=tmp_path)
     assert rc == 0 and "matches a rebuild of these sources" in "".join(rows(out, "ESTABLISHED")), out
     make_stale(tmp_path / "fresh.so")
@@ -246,7 +267,7 @@ def test_a_stale_extension_with_a_new_file_time_is_caught_by_its_messages(checko
     make_stale(checkout.core)
     rc, out = guard(checkout.root, "--skip-generated", path=checkout.path, cwd=tmp_path)
     assert rc == 1 and rows(out, "PASS extension age"), out       # the file time alone would have passed it
-    assert "strings of _core.cpp are not in the binary" in "".join(rows(out, "FAIL extension strings")), out
+    assert "it was built from other sources" in "".join(rows(out, "FAIL extension strings")), out
     assert "setup.py build_ext --inplace" in out
 
 
@@ -337,7 +358,34 @@ def test_a_wheel_built_with_a_stale_extension_needs_the_sources_to_be_caught(sit
     rc, out = guard(site, path=[site], cwd=tmp_path)
     assert rc == 0 and rows(out, "PASS installed files"), out
     rc, out = guard(site, "--sources", ROOT, path=[site], cwd=tmp_path)
-    assert rc == 1 and "the wheel was built from other sources" in "".join(rows(out, "FAIL extension strings")), out
+    assert rc == 1 and "it was built from other sources" in "".join(rows(out, "FAIL extension strings")), out
+
+
+def add_a_message_the_compiler_drops(source):
+    """A source message that no binary built from it holds, as for one behind a branch that cannot be reached."""
+    source.write_text('static const char* never_used = "a message the compiler leaves out";\n' + source.read_text())
+
+
+def test_an_equal_rebuild_outranks_a_message_the_compiler_dropped(checkout, tmp_path):
+    fresh = tmp_path / "fresh.so"
+    shutil.copy2(CORE, fresh)
+    (checkout.root / "setup.py").write_text(copying_setup(fresh))
+    add_a_message_the_compiler_drops(checkout.source)
+    checkout.age_source(-10)
+    rc, out = guard(checkout.root, "--skip-generated", path=checkout.path, cwd=tmp_path)
+    (line,) = rows(out, "FAIL extension strings")
+    assert rc == 1 and "or the compiler dropped them" in line and "--rebuild-in decides" in line, out
+    rc, out = guard(checkout.root, "--skip-generated", "--rebuild-in", tmp_path / "one", path=checkout.path, cwd=tmp_path)
+    assert rc == 0 and rows(out, "WARN extension strings") and "matches a rebuild of these sources" in "".join(rows(out, "ESTABLISHED")), out
+    make_stale(fresh)          # these sources build another extension: still refused, and with every cause named
+    rc, out = guard(checkout.root, "--skip-generated", "--rebuild-in", tmp_path / "two", path=checkout.path, cwd=tmp_path)
+    assert rc == 1 and rows(out, "FAIL rebuild"), out
+    assert "another pybind11" in out and "setup.py build_ext --inplace --force" in out, out
+
+
+def test_the_rebuild_advice_is_for_the_extension_only(checkout, tmp_path):
+    rc, out = guard(checkout.root, "--skip-generated", "--expect-version", "0.0.1", path=checkout.path, cwd=tmp_path)
+    assert rc == 1 and "build_ext" not in out, out
 
 
 # ---- a version from somewhere else ----
