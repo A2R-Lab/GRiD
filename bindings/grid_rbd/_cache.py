@@ -1018,6 +1018,17 @@ def source_reasons(entry_dir: Path, options: dict[str, Any], cuda_arch: int, max
     if key != entry_dir.name:
         return ["generated sources: the sources stored in the entry are not the ones its key was computed from "
                 "for this request (the entry was copied from another robot or build, or a source was replaced)"]
+    # The key also covers what the library is compiled with beside the sources. The record
+    # states it, and the handle believes the record: a record of a build with another batch
+    # size, precision, device or runtime table is not this library's.
+    stated = {"max_batch": int(max_batch), "cuda_arch": int(cuda_arch),
+              "dtype": "float64" if options.get("dtype") == "float64" else "float32"}
+    other = sorted(k for k, v in stated.items() if type(meta.get(k)) is not type(v) or meta[k] != v)
+    other += sorted(k for k in ("runtime_inertia", "runtime_transform", "runtime_joint_dynamics", "runtime_armature")
+                    if bool(meta.get(k)) != bool(options.get(k)))
+    if other:
+        return [f"compile options: the record (meta.json) is of a build with another {', '.join(other)} "
+                "(copied from another build)"]
     if "inline constexpr char descriptor_json[]" not in header:
         return []       # a header without model metadata states nothing the record could contradict
     try:
@@ -1078,6 +1089,7 @@ def load_manifest(cache_dir: Path) -> dict[str, Any]:
             f"The robot cache list {path} is damaged and cannot be read ({type(exc).__name__}: {str(exc)[:200]}). "
             "Restore that file or remove it, or point cache_dir= / GRID_RBD_CACHE_DIR at another directory. "
             "After removing it, register_robot lists each robot again and reuses its compiled entry.") from exc
+    data.setdefault("robots", {})
     if data.get("schema_version") != _SCHEMA_VERSION:
         # Future: handle migrations. For now, refuse to use older manifests.
         raise RuntimeError(

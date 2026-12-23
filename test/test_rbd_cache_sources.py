@@ -43,7 +43,10 @@ class DescribedStubs(BuildStubs):
         (out_dir / "wrapper.cu").write_text("// wrapper\n")
         (out_dir / "wrapper_common.cuh").write_text("// common\n")
         (out_dir / "wrapper_core.cu").write_text("// core unit\n")
-        return {"model_descriptor": descriptor, "num_vel": descriptor["nv"]}
+        # As generate_sources records them: a runtime table that was asked for.
+        tables = {k: True for k in ("runtime_inertia", "runtime_transform", "runtime_joint_dynamics", "runtime_armature")
+                  if options.get(k)}
+        return {"model_descriptor": descriptor, "num_vel": descriptor["nv"], **tables}
 
     def compile_sources(self, gen_dir, meta, options, **kw):
         # The library says what it was compiled from; two compiles of one source give the same bytes here.
@@ -199,7 +202,7 @@ def test_header_without_model_metadata_states_nothing_to_contradict(tmp_path):
     staged.mkdir()
     for name, text in (("grid.cuh", "// grid.cuh v1\n"), ("wrapper.cu", "// wrapper\n"), ("wrapper_common.cuh", "// c\n")):
         (staged / name).write_text(text)
-    (staged / "meta.json").write_text(json.dumps({"NUM_VEL": 1}))
+    (staged / "meta.json").write_text(json.dumps({"NUM_VEL": 1, "max_batch": 256, "cuda_arch": ARCH, "dtype": "float32"}))
     entry = tmp_path / _cache.compute_content_key(staged, {}, ARCH, 256, identity=identity)
     shutil.move(staged, entry)
     assert _cache.source_reasons(entry, {}, ARCH, 256, identity=identity) == []
@@ -216,16 +219,17 @@ def test_sampled_overlap_report_is_part_of_the_key_that_is_computed_again(tmp_pa
     staged.mkdir()
     for name in ("grid.cuh", "wrapper.cu", "wrapper_common.cuh"):
         (staged / name).write_text("// " + name + "\n")
-    (staged / "meta.json").write_text(json.dumps({"sphere_overlap": report}))
+    built = {"max_batch": 256, "cuda_arch": ARCH, "dtype": "float32"}
+    (staged / "meta.json").write_text(json.dumps({"sphere_overlap": report, **built}))
     plain = _cache.compute_content_key(staged, {}, ARCH, 256, identity=identity)
     entry = tmp_path / _cache.overlap_content_key(plain, report, True)      # as warm_robot computes it
     shutil.move(staged, entry)
     check = lambda exclude: _cache.source_reasons(entry, {}, ARCH, 256, identity=identity, overlap_exclude=exclude)
     assert check(True) == []
     assert check(False)[0].startswith("generated sources:") and check(None)[0].startswith("generated sources:")
-    (entry / "meta.json").write_text(json.dumps({"sphere_overlap": dict(report, margin_m=0.03)}))
+    (entry / "meta.json").write_text(json.dumps({"sphere_overlap": dict(report, margin_m=0.03), **built}))
     assert check(True)[0].startswith("generated sources:")
-    (entry / "meta.json").write_text(json.dumps({}))
+    (entry / "meta.json").write_text(json.dumps(built))
     assert check(True)[0].startswith("generated sources:")
 
 
@@ -272,8 +276,8 @@ def test_library_and_record_put_in_afterwards_contradict_the_proofs(robots, tmp_
     _relabel(so.parent)
     found = _cache.library_reasons(so.parent)
     assert len(found) == 1 and "not the library this entry was proved with" in found[0]
-    if donor != "another robot":
-        assert robots.reasons("iiwa14", so.parent) == [], "the sources and the descriptor say nothing against it"
+    if donor == "the same joints, another mass":
+        assert robots.reasons("iiwa14", so.parent) == [], "the sources, the descriptor and the options say nothing against it"
 
 
 @pytest.mark.parametrize("damage", ["proof of another entry", "proof of another library", "not a record", "requests is a file",
@@ -318,3 +322,29 @@ def test_entries_without_proofs_and_whole_stores_moved_keep_their_checks(robots,
     shutil.move(robots.cache_dir, moved)
     entry = moved / "store" / key
     assert _cache.library_reasons(entry) == [] and _cache.request_reasons(entry, input_key) == []
+
+
+# ─── the record against the request's compile options ─────────────────────────────────────────
+
+@pytest.mark.parametrize("donor,field", [(dict(max_batch_size=512), "max_batch"), (dict(dtype="float64"), "dtype"),
+                                         (dict(runtime_inertia=True), "runtime_inertia")], ids=lambda v: str(v)[:32])
+def test_record_of_a_build_with_other_compile_options_is_not_this_librarys(robots, donor, field):
+    """The record alone copied in, relabelled, and given the digest of the library that is there:
+    the library is the request's, but the handle would believe another batch size or precision."""
+    key, so, _ = robots.warm("iiwa14")
+    _, other_so, _ = robots.warm("iiwa14", "other", **donor)
+    assert robots.reasons("iiwa14", so.parent) == [] == robots.reasons("iiwa14", other_so.parent, **donor)
+    _before_proofs(so.parent)
+    record = json.loads((other_so.parent / "meta.json").read_text())
+    (so.parent / "meta.json").write_text(json.dumps(dict(record, content_key=key, library_sha256=_cache.library_sha256(so))))
+    assert _cache.library_reasons(so.parent) == []
+    found = robots.reasons("iiwa14", so.parent)
+    assert len(found) == 1 and found[0].startswith("compile options:") and field in found[0]
+
+
+@pytest.mark.parametrize("value", [None, True, "256", 256.0, 128], ids=repr)
+def test_record_whose_batch_size_is_not_the_requests_number_is_named(robots, value):
+    key, so, _ = robots.warm("iiwa14")
+    record = json.loads((so.parent / "meta.json").read_text())
+    (so.parent / "meta.json").write_text(json.dumps(dict(record, max_batch=value)))
+    assert robots.reasons("iiwa14", so.parent)[0].startswith("compile options:")

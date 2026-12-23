@@ -157,6 +157,15 @@ def test_list_that_cannot_be_read_is_an_error_that_names_the_file_and_changes_no
     _sound(cache)
 
 
+def test_list_without_its_robots_holds_none_and_takes_registrations(cache):
+    cache.manifest.write_text(json.dumps({"schema_version": 1}))
+    outcomes = _calls(cache)
+    assert outcomes["list"] == [] or [e["name"] for e in outcomes["list"]] == []
+    assert isinstance(outcomes["get"], grid_rbd.RobotNotRegisteredError)
+    assert outcomes["register"][:2] == cache.probe[:2] and outcomes["register other"][:2] == cache.other[:2]
+    _sound(cache)
+
+
 def test_lock_file_that_is_a_directory_is_an_error_that_names_it(cache):
     _replace_with(cache.cache_dir / "manifest.lock", "a directory")
     outcomes = _calls(cache)
