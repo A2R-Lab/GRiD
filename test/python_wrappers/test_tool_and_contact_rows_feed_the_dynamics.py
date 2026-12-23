@@ -165,3 +165,60 @@ def test_the_rows_agree_on_values_and_not_on_gradients_in_the_configuration(robo
     contribution = np.abs(linked - unloaded).max()
     print(f"MEASURED {robot['dtype']} {method}: gradients differ by {np.abs(world - linked).max():.3g}, the load contributes {contribution:.3g}")
     assert np.abs(world - linked).max() > 0.1 * contribution > 0
+
+
+# ── moving code written before the rows followed the convention ──────────────
+
+@pytest.mark.parametrize("method", ["tool_fext", "contact_fext"])
+@pytest.mark.parametrize("backend", ["numpy", "jax", "torch"])
+def test_forms_from_before_the_change(robot, backend, method):
+    """Under ``output_convention="mujoco"`` the rows used to be link-frame wrenches, and code
+    had to say so or convert them. They are ``xfrc_applied`` rows now, so both steps must go:
+
+        f_ext=h.tool_fext(qpos, w)                                                      right
+        f_ext=h.xfrc_to_link_wrench(qpos, h.tool_fext(qpos, w)),
+              wrench_convention="grid_link_origin"                                      right, if link-frame rows are wanted
+        f_ext=h.tool_fext(qpos, w), wrench_convention="grid_link_origin"                was right, applies the wrong load now
+        f_ext=h.link_wrench_to_xfrc(qpos, h.tool_fext(qpos, w))                         was right, converts twice now
+
+    The old forms raise nothing on NumPy: a row is a plain array of six numbers per body
+    in either layout. JAX and PyTorch take no link-frame load under the convention on a
+    floating base, so there the selector raises, and the second conversion is as silent.
+    This test records that the old forms are not equivalent to the new one."""
+    if backend != "numpy":
+        pytest.importorskip(backend)
+    real, standard = robot["real"], robot["standard"]
+    scope = contextlib.nullcontext()
+    if backend == "jax" and robot["dtype"] == "float64":
+        import jax
+        scope = jax.enable_x64()
+    with scope:
+        _compare_the_forms(robot, backend, method, real, standard)
+
+
+def _compare_the_forms(robot, backend, method, real, standard):
+    handle = grid_rbd.get_robot(NAMES[robot["dtype"]], backend=backend)
+    handle.output_convention = "mujoco"
+    load = (robot["wrench"].astype(real), TOOL) if method == "tool_fext" else (robot["f_c"].astype(real), {})
+    q, v, a, qpos, qvel, qacc = (robot[name].astype(real) for name in ("q", "v", "a", "qpos", "qvel", "qacc"))
+    torque = _host(standard.inverse_dynamics(q, v, a, f_ext=getattr(standard, method)(q, load[0], **load[1])))
+    answer = robot["rows"](conventions.v_to_mujoco, robot["q"], torque)
+    host = standard.mujoco                       # the conversions, on host arrays
+    rows = np.asarray(getattr(handle, method)(qpos, load[0], **load[1]))
+    link = dict(wrench_convention="grid_link_origin")
+    forms = {
+        "rows as they are": dict(f_ext=rows),
+        "rows converted to the link layout, with the selector": dict(f_ext=host.xfrc_to_link_wrench(qpos, rows), **link),
+        "old: the selector alone": dict(f_ext=rows, **link),
+        "old: converted again": dict(f_ext=host.link_wrench_to_xfrc(qpos, rows)),
+    }
+    for form, options in forms.items():
+        options = dict(options, f_ext=_device(backend, real, options["f_ext"])[0])
+        call = lambda: _host(handle.inverse_dynamics(*_device(backend, real, qpos, qvel, qacc), **options))   # noqa: E731
+        if backend != "numpy" and "wrench_convention" in options:
+            with pytest.raises(NotImplementedError):
+                call()
+            continue
+        error = np.abs(call() - answer).max() / np.abs(answer).max()
+        print(f"MEASURED {backend} {robot['dtype']} {method}, {form}: {error:.3g}")
+        assert error > 1e-2 if form.startswith("old") else error <= LIMIT[robot["dtype"]], form
