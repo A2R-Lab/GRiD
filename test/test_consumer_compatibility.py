@@ -301,7 +301,7 @@ def test_records_that_cannot_be_read_are_unchecked_and_the_other_entries_are_jud
     # The load says the same of it: not a verdict on the entry, and by name.
     with pytest.raises(artifacts.ArtifactIncompatibleError, match="artifact 'iiwa14' of 'probe' cannot be read.*Permission denied") as refused:
         store.load("iiwa14")
-    assert refused.value.unreadable and list(refused.value.reasons) == verdicts["iiwa14"]["reasons"]
+    assert refused.value._unreadable and list(refused.value.reasons) == verdicts["iiwa14"]["reasons"]
 
 
 def test_entry_directory_without_permission_is_unchecked(store):

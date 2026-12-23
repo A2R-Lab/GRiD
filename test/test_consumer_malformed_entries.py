@@ -365,7 +365,7 @@ def test_record_that_cannot_be_read_for_its_permissions_is_said_so_and_never_tak
         outcomes = _calls(store)
     finally:
         (built.store_dir / "meta.json").chmod(0o644)
-    assert isinstance(outcomes["load"], artifacts.ArtifactIncompatibleError) and outcomes["load"].unreadable
+    assert isinstance(outcomes["load"], artifacts.ArtifactIncompatibleError) and outcomes["load"]._unreadable
     assert "'example' of 'probe' cannot be read" in str(outcomes["load"]) and "force_rebuild" in str(outcomes["load"])
     verdicts = {a["name"]: a["compatibility"]["verdict"] for a in outcomes["verdicts"]}
     assert verdicts == {"example": "unchecked", "go2": "compatible"}

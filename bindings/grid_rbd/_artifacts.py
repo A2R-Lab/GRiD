@@ -96,7 +96,7 @@ class ArtifactIncompatibleError(ConsumerArtifactError):
     """The recorded artifact cannot be loaded here (another device or key schema). `reasons`
     holds why, one sentence each, as `list_artifacts(compatibility=True)` reports them."""
     reasons: tuple[str, ...] = ()
-    unreadable = False      # the entry's files could not be read at all: nothing is known about it
+    _unreadable = False     # the entry's files could not be read at all: nothing is known about it
 
 
 def _refusal(reason: str, reasons: Sequence[str] | None = None) -> ArtifactIncompatibleError:
@@ -1217,7 +1217,7 @@ def _checked_records(root: Path, consumer: str, name: str, entry: Any, device) -
             f"artifact {name!r} of {consumer!r} cannot be read at {entry_dir} ({type(exc).__name__}: {exc}). Make "
             "the store readable for this user, or replace the entry with build_artifact(force_rebuild=True). "
             + REBUILD_HELP)
-        refusal.reasons, refusal.unreadable = (f"the entry's records cannot be read ({type(exc).__name__}: {exc})",), True
+        refusal.reasons, refusal._unreadable = (f"the entry's records cannot be read ({type(exc).__name__}: {exc})",), True
         raise refusal from exc
     if meta is None:
         raise _refusal(f"artifact {name!r} of {consumer!r} is incomplete at {entry_dir}: "
@@ -1274,7 +1274,7 @@ def _compatibility(root: Path, consumer: str, name: str, entry: Any, cuda_arch: 
             raise _unloadable(consumer, name, [str(exc)]) from exc
         _check_registration(consumer, name, entry, meta)
     except ArtifactIncompatibleError as refusal:
-        return {"verdict": "unchecked" if refusal.unreadable else "incompatible", "reasons": list(refusal.reasons)}
+        return {"verdict": "unchecked" if refusal._unreadable else "incompatible", "reasons": list(refusal.reasons)}
     except UNREADABLE as exc:      # nothing a record can hold may take the other entries' verdicts with it
         return {"verdict": "unchecked", "reasons": [f"the entry's records cannot be read ({type(exc).__name__}: {str(exc)[:200]})"]}
     return {"verdict": "compatible", "reasons": [],
