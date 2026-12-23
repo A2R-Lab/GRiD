@@ -146,3 +146,22 @@ def test_the_same_through_the_mujoco_view_of_a_standard_handle(robot, backend, m
         worst = np.abs(got - answer).max() / np.abs(answer).max()
         print(f"MEASURED view {backend} {robot['dtype']} {method}: {worst:.3g}")
         assert worst <= LIMIT[robot["dtype"]]
+
+
+@pytest.mark.parametrize("method", ["tool_fext", "contact_fext"])
+def test_the_rows_agree_on_values_and_not_on_gradients_in_the_configuration(robot, method):
+    """What the docstrings say: a gradient in ``q`` holds the rows fixed, link-frame rows in the
+    link and ``xfrc_applied`` rows in the world. The joint block needs no change of coordinates."""
+    real, standard, joints = robot["real"], robot["standard"], slice(6, None)
+    load = (robot["wrench"].astype(real), TOOL) if method == "tool_fext" else (robot["f_c"].astype(real), {})
+    arrays = [robot[name].astype(real) for name in ("q", "v", "a")]
+    mapped = [robot[name].astype(real) for name in ("qpos", "qvel", "qacc")]
+    block = lambda gradient: _host(gradient)[:, joints, :standard.nv][:, :, joints]      # noqa: E731
+    unloaded = block(standard.inverse_dynamics_gradient(*arrays))
+    linked = block(standard.inverse_dynamics_gradient(*arrays, f_ext=getattr(standard, method)(arrays[0], load[0], **load[1])))
+    view = standard.mujoco
+    assert np.abs(block(view.inverse_dynamics_gradient(*mapped)) - unloaded).max() <= LIMIT[robot["dtype"]] * np.abs(unloaded).max()
+    world = block(view.inverse_dynamics_gradient(*mapped, f_ext=getattr(view, method)(mapped[0], load[0], **load[1])))
+    contribution = np.abs(linked - unloaded).max()
+    print(f"MEASURED {robot['dtype']} {method}: gradients differ by {np.abs(world - linked).max():.3g}, the load contributes {contribution:.3g}")
+    assert np.abs(world - linked).max() > 0.1 * contribution > 0

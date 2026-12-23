@@ -199,11 +199,13 @@ class MujocoDerivativeViewMixin:
 
     # ── loads of a tool and of the registered contacts ────────────────────
     def tool_fext(self, qpos, wrench, *, joint=None, offset=None):
-        """World-aligned tool-tip wrench to ``xfrc_applied`` rows at ``qpos``, ready to pass as ``f_ext=`` to this view."""
+        """World-aligned tool-tip wrench to ``xfrc_applied`` rows, ready to pass as ``f_ext=``
+        to this view. For this ``qpos`` only: a gradient in ``qpos`` holds the rows fixed in the world."""
         return self._h.tool_fext(qpos, wrench, joint=joint, offset=offset, _convention="mujoco")
 
     def contact_fext(self, qpos, f_c):
-        """World-aligned contact wrenches to ``xfrc_applied`` rows at ``qpos``, ready to pass as ``f_ext=`` to this view."""
+        """World-aligned contact wrenches to ``xfrc_applied`` rows, ready to pass as ``f_ext=``
+        to this view. For this ``qpos`` only: a gradient in ``qpos`` holds the rows fixed in the world."""
         return self._h.contact_fext(qpos, f_c, _convention="mujoco")
 
     def quadratic_state_cost(self, x, x_des, Q):
@@ -858,8 +860,11 @@ class BaseDelegateMixin(ConventionMixin):
         ready to pass as ``f_ext=`` to the dynamics of this handle in its
         convention: link-frame wrenches in the standard one, MuJoCo
         ``xfrc_applied`` rows under ``output_convention="mujoco"``. ``q`` follows
-        this handle's convention. Delegates to the base handle (returns a numpy
-        array). See :py:meth:`grid_rbd.RobotHandle.tool_fext`."""
+        this handle's convention. The rows are for this ``q`` only: a gradient in
+        ``q`` holds them fixed, in the link in the standard convention and in the
+        world in the MuJoCo one, so the two conventions agree on values and not on
+        gradients in ``q``. Delegates to the base handle (returns a numpy array).
+        See :py:meth:`grid_rbd.RobotHandle.tool_fext`."""
         return self._base.tool_fext(q, wrench, joint=joint, offset=offset,
                                     _convention=self._resolve_convention(_convention))
 
@@ -873,8 +878,11 @@ class BaseDelegateMixin(ConventionMixin):
         ``(B, 6*num_bodies)``, ready to pass as ``f_ext=`` to the dynamics of this
         handle in its convention: link-frame wrenches in the standard one, MuJoCo
         ``xfrc_applied`` rows under ``output_convention="mujoco"``. ``q`` follows
-        this handle's convention. Delegates to the base handle (returns a numpy
-        array). See :py:meth:`grid_rbd.RobotHandle.contact_fext`."""
+        this handle's convention. The rows are for this ``q`` only: a gradient in
+        ``q`` holds them fixed, in the link in the standard convention and in the
+        world in the MuJoCo one, so the two conventions agree on values and not on
+        gradients in ``q``. Delegates to the base handle (returns a numpy array).
+        See :py:meth:`grid_rbd.RobotHandle.contact_fext`."""
         return self._base.contact_fext(q, f_c, _convention=self._resolve_convention(_convention))
 
     def close(self) -> None:

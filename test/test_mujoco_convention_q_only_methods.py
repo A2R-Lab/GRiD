@@ -194,3 +194,23 @@ def test_ball_joint_quaternion_is_reordered_on_a_fixed_base_too(tmp_path, method
         framework.output_convention = "mujoco"
         _call(framework, method, qpos, meta)
         assert np.array_equal(seen[0], q), backend
+
+
+def _documentation():
+    """(where, method, docstring) of the two load methods on every class that defines them."""
+    from grid_rbd import _handle, _surface_common
+    for owner in (_handle.RobotHandle, _surface_common.BaseDelegateMixin, _surface_common.MujocoDerivativeViewMixin):
+        for method in ("tool_fext", "contact_fext"):
+            yield owner.__name__, method, " ".join(getattr(owner, method).__doc__.split())
+
+
+def test_the_documentation_states_the_layout_for_both_conventions_and_the_limit_of_the_rows():
+    for owner, method, text in _documentation():
+        assert "joint-local" not in text, (owner, method)            # true in the standard convention only
+        assert "xfrc_applied" in text, (owner, method)
+        assert owner.startswith("Mujoco") or "link-frame" in text, (owner, method)
+        assert ("for this ``q`` only" in text or "this ``qpos`` only" in text) and "gradient in ``q" in text, (owner, method)
+    from grid_rbd.jax import JaxRobotHandle
+    from grid_rbd.torch import TorchRobotHandle
+    for method in ("tool_fext", "contact_fext"):                     # one delegate, so one text
+        assert getattr(JaxRobotHandle, method).__doc__ == getattr(TorchRobotHandle, method).__doc__

@@ -879,13 +879,13 @@ class RobotHandle(ConventionMixin):
         return getattr(self, "_tool", None)
 
     def tool_fext(self, q, wrench, *, joint=None, offset=None, _convention=None):
-        """Map a world-aligned tool-tip wrench to a joint-local ``f_ext`` array.
+        """Map a world-aligned tool-tip wrench to ``f_ext`` rows in this handle's convention.
 
         ``wrench`` is ``(B, 6)`` = ``[n_w; f_w]`` (moment about the tool tip; world axes)
-        per timestep. Returns ``(B, 6*num_bodies)`` joint-local f_ext ([angular;linear]
-        per body) that feeds straight into :py:meth:`inverse_dynamics` /
-        :py:meth:`forward_dynamics` / :py:meth:`aba` as ``f_ext=...`` — i.e. the effect
-        of the tool pushing on the world (grinding, pushing, a second gripper finger).
+        per timestep. Returns ``(B, 6*num_bodies)`` rows, one 6-vector per body, that
+        feed straight into :py:meth:`inverse_dynamics` / :py:meth:`forward_dynamics` /
+        :py:meth:`aba` as ``f_ext=...`` — i.e. the effect of the tool pushing on the
+        world (grinding, pushing, a second gripper finger).
 
         With a tool attached (via :py:meth:`attach_tool`) the contact body + tip offset
         default to that tool; otherwise pass ``joint`` (a joint name) and ``offset``
@@ -894,10 +894,21 @@ class RobotHandle(ConventionMixin):
         ``q`` follows the handle's convention, and so do the rows returned: they
         are in the layout this handle's ``f_ext=`` reads by default, so
         ``f_ext=handle.tool_fext(...)`` is right in both conventions with no other
-        argument. In the standard convention they are link-frame wrenches. Under
+        argument. In the standard convention they are link-frame wrenches
+        (``[angular; linear]`` at each link origin). Under
         ``output_convention="mujoco"`` they are MuJoCo ``xfrc_applied`` rows
         (``[force; torque]``, world-aligned at each centre of mass) of the same
-        load at ``q``, which needs ``inverse_dynamics`` in the build."""
+        load at ``q``, which needs ``inverse_dynamics`` in the build. They are already
+        in the default layout: do not convert them again with
+        :py:meth:`link_wrench_to_xfrc` and do not pass
+        ``wrench_convention="grid_link_origin"``.
+
+        The rows are for this ``q`` only. A gradient in ``q`` and a multi-stage
+        integrator hold the rows they are given fixed: link-frame rows in the link,
+        ``xfrc_applied`` rows in the world. The two conventions therefore agree on
+        inverse and forward dynamics at ``q``, but their gradients in ``q`` can differ
+        by as much as the load itself contributes, and neither contains the change of
+        the rows with ``q``. Compute the rows again at every configuration."""
         if not getattr(self._runner, "has_tool_fext", False):
             raise NotImplementedError(
                 "tool_fext needs an enable_tool .so (re-register with "
@@ -942,24 +953,35 @@ class RobotHandle(ConventionMixin):
         return self._meta.get("contact_frames")
 
     def contact_fext(self, q, f_c, *, _convention=None):
-        """Map per-contact-frame world-aligned wrenches to joint-local ``f_ext``.
+        """Map per-contact-frame world-aligned wrenches to ``f_ext`` rows in this handle's convention.
 
         ``f_c`` is ``(B, 6*num_contact_frames)``: per registered frame (in
         registration order) a 6-vector ``[n_w; f_w]`` — WORLD-ALIGNED axes,
         moment about the contact-frame origin (pinocchio LOCAL_WORLD_ALIGNED;
         the same wrench convention as :py:meth:`tool_fext`). Returns
-        ``(B, 6*num_bodies)`` joint-local f_ext ready to pass as ``f_ext=`` to
-        :py:meth:`inverse_dynamics` / :py:meth:`forward_dynamics` /
+        ``(B, 6*num_bodies)`` rows, one 6-vector per body, ready to pass as
+        ``f_ext=`` to :py:meth:`inverse_dynamics` / :py:meth:`forward_dynamics` /
         :py:meth:`aba` and their gradients — e.g. stance-foot reaction forces
         on a quadruped/humanoid. Needs a ``contact_frames=[...]`` .so.
 
         ``q`` follows the handle's convention, and so do the rows returned: they
         are in the layout this handle's ``f_ext=`` reads by default, so
         ``f_ext=handle.contact_fext(...)`` is right in both conventions with no other
-        argument. In the standard convention they are link-frame wrenches. Under
+        argument. In the standard convention they are link-frame wrenches
+        (``[angular; linear]`` at each link origin). Under
         ``output_convention="mujoco"`` they are MuJoCo ``xfrc_applied`` rows
         (``[force; torque]``, world-aligned at each centre of mass) of the same
-        load at ``q``, which needs ``inverse_dynamics`` in the build."""
+        load at ``q``, which needs ``inverse_dynamics`` in the build. They are already
+        in the default layout: do not convert them again with
+        :py:meth:`link_wrench_to_xfrc` and do not pass
+        ``wrench_convention="grid_link_origin"``.
+
+        The rows are for this ``q`` only. A gradient in ``q`` and a multi-stage
+        integrator hold the rows they are given fixed: link-frame rows in the link,
+        ``xfrc_applied`` rows in the world. The two conventions therefore agree on
+        inverse and forward dynamics at ``q``, but their gradients in ``q`` can differ
+        by as much as the load itself contributes, and neither contains the change of
+        the rows with ``q``. Compute the rows again at every configuration."""
         frames = self._meta.get("contact_frames")
         if not frames or not getattr(self._runner, "has_contact_fext", False):
             raise NotImplementedError(
