@@ -204,10 +204,16 @@ def test_list_that_is_not_a_list_of_artifacts_is_an_artifact_error(tmp_path, doc
     root = artifacts.consumer_root(tmp_path, "demo")
     root.mkdir(parents=True)
     (root / "manifest.json").write_text(document)
-    for call in (lambda: artifacts.list_artifacts("demo", cache_dir=tmp_path),
-                 lambda: artifacts.load_artifact("demo", "example", cache_dir=tmp_path, cuda_arch=120)):
-        with pytest.raises(artifacts.ConsumerArtifactError, match="manifest.json"):
-            call()
+    with pytest.raises(artifacts.ConsumerArtifactError, match="manifest.json.*(restore|emove)"):
+        artifacts.list_artifacts("demo", cache_dir=tmp_path)
+    # Met for one artifact, the error about the whole list also names that artifact.
+    with pytest.raises(artifacts.ConsumerArtifactError, match="manifest.json.*(restore|emove).*artifact 'example' of 'demo'"):
+        artifacts.load_artifact("demo", "example", cache_dir=tmp_path, cuda_arch=120)
+
+
+def test_artifact_that_is_not_listed_is_said_so_with_the_way_to_build_it(tmp_path):
+    with pytest.raises(artifacts.ArtifactNotFoundError, match="no artifact 'example' for consumer 'demo'.*build_artifact"):
+        artifacts.load_artifact("demo", "example", cache_dir=tmp_path, cuda_arch=120)
 
 
 # ─── shapes no parser or file system takes (the independent review's generator, December 23) ──

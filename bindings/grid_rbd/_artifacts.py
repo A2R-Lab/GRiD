@@ -112,6 +112,12 @@ def _store_faults(operation):
     def call(*args, **kwargs):
         try:
             return operation(*args, **kwargs)
+        except ConsumerArtifactError as exc:
+            # An error about the consumer's list as a whole also says which artifact it was met for.
+            given = inspect.signature(operation).bind_partial(*args, **kwargs).arguments
+            if isinstance(given.get("name"), str) and repr(given["name"]) not in str(exc) and exc.args:
+                exc.args = (f"{exc.args[0]} (Met for artifact {given['name']!r} of {given.get('consumer')!r}.)", *exc.args[1:])
+            raise
         except OSError as exc:
             given = inspect.signature(operation).bind_partial(*args, **kwargs).arguments
             consumer, name, cache_dir = given.get("consumer"), given.get("name"), given.get("cache_dir")
@@ -1166,7 +1172,8 @@ def _load_registered(root: Path, cache_root: Path, consumer: str, name: str, dev
     if name not in listed:
         older = "".join(f"; {p.name} there is an older grid_rbd's list, whose artifacts need a rebuild"
                         for p in sorted(root.glob("manifest.schema-*.json"))[:1])
-        raise ArtifactNotFoundError(f"no artifact {name!r} for consumer {consumer!r} under {cache_root}{older}")
+        raise ArtifactNotFoundError(f"no artifact {name!r} for consumer {consumer!r} under {cache_root}{older}. "
+                                    "Build it with build_artifact.")
     entry = listed[name]
     entry_dir, artifact_name, meta, recorded = _checked_records(root, consumer, name, entry, device)
     try:
