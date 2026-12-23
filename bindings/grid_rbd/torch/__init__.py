@@ -656,6 +656,20 @@ class TorchRobotHandle(BaseDelegateMixin):
     def device_profile(self) -> dict:
         return self._base.device_profile
 
+    def capabilities(self):
+        """What the build this handle holds can do: the dictionary that
+        :py:meth:`grid_rbd.RobotHandle.capabilities` returns, with the same keys
+        and values, read from the library and the runtime context this handle
+        calls.
+
+        Nothing is looked up by name, no other library is opened and no launch
+        setting is changed. The answer therefore describes this handle even
+        when it was loaded from another cache directory or its name has been
+        registered again since. A key is a native operation of the build: a few
+        have no method on this handle (``fk_batched`` is NumPy only), and
+        ``built`` says nothing about differentiability."""
+        return self._base.capabilities()
+
     @property
     def model_version(self) -> int:
         """See :py:attr:`grid_rbd.RobotHandle.model_version`. Every autograd
