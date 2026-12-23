@@ -602,6 +602,38 @@ def _run_in_processes(jobs, timeout=240):
     return results
 
 
+@pytest.mark.parametrize("lookup", ["pointer", "content key"])
+def test_record_an_ordinary_build_returns_is_checked_behind_the_consumers_lock(store, monkeypatch, lookup):
+    """What the processes below meet by chance, pinned: the last check of the record against its
+    files, the one whose record is returned and registered, runs while the consumer's lock is held
+    for writing. A rebuild in place holds that lock from publication to registration."""
+    import contextlib
+    first = store.build("iiwa14")
+    held, checks = [], []
+    lock, validate = artifacts._manifest_lock, artifacts.validate_model_association
+
+    @contextlib.contextmanager
+    def watched_lock(root, *, shared=False):
+        with lock(root, shared=shared) as value:
+            held.append(shared)
+            try:
+                yield value
+            finally:
+                held.pop()
+
+    def watched_validate(*args, **kwargs):
+        checks.append("for writing" if held and not held[-1] else "not held")
+        return validate(*args, **kwargs)
+
+    monkeypatch.setattr(artifacts, "_manifest_lock", watched_lock)
+    monkeypatch.setattr(artifacts, "validate_model_association", watched_validate)
+    if lookup == "content key":
+        monkeypatch.setattr(artifacts, "keymap_lookup", lambda *a: None)
+    again = store.build("iiwa14")
+    assert not again.compiled and again.content_key == first.content_key
+    assert checks and checks[-1] == "for writing", checks
+
+
 def test_ordinary_builds_succeed_while_another_process_rebuilds_the_entry_in_place(store):
     """One process replaces the entry again and again (every replacement has other bytes). An
     ordinary build that read the record just before a replacement used to compare it with the
