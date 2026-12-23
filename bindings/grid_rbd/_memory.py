@@ -29,7 +29,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Sequence
 
-SCHEMA = 1
+SCHEMA = 2    # 2: fit.device.slab and the status depends_on_allocator
 _SETTING = "GRID_WORKSPACE_TIMESTEP_SLOTS"
 _UNSET = "one slot per state, lowered if memory is short"
 
