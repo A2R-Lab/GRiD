@@ -660,6 +660,13 @@ def warm_robot(
     # Plans and registration must reach the same decision on an incomplete
     # entry or a toolchain change. Neither path can trust the pointer alone.
     mapped = entry_dir = mapped_meta = stale = None
+
+    def source_reasons(entry):
+        # Why the entry is not this request's: its stored sources must hash to its key and its
+        # record must describe them. A copied entry whose record was edited passes library_reasons.
+        return _cache.source_reasons(entry, code_options, cuda_arch, max_batch_size, identity=identity,
+                                     overlap_exclude=exclude_always_overlapping if sampling else None)
+
     if untracked_inputs:
         stale = [f"untracked compiler environment: {', '.join(untracked_inputs)}"]
     elif not force_rebuild or plan_only:
@@ -667,7 +674,7 @@ def warm_robot(
         if mapped:
             entry_dir = store_dir(cache_dir, mapped)
             mapped_meta = entry_metadata(entry_dir, "robot.so")
-            stale = (stale_hit_reasons(entry_dir, identity) or library_reasons(entry_dir)
+            stale = (stale_hit_reasons(entry_dir, identity) or library_reasons(entry_dir) or source_reasons(entry_dir)
                      if mapped_meta is not None
                      else ["entry incomplete (robot.so or meta.json missing)"])
     cached = mapped_meta is not None and not stale
@@ -743,9 +750,14 @@ def warm_robot(
         entry_dir = store_dir(cache_dir, content_key)
         so_path = entry_dir / "robot.so"
         cached_meta = entry_metadata(entry_dir, "robot.so")
-        # A damaged library, or a damaged or legacy record, must never be relabelled as current.
+
+        def unusable():
+            return bool(load_incompat_reasons(entry_dir, identity) or library_reasons(entry_dir)
+                        or source_reasons(entry_dir))
+
+        # A damaged library, a damaged or legacy record, or another robot's entry must never be relabelled as current.
         replace = force_rebuild or bool(untracked_inputs)
-        if cached_meta is not None and (load_incompat_reasons(entry_dir, identity) or library_reasons(entry_dir)):
+        if cached_meta is not None and unusable():
             replace = True
         if cached_meta is not None and not replace:
             # Identical build already in the store (e.g. a codegen edit whose
@@ -775,11 +787,15 @@ def warm_robot(
             meta = dict(meta, numerics=identity["numerics"], content_key=content_key,
                         library_sha256=library_sha256(gen_dir / "robot.so"))
             atomic_write_text(gen_dir / "meta.json", json.dumps(meta, indent=2))
-            if replace and not (force_rebuild or untracked_inputs):
-                # Another process may have repaired the entry during this compile. Keep its library.
-                replace = entry_metadata(entry_dir, "robot.so") is None or bool(
-                    load_incompat_reasons(entry_dir, identity) or library_reasons(entry_dir))
+            if not (force_rebuild or untracked_inputs):
+                # What is in the entry now decides, not what was there before the compile: keep a
+                # repair another process published meanwhile, displace what must not be adopted.
+                found = entry_metadata(entry_dir, "robot.so")
+                replace = (replace and found is None) or (found is not None and unusable())
             meta = publish_entry(gen_dir, entry_dir, "robot.so", force=replace)
+            if (gen_dir / "meta.json").exists() and unusable():
+                # The entry adopted appeared after that look and is not this build.
+                meta = publish_entry(gen_dir, entry_dir, "robot.so", force=True)
     finally:
         _shutil.rmtree(gen_dir, ignore_errors=True)  # no-op when published
 
