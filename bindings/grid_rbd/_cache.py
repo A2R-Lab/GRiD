@@ -59,6 +59,7 @@ from __future__ import annotations
 from grid_codegen.env_knobs import GENERATION_ENV_KNOBS as _ALL_GENERATION_ENV_KNOBS, BINDINGS_ENV_KNOBS
 
 from functools import lru_cache
+import errno
 import fcntl
 import hashlib
 import json
@@ -71,7 +72,8 @@ from pathlib import Path
 from typing import Any
 
 from ._consumer_toolchain import _host_selection
-from ._store import UNREADABLE, atomic_write_text, entry_lock, is_damage, read_record
+from . import _store
+from ._store import atomic_write_text, entry_lock
 
 try:
     import platformdirs
@@ -81,6 +83,93 @@ except ImportError:
 
 
 _log = logging.getLogger("grid_rbd")
+
+
+# ─── records that are not records ────────────────────────────────────────────
+# These wrap the readers and the publication of _store.py and live here, not there, for one
+# reason: _store.py is hashed into the robot build identity (_compile_source_hash below), and
+# that identity is part of every robot's content key. An edit of _store.py gives every robot
+# another key and compiles it again. Nothing here changes what is compiled.
+
+# What reading a record can raise: see `is_damage` for which of these mean "no record".
+UNREADABLE = (OSError, ValueError, RecursionError)
+
+
+def is_damage(exc: BaseException) -> bool:
+    """Whether a failure to read a record means the record is missing or damaged: not there,
+    a directory or a link to itself in its place, a name no file can have, not text, not JSON,
+    a number or a nesting no parser takes. A damaged record is a miss, and a build replaces
+    it. A permission or other I/O failure is not: the record may be sound, and the caller
+    must be told that the store cannot be read."""
+    if isinstance(exc, (ValueError, RecursionError, FileNotFoundError, NotADirectoryError, IsADirectoryError)):
+        return True
+    return isinstance(exc, OSError) and exc.errno in (errno.ELOOP, errno.ENAMETOOLONG)
+
+
+def read_record(path: Path):
+    """The JSON document in `path`, or None when it is missing or damaged (`is_damage`)."""
+    try:
+        return json.loads(path.read_text())
+    except UNREADABLE as exc:
+        if not is_damage(exc):
+            raise
+        return None
+
+
+def entry_metadata(entry: Path, artifact: str) -> dict | None:
+    """As `_store.entry_metadata`: a readable record and all runtime files are required for
+    reuse, and permission and other I/O errors are not misses. Here a record or file of ANY
+    damaged shape is a miss, not only a missing file or text that is not JSON."""
+    try:
+        for name in (artifact, "grid.cuh"):
+            if not (entry / name).is_file() or (entry / name).stat().st_size == 0:
+                return None
+    except OSError as exc:
+        if not is_damage(exc):
+            raise
+        return None
+    meta = read_record(entry / "meta.json")
+    return meta if isinstance(meta, dict) else None
+
+
+def entry_fault(entry: Path, artifact: str) -> str:
+    """Why `entry_metadata` found no whole entry, in words for a message."""
+    for name in (artifact, "grid.cuh", "meta.json"):
+        path = entry / name
+        try:
+            if not path.is_file():
+                return f"{name} is missing" if not os.path.lexists(path) else f"{name} is not a file"
+            if path.stat().st_size == 0:
+                return f"{name} is empty"
+            if name == "meta.json" and not isinstance(json.loads(path.read_text()), dict):
+                return "meta.json is not a record"
+        except UNREADABLE as exc:
+            return f"{name} cannot be read as a record ({type(exc).__name__})"
+    return "it changed while it was read"
+
+
+def publish_entry(staged: Path, entry: Path, artifact: str, *, force: bool = False) -> dict:
+    """`_store.publish_entry`, also where something that is not an entry stands in the entry's
+    place: a record no parser takes, a file, a link to itself. That is moved out of the way
+    and the staged build published; a complete entry is adopted or replaced as there."""
+    try:
+        return _store.publish_entry(staged, entry, artifact, force=force)
+    except UNREADABLE as exc:
+        if not is_damage(exc):
+            raise
+    if not os.path.lexists(staged):
+        # Published. The failure was in clearing what was displaced: a file, where a tree was expected.
+        for left in entry.parent.glob(f".replaced_{entry.name}_*"):
+            if not left.is_dir() or left.is_symlink():
+                left.unlink(missing_ok=True)
+        return entry_metadata(entry, artifact)
+    if os.path.lexists(entry):
+        aside = entry.with_name(f".damaged_{entry.name}_{os.getpid()}_{os.urandom(4).hex()}")
+        os.replace(entry, aside)
+        shutil.rmtree(aside) if aside.is_dir() and not aside.is_symlink() else aside.unlink()
+    return _store.publish_entry(staged, entry, artifact, force=True)
+
+
 _SCHEMA_VERSION = 1
 # Bumped whenever the set of inputs folded into the keys changes: every bykey
 # pointer recorded under an older schema becomes unreachable (a miss), the
