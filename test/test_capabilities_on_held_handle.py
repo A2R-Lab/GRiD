@@ -247,3 +247,18 @@ def test_both_load_orders_share_one_library_and_change_nothing(native, order):
     assert grid_rbd.get_robot(first.name).capabilities() == reports[0]
     assert library.settings() != settings
     assert library.width[index["inverse_dynamics"]] == _PROFILE_WIDTH["pybind"]
+
+
+@pytest.mark.parametrize("backend", ["jax", "torch"])
+def test_capabilities_is_read_when_it_is_called(native, backend):
+    """Not a copy made earlier: a launch setting changed between two calls shows in the second."""
+    handle = _load(backend, ONLY_ID)
+    index = handle._base._launch_indices()["inverse_dynamics"]
+    first = handle.capabilities()["inverse_dynamics"]
+    handle._base._runner.set_threads_for_n(index, 5, 48)
+    second = handle.capabilities()["inverse_dynamics"]
+    assert (second["batch_threshold"], second["threads_small"]) == (5, 48)
+    assert (first["batch_threshold"], first["threads_small"]) != (5, 48)
+    handle._base._runner.set_threads_for_n(index, 0, 0)
+    third = handle.capabilities()["inverse_dynamics"]
+    assert third["batch_threshold"] is third["threads_small"] is None

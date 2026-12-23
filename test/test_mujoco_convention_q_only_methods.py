@@ -157,3 +157,40 @@ def test_framework_handle_passes_its_own_convention_down(metadata, method, backe
     _call(handle, method, qpos, meta, _convention="mujoco")
     _call(handle, method, q, meta)
     assert len(seen) == 3 and all(np.array_equal(given, q) for given in seen)
+
+
+@pytest.mark.parametrize("floating", [False, True])
+@pytest.mark.parametrize("method", ["tool_fext", "contact_fext"])
+def test_ball_joint_quaternion_is_reordered_on_a_fixed_base_too(tmp_path, method, floating):
+    """Under the MuJoCo convention the quaternion of a ball joint is ``wxyz`` on any
+    base. The three methods are under the boundary that reorders it only because
+    they take ``_convention``: left out of it they would read ``wxyz`` as ``xyzw``."""
+    import URDFParser
+    urdf = Path(URDFParser.__file__).resolve().parent / "tests" / "fixtures" / "mixed_spherical_arm.urdf"
+    meta = generate_grid_cuh(urdf, {"floating_base": floating, "cuda_arch": 120, "algorithm_list": ["inverse_dynamics"]},
+                             tmp_path / "grid.cuh")
+    moving = [name for name in meta["joint_names"] if name and "floating" not in name]
+    meta = dict(meta, contact_frames=[{"name": moving[-1], "jid": len(meta["joint_names"]) - 1, "offset": [0, 0, 0]}],
+                _tool_joint=moving[-1])
+    descriptor = meta["model_descriptor"]
+    rng = np.random.default_rng(3)
+    q = rng.standard_normal((BATCH, meta["num_joints"]))
+    for joint in descriptor["joints"]:
+        if joint["local_nq"] == 4:
+            block = slice(joint["q_start"], joint["q_start"] + 4)
+            q[:, block] /= np.linalg.norm(q[:, block], axis=1, keepdims=True)
+    if floating:
+        q[:, 3:7] /= np.linalg.norm(q[:, 3:7], axis=1, keepdims=True)
+    q = q.astype(np.float32)
+    qpos = np.stack([conventions.q_to_mujoco(row, descriptor=descriptor) for row in q]).astype(np.float32)
+    assert not np.array_equal(q, qpos)
+    for handle, options in ((_numpy_handle(meta, np.float32, "mujoco"), {}), (_numpy_handle(meta, np.float32), {"_convention": "mujoco"})):
+        handle, seen = handle
+        _call(handle, method, qpos, meta, **options)
+        assert np.array_equal(seen[0], q)
+    for backend in ("jax", "torch"):
+        base, seen = _numpy_handle(meta, np.float32)
+        framework = _framework_handle(backend, base)
+        framework.output_convention = "mujoco"
+        _call(framework, method, qpos, meta)
+        assert np.array_equal(seen[0], q), backend
