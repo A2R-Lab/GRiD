@@ -899,6 +899,7 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
                     or recorded.get("key_schema") != _KEY_SCHEMA
                     or recorded.get("numerics") != _cache._NUMERICS
                     or found.get("numerics") != _cache._NUMERICS
+                    or type(recorded.get("cuda_arch")) is not int or not _arch_loadable(recorded, int(cuda_arch))
                     or _binding_reasons(content_key, found)
                     or _stated_reasons(found, built_from, "{}")):
                 return True

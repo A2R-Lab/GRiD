@@ -304,6 +304,40 @@ def test_header_changed_in_place_with_its_digest_rewritten_in_the_record_is_rebu
     _sound_afterwards(store, "iiwa14", first.content_key)
 
 
+# ─── the identity record: a hit is never an entry that a named load refuses ───────────────────
+
+@pytest.mark.parametrize("device", [90, None, "120", [120], True], ids=repr)
+def test_entry_whose_identity_record_names_no_loadable_device_is_relinked_not_reported_as_a_hit(store, device):
+    """The content key covers the device, so an honest entry is recorded for it. A record that
+    says otherwise is refused by a named load; a build that adopted the entry left it refused."""
+    first = store.build("iiwa14")
+    path = first.store_dir / "build_inputs.json"
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), cuda_arch=device)))
+    with pytest.raises(artifacts.ArtifactIncompatibleError, match="cuda_arch"):
+        store.load("iiwa14")
+    assert not store.build("iiwa14", plan_only=True)["cached"]
+    rebuilt = store.build("iiwa14")
+    assert rebuilt.compiled and store.reuse_objects[-1] is True and rebuilt.content_key == first.content_key
+    assert _probe(store.load("iiwa14"))["link"] == _probe(rebuilt)["link"]
+    _sound_afterwards(store, "iiwa14", first.content_key)
+
+
+def test_entry_of_a_multi_device_build_is_a_hit_for_each_of_its_devices(store, monkeypatch):
+    monkeypatch.setenv("GRID_RBD_CUDA_ARCHS", "86,120")
+    monkeypatch.setattr(artifacts, "artifact_identity", lambda arch: {
+        "numerics": artifacts._cache._NUMERICS, "key_schema": artifacts._KEY_SCHEMA,
+        "artifact_schema": artifacts.ARTIFACT_SCHEMA, "cuda_arch": arch, "cuda_archs": [86, 120]})
+    first = store.build("iiwa14")
+    before = _counts(store)
+    assert not store.build("iiwa14").compiled and _counts(store) == before
+    assert artifacts.load_artifact("probe", "iiwa14", cache_dir=store.cache, cuda_arch=86).content_key == first.content_key
+    # The same header and flags requested for the other device of the list: found by content, adopted.
+    monkeypatch.setattr(artifacts, "_code_options", lambda urdf, arch, **kw: {"floating_base": kw["floating_base"]})
+    other = artifacts.build_artifact("probe", "iiwa14", robot_urdf("iiwa14"), sources=[store.work / "kernel.cu"],
+                                     cuda_arch=86, cache_dir=store.cache)
+    assert other.content_key == first.content_key and not other.compiled and store.compiled == before[1]
+
+
 # ─── the pointer: it is a hint to an entry, not proof that the entry is the request's ─────────
 
 def _pointer(store, built):
