@@ -74,6 +74,13 @@ def robots(monkeypatch, tmp_path):
     return st
 
 
+def _before_proofs(entry_dir):
+    """The entry as an earlier grid_rbd left it: no proof of any request (see record_request).
+    These tests are about the checks that do not need one; registration writes proofs only
+    where `warm_robot` asks for them."""
+    shutil.rmtree(Path(entry_dir) / "requests", ignore_errors=True)
+
+
 def _relabel(entry_dir):
     record = Path(entry_dir) / "meta.json"
     record.write_text(json.dumps(dict(json.loads(record.read_text()), content_key=Path(entry_dir).name)))
@@ -101,6 +108,7 @@ def test_entry_of_this_request_has_nothing_against_it_also_after_the_store_moved
 
 def test_whole_entry_of_another_robot_relabelled_for_this_one_is_named(robots):
     (key, so, _), (_, dog_so, _) = robots.warm("iiwa14"), robots.warm("go2")
+    _before_proofs(so.parent)
     _copy_in(dog_so.parent, so.parent)
     assert any("another store entry" in r for r in _cache.library_reasons(so.parent))
     _relabel(so.parent)
@@ -114,6 +122,7 @@ def test_whole_entry_of_another_robot_relabelled_for_this_one_is_named(robots):
 
 def test_library_and_record_of_another_robot_beside_the_right_sources_are_named(robots):
     (key, so, _), (_, dog_so, _) = robots.warm("iiwa14"), robots.warm("go2")
+    _before_proofs(so.parent)
     _copy_in(dog_so.parent, so.parent, names=("robot.so", "meta.json"))
     _relabel(so.parent)
     assert _cache.library_reasons(so.parent) == []
@@ -128,6 +137,7 @@ def test_another_precision_of_the_same_robot_is_not_this_requests_entry(robots):
     assert key != double_key
     assert robots.reasons("iiwa14", so.parent) == [] == robots.reasons("iiwa14", double_so.parent, dtype="float64")
     assert robots.reasons("iiwa14", double_so.parent)[0].startswith("generated sources:")
+    _before_proofs(so.parent)
     _copy_in(double_so.parent, so.parent)
     _relabel(so.parent)
     assert _cache.library_reasons(so.parent) == []
@@ -229,7 +239,7 @@ def test_proof_names_the_entry_and_its_library_and_a_pointer_needs_the_requests_
     key, so, meta = robots.warm("iiwa14")
     plan = robots.warm("iiwa14", plan_only=True)
     other = robots.warm("go2", plan_only=True)["input_key"]
-    # Written here by hand: on this branch warm_robot does not write it (that is the hunk in __init__.py).
+    _before_proofs(so.parent)
     assert "no proof that this request leads to it" in _cache.request_reasons(so.parent, plan["input_key"])[0]
     _cache.record_request(so.parent, plan["input_key"])
     assert _proofs(so.parent) == {plan["input_key"]: {"content_key": key, "library_sha256": meta["library_sha256"]}}
@@ -245,7 +255,7 @@ def test_library_and_record_put_in_afterwards_contradict_the_proofs(robots, tmp_
     """Relabelled for the entry, the pair passes every check of the record against itself and,
     for the same joints, against the stored header. The proofs still name the library that was there."""
     key, so, _ = robots.warm("iiwa14")
-    _cache.record_request(so.parent, robots.warm("iiwa14", plan_only=True)["input_key"])
+    _cache.record_request(so.parent, robots.warm("iiwa14", plan_only=True)["input_key"])     # if registration did not
     if donor == "another robot":
         other = robots.warm("go2")
     elif donor == "another precision":
@@ -289,6 +299,7 @@ def test_damaged_proof_makes_the_entry_unusable_not_the_process(robots, damage):
 
 def test_record_that_is_not_whole_proves_nothing(robots):
     key, so, _ = robots.warm("iiwa14")
+    _before_proofs(so.parent)
     (so.parent / "meta.json").write_text(json.dumps({"content_key": key}))
     _cache.record_request(so.parent, "a" * 64)
     assert _proofs(so.parent) == {}
@@ -298,6 +309,7 @@ def test_entries_without_proofs_and_whole_stores_moved_keep_their_checks(robots,
     """An entry from before proofs has nothing against it; a store moved whole takes its proofs along."""
     key, so, _ = robots.warm("iiwa14")
     input_key = robots.warm("iiwa14", plan_only=True)["input_key"]
+    _before_proofs(so.parent)
     assert _cache.library_reasons(so.parent) == [] and _proofs(so.parent) == {}
     _cache.record_request(so.parent, input_key)
     moved = tmp_path / "elsewhere" / "cache"
