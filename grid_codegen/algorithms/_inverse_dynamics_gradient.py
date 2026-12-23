@@ -39,18 +39,23 @@ def _idg_damping_diag_cpp(self, n):
     sign model the Coulomb term therefore contributes to dc_dq, nowhere else).
     The floating root carries no damping (skipped).
 
-    EMITTED ONLY when USE_JOINT_DYNAMICS is enabled AND the robot declares
+    A runtime_joint_dynamics build emits the diagonal for EVERY velocity slot
+    (_jd_runtime), reading the table. A baked build emits it ONLY when
+    USE_JOINT_DYNAMICS is enabled AND the robot declares
     nonzero damping. With the flag off (the DEFAULT) this is a pure no-op, so
     every robot stays byte-identical to the historical emit (Gate-A). This sits
     PAST the serial/mimic/spherical/branched extraction forks and operates on
     the FINAL s_dc_du regardless of extraction path.
     """
-    if not getattr(self, "USE_JOINT_DYNAMICS", False):
+    RUNTIME = self._jd_runtime()
+    USE = bool(getattr(self, "USE_JOINT_DYNAMICS", False))
+    if not (USE or RUNTIME):
         return
     TANH = self._jd_tanh_active()
     HAS_VARIABLE = self.robot_has_variable_couplings()
-    if not (self.robot.robot_has_joint_damping() or TANH
-            or (HAS_VARIABLE and self.robot.robot_has_joint_friction())):
+    HAS_FRIC = self.robot.robot_has_joint_friction()
+    if not (RUNTIME or self.robot.robot_has_joint_damping() or TANH
+            or (HAS_VARIABLE and HAS_FRIC)):
         return
     HAS_MIMIC = self.robot_has_mimic_joints()
     HAS_DAMP = self.robot.robot_has_joint_damping()
@@ -62,11 +67,13 @@ def _idg_damping_diag_cpp(self, n):
     # the second diagonal term.
     diag = {}
     fdiag = {}
-    for jid in range(self.robot.get_num_joints()):
+    # The URDF values enter only with USE_JOINT_DYNAMICS (a runtime table without
+    # it starts at zero: _joint_dynamics_folded_by_vslot).
+    for jid in (range(self.robot.get_num_joints()) if USE else ()):
         if fb and jid == 0:
-            continue  # floating root carries no damping
+            continue  # the URDF gives the floating root no damping
         b = float(self.robot.get_damping_by_id(jid)) if HAS_DAMP else 0.0
-        fr = float(self.robot.get_friction_by_id(jid)) if (TANH or HAS_VARIABLE) else 0.0
+        fr = float(self.robot.get_friction_by_id(jid)) if (HAS_FRIC and (TANH or HAS_VARIABLE)) else 0.0
         if b == 0.0 and fr == 0.0:
             continue
         if HAS_MIMIC:
@@ -87,11 +94,11 @@ def _idg_damping_diag_cpp(self, n):
             diag[vs] = diag.get(vs, 0.0) + b_fold
         if fr != 0.0:
             fdiag[vs] = fdiag.get(vs, 0.0) + f_fold
-    if not (diag or fdiag or variable):
+    if not (diag or fdiag or variable or RUNTIME):
         return
     if variable:
         _idg_variable_fold_terms_cpp(self, n, variable, TANH)
-    if not (diag or fdiag):
+    if not (diag or fdiag or RUNTIME):
         return
     self.gen_add_code_line("//")
     if TANH:
@@ -100,13 +107,29 @@ def _idg_damping_diag_cpp(self, n):
         self.gen_add_code_line("// joint-local viscous damping gradient: dc_dqd diagonal += damping (friction -> 0)")
     self.gen_add_code_line("//")
     self.gen_add_sync()
-    # one thread per damped v-slot (parallel; each writes a distinct diagonal cell)
-    slots = sorted(set(diag.keys()) | set(fdiag.keys()))
-    RUNTIME = getattr(self, "runtime_joint_dynamics", False)
-    w_vslot = self.get_friction_width_baked() if TANH else None
+    # one thread per damped v-slot (parallel; each writes a distinct diagonal cell).
+    # A runtime table is read on EVERY slot: the setter can write where the URDF has
+    # no value. A slot's URDF-nonzero terms keep the baked statement, so an untouched
+    # table reproduces the baked build bit for bit; the rest is added in a statement
+    # of its own, an exact zero until the table is written.
     nv = self.robot.get_num_vel()
+    slots = list(range(nv)) if RUNTIME else sorted(set(diag.keys()) | set(fdiag.keys()))
+    w_vslot = self.get_friction_width_baked() if TANH else None
     self.gen_add_parallel_loop("ind", str(len(slots)))
     for k, vs in enumerate(slots):
+        if RUNTIME and vs not in diag and vs not in fdiag:
+            cell = n * n + n * vs + vs
+            guard = ("if (ind == " + str(k) + ") " if len(slots) > 1 else "")
+            d_expr = "d_robotModel->d_joint_dynamics_params[" + str(vs) + "]"
+            if TANH:
+                f_expr = "d_robotModel->d_joint_dynamics_params[" + str(nv + vs) + "]"
+                w_expr = "d_robotModel->d_joint_dynamics_params[" + str(2 * nv + vs) + "]"
+                self.gen_add_code_line(guard + "{ T th = tanh(s_qd[" + str(vs) + "] / " + w_expr + "); "
+                                       + "s_dc_du[" + str(cell) + "] += " + d_expr + " + (" + f_expr + " / " + w_expr
+                                       + ") * (static_cast<T>(1) - th * th); }")
+            else:
+                self.gen_add_code_line(guard + "s_dc_du[" + str(cell) + "] += " + d_expr + ";")
+            continue
         # diagonal cell of the dc_dqd half: base nv*nv, col vs, row vs
         cell = n * n + n * vs + vs
         if RUNTIME:
@@ -135,6 +158,14 @@ def _idg_damping_diag_cpp(self, n):
                                    + ") * (static_cast<T>(1) - th * th); }")
         else:
             self.gen_add_code_line(guard + "s_dc_du[" + str(cell) + "] += " + rhs + ";")
+            if RUNTIME and TANH:
+                # a slot with URDF damping and no URDF friction: the slope of the
+                # friction the setter can put there
+                f_expr = "d_robotModel->d_joint_dynamics_params[" + str(nv + vs) + "]"
+                w_expr = "d_robotModel->d_joint_dynamics_params[" + str(2 * nv + vs) + "]"
+                self.gen_add_code_line(guard + "{ T th = tanh(s_qd[" + str(vs) + "] / " + w_expr + "); "
+                                       + "s_dc_du[" + str(cell) + "] += (" + f_expr + " / " + w_expr
+                                       + ") * (static_cast<T>(1) - th * th); }")
     self.gen_add_end_control_flow()
     self.gen_add_sync()
 

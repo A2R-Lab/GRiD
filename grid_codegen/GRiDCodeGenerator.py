@@ -386,13 +386,22 @@ class GRiDCodeGenerator:
 
     def _jd_tanh_active(self):
         """True when the emitted joint-dynamics bias uses the smooth tanh friction
-        model: USE_JOINT_DYNAMICS on, FRICTION_MODEL "tanh", and the robot declares
-        nonzero friction. Every tanh-only emit (value shape, gradient slope, second-
-        order triple diagonal, the table's third row) is gated on this, so sign-model
-        and friction-free robots stay byte-identical."""
+        model: USE_JOINT_DYNAMICS on, FRICTION_MODEL "tanh", and friction can be
+        nonzero: the robot declares some, or the build has the runtime table. Every
+        tanh-only emit (value shape, gradient slope, second-order triple diagonal, the
+        table's third row) is gated on this, so sign-model builds and baked
+        friction-free robots stay byte-identical."""
         return bool(getattr(self, "USE_JOINT_DYNAMICS", False)) \
             and getattr(self, "FRICTION_MODEL", "sign") == "tanh" \
-            and bool(self.robot.robot_has_joint_friction())
+            and bool(self.robot.robot_has_joint_friction() or self._jd_runtime())
+
+    def _jd_runtime(self):
+        """True on a runtime_joint_dynamics build. Such a build applies the mutable
+        table on EVERY velocity slot, for damping and for friction: the setter can
+        put a value on a slot the URDF left at zero, and on a robot whose URDF
+        declares none, with or without USE_JOINT_DYNAMICS. A baked build emits a
+        term only where the URDF value is nonzero."""
+        return bool(getattr(self, "runtime_joint_dynamics", False))
 
     def _normalize_codegen_algorithms(self, codegen_profile = "all", algorithm_list = None):
         from ._algo_profiles import normalize_codegen_algorithms

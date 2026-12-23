@@ -411,6 +411,11 @@ def _joint_dynamics_folded_by_vslot(self):
     nv = self.robot.get_num_vel()
     b_vslot  = [0.0] * nv
     f_vslot  = [0.0] * nv
+    if not getattr(self, "USE_JOINT_DYNAMICS", False):
+        # The URDF values are applied only with USE_JOINT_DYNAMICS. Without it the
+        # table starts at zero: the build has no joint dynamics until the setter is
+        # called, and what the handle reports is what the kernels apply.
+        return b_vslot, f_vslot
     HAS_DAMP = self.robot.robot_has_joint_damping()
     HAS_FRIC = self.robot.robot_has_joint_friction()
     HAS_MIMIC = self.robot_has_mimic_joints()
