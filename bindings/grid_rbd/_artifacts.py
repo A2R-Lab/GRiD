@@ -1102,4 +1102,6 @@ def list_artifacts(consumer: str, cache_dir: str | Path | None = None) -> list[d
         raise ArtifactIncompatibleError(
             f"the list entries for artifacts {', '.join(map(repr, malformed))} of {consumer!r} are malformed: "
             f"{_manifest_path(root)} holds no record for them. Rebuild them with build_artifact. {REBUILD_HELP}")
-    return [{"name": n, **e} for n, e in listed.items()]
+    # The name is the one the list registers the entry under. An entry's record keeps the name
+    # of the build that wrote it, which is another one for a second name bound to the entry.
+    return [{"name": n, **{k: v for k, v in e.items() if k != "name"}} for n, e in listed.items()]

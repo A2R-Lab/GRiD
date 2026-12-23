@@ -71,8 +71,8 @@ def test_malformed_entry_is_named_among_sound_ones_and_the_others_still_load(sto
     with pytest.raises(artifacts.ArtifactIncompatibleError, match="'alsobroken'.*manifest.json holds a list.*build_artifact"):
         artifacts.list_artifacts("probe", cache_dir=store.cache)
     assert _probe(store.build("alsobroken"))["nv"] == 7
-    assert len(artifacts.list_artifacts("probe", cache_dir=store.cache)) == 3
-    assert sorted(json.loads(manifest.read_text())["artifacts"]) == ["alsobroken", "broken", "iiwa14"]
+    assert sorted(a["name"] for a in artifacts.list_artifacts("probe", cache_dir=store.cache)) == [
+        "alsobroken", "broken", "iiwa14"]
     assert store.load("iiwa14").path == arm.path
 
 

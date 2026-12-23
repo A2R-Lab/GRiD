@@ -372,6 +372,28 @@ def test_two_names_for_one_entry_stay_loadable_through_a_rebuild_in_place(store)
     assert store.compiled == 2
 
 
+def test_listing_names_each_entry_as_the_list_registers_it_also_a_second_name_for_one_entry(store):
+    """The record of an entry keeps the name of the build that wrote it. Until 0.7.8 the listing
+    let that name win, so two names for one entry were listed as the first name twice."""
+    first, dog = store.build("left"), store.build("go2", robot="go2")
+    manifest = lambda: json.loads((store.root / "manifest.json").read_text())["artifacts"]
+    # No second name: the listing is each list entry as it is, under its name, keys in their order.
+    plain = artifacts.list_artifacts("probe", cache_dir=store.cache)
+    assert plain == [{"name": name, **entry} for name, entry in manifest().items()]
+    assert [list(a) for a in plain] == [["name", *(k for k in entry if k != "name")] for entry in manifest().values()]
+    assert json.dumps(plain) == json.dumps([{"name": name, **entry} for name, entry in manifest().items()])
+    second = store.build("right")
+    assert second.content_key == first.content_key and manifest()["right"]["name"] == "left"
+    listed = artifacts.list_artifacts("probe", cache_dir=store.cache)
+    assert [a["name"] for a in listed] == list(manifest()) == ["go2", "left", "right"]
+    by_name = {a["name"]: a for a in listed}
+    assert by_name["right"]["content_key"] == by_name["left"]["content_key"] == first.content_key
+    assert {k: v for k, v in by_name["right"].items() if k != "name"} == {k: v for k, v in manifest()["right"].items() if k != "name"}
+    assert [list(a) for a in listed] == [["name", *(k for k in entry if k != "name")] for entry in manifest().values()]
+    for name in ("left", "right", "go2"):
+        assert store.load(name).name == name and by_name[name]["content_key"] == store.load(name).content_key
+
+
 def test_concurrent_rebuilds_of_one_entry_leave_every_name_loadable(store):
     """Every rebuild publishes different bytes. Whichever lands last is what both names must record."""
     key = store.build("left").content_key
