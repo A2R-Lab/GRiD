@@ -316,6 +316,23 @@ def _clamp_target(key, ksym, targs):
     return target
 
 
+# The return code of a joint id outside the robot (_core.cpp rc_message names the range).
+RC_BAD_JOINT_ID = 16
+
+
+def _target_jid_check(spec: AbiSpec) -> str:
+    """Refuse an id outside the kernels' per-joint tables. They have one entry per
+    joint, which is NUM_BODIES: a mimic joint has an id and a body but no coordinate,
+    and a floating base or a ball joint has more coordinates than joints, so
+    NUM_JOINTS (the configuration width) is not the joint count.
+
+    W03: the frame_jacobian family (has reference_frame) accepts -1 = the baked
+    leaf-EE default (mapped by the grid.cuh host wrapper); the runtime EE ops take a
+    resolved joint id only."""
+    lo = -1 if "reference_frame" in spec.trailing_runtime_args else 0
+    return f"    if (target_jid < {lo} || target_jid >= grid::NUM_BODIES) return {RC_BAD_JOINT_ID};"
+
+
 def gen_body(spec: AbiSpec) -> str:
     stem = spec.abi_stem or spec.key
     gate = spec.gate_macro or ("GRID_HAS_" + spec.key.upper())
@@ -330,11 +347,7 @@ def gen_body(spec: AbiSpec) -> str:
          "    if (batch < 1) return 1;",          # W03: zero batch is an argument error
          "    if (batch > kMaxBatch) return 2;"]
     if "target_jid" in spec.trailing_runtime_args:
-        # W03: the frame_jacobian family (has reference_frame) accepts -1 = the
-        # baked leaf-EE default (mapped by the grid.cuh host wrapper); the runtime
-        # EE ops take a resolved joint id only.
-        lo = -1 if "reference_frame" in spec.trailing_runtime_args else 0
-        L.append(f"    if (target_jid < {lo} || target_jid >= grid::NUM_JOINTS) return 1;")
+        L.append(_target_jid_check(spec))
     if spec.key in PRE_PACK_COMMENTS:
         L.append(PRE_PACK_COMMENTS[spec.key])
     L.append(_PACK[spec.pack_mode])
@@ -1126,11 +1139,7 @@ def gen_mjx_body(spec: AbiSpec) -> str:
     L.append("    if (batch < 1) return 1;")
     L.append("    if (batch > kMaxBatch) return 2;")
     if "target_jid" in spec.trailing_runtime_args:
-        # W03: the frame_jacobian family (has reference_frame) accepts -1 = the
-        # baked leaf-EE default (mapped by the grid.cuh host wrapper); the runtime
-        # EE ops take a resolved joint id only.
-        lo = -1 if "reference_frame" in spec.trailing_runtime_args else 0
-        L.append(f"    if (target_jid < {lo} || target_jid >= grid::NUM_JOINTS) return 1;")
+        L.append(_target_jid_check(spec))
     L.append(_PACK[spec.pack_mode])
     if spec.key in XTOOL_STAGING:
         L.append(XTOOL_BLOCK)
