@@ -59,6 +59,7 @@ from __future__ import annotations
 from grid_codegen.env_knobs import GENERATION_ENV_KNOBS as _ALL_GENERATION_ENV_KNOBS, BINDINGS_ENV_KNOBS
 
 from functools import lru_cache
+import errno
 import fcntl
 import hashlib
 import json
@@ -71,7 +72,8 @@ from pathlib import Path
 from typing import Any
 
 from ._consumer_toolchain import _host_selection
-from ._store import atomic_write_text
+from . import _store
+from ._store import atomic_write_text, entry_lock
 
 try:
     import platformdirs
@@ -81,6 +83,97 @@ except ImportError:
 
 
 _log = logging.getLogger("grid_rbd")
+
+
+# ─── records that are not records ────────────────────────────────────────────
+# These wrap the readers and the publication of _store.py and live here, not there, for one
+# reason: _store.py is hashed into the robot build identity (_compile_source_hash below), and
+# that identity is part of every robot's content key. An edit of _store.py gives every robot
+# another key and compiles it again. Nothing here changes what is compiled.
+
+# What reading a record can raise: see `is_damage` for which of these mean "no record".
+UNREADABLE = (OSError, ValueError, RecursionError)
+
+
+def is_damage(exc: BaseException) -> bool:
+    """Whether a failure to read a record means the record is missing or damaged: not there,
+    a directory or a link to itself in its place, a name no file can have, not text, not JSON,
+    a number or a nesting no parser takes. A damaged record is a miss, and a build replaces
+    it. A permission or other I/O failure is not: the record may be sound, and the caller
+    must be told that the store cannot be read."""
+    if isinstance(exc, (ValueError, RecursionError, FileNotFoundError, NotADirectoryError, IsADirectoryError)):
+        return True
+    return isinstance(exc, OSError) and exc.errno in (errno.ELOOP, errno.ENAMETOOLONG)
+
+
+def read_record(path: Path):
+    """The JSON document in `path`, or None when it is missing or damaged (`is_damage`)."""
+    try:
+        return json.loads(path.read_text())
+    except UNREADABLE as exc:
+        if not is_damage(exc):
+            raise
+        return None
+
+
+def entry_metadata(entry: Path, artifact: str) -> dict | None:
+    """As `_store.entry_metadata`: a readable record and all runtime files are required for
+    reuse, and permission and other I/O errors are not misses. Here a record or file of ANY
+    damaged shape is a miss, not only a missing file or text that is not JSON."""
+    try:
+        for name in (artifact, "grid.cuh"):
+            if not (entry / name).is_file() or (entry / name).stat().st_size == 0:
+                return None
+    except OSError as exc:
+        if not is_damage(exc):
+            raise
+        return None
+    meta = read_record(entry / "meta.json")
+    return meta if isinstance(meta, dict) else None
+
+
+def entry_fault(entry: Path, artifact: str) -> str:
+    """Why `entry_metadata` found no whole entry, in words for a message."""
+    for name in (artifact, "grid.cuh", "meta.json"):
+        path = entry / name
+        try:
+            if not path.is_file():
+                return f"{name} is missing" if not os.path.lexists(path) else f"{name} is not a file"
+            if path.stat().st_size == 0:
+                return f"{name} is empty"
+            if name == "meta.json" and not isinstance(json.loads(path.read_text()), dict):
+                return "meta.json is not a record"
+        except UNREADABLE as exc:
+            return f"{name} cannot be read as a record ({type(exc).__name__})"
+    return "it changed while it was read"
+
+
+def publish_entry(staged: Path, entry: Path, artifact: str, *, force: bool = False) -> dict:
+    """`_store.publish_entry`, also where something that is not an entry stands in the entry's
+    place: a record no parser takes, a file, a link to itself. That is moved out of the way
+    and the staged build published; a complete entry is adopted or replaced as there."""
+    try:
+        return _store.publish_entry(staged, entry, artifact, force=force)
+    except UNREADABLE as exc:
+        # What was displaced and is no tree: a file, or a link (to itself, to nowhere, or to
+        # another entry, which stays as it is: only the link is removed).
+        left = [p for p in entry.parent.glob(f".replaced_{entry.name}_*") if p.is_symlink() or not p.is_dir()]
+        if not os.path.lexists(staged) and left:
+            # Published. The failure was in clearing what was displaced, where a tree was expected.
+            for path in left:
+                path.unlink(missing_ok=True)
+            return entry_metadata(entry, artifact)
+        if not is_damage(exc):
+            raise
+    if not os.path.lexists(staged):
+        return entry_metadata(entry, artifact)
+    if os.path.lexists(entry):
+        aside = entry.with_name(f".damaged_{entry.name}_{os.getpid()}_{os.urandom(4).hex()}")
+        os.replace(entry, aside)
+        shutil.rmtree(aside) if aside.is_dir() and not aside.is_symlink() else aside.unlink()
+    return _store.publish_entry(staged, entry, artifact, force=True)
+
+
 _SCHEMA_VERSION = 1
 # Bumped whenever the set of inputs folded into the keys changes: every bykey
 # pointer recorded under an older schema becomes unreachable (a miss), the
@@ -670,10 +763,7 @@ def write_build_inputs(entry_dir: Path, identity: dict[str, Any]) -> None:
 
 
 def read_build_inputs(entry_dir: Path) -> dict[str, Any] | None:
-    try:
-        recorded = json.loads((entry_dir / BUILD_INPUTS_FILE).read_text())
-    except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError):
-        return None
+    recorded = read_record(entry_dir / BUILD_INPUTS_FILE)   # missing or damaged in any shape: no identity record
     return recorded if isinstance(recorded, dict) else None
 
 
@@ -738,14 +828,19 @@ def library_reasons(entry_dir: Path) -> list[str]:
     meta.json copied in together agree. So do the library and meta.json of another robot, which is
     why the record names its entry. It names the content key, never a path: a store that is moved
     or copied whole still agrees, and so do two robot names registered for the same content."""
-    try:
-        meta = json.loads((entry_dir / "meta.json").read_text())
-        recorded = meta.get("library_sha256")
-    except (FileNotFoundError, ValueError, AttributeError):
+    meta = read_record(entry_dir / "meta.json")
+    if not isinstance(meta, dict):
         return ["robot.so: its record (meta.json) is missing or damaged"]
+    recorded = meta.get("library_sha256")
     if not isinstance(recorded, str):
         return ["robot.so: no digest was recorded for it"]
-    if library_sha256(entry_dir / "robot.so") != recorded:
+    try:
+        actual = library_sha256(entry_dir / "robot.so")
+    except OSError as exc:
+        if not is_damage(exc):
+            raise
+        return ["robot.so: the file is missing or is not a file"]
+    if actual != recorded:
         return ["robot.so: the file does not match its recorded digest (damaged, or copied from another build)"]
     if meta.get("numerics") != _NUMERICS:
         return ["robot.so: its record (meta.json) is from a build with a different numerical version"]
@@ -757,14 +852,90 @@ def library_reasons(entry_dir: Path) -> list[str]:
     if bound != entry_dir.name:
         return ["robot.so: it and its record (meta.json) were built for another store entry "
                 "(copied from a different robot or build)"]
+    return _proof_reasons(entry_dir, recorded)
+
+
+# ─── which requests an entry was proved for ───────────────────────────────────
+# A pointer file says "this request leads to that entry". It is written after the request's
+# sources were generated and hashed to the entry's key, but it is a file outside the entry:
+# copied to another request's name it leads that request to this robot, and nothing in the
+# entry contradicts it (the sources there do hash to their key). So the entry itself keeps,
+# for each request proved to lead to it, a small file named by the request's input key that
+# states that input key, the entry's key and the digest of the library it held then:
+#
+#     store/<content_key>/requests/<input_key>
+#         {"content_key": ..., "input_key": ..., "library_sha256": ...}
+#
+# A pointer is followed only into an entry that holds the request's proof: a file that states
+# this request, not only one named after it, or a pointer and a proof copied together to the
+# name of another request would lead that request to this robot. And every proof in
+# an entry must name that entry and the library its record names: a library and record put
+# there afterwards from another build, with the record relabelled, contradict the proofs
+# that were written for what stood there before. A rebuild publishes a new directory,
+# which holds none of the old proofs; the request that rebuilt it is proved for it then.
+# An entry written before proofs existed has none: its first registration generates the
+# sources once to prove the request, compiles nothing, and writes the proof.
+REQUESTS_DIR = "requests"
+_INPUT_KEY = re.compile(r"[0-9a-f]{64}")
+
+
+def record_request(entry_dir: Path, input_key: str) -> None:
+    """Write the proof that the request with `input_key` leads to the entry in `entry_dir`.
+    Call it when that was established by generation: for the entry a build published,
+    found by its content key or adopted. It states what the record names, so a record that
+    is not whole proves nothing."""
+    with entry_lock(entry_dir):     # a rebuild replaces the entry under this lock: the proof is of what is there
+        meta = read_record(entry_dir / "meta.json")
+        if not isinstance(meta, dict) or not all(isinstance(meta.get(k), str) for k in ("content_key", "library_sha256")):
+            return
+        proof = {"input_key": input_key, "content_key": meta["content_key"], "library_sha256": meta["library_sha256"]}
+        path = entry_dir / REQUESTS_DIR / input_key
+        if read_record(path) != proof:
+            path.parent.mkdir(exist_ok=True)
+            atomic_write_text(path, json.dumps(proof, sort_keys=True) + "\n")
+
+
+def request_reasons(entry_dir: Path, input_key: str) -> list[str]:
+    """Why the pointer of the request with `input_key` must not be followed into this entry:
+    [] = the entry holds the proof that the request leads to it, and it states this request.
+    For the pointer lookup of a build and of a plan. (What the proofs must say of the entry
+    and its library is checked by `library_reasons`.)"""
+    proof = read_record(entry_dir / REQUESTS_DIR / input_key)
+    if isinstance(proof, dict) and proof.get("input_key") == input_key:
+        return []
+    return ["request: the entry holds no proof that this request leads to it (a pointer file alone does not "
+            "prove it, and an entry written by an earlier grid_rbd holds none); generating the sources again decides"]
+
+
+def _proof_reasons(entry_dir: Path, library_digest: str) -> list[str]:
+    """Why the proofs in an entry do not belong to what it holds now: [] = each names this
+    entry and this library, or there is none. (Which request a proof states is
+    `request_reasons`' question: a copy under another name proves nothing for that name and
+    says nothing against the library.)
+
+    Only files named by an input key are proofs. A writer makes its temporary file in the same
+    directory and renames it: until then, or for ever when the writer was killed, the
+    directory holds an empty or half-written file that nobody published as a proof."""
+    try:
+        proofs = sorted(p for p in (entry_dir / REQUESTS_DIR).iterdir() if _INPUT_KEY.fullmatch(p.name))
+    except OSError as exc:
+        if not is_damage(exc):
+            raise
+        proofs = []         # none: an entry from before proofs, or a directory that is not one
+        if os.path.lexists(entry_dir / REQUESTS_DIR):
+            return ["robot.so: the entry's record of the requests it was proved for is damaged"]
+    for path in proofs:
+        proof = read_record(path)
+        if (not isinstance(proof, dict) or proof.get("content_key") != entry_dir.name
+                or proof.get("library_sha256") != library_digest):
+            return ["robot.so: it is not the library this entry was proved with for a request (the library and "
+                    "its record were replaced afterwards, or copied in from another build)"]
     return []
 
 
 def _recorded_digest(entry_dir: Path) -> str | None:
-    try:
-        recorded = json.loads((entry_dir / "meta.json").read_text()).get("library_sha256")
-    except (FileNotFoundError, ValueError, AttributeError):
-        return None
+    meta = read_record(entry_dir / "meta.json")
+    recorded = meta.get("library_sha256") if isinstance(meta, dict) else None
     return recorded if isinstance(recorded, str) else None
 
 
@@ -775,6 +946,25 @@ def registration_reasons(registered: dict[str, Any], entry_dir: Path) -> list[st
     if registered.get("library_sha256") != _recorded_digest(entry_dir):
         return ["robot.so: it is not the build that was registered under this name (the store entry was "
                 "replaced or copied in afterwards; registering the name again binds it to the entry)"]
+    # A registration is the entry's record under the entry's key, and the handle is given the
+    # registration. Whatever the record states, the registration states the same, or one of
+    # the two was edited. (One field differs by design: the URDF that a sampled overlap report
+    # is attributed to is the registration's own.)
+    meta = read_record(entry_dir / "meta.json")
+    if not isinstance(meta, dict):
+        return ["robot.so: its record (meta.json) is missing or damaged"]
+
+    def stated(record: dict[str, Any], field: str) -> str:
+        value = record.get(field)
+        if field == "sphere_overlap" and isinstance(value, dict) and isinstance(value.get("artifact_identity"), dict):
+            attributed = {k: v for k, v in value["artifact_identity"].items() if k != "urdf_sha256"}
+            value = dict(value, artifact_identity=attributed)
+        return json.dumps(value, sort_keys=True)
+
+    other = sorted(k for k in meta if k not in registered or stated(registered, k) != stated(meta, k))
+    if other:
+        return [f"registration: the list states another {', '.join(other[:6])} than the entry's record (meta.json) "
+                "does (one of the two was edited; registering the name again binds it to the entry)"]
     return []
 
 
@@ -824,29 +1014,131 @@ def compute_content_key(source_dir: Path, options: dict[str, Any],
     return h.hexdigest()
 
 
+def source_reasons(entry_dir: Path, options: dict[str, Any], cuda_arch: int, max_batch: int, *,
+                   identity: dict[str, Any], overlap_exclude: bool | None = None) -> list[str]:
+    """Why a build must not reuse the entry in `entry_dir` for this request: [] = the generated
+    sources stored there are the ones its key was computed from, and its record describes them.
+
+    `library_reasons` binds the library to its record and the record to the entry's name. A
+    complete entry of another robot, copied here with its record edited to name its new place,
+    passes that. So the content key is computed again, from the stored sources and the request's
+    compile inputs, and must be the entry's name. The record's model must then be the one the
+    stored header carries: a library and record copied in beside the right sources are
+    another robot's too. `overlap_exclude` is `exclude_always_overlapping` for a build with
+    sphere-overlap sampling, whose key also covers the sampled report, and None otherwise.
+
+    For the two lookups of a build and its last look before publication. A named lookup has no
+    request to compute from: it compares the entry with the manifest (`registration_reasons`).
+    Nothing here can tell that the library was compiled from these sources."""
+    from grid_codegen.model_descriptor import canonical_bytes, validate_descriptor
+    from ._model_artifact import _header_string
+    try:
+        meta = json.loads((entry_dir / "meta.json").read_text())
+        if not isinstance(meta, dict):
+            raise ValueError("not an object")
+        key = compute_content_key(entry_dir, options, cuda_arch, max_batch, identity=identity)
+        if overlap_exclude is not None:
+            key = overlap_content_key(key, meta.get("sphere_overlap"), overlap_exclude)
+        header = (entry_dir / "grid.cuh").read_text()
+    except UNREADABLE as exc:
+        if not is_damage(exc):
+            raise
+        return [f"generated sources: the entry's sources or record are missing or damaged ({type(exc).__name__})"]
+    if key != entry_dir.name:
+        return ["generated sources: the sources stored in the entry are not the ones its key was computed from "
+                "for this request (the entry was copied from another robot or build, or a source was replaced)"]
+    # The key also covers what the library is compiled with beside the sources. The record
+    # states it, and the handle believes the record: a record of a build with another batch
+    # size, precision, device or runtime table is not this library's.
+    stated = {"max_batch": int(max_batch), "cuda_arch": int(cuda_arch),
+              "dtype": "float64" if options.get("dtype") == "float64" else "float32"}
+    # (A record that states no precision is a float32 build: that is how the handle reads it.)
+    recorded = {"dtype": "float32", **meta}
+    other = sorted(k for k, v in stated.items() if type(recorded.get(k)) is not type(v) or recorded[k] != v)
+    other += sorted(k for k in ("runtime_inertia", "runtime_transform", "runtime_joint_dynamics", "runtime_armature")
+                    if bool(meta.get(k)) != bool(options.get(k)))
+    if other:
+        return [f"compile options: the record (meta.json) is of a build with another {', '.join(other)} "
+                "(copied from another build)"]
+    if "inline constexpr char descriptor_json[]" not in header:
+        return []       # a header without model metadata states nothing the record could contradict
+    try:
+        embedded = validate_descriptor(json.loads(_header_string(header, "descriptor_json")))
+        recorded = validate_descriptor(meta.get("model_descriptor"))
+    except (ValueError, TypeError, KeyError, RecursionError) as exc:
+        return [f"model descriptor: the header or the record (meta.json) does not carry a valid one ({exc})"]
+    if canonical_bytes(embedded) != canonical_bytes(recorded):
+        return ["model descriptor: the record (meta.json) describes another model than the stored header "
+                "(the library and its record were copied from another robot)"]
+    return []
+
+
+# A content key as a pointer file or a list may hold it: it becomes a directory name, so it
+# is one name and nothing that leads elsewhere. (The keys written are 64 hex digits.)
+_CONTENT_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+
+
 def keymap_lookup(cache_dir: Path, input_key: str) -> str | None:
-    """input-key -> content-key pointer, or None if unrecorded."""
+    """input-key -> content-key pointer, or None if unrecorded. A pointer file is a hint:
+    one that is damaged, or holds anything but a content key, is no pointer. Its content
+    becomes a directory name, so nothing else is let through."""
     path = cache_dir / "bykey" / input_key
     try:
-        return path.read_text().strip() or None
-    except FileNotFoundError:
+        mapped = path.read_text().strip()
+    except UNREADABLE as exc:
+        if not is_damage(exc):
+            raise       # a permission failure is not a missing pointer
         return None
+    return mapped if _CONTENT_KEY.fullmatch(mapped) else None
+
+
+def write_pointer(cache_dir: Path, input_key: str, content_key: str) -> None:
+    """Write the pointer file. A failure is the OSError as it is: the consumer store, which
+    has pointers of its own, names it as an artifact error."""
+    bykey = cache_dir / "bykey"
+    bykey.mkdir(parents=True, exist_ok=True)
+    pointer = bykey / input_key
+    if pointer.is_dir() and not pointer.is_symlink():
+        shutil.rmtree(pointer)      # a directory where the pointer file belongs: no rename replaces it
+    atomic_write_text(pointer, content_key + "\n")
 
 
 def keymap_record(cache_dir: Path, input_key: str, content_key: str) -> None:
-    bykey = cache_dir / "bykey"
-    bykey.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(bykey / input_key, content_key + "\n")
+    """Write a robot's pointer. Something else where the directory of the pointers belongs is
+    an error of the cache that names it."""
+    try:
+        write_pointer(cache_dir, input_key, content_key)
+    except OSError as exc:
+        bykey = cache_dir / "bykey"
+        if isinstance(exc, PermissionError) or bykey.is_dir() or not os.path.lexists(bykey):
+            raise
+        raise RuntimeError(
+            f"{bykey} of the robot cache is not a directory, and no registration can be recorded there "
+            f"({type(exc).__name__}: {exc.strerror or exc}). Remove what stands in its place, or point "
+            "cache_dir= / GRID_RBD_CACHE_DIR at another directory. The compiled robots are kept: "
+            "registering them again afterwards reuses them.") from exc
 
 
 def load_manifest(cache_dir: Path) -> dict[str, Any]:
     """Load the manifest JSON, returning an empty schema-conformant dict if
     none exists yet. Caller does not need to handle FileNotFoundError."""
     path = manifest_path(cache_dir)
-    if not path.exists():
+    if not os.path.lexists(path):
         return {"schema_version": _SCHEMA_VERSION, "robots": {}}
-    with path.open() as f:
-        data = json.load(f)
+    try:
+        data = json.loads(path.read_text())
+        if not isinstance(data, dict) or not isinstance(data.get("robots", {}), dict):
+            raise ValueError("it does not hold a list of robots")
+    except UNREADABLE as exc:
+        if isinstance(exc, PermissionError):
+            raise
+        # A list of any shape nothing can read. Nothing is changed: the compiled entries stay,
+        # and registering a robot again after the file is removed reuses them.
+        raise RuntimeError(
+            f"The robot cache list {path} is damaged and cannot be read ({type(exc).__name__}: {str(exc)[:200]}). "
+            "Restore that file or remove it, or point cache_dir= / GRID_RBD_CACHE_DIR at another directory. "
+            "After removing it, register_robot lists each robot again and reuses its compiled entry.") from exc
+    data.setdefault("robots", {})
     if data.get("schema_version") != _SCHEMA_VERSION:
         # Future: handle migrations. For now, refuse to use older manifests.
         raise RuntimeError(
@@ -869,6 +1161,19 @@ def save_manifest(cache_dir: Path, manifest: dict[str, Any]) -> None:
     tmp.replace(path)  # atomic on POSIX
 
 
+def open_manifest_lock(cache_dir: Path):
+    """The file a writer of the list locks, opened. The caller takes the lock and closes it."""
+    try:
+        return (cache_dir / "manifest.lock").open("a+")
+    except OSError as exc:
+        if isinstance(exc, PermissionError):
+            raise
+        raise RuntimeError(
+            f"The lock file {cache_dir / 'manifest.lock'} of the robot cache cannot be opened "
+            f"({type(exc).__name__}: {exc.strerror or exc}). Remove what stands in its place, or point "
+            "cache_dir= / GRID_RBD_CACHE_DIR at another directory.") from exc
+
+
 def manifest_register(
     cache_dir: Path,
     name: str,
@@ -885,7 +1190,7 @@ def manifest_register(
     the second rename dropped the first's robot. save_manifest's tmp+rename
     still makes each publish atomic for readers, which take no lock."""
     cache_dir.mkdir(parents=True, exist_ok=True)
-    with (cache_dir / "manifest.lock").open("a+") as lock:
+    with open_manifest_lock(cache_dir) as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         try:
             manifest = load_manifest(cache_dir)
@@ -896,29 +1201,61 @@ def manifest_register(
             # One content key holds one library, and two compiles of it differ in bytes. After a
             # rebuild in place, every name bound to the key must record the library that is there:
             # the other names, and this one when another process published after this build.
-            current = _recorded_digest(store_dir(cache_dir, cache_key))
-            if current is not None:
+            # The same holds for the rest of the record: a registration states what the entry's
+            # record states (`registration_reasons`), except the URDF its own sampled overlap
+            # report is attributed to.
+            current = read_record(store_dir(cache_dir, cache_key) / "meta.json")
+            if isinstance(current, dict) and isinstance(current.get("library_sha256"), str):
                 for registered in manifest["robots"].values():
-                    if registered.get("cache_key") == cache_key:
-                        registered["library_sha256"] = current
+                    # An entry of the list that is not a record is no registration: left as it is.
+                    if isinstance(registered, dict) and registered.get("cache_key") == cache_key:
+                        registered.update({k: v for k, v in current.items() if k != "sphere_overlap"})
             save_manifest(cache_dir, manifest)
         finally:
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
+def _is_registration(entry: Any) -> bool:
+    """Whether an entry of the list is a registration: a record that names a store entry by its
+    content key (it becomes a directory name) and, if it names a device, names it by number."""
+    return (isinstance(entry, dict) and isinstance(entry.get("cache_key"), str)
+            and _CONTENT_KEY.fullmatch(entry["cache_key"]) is not None
+            and type(entry.get("cuda_arch", 0)) is int)
+
+
 def manifest_lookup(cache_dir: Path, name: str) -> dict[str, Any] | None:
-    """Return manifest entry for `name`, or None if not registered."""
+    """Return manifest entry for `name`, or None if not registered. An entry of any other
+    shape than a registration is none: the caller is told the robot is not registered and
+    how to register it, which also replaces the entry."""
     manifest = load_manifest(cache_dir)
-    return manifest.get("robots", {}).get(name)
+    entry = manifest.get("robots", {}).get(name)
+    if entry is not None and not _is_registration(entry):
+        _log.warning("grid_rbd: the entry for robot %r in %s is malformed and is ignored; "
+                     "register the robot again to replace it", name, manifest_path(cache_dir))
+        return None
+    return entry
 
 
 def list_registered(cache_dir: Path) -> list[dict[str, Any]]:
-    """List all registered robots with their metadata."""
-    manifest = load_manifest(cache_dir)
+    """List all registered robots with their metadata. Entries of the list that are not
+    registrations are an error that names them."""
+    robots = registrations(cache_dir)
     return [
         {"name": name, **entry}
-        for name, entry in manifest.get("robots", {}).items()
+        for name, entry in robots.items()
     ]
+
+
+def registrations(cache_dir: Path) -> dict[str, dict[str, Any]]:
+    """Every registration of the list by name, or an error that names the malformed ones."""
+    robots = load_manifest(cache_dir).get("robots", {})
+    malformed = [name for name, entry in robots.items() if not _is_registration(entry)]
+    if malformed:
+        raise RuntimeError(
+            f"The robot cache list {manifest_path(cache_dir)} holds no registration for "
+            f"{', '.join(map(repr, malformed))}: the entries are malformed. Register those robots again with "
+            "register_robot (a compiled entry that is still sound is reused), or remove them from that file.")
+    return robots
 
 
 def _sweep_dead_staging_dirs(store: Path) -> int:

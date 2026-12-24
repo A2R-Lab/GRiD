@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ._cache import default_cache_dir, load_manifest
+from ._cache import default_cache_dir, keymap_lookup, open_manifest_lock, registrations
 
 
 def _tree_bytes(path: Path) -> int:
@@ -46,7 +46,11 @@ def _tree_bytes(path: Path) -> int:
 def gc_cache(cache_dir: str | Path | None = None, *, execute: bool = False,
              objects_days: float | None = None) -> dict[str, Any]:
     """Scan (and with ``execute=True`` delete) the cache garbage described in
-    the module docstring. Returns a report dict; sizes in bytes."""
+    the module docstring. Returns a report dict; sizes in bytes.
+
+    An entry of the list that is not a registration is an error that names it, and nothing is
+    deleted: which store entry it bound is not known. A pointer file that holds no content key
+    is a dangling pointer."""
     cache_dir = Path(cache_dir).expanduser() if cache_dir else default_cache_dir()
     report: dict[str, Any] = {
         "cache_dir": str(cache_dir), "executed": execute,
@@ -58,10 +62,10 @@ def gc_cache(cache_dir: str | Path | None = None, *, execute: bool = False,
     if not store.is_dir():
         return report
     cache_dir.mkdir(parents=True, exist_ok=True)
-    with (cache_dir / "manifest.lock").open("a+") as lock:
+    with open_manifest_lock(cache_dir) as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         try:
-            referenced = {e.get("cache_key") for e in load_manifest(cache_dir).get("robots", {}).values()}
+            referenced = {e["cache_key"] for e in registrations(cache_dir).values()}
             entries = [d for d in store.iterdir() if d.is_dir() and not d.name.startswith(".")]
             garbage = [d for d in entries if d.name not in referenced]
             report["entries_kept"] = len(entries) - len(garbage)
@@ -75,10 +79,12 @@ def gc_cache(cache_dir: str | Path | None = None, *, execute: bool = False,
             if bykey.is_dir():
                 for p in bykey.iterdir():
                     try:
-                        target = p.read_text().strip()
+                        if not p.is_file():
+                            continue
+                        target = keymap_lookup(cache_dir, p.name)
                     except OSError:
                         continue
-                    if target in gone or not (store / target / "robot.so").exists():
+                    if target is None or target in gone or not (store / target / "robot.so").exists():
                         report["pointers_removed"] += 1
                         if execute:
                             p.unlink(missing_ok=True)

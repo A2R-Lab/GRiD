@@ -38,7 +38,9 @@ class BuildStubs:
         self.compile_calls += 1
         gen_dir = Path(gen_dir)
         (gen_dir / "robot.so").write_bytes(self.library)
-        meta = dict(meta, cuda_arch=cuda_arch, max_batch=max_batch)
+        # As compile_sources records them: the device, the batch size and the precision of the library.
+        meta = dict(meta, cuda_arch=cuda_arch, max_batch=max_batch,
+                    dtype="float64" if options.get("dtype") == "float64" else "float32")
         (gen_dir / "meta.json").write_text(json.dumps(meta))
         return meta
 
