@@ -7171,18 +7171,19 @@ static ffi::Error grid_rbd_jax_plant_barrier_impl(
     cudaMemcpyAsync(g_plant.d_in_b, lower.typed_data(), (size_t)batch * N * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     cudaMemcpyAsync(g_plant.d_in_c, upper.typed_data(), (size_t)batch * N * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
-    if (WHICH == 0)
+    if (WHICH == 0) {
         grid_plant::joint_position_barrier_kernel<T><<<grid_dim, grid_clamp_threads_for(grid_plant::joint_position_barrier_kernel<T>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), 0, stream>>>(
             g_plant.d_out, g_plant.d_grad, g_plant.d_hess,
             g_plant.d_in_a, g_plant.d_in_b, g_plant.d_in_c, (T)mu, batch);
-    else if (WHICH == 1)
+    } else if (WHICH == 1) {
         grid_plant::joint_velocity_barrier_kernel<T><<<grid_dim, grid_clamp_threads_for(grid_plant::joint_velocity_barrier_kernel<T>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), 0, stream>>>(
             g_plant.d_out, g_plant.d_grad, g_plant.d_hess,
             g_plant.d_in_a, g_plant.d_in_b, g_plant.d_in_c, (T)mu, batch);
-    else
+    } else {
         grid_plant::joint_torque_barrier_kernel<T><<<grid_dim, grid_clamp_threads_for(grid_plant::joint_torque_barrier_kernel<T>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), 0, stream>>>(
             g_plant.d_out, g_plant.d_grad, g_plant.d_hess,
             g_plant.d_in_a, g_plant.d_in_b, g_plant.d_in_c, (T)mu, batch);
+    }
     GRID_RBD_FFI_CHECK_LAUNCH("joint_barrier_kernel");
     cudaMemcpyAsync(out->typed_data(),       g_plant.d_out,  (size_t)batch * sizeof(T),     cudaMemcpyDeviceToDevice, stream);
     cudaMemcpyAsync(grad->typed_data(),      g_plant.d_grad, (size_t)batch * N * sizeof(T), cudaMemcpyDeviceToDevice, stream);
@@ -9028,12 +9029,13 @@ static std::vector<torch::Tensor> torch_plant_quadratic_cost(
     auto grad = grid_torch_empty(batch, N, var);
     auto hess = grid_torch_empty(batch, N * N, var);
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
-    if (state)
+    if (state) {
         grid_plant::quadratic_state_cost_kernel<T, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_dim, grid_clamp_threads_for(grid_plant::quadratic_state_cost_kernel<T, /*MUJOCO_OUTPUT=*/MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), 0, stream>>>(
             g_plant.d_out, g_plant.d_grad, g_plant.d_hess, g_plant.d_in_a, g_plant.d_in_b, g_plant.d_in_c, batch);
-    else
+    } else {
         grid_plant::quadratic_input_cost_kernel<T><<<grid_dim, grid_clamp_threads_for(grid_plant::quadratic_input_cost_kernel<T>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), 0, stream>>>(
             g_plant.d_out, g_plant.d_grad, g_plant.d_hess, g_plant.d_in_a, g_plant.d_in_b, g_plant.d_in_c, batch);
+    }
     grid_torch_check_launch("quadratic_cost_kernel");
     cudaMemcpyAsync(out.data_ptr<T>(),  g_plant.d_out,  (size_t)batch * sizeof(T),         cudaMemcpyDeviceToDevice, stream);
     cudaMemcpyAsync(grad.data_ptr<T>(), g_plant.d_grad, (size_t)batch * N * sizeof(T),     cudaMemcpyDeviceToDevice, stream);
@@ -9070,15 +9072,16 @@ static std::vector<torch::Tensor> torch_plant_barrier(
     auto grad = grid_torch_empty(batch, N, var);
     auto hdiag = grid_torch_empty(batch, N, var);
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
-    if (which == 0)
+    if (which == 0) {
         grid_plant::joint_position_barrier_kernel<T><<<grid_dim, grid_clamp_threads_for(grid_plant::joint_position_barrier_kernel<T>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), 0, stream>>>(
             g_plant.d_out, g_plant.d_grad, g_plant.d_hess, g_plant.d_in_a, g_plant.d_in_b, g_plant.d_in_c, (T)mu, batch);
-    else if (which == 1)
+    } else if (which == 1) {
         grid_plant::joint_velocity_barrier_kernel<T><<<grid_dim, grid_clamp_threads_for(grid_plant::joint_velocity_barrier_kernel<T>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), 0, stream>>>(
             g_plant.d_out, g_plant.d_grad, g_plant.d_hess, g_plant.d_in_a, g_plant.d_in_b, g_plant.d_in_c, (T)mu, batch);
-    else
+    } else {
         grid_plant::joint_torque_barrier_kernel<T><<<grid_dim, grid_clamp_threads_for(grid_plant::joint_torque_barrier_kernel<T>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), 0, stream>>>(
             g_plant.d_out, g_plant.d_grad, g_plant.d_hess, g_plant.d_in_a, g_plant.d_in_b, g_plant.d_in_c, (T)mu, batch);
+    }
     grid_torch_check_launch("joint_barrier_kernel");
     cudaMemcpyAsync(out.data_ptr<T>(),   g_plant.d_out,  (size_t)batch * sizeof(T),     cudaMemcpyDeviceToDevice, stream);
     cudaMemcpyAsync(grad.data_ptr<T>(),  g_plant.d_grad, (size_t)batch * N * sizeof(T), cudaMemcpyDeviceToDevice, stream);
