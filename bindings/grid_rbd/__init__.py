@@ -675,13 +675,16 @@ def warm_robot(
         mapped = keymap_lookup(cache_dir, input_key)
         if mapped:
             entry_dir = store_dir(cache_dir, mapped)
-            mapped_meta = entry_metadata(entry_dir, "robot.so")
-            # A pointer file is a hint. The entry it leads to must hold the proof that this
-            # request was generated and led there, or the sources are generated again.
-            stale = (stale_hit_reasons(entry_dir, identity) or library_reasons(entry_dir) or source_reasons(entry_dir)
-                     or _cache.request_reasons(entry_dir, input_key)
-                     if mapped_meta is not None
-                     else ["entry incomplete (robot.so or meta.json missing)"])
+            # Publication moves the previous entry aside before installing
+            # its replacement. Inspect one generation throughout this lookup.
+            with _cache.entry_lock(entry_dir):
+                mapped_meta = entry_metadata(entry_dir, "robot.so")
+                # A pointer file is a hint. The entry it leads to must hold the proof that this
+                # request was generated and led there, or the sources are generated again.
+                stale = (stale_hit_reasons(entry_dir, identity) or library_reasons(entry_dir) or source_reasons(entry_dir)
+                         or _cache.request_reasons(entry_dir, input_key)
+                         if mapped_meta is not None
+                         else ["entry incomplete (robot.so or meta.json missing)"])
     cached = mapped_meta is not None and not stale
     if plan_only:
         would = "load" if cached else "generate+compile (content key decides whether nvcc runs)"
@@ -754,7 +757,6 @@ def warm_robot(
             content_key = hashlib.sha256((content_key + uuid.uuid4().hex).encode()).hexdigest()
         entry_dir = store_dir(cache_dir, content_key)
         so_path = entry_dir / "robot.so"
-        cached_meta = entry_metadata(entry_dir, "robot.so")
 
         def unusable():
             return bool(load_incompat_reasons(entry_dir, identity) or library_reasons(entry_dir)
@@ -762,8 +764,10 @@ def warm_robot(
 
         # A damaged library, a damaged or legacy record, or another robot's entry must never be relabelled as current.
         replace = force_rebuild or bool(untracked_inputs)
-        if cached_meta is not None and unusable():
-            replace = True
+        with _cache.entry_lock(entry_dir):
+            cached_meta = entry_metadata(entry_dir, "robot.so")
+            if cached_meta is not None and unusable():
+                replace = True
         if cached_meta is not None and not replace:
             # Identical build already in the store (e.g. a codegen edit whose
             # emitted bytes are unchanged) — generation-only reuse, no nvcc.

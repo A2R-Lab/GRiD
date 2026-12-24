@@ -188,3 +188,24 @@ def test_retry_after_process_death_releases_lock_and_preserves_objects(tmp_path,
             retry.terminate()
             retry.join(timeout=10)
         results.close()
+
+
+def test_repair_restores_damaged_entry_on_disk_full(tmp_path, monkeypatch):
+    from grid_rbd import _cache
+    entry = _stage(tmp_path, "old")
+    (entry / "meta.json").unlink()
+    (entry / "meta.json").mkdir()
+    stage = _stage(tmp_path, "new")
+    original = os.replace
+
+    def fail(src, dst):
+        if src == stage:
+            raise OSError(errno.ENOSPC, "injected disk full")
+        original(src, dst)
+
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(OSError, match="disk full"):
+        _cache.publish_entry(stage, entry, "robot.so")
+    assert (entry / "robot.so").read_text() == "old"
+    assert (entry / "meta.json").is_dir()
+    assert (stage / "robot.so").read_text() == "new"

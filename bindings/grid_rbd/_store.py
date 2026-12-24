@@ -1,5 +1,6 @@
 """Shared publication rules for wrapper and consumer content-addressed entries."""
 from contextlib import contextmanager
+import errno
 import fcntl
 import json
 import os
@@ -30,19 +31,42 @@ def atomic_write_text(path: Path, text: str) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def entry_metadata(entry: Path, artifact: str) -> dict | None:
-    """A readable manifest and all runtime files are required for reuse.
+# What reading a record can raise: see `is_damage` for which of these mean "no record".
+UNREADABLE = (OSError, ValueError, RecursionError)
 
-    Missing/corrupt entries are cache misses. Permission and other I/O errors
-    are not misses and must reach the caller.
-    """
+
+def is_damage(exc: BaseException) -> bool:
+    """Whether a failure to read a record means the record is missing or damaged: not there,
+    a directory or a link to itself in its place, a name no file can have, not text, not JSON,
+    a number or a nesting no parser takes. A damaged record is a miss, and a build replaces
+    it. A permission or other I/O failure is not: the record may be sound, and the caller
+    must be told that the store cannot be read."""
+    if isinstance(exc, (ValueError, RecursionError, FileNotFoundError, NotADirectoryError, IsADirectoryError)):
+        return True
+    return isinstance(exc, OSError) and exc.errno in (errno.ELOOP, errno.ENAMETOOLONG)
+
+
+def read_record(path: Path):
+    """The JSON document in `path`, or None when it is missing or damaged (`is_damage`)."""
+    try:
+        return json.loads(path.read_text())
+    except UNREADABLE as exc:
+        if not is_damage(exc):
+            raise
+        return None
+
+
+def entry_metadata(entry: Path, artifact: str) -> dict | None:
+    """Require readable metadata and runtime files. Only damage is a miss."""
     try:
         for name in (artifact, "grid.cuh"):
             if not (entry / name).is_file() or (entry / name).stat().st_size == 0:
                 return None
-        meta = json.loads((entry / "meta.json").read_text())
-    except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError):
+    except OSError as exc:
+        if not is_damage(exc):
+            raise
         return None
+    meta = read_record(entry / "meta.json")
     return meta if isinstance(meta, dict) else None
 
 
@@ -76,7 +100,7 @@ def publish_entry(staged: Path, entry: Path, artifact: str, *, force: bool = Fal
         backup = entry.with_name(f".replaced_{entry.name}_{uuid.uuid4().hex}")
         displaced = False
         try:
-            if entry.exists():
+            if os.path.lexists(entry):
                 os.replace(entry, backup)
                 displaced = True
             os.replace(staged, entry)
@@ -85,7 +109,10 @@ def publish_entry(staged: Path, entry: Path, artifact: str, *, force: bool = Fal
                 os.replace(backup, entry)
             raise
         if displaced:
-            shutil.rmtree(backup)
+            if backup.is_symlink() or not backup.is_dir():
+                backup.unlink()
+            else:
+                shutil.rmtree(backup)
     return meta
 
 
