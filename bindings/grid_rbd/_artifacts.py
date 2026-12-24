@@ -867,8 +867,8 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
     # flags, the flags every unit is compiled with as the toolchain resolved them (the
     # caller's extra flags among them), the kernel flags all GRiD builds share and the devices
     # (GRID_NVCC_FP_FLAGS and GRID_RBD_CUDA_ARCHS change these two), the host compiler, and
-    # nvcc and GLASS by the tag the key carries. `requested` reaches the key only through the generated header: two
-    # requests can differ there and share an entry.
+    # nvcc and GLASS by the tag the key carries. `requested` reaches the key only through the
+    # generated header: two requests can differ there and share an entry.
     built_from = {"artifact": artifact_name, "sources": {p.name: file_digest(p) for p in srcs},
                   "source_paths": [str(p) for p in srcs], "headers": {p.name: file_digest(p) for p in hdrs},
                   "include_dirs": [str(d) for d in incs], "defines": defs, "link_flags": lflags,
