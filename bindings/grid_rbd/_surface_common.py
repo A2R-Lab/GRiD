@@ -1035,9 +1035,9 @@ class BaseDelegateMixin(ConventionMixin):
     def set_joint_dynamics(self, damping=None, friction=None, friction_width=None) -> None:
         """Update the device-resident damping/friction table at runtime (no
         recompile). ``damping``/``friction``/``friction_width`` are length-nv
-        (v-slot indexed); an omitted side keeps its baked value; ``friction_width``
-        only on a ``friction_model="tanh"`` build. Only on a
-        ``runtime_joint_dynamics`` build."""
+        (v-slot indexed). Each omitted argument resets to its build value.
+        Requires ``runtime_joint_dynamics``. Only ``friction_model="tanh"``
+        accepts ``friction_width``."""
         self._base.set_joint_dynamics(damping=damping, friction=friction,
                                       friction_width=friction_width)
 

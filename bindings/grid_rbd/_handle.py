@@ -1175,14 +1175,13 @@ class RobotHandle(ConventionMixin):
     @property
     def joint_friction_width(self):
         """Baked per-v-slot tanh friction width w (length nv, rad/s). Only on a
-        runtime_joint_dynamics build with ``friction_model="tanh"`` and a robot
-        that declares friction (raises otherwise)."""
+        runtime_joint_dynamics build with ``friction_model="tanh"``."""
         vals = self._meta.get("joint_friction_width")
         if vals is None:
             raise RuntimeError(
                 "joint_friction_width is only available on a robot registered with "
                 "runtime_joint_dynamics=True, use_joint_dynamics=True and "
-                "friction_model='tanh' whose URDF declares joint friction.")
+                "friction_model='tanh'.")
         return np.asarray(vals, dtype=self._dt)
 
     def set_joint_dynamics(self, damping=None, friction=None, friction_width=None) -> None:
@@ -1190,8 +1189,8 @@ class RobotHandle(ConventionMixin):
 
         Pass any of the three as length-nv arrays (v-slot indexed, same basis as
         :py:attr:`joint_damping` / :py:attr:`joint_friction` /
-        :py:attr:`joint_friction_width`). An omitted side keeps its current baked
-        value. ``friction_width`` is accepted only on a ``friction_model="tanh"``
+        :py:attr:`joint_friction_width`). Each omitted argument resets to its
+        build value. ``friction_width`` is accepted only on a ``friction_model="tanh"``
         build, where the table carries a third row. This is the sysID /
         domain-randomization entry point for joint dynamics; passing the baked values
         back reproduces the baked result bit-for-bit. Only on a
@@ -1221,7 +1220,7 @@ class RobotHandle(ConventionMixin):
         elif friction_width is not None:
             raise RuntimeError(
                 "friction_width is only accepted on a build registered with "
-                "friction_model='tanh' (and a URDF that declares joint friction).")
+                "friction_model='tanh'.")
         # [damping(nv) || friction(nv) (|| friction_width(nv))], matching
         # grid_rbd_set_joint_dynamics_params / grid::JOINT_DYNAMICS_PARAMS_COUNT.
         arr = np.ascontiguousarray(np.concatenate(rows), dtype=self._dt)

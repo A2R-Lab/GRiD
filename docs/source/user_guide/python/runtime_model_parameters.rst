@@ -79,9 +79,10 @@ the standard base coordinates.
   Each call resets omitted arguments to those values. For example, setting
   friction alone after setting damping restores the original damping.
   Pass all the values you want to keep together.
-* With ``friction_model="tanh"`` the table has a third row, the width, on every
-  robot, so ``set_joint_dynamics(friction_width=)`` changes it without a
-  recompile.
+* Smooth friction requires ``use_joint_dynamics=True`` and
+  ``friction_model="tanh"``. The runtime table then includes a third row
+  for width, even if the URDF omits friction. Change it with
+  ``set_joint_dynamics(friction_width=w)`` without recompiling.
 * Through 0.7.7 a value was ignored without an error where the URDF value was
   zero, and everywhere without ``use_joint_dynamics``.
 

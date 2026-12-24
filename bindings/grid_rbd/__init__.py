@@ -337,11 +337,9 @@ def register_robot(
         ``transform_params``. Calibration / kinematic-error injection without a
         recompile. Re-keys the cache.
     runtime_joint_dynamics : bool, optional
-        Like ``runtime_inertia`` but for per-joint damping/friction: emits a
-        mutable ``[damping(nv) || friction(nv)]`` table + host mutator and the
-        handle gains ``set_joint_dynamics_params``. Composes with
-        ``use_joint_dynamics`` (which bakes the URDF values as the initial
-        table). Re-keys the cache.
+        Enable ``set_joint_dynamics`` for every velocity slot. Damping and
+        friction start at their URDF values if ``use_joint_dynamics`` is
+        enabled, otherwise at zero. Re-keys the cache.
     runtime_armature : bool, optional
         Opt into a context-owned table initialized from ``armature``. Explicit
         ``set_armature`` updates do not compile; new contexts use the artifact's
@@ -376,9 +374,9 @@ def register_robot(
         URDF. With the default None, MuJoCo registration enables joint dynamics
         and Pinocchio registration disables them. A later convention switch only
         changes coordinates. Explicit True or False overrides the build default.
-        When True the bias is emitted only for robots that declare
-        nonzero damping/friction; it re-keys the cache (the damped .so coexists with
-        the baked no-op one). Match against ``RBDReference(..., use_joint_dynamics=True)``.
+        With ``runtime_joint_dynamics=True`` you can set damping and friction
+        even when the URDF omits them. Match the URDF values against
+        ``RBDReference(..., use_joint_dynamics=True)``.
     friction_model : str, optional
         The velocity shape of the Coulomb term under ``use_joint_dynamics``.
         ``"sign"`` (default) applies ``friction*sign(qd)``, whose derivatives are
