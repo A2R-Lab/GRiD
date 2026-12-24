@@ -1161,6 +1161,19 @@ def save_manifest(cache_dir: Path, manifest: dict[str, Any]) -> None:
     tmp.replace(path)  # atomic on POSIX
 
 
+def open_manifest_lock(cache_dir: Path):
+    """The file a writer of the list locks, opened. The caller takes the lock and closes it."""
+    try:
+        return (cache_dir / "manifest.lock").open("a+")
+    except OSError as exc:
+        if isinstance(exc, PermissionError):
+            raise
+        raise RuntimeError(
+            f"The lock file {cache_dir / 'manifest.lock'} of the robot cache cannot be opened "
+            f"({type(exc).__name__}: {exc.strerror or exc}). Remove what stands in its place, or point "
+            "cache_dir= / GRID_RBD_CACHE_DIR at another directory.") from exc
+
+
 def manifest_register(
     cache_dir: Path,
     name: str,
@@ -1177,16 +1190,7 @@ def manifest_register(
     the second rename dropped the first's robot. save_manifest's tmp+rename
     still makes each publish atomic for readers, which take no lock."""
     cache_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        stream = (cache_dir / "manifest.lock").open("a+")
-    except OSError as exc:
-        if isinstance(exc, PermissionError):
-            raise
-        raise RuntimeError(
-            f"The lock file {cache_dir / 'manifest.lock'} of the robot cache cannot be opened "
-            f"({type(exc).__name__}: {exc.strerror or exc}). Remove what stands in its place, or point "
-            "cache_dir= / GRID_RBD_CACHE_DIR at another directory.") from exc
-    with stream as lock:
+    with open_manifest_lock(cache_dir) as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         try:
             manifest = load_manifest(cache_dir)
@@ -1235,18 +1239,23 @@ def manifest_lookup(cache_dir: Path, name: str) -> dict[str, Any] | None:
 def list_registered(cache_dir: Path) -> list[dict[str, Any]]:
     """List all registered robots with their metadata. Entries of the list that are not
     registrations are an error that names them."""
-    manifest = load_manifest(cache_dir)
-    robots = manifest.get("robots", {})
+    robots = registrations(cache_dir)
+    return [
+        {"name": name, **entry}
+        for name, entry in robots.items()
+    ]
+
+
+def registrations(cache_dir: Path) -> dict[str, dict[str, Any]]:
+    """Every registration of the list by name, or an error that names the malformed ones."""
+    robots = load_manifest(cache_dir).get("robots", {})
     malformed = [name for name, entry in robots.items() if not _is_registration(entry)]
     if malformed:
         raise RuntimeError(
             f"The robot cache list {manifest_path(cache_dir)} holds no registration for "
             f"{', '.join(map(repr, malformed))}: the entries are malformed. Register those robots again with "
             "register_robot (a compiled entry that is still sound is reused), or remove them from that file.")
-    return [
-        {"name": name, **entry}
-        for name, entry in robots.items()
-    ]
+    return robots
 
 
 def _sweep_dead_staging_dirs(store: Path) -> int:
