@@ -214,6 +214,38 @@ def test_pointer_file_copied_from_another_request_is_not_followed(robots, monkey
     assert robots.warm(robot, "other", **options)[0] == other_key, "the other request still has its entry"
 
 
+@pytest.mark.parametrize("name", ["registered before", "never registered"])
+@pytest.mark.parametrize("other", VARIANTS)
+def test_pointer_and_proof_copied_together_from_another_request_are_not_followed(robots, monkeypatch, tmp_path, other, name):
+    """Two files copied under this request's name, nothing edited (second review, December 23):
+    a 12-joint library was returned for iiwa14 with no generation, no compile and no error."""
+    robot, options = _variants(robots, tmp_path)[other]
+    mine = None
+    if name == "registered before":
+        key, so, _ = robots.warm("iiwa14")
+        mine = so.read_bytes()
+    other_key, other_so, _ = robots.warm(robot, "other", **options)
+    theirs = other_so.read_bytes()
+    plan, other_plan = robots.warm("iiwa14", plan_only=True), robots.warm(robot, "other", plan_only=True, **options)
+    pointers, proofs = robots.cache_dir / "bykey", other_so.parent / "requests"
+    shutil.copy2(pointers / other_plan["input_key"], pointers / plan["input_key"])
+    shutil.copy2(proofs / other_plan["input_key"], proofs / plan["input_key"])
+    planned = robots.warm("iiwa14", plan_only=True)
+    assert not planned["cached"] and planned["stale_reasons"][0].startswith(("request:", "generated sources:")), planned["stale_reasons"]
+    before = _calls(robots)
+    built_key, built_so, built = robots.warm("iiwa14")
+    assert built_key != other_key and built["num_vel"] == 7 and built_so.read_bytes() != theirs
+    assert mine is None or ((built_key, built_so) == (key, so) and so.read_bytes() == mine)
+    assert _calls(robots) == (before[0] + 1, before[1] + (mine is None)), "compiled only when it never was"
+    handle = _get(robots.cache_dir, monkeypatch, "iiwa14")
+    assert Path(handle.so_path) == built_so and handle.entry["num_vel"] == 7
+    assert robots.warm("iiwa14", plan_only=True)["cached"]
+    # The robot the files were copied from is untouched: still a hit, and still loadable.
+    before = _calls(robots)
+    assert Path(_get(robots.cache_dir, monkeypatch, "other").so_path).read_bytes() == theirs
+    assert robots.warm(robot, "other", **options)[0] == other_key and _calls(robots) == before
+
+
 @pytest.mark.parametrize("lookup", ["pointer", "content key"])
 @pytest.mark.parametrize("donor", VARIANTS)
 def test_library_and_record_of_another_build_relabelled_beside_the_right_sources_are_rebuilt(robots, monkeypatch, tmp_path, donor, lookup):
@@ -272,10 +304,23 @@ def test_entry_written_before_proofs_is_reused_with_one_generation_and_no_compil
     assert robots.warm("iiwa14")[0] == robots.warm("iiwa14", "second name")[0] == key and _calls(robots) == (before[0] + 1, before[1])
 
 
+def test_entry_whose_proof_names_no_request_costs_one_generation_and_no_compile(robots):
+    """What a development build of this branch wrote before proofs named their request."""
+    key, so, meta = robots.warm("iiwa14")
+    (proof,) = (so.parent / "requests").iterdir()
+    proof.write_text(json.dumps({"content_key": key, "library_sha256": meta["library_sha256"]}))
+    before = _calls(robots)
+    assert robots.warm("iiwa14", plan_only=True)["stale_reasons"][0].startswith("request:")
+    assert robots.warm("iiwa14")[:2] == (key, so) and _calls(robots) == (before[0] + 1, before[1])
+    assert robots.warm("iiwa14", plan_only=True)["cached"] and robots.warm("iiwa14")[0] == key
+    assert _calls(robots) == (before[0] + 1, before[1])
+
+
 def test_registered_entry_holds_the_proof_of_its_request_and_a_rebuild_keeps_only_its_own(robots, tmp_path):
     key, so, meta = robots.warm("iiwa14")
     input_key = robots.warm("iiwa14", plan_only=True)["input_key"]
-    assert _proofs(so.parent) == {input_key: {"content_key": key, "library_sha256": meta["library_sha256"]}}
+    assert _proofs(so.parent) == {input_key: {"input_key": input_key, "content_key": key,
+                                                 "library_sha256": meta["library_sha256"]}}
     before = _calls(robots)
     assert robots.warm("iiwa14")[0] == key and robots.warm("iiwa14", "second name")[0] == key and _calls(robots) == before
     forced = robots.warm("iiwa14", force_rebuild=True)
@@ -298,7 +343,7 @@ def test_whole_entry_copied_in_from_another_store_of_the_same_request_is_bound_w
     record = other_so.parent / "meta.json"
     record.write_text(json.dumps(dict(json.loads(record.read_text()), library_sha256=digest)))
     for proof in (other_so.parent / "requests").iterdir():
-        proof.write_text(json.dumps({"content_key": key, "library_sha256": digest}))
+        proof.write_text(json.dumps({"input_key": proof.name, "content_key": key, "library_sha256": digest}))
     shutil.rmtree(so.parent)
     shutil.copytree(other_so.parent, so.parent)
     with pytest.raises(grid_rbd.StaleRobotError, match="not the build that was registered"):
