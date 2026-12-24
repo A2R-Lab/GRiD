@@ -321,13 +321,14 @@ def test_the_registration_of_every_kernel_names_none_that_refuses_the_flag(float
     assert not refused, refused
 
 
-def test_mujoco_centroidal_and_coriolis_kernels_opt_in_to_shared_memory(go2, fr3):
-    assert len(set(go2.registered("init_grid_kernel_attrs_checked"))) == 19
-    assert len(set(fr3.registered("init_grid_kernel_attrs_checked"))) == 14
+def test_mujoco_kernels_opt_in_to_shared_memory(go2, fr3):
+    assert len(set(go2.registered("init_grid_kernel_attrs_checked"))) == 24
+    assert len(set(fr3.registered("init_grid_kernel_attrs_checked"))) == 19
     # G1 needs more than 48 KiB per block. Opting in the default convention
     # does not set the attribute on the MuJoCo instantiation.
     registered = {name for name, _ in go2.registered("init_grid_kernel_attrs_checked")}
-    for short in ("coriolis_matrix", "cmm_time_variation", "dccrba"):
+    for short in ("coriolis_matrix", "cmm_time_variation", "dccrba", "com", "ccrba", "energy",
+                  "forward_dynamics_parameter_gradient", "integrator_with_gradient"):
         kernel = short + "_kernel"
         assert kernel in registered
         assert kernel in {name for name, _ in go2.registered(f"init_grid_kernel_attr_{short}_mjx_checked")}

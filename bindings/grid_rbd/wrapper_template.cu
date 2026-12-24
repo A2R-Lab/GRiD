@@ -898,6 +898,9 @@ cudaError_t grid_rbd_family_dyn_values_init_attrs(const char **failed_op) {
 #endif
 #if GRID_HAS_ENERGY
     { cudaError_t _e = grid::init_grid_kernel_attr_energy_checked<T>(failed_op); if (_e != cudaSuccess) return _e; }
+#ifdef GRID_RBD_WITH_MUJOCO
+    { cudaError_t _e = grid::init_grid_kernel_attr_energy_mjx_checked<T>(failed_op); if (_e != cudaSuccess) return _e; }
+#endif
 #endif
     (void)failed_op;
     return cudaSuccess;
@@ -937,6 +940,9 @@ cudaError_t grid_rbd_family_regressors_init_attrs(const char **failed_op) {
 #endif
 #if GRID_HAS_FORWARD_DYNAMICS_PARAMETER_GRADIENT
     { cudaError_t _e = grid::init_grid_kernel_attr_forward_dynamics_parameter_gradient_checked<T>(failed_op); if (_e != cudaSuccess) return _e; }
+#ifdef GRID_RBD_WITH_MUJOCO
+    { cudaError_t _e = grid::init_grid_kernel_attr_forward_dynamics_parameter_gradient_mjx_checked<T>(failed_op); if (_e != cudaSuccess) return _e; }
+#endif
 #endif
 #if GRID_HAS_FORWARD_DYNAMICS_ARMATURE_GRADIENT
     { cudaError_t _e = grid::init_grid_kernel_attr_forward_dynamics_armature_gradient_checked<T>(failed_op); if (_e != cudaSuccess) return _e; }
@@ -1009,9 +1015,15 @@ cudaError_t grid_rbd_family_kinematics_init_attrs(const char **failed_op) {
 cudaError_t grid_rbd_family_centroidal_init_attrs(const char **failed_op) {
 #if GRID_HAS_COM
     { cudaError_t _e = grid::init_grid_kernel_attr_com_checked<T>(failed_op); if (_e != cudaSuccess) return _e; }
+#ifdef GRID_RBD_WITH_MUJOCO
+    { cudaError_t _e = grid::init_grid_kernel_attr_com_mjx_checked<T>(failed_op); if (_e != cudaSuccess) return _e; }
+#endif
 #endif
 #if GRID_HAS_CCRBA
     { cudaError_t _e = grid::init_grid_kernel_attr_ccrba_checked<T>(failed_op); if (_e != cudaSuccess) return _e; }
+#ifdef GRID_RBD_WITH_MUJOCO
+    { cudaError_t _e = grid::init_grid_kernel_attr_ccrba_mjx_checked<T>(failed_op); if (_e != cudaSuccess) return _e; }
+#endif
 #endif
 #if GRID_HAS_DCCRBA
     { cudaError_t _e = grid::init_grid_kernel_attr_dccrba_checked<T>(failed_op); if (_e != cudaSuccess) return _e; }

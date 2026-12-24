@@ -222,6 +222,11 @@ _GOLDEN_MJX_HEADS = {
     "coriolis_matrix":            (None, "CORIOLIS_MATRIX_DYNAMIC_SHARED_MEM_BYTES<T>()"),
     "dccrba":                     (None, "DCCRBA_DYNAMIC_SHARED_MEM_BYTES<T>()"),
     "cmm_time_variation":         (None, "CMM_TIME_VARIATION_DYNAMIC_SHARED_MEM_BYTES<T>()"),
+    "com":                        (None, "COM_DYNAMIC_SHARED_MEM_BYTES<T>()"),
+    "ccrba":                      (None, "CCRBA_DYNAMIC_SHARED_MEM_BYTES<T>()"),
+    "energy":                     (None, "ENERGY_DYNAMIC_SHARED_MEM_BYTES<T>()"),
+    "forward_dynamics_parameter_gradient": (None, "FORWARD_DYNAMICS_PARAMETER_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>()"),
+    "integrator_with_gradient":   (None, "INTEGRATOR_DU_DYNAMIC_SHARED_MEM_BYTES<T>()"),
     "integrator":                  (None, "INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T>()"),
     "integrator_gradient":         (None, "INTEGRATOR_DU_DYNAMIC_SHARED_MEM_BYTES<T>()"),
 }
