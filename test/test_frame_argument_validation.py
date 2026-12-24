@@ -1,8 +1,8 @@
 """``target_jid`` and ``reference_frame`` are checked before anything is launched.
 
 The frame methods index per-joint tables in the kernel with ``target_jid``. The
-native C entry only refuses ids from the configuration width upward, which is
-not the joint count on a floating base, and the JAX and PyTorch operators call
+native C entry once refused only ids from the configuration width upward, which
+is not the joint count on a floating base, and the JAX and PyTorch operators call
 the kernel with no check at all: an id past the last joint returned zeros or
 read outside the kernel's memory. Every backend now raises ``ValueError``
 first.

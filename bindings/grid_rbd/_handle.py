@@ -184,8 +184,7 @@ def _frame_args(target_jid, reference_frame, num_joints):
     ``target_jid`` indexes per-joint tables in the kernel, and the JAX and
     PyTorch operators launch it without a check of their own: an id outside
     ``0 .. num_joints - 1`` raises ``ValueError`` here, before any launch. The
-    native bound is the configuration width, which is not the joint count on a
-    floating base."""
+    native NumPy entries refuse the same ids (``grid::NUM_BODIES``)."""
     if target_jid is None:
         tj = -1
     else:
