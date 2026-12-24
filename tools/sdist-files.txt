@@ -235,6 +235,7 @@ grid_codegen/mujoco_kernel_rules.py
 grid_codegen/mujoco_view_gen.py
 grid_codegen/nvcc_flags.py
 grid_codegen/resources.py
+grid_codegen/shared_memory_rules.py
 grid_codegen/sphere_overlap.py
 grid_codegen/sphere_overlap_policy.py
 grid_codegen/spherize.py
