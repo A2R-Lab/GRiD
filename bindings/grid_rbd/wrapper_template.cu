@@ -6584,7 +6584,7 @@ static ffi::Error grid_rbd_jax_end_effector_pose_runtime_impl(
 {
     GRID_RBD_CTX_OR_FFI(ctx_id);
     GRID_RBD_FFI_VALIDATE_2D(q, "end_effector_pose_runtime: q", grid::NUM_JOINTS);
-    if (target_jid < 0 || target_jid >= grid::NUM_JOINTS) return ffi::Error::InvalidArgument("end_effector_pose_runtime: target_jid out of range");
+    if (target_jid < 0 || target_jid >= grid::NUM_BODIES) return ffi::Error::InvalidArgument("end_effector_pose_runtime: target_jid must be a joint id from 0 to " + std::to_string(grid::NUM_BODIES - 1));
     int batch = (int)q.dimensions()[0];
     int nj = grid::NUM_JOINTS;
     if (batch < 1) return ffi::Error::InvalidArgument("end_effector_pose_runtime: batch must be >= 1");
@@ -6660,7 +6660,7 @@ static ffi::Error grid_rbd_jax_end_effector_pose_gradient_runtime_impl(
 {
     GRID_RBD_CTX_OR_FFI(ctx_id);
     GRID_RBD_FFI_VALIDATE_2D(q, "end_effector_pose_gradient_runtime: q", grid::NUM_JOINTS);
-    if (target_jid < 0 || target_jid >= grid::NUM_JOINTS) return ffi::Error::InvalidArgument("end_effector_pose_gradient_runtime: target_jid out of range");
+    if (target_jid < 0 || target_jid >= grid::NUM_BODIES) return ffi::Error::InvalidArgument("end_effector_pose_gradient_runtime: target_jid must be a joint id from 0 to " + std::to_string(grid::NUM_BODIES - 1));
     int batch = (int)q.dimensions()[0];
     int nj = grid::NUM_JOINTS, nv = grid::NUM_VEL;
     if (batch < 1) return ffi::Error::InvalidArgument("end_effector_pose_gradient_runtime: batch must be >= 1");
@@ -8730,7 +8730,7 @@ static torch::Tensor torch_frame_acceleration_gradient(torch::Tensor q, torch::T
 template <bool MUJOCO>
 static torch::Tensor torch_end_effector_pose_runtime(torch::Tensor q, int64_t target_jid, torch::Tensor offset, int64_t ctx_id) {
     GRID_RBD_CTX_OR_THROW(ctx_id);
-    TORCH_CHECK(target_jid >= 0 && target_jid < grid::NUM_JOINTS, "end_effector_pose_runtime: target_jid out of range");
+    TORCH_CHECK(target_jid >= 0 && target_jid < grid::NUM_BODIES, "end_effector_pose_runtime: target_jid must be a joint id from 0 to ", grid::NUM_BODIES - 1);
     const int nj = grid::NUM_JOINTS;
     grid_torch_check(q, "end_effector_pose_runtime: q", nj);
     TORCH_CHECK(offset.is_cuda() && offset.numel() == 16,
@@ -8756,7 +8756,7 @@ static torch::Tensor torch_end_effector_pose_runtime(torch::Tensor q, int64_t ta
 template <bool MUJOCO>
 static torch::Tensor torch_end_effector_pose_gradient_runtime(torch::Tensor q, int64_t target_jid, torch::Tensor offset, int64_t ctx_id) {
     GRID_RBD_CTX_OR_THROW(ctx_id);
-    TORCH_CHECK(target_jid >= 0 && target_jid < grid::NUM_JOINTS, "end_effector_pose_gradient_runtime: target_jid out of range");
+    TORCH_CHECK(target_jid >= 0 && target_jid < grid::NUM_BODIES, "end_effector_pose_gradient_runtime: target_jid must be a joint id from 0 to ", grid::NUM_BODIES - 1);
     const int nj = grid::NUM_JOINTS, nv = grid::NUM_VEL;
     grid_torch_check(q, "end_effector_pose_gradient_runtime: q", nj);
     TORCH_CHECK(offset.is_cuda() && offset.numel() == 16,

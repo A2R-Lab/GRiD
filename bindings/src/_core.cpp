@@ -2097,7 +2097,8 @@ public:
     // wording, with no "failed: rc=" prefix, per the wrapper subset tests);
     // 4 missing required input (the mjx derivative surfaces need an explicit
     // qdd) or a device scratch alloc failure; 5 cudaMemcpy failure;
-    // 6 cudaMalloc failure; 100+e cudaError_t e from context creation, a copy
+    // 6 cudaMalloc failure; 16 target_jid outside the robot's joints;
+    // 100+e cudaError_t e from context creation, a copy
     // or the sync (2000+e for e >= 100, which would otherwise read as a launch error);
     // 200+e cudaError_t e at kernel LAUNCH time.
     // 100+e is also what a launch refused INSIDE a generated host wrapper returns: the
@@ -2143,6 +2144,11 @@ public:
             m += " (this robot artifact was compiled for another GPU architecture)";
         else if (rc == 15)
             m += " (model mutated between forward and backward; recompute the forward)";
+        else if (rc == 16)
+            m += " (target_jid must be a joint id from 0 to " + std::to_string(num_bodies_ - 1)
+                 + ": this robot has " + std::to_string(num_bodies_) + " joints"
+                 + (std::strncmp(fn, "frame_", 6) == 0
+                    ? "; -1 selects the default end-effector joint)" : ")");
         else if (rc >= 2000)
             m += " (CUDA error " + cuda_err(rc - 2000) + (rc == 2701 ?
                  " at kernel LAUNCH: dynamic shared memory above the device cap, or too "

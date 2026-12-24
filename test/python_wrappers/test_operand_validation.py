@@ -211,5 +211,5 @@ def test_tool_wrench_and_runtime_target_are_validated(iiwa, plant):
     # the native runtime-EE target range check (Python resolves joint NAMES, so the
     # pybind runner is the boundary a bad id can reach) — on the full artifact
     qf = np.zeros((4, plant.nq), np.float32)
-    with pytest.raises(RuntimeError, match="rc=1"):
+    with pytest.raises(RuntimeError, match="target_jid must be a joint id from 0 to"):
         plant._runner.end_effector_pose_runtime(qf, 99, np.zeros(16, np.float32))

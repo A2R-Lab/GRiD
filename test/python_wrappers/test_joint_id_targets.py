@@ -106,7 +106,7 @@ def test_every_joint_gives_the_same_result_on_the_three_backends(robot, method):
         assert np.abs(value - expected).max() <= TOL * max(1.0, np.abs(expected).max()), (target, frame)
 
 
-@pytest.mark.parametrize("backend", ["numpy"])
+@pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("method", RUNTIME_METHODS)
 def test_every_joint_can_be_a_runtime_end_effector(robot, method, backend):
     model, handle, reference, state = robot
