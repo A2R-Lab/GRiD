@@ -1523,8 +1523,7 @@ def need_constants(header, indent="    "):
 # the compile-time assertion at every launch, and the generation-time gate
 # ---------------------------------------------------------------------------------------------
 
-_MESSAGE = ("the launch of {kernel} reserves less dynamic shared memory than {kernel} and the device "
-            "functions it calls lay out")
+_MESSAGE = "{kernel}: the launch reserves less shared memory than the kernel lays out"
 
 
 def _kernel_before(code, at):
@@ -1552,10 +1551,15 @@ def guard_launches(text, namespace, known, aliases=True):
 
     The assertion stands in the block of the launch: on a line of its own when the launch
     statement starts its line, and in front of the launch when it follows a ``{`` or a ``;`` on
-    the same line. Any other form is refused: an assertion placed after a braceless ``if`` would become
-    its body. A launch that already has its assertion is left alone."""
+    the same line. Launches written as one-line arms of an ordinary ``if``/``else`` chain get
+    their assertions on the lines before the chain: every arm of a run-time ``if`` is compiled
+    with the function, and the lines between a launch and its error check stay as they were.
+    The arms of an ``if constexpr`` keep theirs inside, where only the chosen arm is checked.
+    Any other form is refused: an assertion placed after a braceless ``if`` would become its
+    body. A launch that already has its assertion is left alone."""
     raw, code = text.split("\n"), blank_comments_and_strings(text).split("\n")
     out, guarded, skipped = [], 0, []
+    chain = None        # index in ``out`` of the line that opens the if/else chain being read
 
     def constant_local(number, name):
         """Is the nearest declaration of ``name`` above the launch a const or constexpr one?"""
@@ -1598,11 +1602,24 @@ def guard_launches(text, namespace, known, aliases=True):
                                        "could not check the size")
         check = (f"static_assert({reserved} >= {namespace}::{NEED_NAMESPACE}::{kernel}{targs}(), "
                  f"\"{_MESSAGE.format(kernel=kernel)}\");")
-        if check in line or (out and out[-1].strip() == check):
+        before = bare[:start].strip()
+        arm = re.match(r"(if\s*\(|else\b)", before) and "constexpr" not in before and before.endswith(("{", ";"))
+        if arm and before.startswith("if"):
+            chain = len(out)
+        elif not (arm and chain is not None and re.match(r"(if\s*\(|else\b)", code[number - 1].strip() or "x")):
+            chain = None if not arm else chain
+            arm = arm and chain is not None
+        if check in line or (out and out[-1].strip() == check) or \
+                (arm and any(l.strip() == check for l in out[max(0, chain - 12):chain])):
             out.append(line)
             guarded += 1
             continue
-        before = bare[:start].strip()
+        if arm:
+            out.insert(chain, line[:len(line) - len(line.lstrip())] + check)
+            chain += 1
+            out.append(line)
+            guarded += 1
+            continue
         previous = next((c.strip() for c in reversed(code[:number]) if c.strip()), "")
         if not before:
             if previous and not previous.endswith((";", "{", "}", ":")) and not previous.startswith("#"):

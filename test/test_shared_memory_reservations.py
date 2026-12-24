@@ -244,7 +244,7 @@ def test_the_header_gets_each_kernels_need_and_an_assertion_at_every_launch():
     guarded = rules.guard_header(text)
     assert guarded.count("static_assert(") == text.count("<<<") == 2
     assert ("static_assert(K_BYTES<T, RESOURCE_TIER>() >= grid::shared_memory_need::k_kernel<T, RESOURCE_TIER>(), "
-            '"the launch of k_kernel reserves less dynamic shared memory than k_kernel and the device functions it calls lay out");') in guarded
+            '"k_kernel: the launch reserves less shared memory than the kernel lays out");') in guarded
     header = rules.Header(guarded)
     for scalar in ("float", "double"):
         for tier in (0, 1, 2):
@@ -291,7 +291,7 @@ LAUNCH = "k_kernel<T><<<1, 32, K_BYTES<T>()>>>(d_out, d_workspace);"
 
 @pytest.mark.parametrize("before, placed", [
     ("        " + LAUNCH, "own line"),
-    ("        if (flag) {" + LAUNCH + "}", "in the braces"),
+    ("        if constexpr (FLAG) {" + LAUNCH + "}", "in the braces"),
     ("        else { dim3 t = clamp(threads); " + LAUNCH + " }", "after the statement"),
 ])
 def test_the_assertion_stands_in_the_block_of_its_launch(before, placed):
@@ -304,6 +304,22 @@ def test_the_assertion_stands_in_the_block_of_its_launch(before, placed):
     else:
         assert lines[1].index(check) < lines[1].index("k_kernel<T><<<") and lines[1].count("{") == before.count("{")
     assert rules.guard_launches(text, "grid", {"k_kernel"})[0] == text      # a second pass adds nothing
+
+
+def test_the_arms_of_a_run_time_if_get_their_assertions_before_the_chain():
+    """Both arms are compiled, so both sizes can be checked ahead of the chain, and nothing is
+    put between a launch and the error check that follows it."""
+    other = LAUNCH.replace("k_kernel", "j_kernel")
+    chain = ["        dim3 threads = clamp(t);", "        if (FLAG) {" + LAUNCH + "}", "        else      {" + other + "}", "        check();"]
+    text, guarded, _ = rules.guard_launches("\n".join(chain), "grid", {"k_kernel", "j_kernel"})
+    lines = text.split("\n")
+    assert guarded == 2 and lines[0] == chain[0] and lines[3:] == chain[1:]
+    assert [line.split("shared_memory_need::")[1].split("<")[0] for line in lines[1:3]] == ["k_kernel", "j_kernel"]
+    assert rules.guard_launches(text, "grid", {"k_kernel", "j_kernel"})[0] == text
+    # the arms of an if constexpr keep theirs: only the chosen arm is instantiated
+    constexpr = "\n".join(line.replace("if (FLAG)", "if constexpr (FLAG)") for line in chain)
+    kept = rules.guard_launches(constexpr, "grid", {"k_kernel", "j_kernel"})[0].split("\n")
+    assert len(kept) == 4 and all("static_assert(" in line for line in kept[1:3])
 
 
 @pytest.mark.parametrize("before", ["        if (flag)\n            " + LAUNCH, "        if (flag) " + LAUNCH])
