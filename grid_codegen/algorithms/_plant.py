@@ -1968,7 +1968,7 @@ def declare_launch_size(self, kernel, size):
     self.kernel_launch_sizes[kernel] = size
 
 
-def gen_full_shared_launch_size(self, name, functions, base, remedy, without = ()):
+def gen_full_shared_launch_size(self, name, functions, base, without = ()):
     """Emit ``<NAME>_DYNAMIC_SHARED_MEM_BYTES<T>()`` and ``<name>_check_shared_memory<T>()`` for a
     kernel whose device functions own a full-shared arena.
 
@@ -1987,8 +1987,7 @@ def gen_full_shared_launch_size(self, name, functions, base, remedy, without = (
         "    return grid::grid_shared_arena_bytes<T>(" + str(t_count) + ", " + str(int_count) + ");",
         "}",
         "template <typename T> __host__ inline cudaError_t " + name + "_check_shared_memory() {",
-        '    return grid::grid_check_dynamic_shared_memory_bytes("' + name + " (full shared" + ("; " + remedy if remedy else "")
-        + ')", ' + constant + "<T>());",
+        f'    return grid::grid_check_dynamic_shared_memory_bytes("{name} (full shared)", {constant}<T>());',
         "}",
     ])
 
@@ -2014,8 +2013,7 @@ def gen_plant_step_kernel(self):
     nx = self.robot.get_num_pos() + self.robot.get_num_vel()
     nv = self.robot.get_num_vel()
     mjx_kernel = self.robot.floating_base
-    gen_full_shared_launch_size(self, "plant_step", ["integrator_device"], None,
-                                "use the tiered integrator if unsupported")
+    gen_full_shared_launch_size(self, "plant_step", ["integrator_device"], None)
     self.gen_add_func_doc("plant_step kernel: x_{k+1} = integrator(x_k, u_k, dt) per timestep",
                           [],
                           ["d_x_kp1 is the next-state output (NUM_POS+NUM_VEL per timestep)",
@@ -2101,8 +2099,7 @@ def gen_plant_step_gradient_arena_carve_struct(self):
     carves — the struct's members ARE plant_step_gradient's caller-placed
     buffer arguments, so an external kernel can allocate
     PLANT_STEP_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>() bytes, carve(), and forward.
-    This surface does not spill. The tiered integrator kernel remains available
-    for models that cannot admit the full-shared plant layout."""
+    This surface does not spill. The tiered integrator has a separate size limit."""
     layout = _plant_step_gradient_layout(self)
     t_count = sum(count for _, count in layout.t_buffers) + layout.ximat_size + layout.temp_mem_size
     self.gen_add_code_lines([
@@ -2111,7 +2108,7 @@ def gen_plant_step_gradient_arena_carve_struct(self):
         "    return grid::grid_shared_arena_bytes<T>(" + str(t_count) + ", " + str(layout.topology_count) + ");",
         "}",
         "template <typename T> __host__ inline cudaError_t plant_step_gradient_check_shared_memory() {",
-        '    return grid::grid_check_dynamic_shared_memory_bytes("plant_step_gradient (full shared; use tiered integrator_gradient if unsupported)", PLANT_STEP_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>());',
+        '    return grid::grid_check_dynamic_shared_memory_bytes("plant_step_gradient (full shared)", PLANT_STEP_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>());',
         "}",
     ])
     self.gen_arena_carve_struct(
@@ -2540,7 +2537,7 @@ def gen_com_cost_kernel(self):
                                "d_W per-axis weight (3 per timestep)",
                                "NUM_TIMESTEPS is the batch size"], None)
     gen_full_shared_launch_size(self, "com_cost", ["com_cost", "com_cost_gradient", "com_cost_hessian"],
-                                "s_scratch", "")
+                                "s_scratch")
     mjx_tmpl = ", auto MUJOCO_OUTPUT = false"
     self.gen_add_code_line("template <typename T" + mjx_tmpl + ">")
     self.gen_add_code_line("__global__")
@@ -2712,7 +2709,7 @@ def gen_ee_pos_cost_kernel(self):
                                "NUM_TIMESTEPS is the batch size"], None)
     # the kernel calls the Hessian with GAUSS_NEWTON=true, so the Newton branch's arena is not laid out
     gen_full_shared_launch_size(self, "ee_pos_cost", ["ee_pos_cost", "ee_pos_cost_gradient", "ee_pos_cost_hessian"],
-                                "s_scratch", "", without = ("newton",))
+                                "s_scratch", without = ("newton",))
     mjx_tmpl = ", auto MUJOCO_OUTPUT = false"
     self.gen_add_code_line("template <typename T, int EE = 0" + mjx_tmpl + ">")
     self.gen_add_code_line("__global__")
