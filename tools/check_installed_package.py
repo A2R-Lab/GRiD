@@ -101,6 +101,45 @@ def check_identification(work, reload):
           'source-free initializer reload' if reload else 'construction and mutation')
 
 
+def check_memory_report(work):
+    """The example of the memory report from an installed wheel: no checkout, no compiler, no GPU.
+
+    What a user types is `python -m grid_rbd._memory go2 --max-batch-size 4096 --free-bytes N`. It runs in
+    this process here, so that --package-root and -I hold for it too. The module is private and may change.
+    """
+    import contextlib
+    import io
+    import runpy
+    import warnings
+
+    def report(*args):
+        printed, before = io.StringIO(), sys.argv
+        sys.argv = ['grid_rbd._memory', *args]
+        try:
+            with contextlib.redirect_stdout(printed), warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                runpy.run_module('grid_rbd._memory', run_name='__main__')
+        except SystemExit as done:
+            assert not done.code, done.code
+        finally:
+            sys.argv = before
+        return printed.getvalue()
+
+    request = ('go2', '--max-batch-size', '4096')
+    found = json.loads(report(*request, '--json'))
+    needed = found['totals']['device']['bytes']
+    # Independent of the report: q, qd and u of 4,096 states alone need (19 + 18 + 18) x 4 bytes each.
+    assert needed > 4096 * 55 * 4 and found['contexts'][0]['device']['tables']
+    text = report(*request, '--free-bytes', str(needed))
+    assert f'fit on the device with {needed:,} free bytes: ' in text
+    assert f'{needed:,} bytes' in text and 'left out of the device totals' in text and 'kernel_thread_stacks (device):' in text
+    small = json.loads(report(*request, '--free-bytes', '1000000', '--json'))
+    assert small['fit']['device']['status'] == 'does_not_fit'
+    probe = json.loads(report(str(work / 'probe.urdf'), '--max-batch-size', '2', '--json'))
+    assert probe['model']['num_vel'] == 1
+    print(f'PASS installed memory report: go2, 4,096 states, {needed:,} counted device bytes')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work', type=Path, required=True)
@@ -148,6 +187,7 @@ def main():
         grid_codegen.GRiDCodeGenerator(robot).gen_all_code(
             algorithm_list=algorithms,
             output_path=str(args.work / 'grid.cuh'))
+        check_memory_report(args.work)
     if args.gpu:
         import jax
         import jax.numpy as jnp

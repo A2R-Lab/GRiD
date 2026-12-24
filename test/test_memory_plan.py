@@ -569,9 +569,13 @@ def test_a_fit_covers_pools_and_tables_and_names_the_kernel_stacks_as_not_counte
         assert found["fit"]["host"]["reason"] == "memory listed under not_counted is not in the comparison"
     for words in ("covers the pools and the tables only", "at the first launch", "h1_2", "2.33 GB in float32", "32.00 GB in float64"):
         assert words in _memory.__doc__, words
-    printed = subprocess.run([sys.executable, "-W", "ignore", str(REPO / "tools/print_memory_report.py"), "--free-bytes", str(GIB)],
+    printed = subprocess.run([sys.executable, "-W", "ignore", "-m", "grid_rbd._memory", "--free-bytes", str(GIB)],
                              check=True, text=True, capture_output=True, cwd=tmp_path).stdout
     assert "  " + fits in printed and f"  kernel_thread_stacks (device): {stacks['reason']}" in printed
+    # The totals say what they leave out where they are printed, with or without a budget.
+    left_out = [line for line in printed.splitlines() if line.startswith("  left out of the ")]
+    assert [("device" in line, "kernel_thread_stacks" in line) for line in left_out] == [(True, True), (False, False)], printed
+    assert "crba of fixed-base h1_2 at the shared tier reserved 2.33 GB in float32 and 32.00 GB in float64" in printed
 
 
 @pytest.mark.parametrize("robot", ROBOTS)
@@ -650,11 +654,11 @@ print(json.dumps(found["totals"]))
 
 
 def test_the_standalone_printer_shows_both_slab_outcomes(tmp_path):
-    """``tools/print_memory_report.py`` from another folder, on the Go2 model shipped with the package."""
+    """``python -m grid_rbd._memory`` from another folder, on the Go2 model shipped with the package."""
     env = {k: v for k, v in os.environ.items() if k != SETTING}
 
     def run(*args):
-        return subprocess.run([sys.executable, "-W", "ignore", str(REPO / "tools/print_memory_report.py"), *args], check=True, text=True,
+        return subprocess.run([sys.executable, "-W", "ignore", "-m", "grid_rbd._memory", *args], check=True, text=True,
                               capture_output=True, cwd=tmp_path, env=env).stdout
     request = ["go2", "--backend", "torch", "--max-batch-size", "8", "--slots", "4", "--free-bytes", "7051195"]
     text = run(*request)
@@ -671,6 +675,8 @@ def test_the_standalone_printer_shows_both_slab_outcomes(tmp_path):
     printed = json.loads(run(*request, "--dtype", "float64", "--context", "0", "--context", "2", "--json"))
     assert printed == json.loads(json.dumps(same)) and printed["fit"]["device"]["slab"]["other_contexts_bytes"] > 0
     assert "fit on the device: unknown, no budget was given" in run()     # iiwa14, NumPy, nothing else given
+    wrong = subprocess.run([sys.executable, "-m", "grid_rbd._memory", "no-such.urdf"], text=True, capture_output=True, cwd=tmp_path, env=env)
+    assert wrong.returncode == 2 and "no-such.urdf is not a file" in wrong.stderr and "Traceback" not in wrong.stderr
 
 
 @pytest.mark.parametrize("bad", [dict(backend="cupy"), dict(max_batch_size=0), dict(workspace_slots=0), dict(extra_contexts=(-1,))])
