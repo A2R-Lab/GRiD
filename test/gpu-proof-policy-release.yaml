@@ -31,6 +31,8 @@ required_fingerprint_paths:
   - _build_resources.py
   - MANIFEST.in
   - tools/check_installed_package.py
+  - tools/check_import_origin.py
+  - tools/loaded_origin.py
   - tools/check_installed_numerics.py
   - examples/first_result_iiwa14.py
   - examples/first_result_go2.py
