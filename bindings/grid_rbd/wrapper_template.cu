@@ -3847,7 +3847,7 @@ static void launch_plant_step(GridCtx *ctx, int batch, T *force, T gravity, T dt
     // clamp to the kernel's launch cap (register-heavy; else a silent launch failure
     // leaves the stale d_grad buffer -> looks like a no-op step). Mirrors the mjx twin.
     // smem opt-in too (arena can exceed 48 KB on a big floating robot -> rc=201).
-    const size_t smem = grid::INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T>();
+    const size_t smem = grid_plant::PLANT_STEP_DYNAMIC_SHARED_MEM_BYTES<T>();
     grid_rbd_allow_smem(grid_plant::plant_step_kernel<T, IT>, smem);
     dim3 thr = grid_clamp_threads_for(grid_plant::plant_step_kernel<T, IT>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));
     grid_plant::plant_step_kernel<T, IT><<<grid_dim, thr,
@@ -3861,6 +3861,7 @@ extern "C" int grid_plant_step(long long ctx_id,
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
+    if (cudaError_t err = grid_plant::plant_step_check_shared_memory<T>(); err != cudaSuccess) return grid_rbd_fail(200 + (int)err);
     if (plant_alloc(g_ctx)) return 4;
     const int nx = grid::NUM_POS + grid::NUM_VEL;
     const int nv = grid::NUM_VEL;
@@ -3885,7 +3886,7 @@ static void launch_plant_step_mujoco(GridCtx *ctx, int batch, T *force, T gravit
     GRID_RBD_CTX_LOCALS(ctx);
     const int nx = grid::NUM_POS + grid::NUM_VEL;
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
-    const size_t smem = grid::INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T>();
+    const size_t smem = grid_plant::PLANT_STEP_DYNAMIC_SHARED_MEM_BYTES<T>();
     grid_rbd_allow_smem(grid_plant::plant_step_kernel<T, IT, true>, smem);
     dim3 thr = grid_clamp_threads_for(grid_plant::plant_step_kernel<T, IT, true>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));
     grid_plant::plant_step_kernel<T, IT, /*MUJOCO_OUTPUT=*/true><<<grid_dim, thr,
@@ -3898,6 +3899,7 @@ extern "C" int grid_plant_step_mujoco(long long ctx_id,
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
+    if (cudaError_t err = grid_plant::plant_step_check_shared_memory<T>(); err != cudaSuccess) return grid_rbd_fail(200 + (int)err);
     if (plant_alloc(g_ctx)) return 4;
     const int nx = grid::NUM_POS + grid::NUM_VEL;
     cudaMemcpy(g_plant.d_in_a, x, (size_t)batch * nx * sizeof(T), cudaMemcpyHostToDevice);
@@ -3926,6 +3928,7 @@ extern "C" int grid_plant_ee_pos_cost(long long ctx_id,
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
+    if (cudaError_t err = grid_plant::ee_pos_cost_check_shared_memory<T>(); err != cudaSuccess) return grid_rbd_fail(200 + (int)err);
     if (plant_alloc(g_ctx)) return 4;
     const int nq = grid::NUM_POS;
     const int nx = 2 * grid::NUM_VEL;
@@ -3935,7 +3938,8 @@ extern "C" int grid_plant_ee_pos_cost(long long ctx_id,
     // The kernel internally calls ee-pose (value), ee-pose-gradient, and uses
     // the hessian-free GN J^T W J. The dynamic smem must cover the largest of
     // the device fns it invokes (pose-gradient dominates pose).
-    size_t smem = grid::END_EFFECTOR_POSE_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>();
+    const size_t smem = grid_plant::EE_POS_COST_DYNAMIC_SHARED_MEM_BYTES<T>();
+    grid_rbd_allow_smem(grid_plant::ee_pos_cost_kernel<T, 0>, smem);
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
     // clamp to the kernel's launch cap + surface launch errors (else a register-OOR
     // launch is silently rejected -> stale-zero d_grad base block).
@@ -3964,13 +3968,15 @@ extern "C" int grid_plant_com_cost(long long ctx_id,
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
+    if (cudaError_t err = grid_plant::com_cost_check_shared_memory<T>(); err != cudaSuccess) return grid_rbd_fail(200 + (int)err);
     if (plant_alloc(g_ctx)) return 4;
     const int nq = grid::NUM_POS;
     const int nx = 2 * grid::NUM_VEL;
     cudaMemcpy(g_plant.d_in_a, q,     (size_t)batch * nq * sizeof(T), cudaMemcpyHostToDevice);
     cudaMemcpy(g_plant.d_in_b, p_des, (size_t)batch * 3  * sizeof(T), cudaMemcpyHostToDevice);
     cudaMemcpy(g_plant.d_in_c, W,     (size_t)batch * 3  * sizeof(T), cudaMemcpyHostToDevice);
-    size_t smem = grid::COM_DYNAMIC_SHARED_MEM_BYTES<T>();
+    const size_t smem = grid_plant::COM_COST_DYNAMIC_SHARED_MEM_BYTES<T>();
+    grid_rbd_allow_smem(grid_plant::com_cost_kernel<T>, smem);
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
     // com_cost_kernel can be register-heavy; clamp to its launch cap (else the
     // launch is silently rejected -> stale-zero d_grad). cudaGetLastError surfaces
@@ -4013,7 +4019,7 @@ extern "C" int grid_plant_momentum_cost(long long ctx_id,
     cudaMemcpy(g_plant.d_in_b, qd,    (size_t)batch * nv * sizeof(T), cudaMemcpyHostToDevice);
     cudaMemcpy(g_plant.d_in_c,                 h_des, (size_t)batch * 6 * sizeof(T), cudaMemcpyHostToDevice);
     cudaMemcpy(g_plant.d_in_c + (size_t)batch * 6, W, (size_t)batch * 6 * sizeof(T), cudaMemcpyHostToDevice);
-    size_t smem = grid::DCCRBA_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>();
+    const size_t smem = grid::DCCRBA_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>();
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);   // clamped to the workspace slots
     grid_rbd_allow_smem(grid_plant::momentum_cost_kernel<T, false, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>, smem);
     // momentum_cost is register-heavy: clamp to its launch cap.
@@ -4045,13 +4051,15 @@ extern "C" int grid_rbd_ee_pos_cost_mujoco(long long ctx_id,
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
+    if (cudaError_t err = grid_plant::ee_pos_cost_check_shared_memory<T>(); err != cudaSuccess) return grid_rbd_fail(200 + (int)err);
     if (plant_alloc(g_ctx)) return 4;
     const int nq = grid::NUM_POS;
     const int nx = 2 * grid::NUM_VEL;
     cudaMemcpy(g_plant.d_in_a, q,     (size_t)batch * nq * sizeof(T), cudaMemcpyHostToDevice);
     cudaMemcpy(g_plant.d_in_b, p_des, (size_t)batch * 3  * sizeof(T), cudaMemcpyHostToDevice);
     cudaMemcpy(g_plant.d_in_c, W,     (size_t)batch * 3  * sizeof(T), cudaMemcpyHostToDevice);
-    size_t smem = grid::END_EFFECTOR_POSE_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>();
+    const size_t smem = grid_plant::EE_POS_COST_DYNAMIC_SHARED_MEM_BYTES<T>();
+    grid_rbd_allow_smem(grid_plant::ee_pos_cost_kernel<T, /*EE=*/0, /*MUJOCO_OUTPUT=*/true>, smem);
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
     dim3 thr = grid_clamp_threads_for(grid_plant::ee_pos_cost_kernel<T, 0, true>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));
     grid_plant::ee_pos_cost_kernel<T, /*EE=*/0, /*MUJOCO_OUTPUT=*/true><<<grid_dim, thr, smem, g_streams[0]>>>(
@@ -4077,13 +4085,15 @@ extern "C" int grid_rbd_com_cost_mujoco(long long ctx_id,
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
+    if (cudaError_t err = grid_plant::com_cost_check_shared_memory<T>(); err != cudaSuccess) return grid_rbd_fail(200 + (int)err);
     if (plant_alloc(g_ctx)) return 4;
     const int nq = grid::NUM_POS;
     const int nx = 2 * grid::NUM_VEL;
     cudaMemcpy(g_plant.d_in_a, q,     (size_t)batch * nq * sizeof(T), cudaMemcpyHostToDevice);
     cudaMemcpy(g_plant.d_in_b, p_des, (size_t)batch * 3  * sizeof(T), cudaMemcpyHostToDevice);
     cudaMemcpy(g_plant.d_in_c, W,     (size_t)batch * 3  * sizeof(T), cudaMemcpyHostToDevice);
-    size_t smem = grid::COM_DYNAMIC_SHARED_MEM_BYTES<T>();
+    const size_t smem = grid_plant::COM_COST_DYNAMIC_SHARED_MEM_BYTES<T>();
+    grid_rbd_allow_smem(grid_plant::com_cost_kernel<T, /*MUJOCO_OUTPUT=*/true>, smem);
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
     // clamp to the kernel's launch cap + surface launch errors (mirror the pin path).
     dim3 thr = grid_clamp_threads_for(grid_plant::com_cost_kernel<T, true>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));
@@ -4119,7 +4129,7 @@ extern "C" int grid_rbd_momentum_cost_mujoco(long long ctx_id,
     cudaMemcpy(g_plant.d_in_b, qd,    (size_t)batch * nv * sizeof(T), cudaMemcpyHostToDevice);
     cudaMemcpy(g_plant.d_in_c,                 h_des, (size_t)batch * 6 * sizeof(T), cudaMemcpyHostToDevice);
     cudaMemcpy(g_plant.d_in_c + (size_t)batch * 6, W, (size_t)batch * 6 * sizeof(T), cudaMemcpyHostToDevice);
-    size_t smem = grid::DCCRBA_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>();
+    const size_t smem = grid::DCCRBA_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>();
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);   // clamped to the workspace slots
     grid_rbd_allow_smem(grid_plant::momentum_cost_kernel<T, true, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>, smem);
     // momentum_cost is register-heavy: clamp to its launch cap.
@@ -7233,7 +7243,7 @@ static void launch_plant_step_jax(GridCtx *ctx, cudaStream_t stream, int batch, 
     GRID_RBD_CTX_LOCALS(ctx);
     const int nx = grid::NUM_POS + grid::NUM_VEL;
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
-    const size_t smem = grid::INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T>();
+    const size_t smem = grid_plant::PLANT_STEP_DYNAMIC_SHARED_MEM_BYTES<T>();
     grid_rbd_allow_smem(grid_plant::plant_step_kernel<T, IT, MUJOCO>, smem);
     dim3 thr = grid_clamp_threads_for(grid_plant::plant_step_kernel<T, IT, MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));
     grid_plant::plant_step_kernel<T, IT, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_dim, thr,
@@ -7254,6 +7264,7 @@ static ffi::Error grid_rbd_jax_plant_step_impl(
     if (plant_alloc(g_ctx)) return ffi::Error::Internal("plant_alloc failed");
     const int nx = grid::NUM_POS + grid::NUM_VEL;
     const int nv = grid::NUM_VEL;
+    if (grid_plant::plant_step_check_shared_memory<T>() != cudaSuccess) return ffi::Error::Internal("plant_step full-shared arena exceeds device capacity; use integrator");
     auto dims = x.dimensions();
     if (dims.size() != 2 || (int)dims[1] != nx)
         return ffi::Error::InvalidArgument("plant_step: x must be 2D (B, NX)");
@@ -7356,6 +7367,7 @@ static ffi::Error grid_rbd_jax_plant_ee_pos_cost_impl(
 {
     GRID_RBD_CTX_OR_FFI(ctx_id);
     if (plant_alloc(g_ctx)) return ffi::Error::Internal("plant_alloc failed");
+    if (grid_plant::ee_pos_cost_check_shared_memory<T>() != cudaSuccess) return ffi::Error::Internal("ee_pos_cost full-shared arena exceeds device capacity");
     const int nq = grid::NUM_POS;
     const int nx = 2 * grid::NUM_VEL;
     auto dims = q.dimensions();
@@ -7369,8 +7381,9 @@ static ffi::Error grid_rbd_jax_plant_ee_pos_cost_impl(
     cudaMemcpyAsync(g_plant.d_in_a, q.typed_data(),     (size_t)batch * nq * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     cudaMemcpyAsync(g_plant.d_in_b, p_des.typed_data(), (size_t)batch * 3  * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     cudaMemcpyAsync(g_plant.d_in_c, W.typed_data(),     (size_t)batch * 3  * sizeof(T), cudaMemcpyDeviceToDevice, stream);
-    size_t smem = grid::END_EFFECTOR_POSE_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>();
+    const size_t smem = grid_plant::EE_POS_COST_DYNAMIC_SHARED_MEM_BYTES<T>();
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
+    grid_rbd_allow_smem(grid_plant::ee_pos_cost_kernel<T, 0, MUJOCO>, smem);
     dim3 thr = grid_clamp_threads_for(grid_plant::ee_pos_cost_kernel<T, 0, MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));
     grid_plant::ee_pos_cost_kernel<T, /*EE=*/0, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_dim, thr, smem, stream>>>(
         g_plant.d_out, g_plant.d_grad, g_plant.d_hess,
@@ -7405,6 +7418,7 @@ static ffi::Error grid_rbd_jax_plant_com_cost_impl(
 {
     GRID_RBD_CTX_OR_FFI(ctx_id);
     if (plant_alloc(g_ctx)) return ffi::Error::Internal("plant_alloc failed");
+    if (grid_plant::com_cost_check_shared_memory<T>() != cudaSuccess) return ffi::Error::Internal("com_cost full-shared arena exceeds device capacity");
     const int nq = grid::NUM_POS;
     const int nx = 2 * grid::NUM_VEL;
     auto dims = q.dimensions();
@@ -7418,8 +7432,9 @@ static ffi::Error grid_rbd_jax_plant_com_cost_impl(
     cudaMemcpyAsync(g_plant.d_in_a, q.typed_data(),     (size_t)batch * nq * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     cudaMemcpyAsync(g_plant.d_in_b, p_des.typed_data(), (size_t)batch * 3  * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     cudaMemcpyAsync(g_plant.d_in_c, W.typed_data(),     (size_t)batch * 3  * sizeof(T), cudaMemcpyDeviceToDevice, stream);
-    size_t smem = grid::COM_DYNAMIC_SHARED_MEM_BYTES<T>();
+    const size_t smem = grid_plant::COM_COST_DYNAMIC_SHARED_MEM_BYTES<T>();
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
+    grid_rbd_allow_smem(grid_plant::com_cost_kernel<T, MUJOCO>, smem);
     dim3 thr = grid_clamp_threads_for(grid_plant::com_cost_kernel<T, MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));
     grid_plant::com_cost_kernel<T, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_dim, thr, smem, stream>>>(
         g_plant.d_out, g_plant.d_grad, g_plant.d_hess,
@@ -7473,7 +7488,7 @@ static ffi::Error grid_rbd_jax_plant_momentum_cost_impl(
     cudaMemcpyAsync(g_plant.d_in_b, qd.typed_data(), (size_t)batch * nv * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     cudaMemcpyAsync(g_plant.d_in_c,                  h_des.typed_data(), (size_t)batch * 6 * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     cudaMemcpyAsync(g_plant.d_in_c + (size_t)batch * 6, W.typed_data(),  (size_t)batch * 6 * sizeof(T), cudaMemcpyDeviceToDevice, stream);
-    size_t smem = grid::DCCRBA_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>();
+    const size_t smem = grid::DCCRBA_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>();
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
     grid_rbd_allow_smem(grid_plant::momentum_cost_kernel<T, MUJOCO, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>, smem);
     // momentum_cost is register-heavy: clamp to its launch cap (blocks are already clamped to the workspace slots).
@@ -9108,7 +9123,7 @@ static void torch_launch_plant_step(GridCtx *ctx, cudaStream_t stream, int batch
     GRID_RBD_CTX_LOCALS(ctx);
     const int nx = grid::NUM_POS + grid::NUM_VEL;
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
-    const size_t smem = grid::INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T>();
+    const size_t smem = grid_plant::PLANT_STEP_DYNAMIC_SHARED_MEM_BYTES<T>();
     grid_rbd_allow_smem(grid_plant::plant_step_kernel<T, IT, MUJOCO>, smem);
     dim3 thr = grid_clamp_threads_for(grid_plant::plant_step_kernel<T, IT, MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));
     grid_plant::plant_step_kernel<T, IT, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_dim, thr,
@@ -9122,6 +9137,7 @@ static torch::Tensor torch_plant_step(torch::Tensor x, torch::Tensor u, double d
     GRID_RBD_CTX_OR_THROW(ctx_id);
     grid_torch_plant_init(g_ctx);
     const int nx = grid::NUM_POS + grid::NUM_VEL, nv = grid::NUM_VEL;
+    TORCH_CHECK(grid_plant::plant_step_check_shared_memory<T>() == cudaSuccess, "plant_step full-shared arena exceeds device capacity; use integrator");
     grid_torch_check_n(x, "plant_step: x", nx);
     grid_torch_check_n(u, "plant_step: u", nv);
     int batch = grid_torch_batch(x);
@@ -9206,11 +9222,13 @@ static std::vector<torch::Tensor> torch_ee_pos_cost(torch::Tensor q, torch::Tens
     cudaMemcpyAsync(g_plant.d_in_a, q.data_ptr<T>(),     (size_t)batch * nq * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     cudaMemcpyAsync(g_plant.d_in_b, p_des.data_ptr<T>(), (size_t)batch * 3  * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     cudaMemcpyAsync(g_plant.d_in_c, W.data_ptr<T>(),     (size_t)batch * 3  * sizeof(T), cudaMemcpyDeviceToDevice, stream);
+    TORCH_CHECK(grid_plant::ee_pos_cost_check_shared_memory<T>() == cudaSuccess, "ee_pos_cost full-shared arena exceeds device capacity");
     auto out  = grid_torch_empty(batch, 1, q);
     auto grad = grid_torch_empty(batch, nx, q);
     auto hess = grid_torch_empty(batch, (nx) * (nx), q);
-    size_t smem = grid::END_EFFECTOR_POSE_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>();
+    const size_t smem = grid_plant::EE_POS_COST_DYNAMIC_SHARED_MEM_BYTES<T>();
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
+    grid_rbd_allow_smem(grid_plant::ee_pos_cost_kernel<T, 0, MUJOCO>, smem);
     dim3 thr = grid_clamp_threads_for(grid_plant::ee_pos_cost_kernel<T, 0, MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));
     grid_plant::ee_pos_cost_kernel<T, 0, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_dim, thr, smem, stream>>>(
         g_plant.d_out, g_plant.d_grad, g_plant.d_hess, g_plant.d_in_a, g_plant.d_in_b, g_plant.d_in_c,
@@ -9241,11 +9259,13 @@ static std::vector<torch::Tensor> torch_com_cost(torch::Tensor q, torch::Tensor 
     cudaMemcpyAsync(g_plant.d_in_a, q.data_ptr<T>(),     (size_t)batch * nq * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     cudaMemcpyAsync(g_plant.d_in_b, p_des.data_ptr<T>(), (size_t)batch * 3  * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     cudaMemcpyAsync(g_plant.d_in_c, W.data_ptr<T>(),     (size_t)batch * 3  * sizeof(T), cudaMemcpyDeviceToDevice, stream);
+    TORCH_CHECK(grid_plant::com_cost_check_shared_memory<T>() == cudaSuccess, "com_cost full-shared arena exceeds device capacity");
     auto out  = grid_torch_empty(batch, 1, q);
     auto grad = grid_torch_empty(batch, nx, q);
     auto hess = grid_torch_empty(batch, (nx) * (nx), q);
-    size_t smem = grid::COM_DYNAMIC_SHARED_MEM_BYTES<T>();
+    const size_t smem = grid_plant::COM_COST_DYNAMIC_SHARED_MEM_BYTES<T>();
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
+    grid_rbd_allow_smem(grid_plant::com_cost_kernel<T, MUJOCO>, smem);
     dim3 thr = grid_clamp_threads_for(grid_plant::com_cost_kernel<T, MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));
     grid_plant::com_cost_kernel<T, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_dim, thr, smem, stream>>>(
         g_plant.d_out, g_plant.d_grad, g_plant.d_hess, g_plant.d_in_a, g_plant.d_in_b, g_plant.d_in_c,
@@ -9282,7 +9302,7 @@ static std::vector<torch::Tensor> torch_momentum_cost(torch::Tensor q, torch::Te
     auto out  = grid_torch_empty(batch, 1, q);
     auto grad = grid_torch_empty(batch, 2 * nv, q);
     auto hess = grid_torch_empty(batch, (2 * nv) * (2 * nv), q);
-    size_t smem = grid::DCCRBA_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>();
+    const size_t smem = grid::DCCRBA_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>();
     dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);
     grid_rbd_allow_smem(grid_plant::momentum_cost_kernel<T, MUJOCO, grid::launch_cfg<grid::GRID_ALGO_DCCRBA>::TIER>, smem);
     // momentum_cost is register-heavy: clamp to its launch cap (blocks are already clamped to the workspace slots).

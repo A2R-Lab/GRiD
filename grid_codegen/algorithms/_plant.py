@@ -1957,11 +1957,48 @@ def gen_plant_barriers(self):
 # (wrapper_template.cu) allocates those device buffers and stages H<->D copies.
 # ---------------------------------------------------------------------------
 
+def declare_launch_size(self, kernel, size):
+    """Record the size expression the bindings launch a plant kernel with. The header launches
+    none of these kernels itself, so the generation-time gate (shared_memory_rules.guard_header)
+    holds each expression against the kernel's layout, for both scalar types."""
+    if not hasattr(self, "kernel_launch_sizes"):
+        self.kernel_launch_sizes = {}
+    self.kernel_launch_sizes[kernel] = size
+
+
+def gen_full_shared_launch_size(self, name, functions, base, remedy):
+    """Emit ``<NAME>_DYNAMIC_SHARED_MEM_BYTES<T>()`` and ``<name>_check_shared_memory<T>()`` for a
+    kernel whose device functions own a full-shared arena.
+
+    ``functions`` are the device functions the kernel hands its dynamic block to, and ``base``
+    the pointer they carve it from (None: their own ``extern __shared__`` array). The size is
+    the largest arena those functions were emitted with (shared_arena_counts), so it follows
+    their layout. These kernels take no workspace and no tier: on a robot where the arena
+    exceeds the device limit the check refuses the launch."""
+    t_count, int_count = self.shared_arena_counts(functions, base)
+    constant = name.upper() + "_DYNAMIC_SHARED_MEM_BYTES"
+    declare_launch_size(self, name + "_kernel", "grid_plant::" + constant + "<T>()")
+    self.gen_add_code_lines([
+        "// The largest shared arena laid out by " + ", ".join(functions) + ", which " + name + "_kernel calls:",
+        "// full shared at every tier. It is NOT the tier-selected arena of a grid:: kernel.",
+        "template <typename T> __host__ __device__ constexpr size_t " + constant + "() {",
+        "    return grid::grid_shared_arena_bytes<T>(" + str(t_count) + ", " + str(int_count) + ");",
+        "}",
+        "template <typename T> __host__ inline cudaError_t " + name + "_check_shared_memory() {",
+        '    return grid::grid_check_dynamic_shared_memory_bytes("' + name + " (full shared" + ("; " + remedy if remedy else "")
+        + ')", ' + constant + "<T>());",
+        "}",
+    ])
+
+
 def gen_plant_step_kernel(self):
     """`plant_step_kernel` — one block/timestep, calls grid_plant::plant_step.
 
     Inputs/outputs are global; the device fn (-> grid::integrator_device) owns
-    the shared arena. Reuses grid::INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES.
+    the shared arena, which is the FULL-shared integrator layout at every tier.
+    The launch reserves PLANT_STEP_DYNAMIC_SHARED_MEM_BYTES, emitted here from the
+    counts integrator_device carved. It is not grid::INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES:
+    that is the arena of integrator_kernel, which shrinks when the integrator spills.
 
     mjx (MuJoCo output-convention, floating-base only): MUJOCO_OUTPUT is threaded
     LAST. On the pin path (default) the kernel calls plant_step straight on the
@@ -1975,6 +2012,8 @@ def gen_plant_step_kernel(self):
     nx = self.robot.get_num_pos() + self.robot.get_num_vel()
     nv = self.robot.get_num_vel()
     mjx_kernel = self.robot.floating_base
+    gen_full_shared_launch_size(self, "plant_step", ["integrator_device"], None,
+                                "use the tiered integrator if unsupported")
     self.gen_add_func_doc("plant_step kernel: x_{k+1} = integrator(x_k, u_k, dt) per timestep",
                           [],
                           ["d_x_kp1 is the next-state output (NUM_POS+NUM_VEL per timestep)",
@@ -2099,6 +2138,7 @@ def gen_plant_step_gradient_kernel(self):
 
     x = [q (NUM_POS); qd (NUM_VEL)] (NON-const: the multi-stage RK path mutates
     q/qd across stages in smem); u = control torque (NUM_VEL)."""
+    declare_launch_size(self, "plant_step_gradient_kernel", "grid_plant::PLANT_STEP_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>()")
     n = self.robot.get_num_vel()
     nx = self.robot.get_num_pos() + self.robot.get_num_vel()
     inner_temp_full = self.gen_integrator_gradient_inner_temp_mem_size()
@@ -2396,6 +2436,7 @@ def gen_plant_step_hessian_kernel(self):
     x = [q (NUM_POS); qd (NUM_VEL)]; u = control torque
     (NUM_VEL). d_d2AB is the (2*NUM_VEL x 3*NUM_VEL x 3*NUM_VEL) row-major output;
     d_workspace is the generated global spill workspace (nullptr at TIER_SHARED)."""
+    declare_launch_size(self, "plant_step_hessian_kernel", "grid_plant::INTEGRATOR_HESSIAN_DYNAMIC_SHARED_MEM_BYTES<T>()")
     n = self.robot.get_num_vel()
     nx = self.robot.get_num_pos() + self.robot.get_num_vel()
     nz = 3 * n
@@ -2479,8 +2520,11 @@ def gen_com_cost_kernel(self):
     """`com_cost_kernel` — one block/timestep value+grad_x+GN-hess_x.
 
     Calls grid_plant::com_cost[_gradient/_hessian] (caller-scratch inners over
-    centroidal_inner). The kernel reserves grid::COM_DYNAMIC_SHARED_MEM_BYTES as a
-    dynamic-smem arena and passes it as the cost fns' s_scratch. Global in/out.
+    centroidal_inner). The kernel passes its dynamic-smem arena as the cost fns'
+    s_scratch, and they lay out the FULL-shared centroidal scratch from it. The launch
+    reserves COM_COST_DYNAMIC_SHARED_MEM_BYTES, emitted here from those layouts, not
+    grid::COM_DYNAMIC_SHARED_MEM_BYTES (the arena of com_kernel, which shrinks when
+    the centroidal Jacobian spills). Global in/out.
     Mirrors gen_ee_pos_cost_kernel (CoM position/Jacobian in place of EE)."""
     nq = self.robot.get_num_pos()
     nv = self.robot.get_num_vel()
@@ -2493,6 +2537,8 @@ def gen_com_cost_kernel(self):
                                "d_p_des desired CoM position (3 per timestep)",
                                "d_W per-axis weight (3 per timestep)",
                                "NUM_TIMESTEPS is the batch size"], None)
+    gen_full_shared_launch_size(self, "com_cost", ["com_cost", "com_cost_gradient", "com_cost_hessian"],
+                                "s_scratch", "")
     mjx_tmpl = ", auto MUJOCO_OUTPUT = false"
     self.gen_add_code_line("template <typename T" + mjx_tmpl + ">")
     self.gen_add_code_line("__global__")
@@ -2501,7 +2547,7 @@ def gen_com_cost_kernel(self):
                            "const grid::robotModel<T> *d_robotModel, const int NUM_TIMESTEPS) {", True)
     gen_kernel_argument_checks(self, "com_cost_kernel", ['T', 'MUJOCO_OUTPUT'])
     # Dynamic arena for the caller-scratch centroidal cost inners (the launch reserves
-    # COM_DYNAMIC_SHARED_MEM_BYTES); the cost fns lay their scratch out from it.
+    # COM_COST_DYNAMIC_SHARED_MEM_BYTES); the cost fns lay their scratch out from it.
     self.gen_add_code_line("extern __shared__ __align__(16) T s_com_arena[];")
     self.gen_add_parallel_loop("k", "NUM_TIMESTEPS", block_level=True)
     self.gen_add_code_line("const T *s_q = &d_q[size_t(k)*" + str(nq) + "]; const T *s_p_des = &d_p_des[size_t(k)*3]; const T *s_W = &d_W[size_t(k)*3];")
@@ -2535,6 +2581,7 @@ def gen_momentum_cost_kernel(self):
     Reserves DCCRBA_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>() plus the kernel's
     static scratch; workspace uses the existing dccrba tier spill bands.
     Reads q + qd (the momentum h = A qd depends on qd)."""
+    declare_launch_size(self, "momentum_cost_kernel", "grid::DCCRBA_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()")
     nq = self.robot.get_num_pos()
     nv = self.robot.get_num_vel()
     nx = 2 * nv
@@ -2639,8 +2686,9 @@ def gen_ee_pos_cost_kernel(self):
     end_effector_pose_gradient_inner). The kernel grabs the dynamic
     `extern __shared__` arena and threads it as s_scratch into all three (reused
     serially with a __syncthreads between). Global in/out; the launch reserves
-    grid::END_EFFECTOR_POSE_GRADIENT_DYNAMIC_SHARED_MEM_BYTES (the gradient arena
-    dominates the value arena).
+    EE_POS_COST_DYNAMIC_SHARED_MEM_BYTES, emitted here from the largest layout of the
+    three, not grid::END_EFFECTOR_POSE_GRADIENT_DYNAMIC_SHARED_MEM_BYTES (the arena of
+    the gradient kernel, which shrinks when its chain workspace spills).
     """
     nq = self.robot.get_num_pos()
     nv = self.robot.get_num_vel()
@@ -2660,6 +2708,8 @@ def gen_ee_pos_cost_kernel(self):
                                "d_W per-axis weight (3 per timestep)",
                                "d_end_effector_pose / d_end_effector_pose_gradient global scratch (6*NUM_EES / 6*NUM_VEL*NUM_EES per timestep)",
                                "NUM_TIMESTEPS is the batch size"], None)
+    gen_full_shared_launch_size(self, "ee_pos_cost", ["ee_pos_cost", "ee_pos_cost_gradient", "ee_pos_cost_hessian"],
+                                "s_scratch", "")
     mjx_tmpl = ", auto MUJOCO_OUTPUT = false"
     self.gen_add_code_line("template <typename T, int EE = 0" + mjx_tmpl + ">")
     self.gen_add_code_line("__global__")

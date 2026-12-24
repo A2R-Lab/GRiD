@@ -13,6 +13,7 @@ from ._code_generation_helpers import (
     _id_S_desc,
     _resolve_arena_layout,
     gen_arena_carve_struct,
+    shared_arena_counts,
 )
 from ._spatial_algebra_helpers import *
 from ._topology_helpers import *
