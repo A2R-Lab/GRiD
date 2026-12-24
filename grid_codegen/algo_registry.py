@@ -575,6 +575,7 @@ def arena_ctx_from_codegen(gen, xi=None, xhom=None, rt=None) -> ArenaCtx:
     derived values so gen_add_constants_helpers can pass its EXACT locals (matters when
     called with include_base_inertia=True, where the derived XI would differ). Kept in
     this module (not the generator) as the table's adapter."""
+    from .helpers._topology_helpers import _helpers_sincos_temp_floor
     robot = gen.robot
     n = robot.get_num_pos()
     return ArenaCtx(
@@ -608,7 +609,8 @@ def arena_ctx_from_codegen(gen, xi=None, xhom=None, rt=None) -> ArenaCtx:
         idgrad_inner=gen.gen_inverse_dynamics_gradient_inner_temp_mem_size(),
         aba_inner=gen.gen_aba_inner_temp_mem_size(),
         crba_inner=gen.gen_crba_inner_temp_mem_size(),
-        ee_inner=gen.gen_end_effector_pose_inner_temp_mem_size(),
+        # The transform loader and pose inner reuse one slot, in that order.
+        ee_inner=max(_helpers_sincos_temp_floor(gen), gen.gen_end_effector_pose_inner_temp_mem_size()),
         eeg_inner=gen.gen_end_effector_pose_gradient_inner_temp_mem_size(),
         d2ee_inner=gen.gen_end_effector_pose_hessian_inner_temp_mem_size(),
         d2ee_out=gen.gen_end_effector_pose_hessian_output_count(),
