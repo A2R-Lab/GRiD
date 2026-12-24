@@ -892,6 +892,9 @@ cudaError_t grid_rbd_family_dyn_values_init_attrs(const char **failed_op) {
 #endif
 #if GRID_HAS_CORIOLIS_MATRIX
     { cudaError_t _e = grid::init_grid_kernel_attr_coriolis_matrix_checked<T>(failed_op); if (_e != cudaSuccess) return _e; }
+#ifdef GRID_RBD_WITH_MUJOCO
+    { cudaError_t _e = grid::init_grid_kernel_attr_coriolis_matrix_mjx_checked<T>(failed_op); if (_e != cudaSuccess) return _e; }
+#endif
 #endif
 #if GRID_HAS_ENERGY
     { cudaError_t _e = grid::init_grid_kernel_attr_energy_checked<T>(failed_op); if (_e != cudaSuccess) return _e; }
@@ -1012,9 +1015,15 @@ cudaError_t grid_rbd_family_centroidal_init_attrs(const char **failed_op) {
 #endif
 #if GRID_HAS_DCCRBA
     { cudaError_t _e = grid::init_grid_kernel_attr_dccrba_checked<T>(failed_op); if (_e != cudaSuccess) return _e; }
+#ifdef GRID_RBD_WITH_MUJOCO
+    { cudaError_t _e = grid::init_grid_kernel_attr_dccrba_mjx_checked<T>(failed_op); if (_e != cudaSuccess) return _e; }
+#endif
 #endif
 #if GRID_HAS_CMM_TIME_VARIATION
     { cudaError_t _e = grid::init_grid_kernel_attr_cmm_time_variation_checked<T>(failed_op); if (_e != cudaSuccess) return _e; }
+#ifdef GRID_RBD_WITH_MUJOCO
+    { cudaError_t _e = grid::init_grid_kernel_attr_cmm_time_variation_mjx_checked<T>(failed_op); if (_e != cudaSuccess) return _e; }
+#endif
 #endif
     (void)failed_op;
     return cudaSuccess;

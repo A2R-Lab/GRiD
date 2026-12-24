@@ -219,6 +219,9 @@ _GOLDEN_MJX_HEADS = {
     "inverse_dynamics_regressor":  (None, "INVERSE_DYNAMICS_REGRESSOR_DYNAMIC_SHARED_MEM_BYTES<T>()"),
     "idsva_so_world_frame":        ("generate_idsva_so_world_frame", "IDSVA_SO_WORLD_FRAME_DYNAMIC_SHARED_MEM_BYTES<T>()"),
     "fdsva_so":                    ("generate_fdsva_so", "FDSVA_SO_DYNAMIC_SHARED_MEM_BYTES<T>()"),
+    "coriolis_matrix":            (None, "CORIOLIS_MATRIX_DYNAMIC_SHARED_MEM_BYTES<T>()"),
+    "dccrba":                     (None, "DCCRBA_DYNAMIC_SHARED_MEM_BYTES<T>()"),
+    "cmm_time_variation":         (None, "CMM_TIME_VARIATION_DYNAMIC_SHARED_MEM_BYTES<T>()"),
     "integrator":                  (None, "INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T>()"),
     "integrator_gradient":         (None, "INTEGRATOR_DU_DYNAMIC_SHARED_MEM_BYTES<T>()"),
 }

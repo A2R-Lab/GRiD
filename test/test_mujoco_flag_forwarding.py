@@ -314,13 +314,23 @@ def test_a_wrapper_that_accepts_the_flag_launches_no_kernel_that_refuses_it(floa
                     assert not (flag and kernel.refusal), (name, kernel.name)
 
 
-def test_the_registration_of_every_kernel_names_none_that_refuses_the_flag(floating, go2, fr3):
+def test_the_registration_of_every_kernel_names_none_that_refuses_the_flag(floating):
     """init_grid_kernel_attrs takes the address of each MuJoCo kernel, which instantiates it."""
     registered = floating.registered("init_grid_kernel_attrs_checked")
     refused = [kernel for kernel, count in registered if floating.kernel(kernel, count).refusal is not None]
     assert not refused, refused
-    # The kernels that convert stay registered.
-    assert len(set(go2.registered("init_grid_kernel_attrs_checked"))) == 16 and len(set(fr3.registered("init_grid_kernel_attrs_checked"))) == 11
+
+
+def test_mujoco_centroidal_and_coriolis_kernels_opt_in_to_shared_memory(go2, fr3):
+    assert len(set(go2.registered("init_grid_kernel_attrs_checked"))) == 19
+    assert len(set(fr3.registered("init_grid_kernel_attrs_checked"))) == 14
+    # G1 needs more than 48 KiB per block. Opting in the default convention
+    # does not set the attribute on the MuJoCo instantiation.
+    registered = {name for name, _ in go2.registered("init_grid_kernel_attrs_checked")}
+    for short in ("coriolis_matrix", "cmm_time_variation", "dccrba"):
+        kernel = short + "_kernel"
+        assert kernel in registered
+        assert kernel in {name for name, _ in go2.registered(f"init_grid_kernel_attr_{short}_mjx_checked")}
 
 
 @pytest.mark.parametrize("floats", [True, False], ids=["floating", "fixed"])
