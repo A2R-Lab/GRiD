@@ -581,7 +581,6 @@ class BaseDelegateMixin(ConventionMixin):
                 "re-register with enable_mujoco_kernels=True (a robot with a mimic joint, a skew "
                 "joint axis or a ball joint never gets them). The numpy handle composes on the host "
                 "without them.")
-        q = self._world_q(q)
         rows = self._world_rows(q, xfrc)
         points = self._world_points(q, point)
         if not self._mjx_active(convention):
@@ -603,17 +602,27 @@ class BaseDelegateMixin(ConventionMixin):
         ])
         return _concat_last([linear, tau[..., 3:]])
 
+    def _world_control(self, key, q, u):
+        # Adding the generalized load would silently broadcast a single row or joint.
+        u = self._surface_array(u, q)
+        expected = (*q.shape[:-1], self.num_vel)
+        if u.shape != expected:
+            raise ValueError(f"{key}: u must have shape {expected}, got {tuple(u.shape)}")
+        return u
+
     def _world_value(self, key, args, gravity, xfrc, point, convention):
         """A value method under a world-fixed load: the unloaded operator of this
         surface and ``tau_ext``. Inverse dynamics and the bias subtract it; forward
         dynamics take it as a joint force."""
         convention = self._resolve_convention(convention)
-        force = self._world_force(args[0], xfrc, point, convention)
+        q = self._world_q(args[0])
         method = getattr(self, key)
         if key in ("inverse_dynamics", "nonlinear_effects"):
+            force = self._world_force(q, xfrc, point, convention)
             return method(*args, gravity=gravity, _convention=convention) - force
-        q, qd, u = args
-        return method(q, qd, self._surface_array(u, force) + force, gravity=gravity, _convention=convention)
+        u = self._world_control(key, q, args[2])
+        force = self._world_force(q, xfrc, point, convention)
+        return method(args[0], args[1], u + force, gravity=gravity, _convention=convention)
 
     def _world_step(self, key, q, qd, u, dt, integrator_type, gravity, xfrc, point, convention):
         """One step under a world-fixed load. A scheme that evaluates the dynamics
@@ -630,7 +639,7 @@ class BaseDelegateMixin(ConventionMixin):
                 f"{key} under the MuJoCo convention on a floating base supports integrator_type "
                 f"'euler' and 'semi_implicit_euler' only; got {name!r}.")
         q = self._world_q(q)
-        qd, u = self._surface_array(qd, q), self._surface_array(u, q)
+        qd, u = self._surface_array(qd, q), self._world_control(key, q, u)
         if name.upper() not in _INTEGRATOR_BUTCHER:
             force = self._world_force(q, xfrc, point, convention)
             return self.integrator(q, qd, u + force, dt, integrator_type=name, gravity=gravity, _convention=convention)
