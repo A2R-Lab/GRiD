@@ -371,6 +371,25 @@ def test_something_else_where_the_store_keeps_its_files_is_an_artifact_error_tha
         assert str(path if what != "." else store.root) in str(errors["build"]), "the build names what is in the way"
 
 
+def test_failure_no_check_foresees_costs_only_its_own_entry_a_verdict(store, monkeypatch):
+    """Every damaged shape known is a verdict by the checks themselves. Behind them stands one rule:
+    whatever reading one entry's records raises, the other entries keep their verdicts."""
+    built = store.build("example")
+    store.build("go2", robot="go2")
+    check = artifacts.validate_recorded_descriptor
+
+    def failing_disk(entry_dir, meta):
+        if Path(entry_dir) == built.store_dir:
+            raise OSError(5, "Input/output error")
+        return check(entry_dir, meta)
+
+    monkeypatch.setattr(artifacts, "validate_recorded_descriptor", failing_disk)
+    listed = artifacts.list_artifacts("probe", cache_dir=store.cache, compatibility=True, cuda_arch=120)
+    verdicts = {a["name"]: a["compatibility"] for a in listed}
+    assert verdicts["go2"]["verdict"] == "compatible"
+    assert verdicts["example"]["verdict"] == "unchecked" and "Input/output error" in verdicts["example"]["reasons"][0]
+
+
 def test_record_that_cannot_be_read_for_its_permissions_is_said_so_and_never_taken_for_missing(store):
     """A permission failure is not a missing record: nothing is rebuilt over a store that cannot be read."""
     import os

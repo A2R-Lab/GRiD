@@ -487,6 +487,21 @@ def test_association_that_only_compares_equal_to_a_real_one_is_incompatible_as_t
     assert verdict["reasons"] == list(refusal.reasons) and "model descriptor" in verdict["reasons"][0]
 
 
+@pytest.mark.parametrize("value", [True, 1.0], ids=repr)
+def test_list_whose_association_only_compares_equal_to_the_records_is_not_that_registration(store, value):
+    """The record is sound; the list states `true` or `1.0` where the record states `1`. In Python
+    the two associations are equal. As JSON, which is what both files hold, they are not."""
+    built = store.build("iiwa14")
+    manifest = store.root / "manifest.json"
+    data = json.loads(manifest.read_text())
+    data["artifacts"]["iiwa14"]["model_association"] = dict(built.meta["model_association"], schema=value)
+    manifest.write_text(json.dumps(data))
+    refusal = _refusal_of_a_load(store, "iiwa14")
+    assert any("not the build that was registered" in r for r in refusal.reasons), refusal.reasons
+    verdict = _verdicts(store, cuda_arch=120)["iiwa14"]
+    assert verdict["verdict"] == "incompatible" and verdict["reasons"] == list(refusal.reasons)
+
+
 @pytest.mark.parametrize("record", ["meta.json", "build_inputs.json", "model_descriptor.json"])
 @pytest.mark.parametrize("content", ["[" * 100000 + "]" * 100000, "9" * 6000], ids=["nested too deep", "a number too long"])
 def test_record_no_parser_takes_costs_only_its_own_entry_a_verdict(store, record, content):
