@@ -443,3 +443,24 @@ def test_the_old_launch_size_of_plant_step_is_caught(spilled_go2):
     # the generator refuses the old size for the kernel as well
     with pytest.raises(ReservationError, match="plant_step_kernel<.*>: its launch size grid::INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T>"):
         rules.check_shared_memory_reservations(spilled_go2, declared={"plant_step_kernel": "grid::INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T>()"})
+
+
+def test_force_map_launches_are_checked_in_the_finished_header(tmp_path):
+    from grid_rbd import warm_robot
+    from grid_rbd._compile import generate_grid_cuh
+    urdf = ROOT / "grid_assets/robots/iiwa14.urdf"
+    options = warm_robot("iiwa14", str(urdf), plan_only="options", cuda_arch=120,
+                         dtype="float64", enable_tool=True, contact_frames=["iiwa_joint_ee"])["code_options"]
+    header = tmp_path / "grid.cuh"
+    generate_grid_cuh(urdf, options, header)
+    sources = with_wrapper(header.read_text())
+    report = rules.check_shared_memory_reservations(None, sources=sources, scalar="double")
+    maps = {row["kernel"] for row in report.rows if row["kernel"].endswith("_fext_kernel")}
+    assert maps == {"grid_rbd_tool_fext_kernel", "grid_rbd_contact_fext_kernel"}
+    name, wrapper = sources[-1]
+    for suffix in ("", "_RUNTIME"):
+        expr = f"grid::F_EXT_CONTACT{suffix}_DYNAMIC_SHARED_MEM_BYTES<T>()"
+        assert wrapper.count(expr) == 1
+        damaged = sources[:-1] + [(name, wrapper.replace(expr, "0"))]
+        with pytest.raises(ReservationError, match="reserves|reservation assertion"):
+            rules.check_shared_memory_reservations(None, sources=damaged, scalar="double")

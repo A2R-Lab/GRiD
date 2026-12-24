@@ -1461,7 +1461,7 @@ def kernel_needs(header):
     # Their dynamic arenas are the complete transitive device requirements.
     entries = header.kernels()
     for name in ("f_ext_body_runtime_device", "f_ext_body_device"):
-        entries.extend(header.functions.get(name, ()))
+        entries.extend(f for f in header.functions.get(name, ()) if f.kind == "device")
     for kernel in entries:
         template = [(kind, name, default) for kind, name, default in kernel.template]
         known = needs.setdefault(kernel.name, (kernel, template, {}))
