@@ -43,6 +43,10 @@ Installation and the first build
      - A warning, not an error. There is no tuned thread count for this robot,
        so GRiD uses a default. The results are the same
        (:doc:`../performance/tuning`).
+   * - ``URDFParseError``
+     - The URDF is damaged or its links do not form one tree. The message gives
+       the line and column, or names the joint or link
+       (:doc:`../../api_reference/urdf`).
    * - ``Unknown GRiD algorithm selection: ...``
      - ``algorithm_list`` takes the method names of the handle, for example
        ``inverse_dynamics``.
@@ -119,6 +123,7 @@ Out of GPU memory
 -----------------
 
 A handle allocates its device memory on the first call, in one arena.
+``plant_step_hessian`` alone allocates more, on its own first call.
 
 * Inputs and outputs are sized for ``max_batch_size`` states, 256 by default,
   whatever batch you then pass. The algorithms in the build determine which
@@ -217,6 +222,11 @@ Calls and launches
        the GPU can run, not for the block, so ``set_threads_per_block(n)``
        does not help. Free device memory
        (:ref:`troubleshooting-gpu-memory`, step 1) and call again.
+   * - ``a device scratch allocation failed`` from ``plant_step_hessian``
+     - Its buffers are sized by ``max_batch_size``, whatever batch you pass, and
+       do not fit in the free memory. Register the robot again with a smaller
+       ``max_batch_size``. The first buffer stays allocated until the context
+       closes (:ref:`known-limits`).
    * - ``GRID ... takes a grid of blocks in x and y, got ...: z must be 1``
      - In C++, launch ``dim3(num_timesteps, 1, 1)`` blocks. GRiD reduces a grid
        that has more blocks than states or slots.

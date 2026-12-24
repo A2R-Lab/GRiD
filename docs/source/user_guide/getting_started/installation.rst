@@ -1,8 +1,13 @@
 Installation
 ============
 
-GRiD is published on PyPI as ``grid-rbd`` for Linux x86-64 and CPython 3.10
-to 3.13. One distribution holds the code generator, the ``grid-generate`` and
+New to GRiD? Follow :doc:`first_result`: it installs the package, checks it and
+computes a first result. This page has the details and the other ways to
+install.
+
+GRiD is published on PyPI as ``grid-rbd`` for Linux x86-64 and CPython 3.10 to
+3.13. The wheels need glibc 2.34 or newer (Ubuntu 22.04 and later). One
+distribution holds the code generator, the ``grid-generate`` and
 ``grid-spherize`` command-line tools and the ``grid_rbd`` Python package with
 its NumPy, JAX and PyTorch handles.
 
@@ -33,10 +38,6 @@ GRiD is alpha software. A public interface may change between releases, always
 with a `changelog <https://github.com/A2R-Lab/GRiD/blob/main/CHANGELOG.md>`_
 entry and a migration step (:doc:`compatibility`).
 
-Continue with :doc:`first_result`. :doc:`building_and_caching` covers the
-build calls and the cache, and :doc:`troubleshooting` the errors of a first
-install.
-
 Requirements
 ~~~~~~~~~~~~
 
@@ -53,7 +54,10 @@ Requirements
        driver), a host C++ compiler and an NVIDIA GPU. The compute capability
        is read from ``nvidia-smi`` unless you pass ``cuda_arch=``.
    * - Later loads and every numeric method
-     - A GPU of the architecture the library was built for. No ``nvcc``.
+     - A GPU of the architecture the library was built for. ``get_robot`` needs
+       no ``nvcc``. ``load_robot`` and ``register_robot`` compare the compiler
+       with the one that built the library, so they need the same ``nvcc`` on
+       ``PATH``, or they compile again.
    * - ``backend="jax"`` or ``backend="torch"``
      - The matching extra and a CUDA build of the framework for your GPU
        architecture. We run ``jax[cuda12]`` and a cu128 torch wheel on a CUDA
@@ -73,7 +77,9 @@ The host compiler must accept C++17 (``g++ >= 7`` or ``clang++ >= 5``). With
 the ``[torch]`` extra the per-robot library is compiled with the standard that
 the installed torch's ATen headers demand, which is C++20 from torch 2.14 on.
 That build needs an ``nvcc`` and a host compiler that accept C++20 (CUDA 12 or
-later, ``g++ >= 10``). ``GRID_RBD_CXX_STD`` forces the standard.
+later, ``g++ >= 10``). ``GRID_RBD_CXX_STD`` forces the standard. These are the
+language requirements. We have tested g++ 13.3 only; every other version of
+g++, and every ``clang++``, is untested.
 
 Header-only use
 ~~~~~~~~~~~~~~~
@@ -94,9 +100,8 @@ The executable runs without Python.
 
 ``python -m grid_codegen.nvcc_flags`` (or ``grid-generate --print-nvcc-flags``)
 prints the flags the Python package and the tests compile generated headers
-with: ``-std=c++17 -O3 -ftz=true -prec-div=false -prec-sqrt=false -fmad=true``.
-:doc:`../cuda/codegen` has a minimal kernel and the validated example under
-``examples/cuda/``.
+with. :doc:`../cuda/codegen` explains them and has a minimal kernel and the
+validated example under ``examples/cuda/``.
 
 Containers
 ~~~~~~~~~~
@@ -122,11 +127,9 @@ generation step:
 ``nvcc -arch=sm_90 $(python -m grid_codegen.nvcc_flags) -I /opt/grid/iiwa14 my_kernel.cu``
 builds against the header in the image.
 
-The image is built in CI without a GPU and no receipt exercises it. A separate
-smoke test of the 0.5.3 image on an RTX 5090 (2026-10-19) passed iiwa14 inverse
-dynamics against the CPU reference on NumPy, JAX and PyTorch, compilation of a
-new robot, autograd and a cache-only reload in a fresh container. The other
-embedded GPU architectures are not validated.
+The image is built in CI without a GPU and no receipt exercises it. It was last
+checked on an RTX 5090 at version 0.7.0. The other embedded GPU architectures
+are not validated.
 
 To build the image yourself, run this from the repository root.
 ``GRID_RBD_VERSION`` selects the PyPI version and ``GRID_ARCHS`` the compute
@@ -203,7 +206,8 @@ For your own model, supply its URDF and the meshes it references.
 Upgrading from 0.7.7
 ~~~~~~~~~~~~~~~~~~~~
 
-Rebuild every robot and every prepared artifact once. 0.7.8 refuses a library
+Rebuild every robot and every prepared artifact once. One rebuild covers all
+the changes below. 0.7.8 refuses a library
 compiled by 0.7.7 or earlier: ``get_robot`` raises ``StaleRobotError`` and
 ``load_artifact`` raises ``ArtifactIncompatibleError`` before anything is
 loaded, and ``register_robot`` rebuilds. Nothing in the store is deleted.
@@ -226,8 +230,60 @@ before the tier:
 The old spelling does not compile. :ref:`host-wrapper-template-arguments` lists
 the wrappers concerned and what the flag does on each kind of robot.
 
-In Python, a call on a closed handle raises ``RuntimeError``. Code that caught
-``AttributeError`` for this case must catch ``RuntimeError``.
+Check your code for these changes. The first three rows give no error if you miss
+them.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - If you use
+     - Do this
+   * - ``tool_fext`` or ``contact_fext`` with ``output_convention="mujoco"``
+     - They now read ``qpos`` and return ``xfrc_applied`` rows, the default layout
+       of ``f_ext=``. Delete the ``wrench_convention="grid_link_origin"`` or the
+       ``link_wrench_to_xfrc(...)`` that went with these rows
+       (:ref:`mujoco-tool-and-contact-rows`).
+   * - ``fk_batched``, ``forward_dynamics_parameter_gradient`` or a
+       ``*_wrt_params`` method with ``output_convention="mujoco"`` on a floating
+       base
+     - They ignored the convention and now follow it. Pass MuJoCo coordinates and
+       delete your own conversions.
+   * - ``runtime_joint_dynamics=True`` without ``use_joint_dynamics=True``
+     - The table starts at zero and ``joint_damping`` reports zero. Values that you
+       set now act on every velocity slot; before, some or all were ignored.
+   * - ``target_jid=-1``
+     - Pass ``None`` for the default end effector. Ids outside the robot raise
+       ``ValueError``.
+   * - A second PyTorch or JAX differentiation through a GRiD method
+     - It raises where the result would be wrong
+       (:doc:`../python/differentiation`).
+   * - A URDF that is refused with ``URDFParseError``
+     - Repair the file. If the robot loaded before, compare its joints with what
+       you expect (:doc:`../../api_reference/urdf`).
+   * - ``except AttributeError`` around a call on a closed handle
+     - Catch ``RuntimeError``.
+
+Recompute results that came from these calls in 0.7.7 or earlier:
+
+* The value of ``joint_velocity_barrier``, on every robot and handle. It was
+  computed from the wrong entries. Its gradient and Hessian, the other barriers
+  and the composed tracking costs were right.
+* Dynamics and their gradients if you set damping or friction with
+  ``runtime_joint_dynamics=True`` on a slot whose URDF value was zero,
+  or on any slot with ``use_joint_dynamics=False``. Earlier builds ignored
+  those settings.
+* Any result of a robot whose URDF is now refused and that had fewer joints.
+* The six methods in the first two rows of the table, and second derivatives taken
+  by differentiating a PyTorch or JAX gradient again.
+* ``plant_step`` on floating ``g1`` in float64, on ``h1_2`` in float64 and on
+  ``h2_plus`` in float32; ``com_cost`` on ``h1_2`` in float64 and on ``h2_plus``
+  in float32; ``ee_pos_cost`` on ``h2_plus`` in float64. The kernels wrote past
+  the shared memory they had reserved. The same holds in a build with
+  ``runtime_transform=True`` for ``osc_inertia`` on every robot, and for
+  ``idsva_so`` and ``fdsva_so`` where the launch profile selects their smallest
+  placement, as on ``go2``. These calls now stay inside their memory or are
+  refused (:ref:`known-limits`).
 
 .. _upgrading-from-0-7-6:
 

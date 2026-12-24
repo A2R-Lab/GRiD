@@ -39,9 +39,9 @@ hardware used for benchmarking.
 The Jetson AGX Orin receipt is tied to the 0.7.0 source. It does not attest
 anything added since, including armature, the planar base and the
 single-precision changes of 0.7.2. It documents the architecture and does not
-gate CI. The Xavier ran the header-only example and has no receipt: JetPack 5
-ships CUDA 11.4 and Python 3.8, below the floors of the generator and the
-bindings.
+gate CI. The Xavier ran header-only code and has no receipt. JetPack 5 ships
+CUDA 11.4 and Python 3.8; the generator and the bindings need Python 3.10. A
+header generated on another machine compiles with that toolkit.
 
 .. list-table::
    :header-rows: 1
@@ -92,9 +92,15 @@ bindings.
      - Ubuntu 20.04, Linux 5.10.104-tegra, aarch64
      - header-only CUDA: the fused control step example, built against an
        iiwa14 header generated on the x86-64 machine, compiled with nvcc 11.4
-       for sm_72 and validated fused against layered; the generator, the
+       for sm_72 and validated fused against layered. In 0.7.6, float32
+       inverse dynamics of iiwa14 agreed with the reference in six
+       comparisons (worst relative error 2.7e-7). The generator, the
        bindings and the test suite do not install on this Python
      - 2026-10-16
+
+The host compiler was g++ 13.3 on the RTX 5090 machine and on the Orin. The
+0.7.7 wheel also passed the clean-install check on the RTX 5090 with jax
+0.12.1, torch 2.11.0+cu128 and numpy 2.5.5.
 
 ``nvcc`` compiles the generated kernels and the per-robot library. The torch
 wheel and the jax plugin carry their own CUDA runtime libraries and do not use
@@ -102,7 +108,7 @@ wheel and the jax plugin carry their own CUDA runtime libraries and do not use
 |primary-driver| does.
 
 Untested on x86-64: a ``jax[cuda13]`` plugin, a torch wheel other than cu128,
-a CUDA 12 toolkit, and CPython 3.10, 3.11 or 3.13 on a GPU. The CI wheel builds
+a CUDA 12 toolkit, a host compiler other than g++ 13.3, and CPython 3.10, 3.11 or 3.13 on a GPU. The CI wheel builds
 for those three Python versions and the CPU test lane on 3.10 and 3.13 run on
 CPU only. The Orin receipt is the one run of ``jax-cuda13-plugin`` and a cu130
 torch wheel, on aarch64.
@@ -153,6 +159,10 @@ Known limitations
        ``algorithm_list=`` and ``enable_mujoco_kernels=False`` when compile
        time or memory matters.
      - :ref:`Build times <robot-build-costs>`
+   * - Launch limits
+     - Some kernels on go2, g1, h1_2 and h2_plus exceed the shared memory
+       available per block on an RTX 5090. The support matrix gives examples.
+     - :doc:`../../api_reference/cuda_support_status`
    * - Runtime geometry
      - Runtime transform updates reach the dynamics, not the baked
        kinematics.
