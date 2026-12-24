@@ -182,3 +182,24 @@ def test_entries_launch_every_joint_and_refuse_every_other_id(tmp_path, nq, join
         # the batch errors keep their own codes and come first
         assert _call(probe, name, joints, batch=0) == (1, 0, 0)
         assert _call(probe, name, joints, batch=5) == (2, 0, 0)
+
+
+def test_runtime_framework_bounds(tmp_path):
+    """Exercise the actual JAX and Torch guard expressions with nq on both sides of nb."""
+    text = template_path().read_text()
+    jax = re.findall(r"if \(([^\n]+?)\) return ffi::Error::InvalidArgument\(\"end_effector_pose(?:_gradient)?_runtime: target_jid", text)
+    torch = re.findall(r'TORCH_CHECK\(([^,\n]+), "end_effector_pose(?:_gradient)?_runtime: target_jid', text)
+    assert len(jax) == len(torch) == 2
+    checks = [f"!({expr})" for expr in jax] + torch
+    code = ["namespace grid { int NUM_BODIES, NUM_JOINTS; }",
+            'extern "C" int accepted(long long target_jid, int nb, int nq) {',
+            "grid::NUM_BODIES = nb; grid::NUM_JOINTS = nq;",
+            "return " + " + ".join(f"int({expr})" for expr in checks) + "; }"]
+    lib = tmp_path / "bounds.so"
+    subprocess.run(["c++", "-x", "c++", "-shared", "-fPIC", "-", "-o", str(lib)],
+                   input="\n".join(code), text=True, check=True)
+    accepted = ctypes.CDLL(str(lib)).accepted
+    accepted.argtypes = (ctypes.c_longlong, ctypes.c_int, ctypes.c_int)
+    for nq, nb in ((8, 9), (19, 13), (6, 3)):
+        for jid in (-1, 0, nq-1, nb-1, nb, 2**32):
+            assert accepted(jid, nb, nq) == (4 if 0 <= jid < nb else 0)
