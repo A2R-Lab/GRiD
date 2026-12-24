@@ -36,7 +36,7 @@ if shutil.which("nvcc") is None:
 pytestmark = pytest.mark.python_wrappers
 
 _MAX_BATCH = 8
-_MU = 0.25  # exact in float32: the C interface carries mu as a float
+_MU = 0.37  # inexact in float32, so an accidental FP64 downcast is visible
 _BARRIERS = ("joint_position_barrier", "joint_velocity_barrier", "joint_torque_barrier")
 # robot, floating base, dtype
 _MODELS = [
@@ -53,7 +53,8 @@ def _register(model, backend):
     robot, floating, dtype = model
     return _grid_rbd.register_robot(
         name=f"barrier_values_{robot}_{dtype}", urdf_path=str(robot_urdf(robot)),
-        floating_base=floating, max_batch_size=_MAX_BATCH, dtype=dtype, backend=backend)
+        floating_base=floating, algorithm_list=["integrator"], enable_mujoco_kernels=False,
+        max_batch_size=_MAX_BATCH, dtype=dtype, backend=backend)
 
 
 @pytest.fixture(scope="module", params=_MODELS)

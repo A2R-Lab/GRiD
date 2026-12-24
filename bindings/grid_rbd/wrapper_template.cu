@@ -1082,13 +1082,13 @@ GRID_RBD_RUNTIME_PARAM_SETTER(inertia, 10 * grid::NUM_BODIES)
 // Gated on GRID_RBD_RUNTIME_TRANSFORM (set by grid_rbd._compile alongside the
 // codegen `runtime_transform` flag). The generated grid.cuh exports
 // grid::set_transform_params (a thin cudaMemcpy into the device-resident
-// d_transform_params table). h_params: 6*grid::NUM_JOINTS scalars, joint-indexed
+// d_transform_params table). h_params: 6*grid::NUM_BODIES scalars, joint-indexed
 // ALL joints 0..NB-1, each a [x,y,z,roll,pitch,yaw] raw URDF <origin> vector. The
 // device rebuilds each joint's constant Xfixed from it once per launch. The table
-// is sized by NUM_JOINTS (one origin per joint), NOT NUM_BODIES. Returns 0 on
+// is sized by NUM_BODIES (one origin per joint). Returns 0 on
 // success.
 #ifdef GRID_RBD_RUNTIME_TRANSFORM
-GRID_RBD_RUNTIME_PARAM_SETTER(transform, 6 * grid::NUM_JOINTS)
+GRID_RBD_RUNTIME_PARAM_SETTER(transform, 6 * grid::NUM_BODIES)
 #endif
 
 // ─── runtime-mutable joint dynamics (runtime_joint_dynamics) ──────────────────
@@ -1333,7 +1333,7 @@ extern "C" int grid_rbd_fk_batched(long long ctx_id,
 // / aba(f_ext=...). `wrench` is a world-aligned [n_w; f_w] 6-vector per timestep at
 // the runtime tool tip (body `jid`, local offset `rc`). Gated on GRID_HAS_CONTACT_RUNTIME
 // (register with enable_tool=True). The device fn owns the FK arena in dynamic smem;
-// we size it from the (>= this arena) EE-pose / f_ext_gradient macros and pass
+// we size it from the generated contact arena constant and pass
 // d_workspace so it also works at spilling tiers on big robots.
 // [[unit: dyn_gradients]]
 #ifdef GRID_HAS_CONTACT_RUNTIME
@@ -1371,6 +1371,7 @@ extern "C" int grid_rbd_tool_fext(long long ctx_id, const T* q, const T* wrench,
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
+    if (jid < 0 || jid >= grid::NUM_BODIES) return 16;
     const int nj = grid::NUM_JOINTS;
     pack_q_qd_u(g_ctx, q, q, nullptr, batch, nj, grid::NUM_VEL);   // q at offset 0, stride 3*nj (qd slot: dummy)
     const int stride_q = 3 * nj;
@@ -1379,13 +1380,15 @@ extern "C" int grid_rbd_tool_fext(long long ctx_id, const T* q, const T* wrench,
     T *d_wrench = nullptr, *d_rc = nullptr;
     if (cudaMalloc(&d_wrench, (size_t)6 * batch * sizeof(T)) != cudaSuccess) return grid_rbd_fail(6);
     if (cudaMalloc(&d_rc, 3 * sizeof(T)) != cudaSuccess) { cudaFree(d_wrench); return grid_rbd_fail(6); }
-    cudaMemcpy(d_wrench, wrench, (size_t)6 * batch * sizeof(T), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_rc, rc, 3 * sizeof(T), cudaMemcpyHostToDevice);
+    cudaError_t status = cudaMemcpy(d_wrench, wrench, (size_t)6 * batch * sizeof(T), cudaMemcpyHostToDevice);
+    if (status == cudaSuccess) status = cudaMemcpy(d_rc, rc, 3 * sizeof(T), cudaMemcpyHostToDevice);
     // Sized by the contact family's OWN arena constant (emitted next to
     // GRID_HAS_CONTACT_RUNTIME). It used max(F_EXT_GRADIENT, EE_POSE)+4096 —
     // constants of families a dynamics-only subset does not build.
-    size_t smem = grid::F_EXT_CONTACT_RUNTIME_DYNAMIC_SHARED_MEM_BYTES<T>();
-    grid_rbd_allow_smem(grid_rbd_tool_fext_kernel, smem);
+    const size_t smem = grid::F_EXT_CONTACT_RUNTIME_DYNAMIC_SHARED_MEM_BYTES<T>();
+    static_assert(smem >= grid::shared_memory_need::f_ext_body_runtime_device<T>(), "tool_fext shared memory is too small");
+    if (status == cudaSuccess) status = grid_rbd_allow_smem(grid_rbd_tool_fext_kernel, smem);
+    if (status != cudaSuccess) { cudaFree(d_wrench); cudaFree(d_rc); return grid_rbd_rc(status); }
     GridForceOutput force_output(g_data->d_f_ext, batch);
     grid_rbd_tool_fext_kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(grid_rbd_tool_fext_kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem>>>(
         g_data->d_q_qd_u, stride_q, jid, d_rc, d_wrench, g_robot,
@@ -1468,11 +1471,13 @@ extern "C" int grid_rbd_contact_fext(long long ctx_id, const T* q, const T* f_c,
                    (size_t)batch * stride_q * sizeof(T), cudaMemcpyHostToDevice) != cudaSuccess) return grid_rbd_fail(5);
     T *d_fc = nullptr;
     if (cudaMalloc(&d_fc, (size_t)fc_stride * batch * sizeof(T)) != cudaSuccess) return grid_rbd_fail(6);
-    cudaMemcpy(d_fc, f_c, (size_t)fc_stride * batch * sizeof(T), cudaMemcpyHostToDevice);
+    cudaError_t status = cudaMemcpy(d_fc, f_c, (size_t)fc_stride * batch * sizeof(T), cudaMemcpyHostToDevice);
     // Sized by the contact family's OWN arena constant (emitted next to
     // NUM_CONTACT_FRAMES) — see the note on grid_rbd_tool_fext above.
-    size_t smem = grid::F_EXT_CONTACT_DYNAMIC_SHARED_MEM_BYTES<T>();
-    grid_rbd_allow_smem(grid_rbd_contact_fext_kernel, smem);
+    const size_t smem = grid::F_EXT_CONTACT_DYNAMIC_SHARED_MEM_BYTES<T>();
+    static_assert(smem >= grid::shared_memory_need::f_ext_body_device<T>(), "contact_fext shared memory is too small");
+    if (status == cudaSuccess) status = grid_rbd_allow_smem(grid_rbd_contact_fext_kernel, smem);
+    if (status != cudaSuccess) { cudaFree(d_fc); return grid_rbd_rc(status); }
     GridForceOutput force_output(g_data->d_f_ext, batch);
     grid_rbd_contact_fext_kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(grid_rbd_contact_fext_kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem>>>(
         g_data->d_q_qd_u, stride_q, d_fc, g_robot,
@@ -3790,7 +3795,7 @@ enum class PlantBarrier { POSITION, VELOCITY, TORQUE };
 
 static int plant_barrier_impl(GridCtx *ctx, 
     PlantBarrier which,
-    const T* var, const T* lower, const T* upper, float mu,
+    const T* var, const T* lower, const T* upper, T mu,
     T* out, T* grad, T* hess_diag, int batch)
 {
     GRID_RBD_CTX_LOCALS(ctx);
@@ -3828,19 +3833,19 @@ static int plant_barrier_impl(GridCtx *ctx,
 }
 
 extern "C" int grid_plant_joint_position_barrier(long long ctx_id,
-    const T* var, const T* lower, const T* upper, float mu,
+    const T* var, const T* lower, const T* upper, T mu,
     T* out, T* grad, T* hess_diag, int batch) {
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     return plant_barrier_impl(g_ctx, PlantBarrier::POSITION, var, lower, upper, mu, out, grad, hess_diag, batch);
 }
 extern "C" int grid_plant_joint_velocity_barrier(long long ctx_id,
-    const T* var, const T* lower, const T* upper, float mu,
+    const T* var, const T* lower, const T* upper, T mu,
     T* out, T* grad, T* hess_diag, int batch) {
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     return plant_barrier_impl(g_ctx, PlantBarrier::VELOCITY, var, lower, upper, mu, out, grad, hess_diag, batch);
 }
 extern "C" int grid_plant_joint_torque_barrier(long long ctx_id,
-    const T* var, const T* lower, const T* upper, float mu,
+    const T* var, const T* lower, const T* upper, T mu,
     T* out, T* grad, T* hess_diag, int batch) {
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     return plant_barrier_impl(g_ctx, PlantBarrier::TORQUE, var, lower, upper, mu, out, grad, hess_diag, batch);
@@ -6629,10 +6634,10 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
 
 // ─── runtime-target multi-EE pose / pose-gradient (single-target FFI) ─────────
 // These mirror the numpy C-ABI grid_rbd_end_effector_pose_runtime: a SINGLE target
-// jid + a SINGLE 16-float col-major 4x4 SE(3) tool transform per call (the kernel's
+// jid + a SINGLE 16-scalar col-major 4x4 SE(3) tool transform per call (the kernel's
 // s_Xtool; identity => frame origin, R_tool=I + t => point offset). The Python
 // wrapper resolves names→jids and loops/stacks the EE list (matches _handle.py).
-// The transform is passed as a 16-float array .Attr ("xtool") and staged into the
+// The transform is passed as a 16-scalar array .Attr ("xtool") and staged into the
 // shared device buffer g_data->d_eepose_runtime_offset via cudaMemcpyAsync on the
 // stream — an attr (not a Buffer input) so jax/vmap never tries to batch it.
 // target_jid is an int64 attr (already an absolute jid; the Python layer resolves
@@ -6645,7 +6650,7 @@ static ffi::Error grid_rbd_jax_end_effector_pose_runtime_impl(
     cudaStream_t stream,
     ffi::Buffer<GRID_FFI_T> q,
     ffi::ResultBuffer<GRID_FFI_T> ee_out,
-    int64_t target_jid, ffi::Span<const float> xtool,
+    int64_t target_jid, ffi::Span<const T> xtool,
     int64_t ctx_id)
 {
     GRID_RBD_CTX_OR_FFI(ctx_id);
@@ -6656,7 +6661,7 @@ static ffi::Error grid_rbd_jax_end_effector_pose_runtime_impl(
     if (batch < 1) return ffi::Error::InvalidArgument("end_effector_pose_runtime: batch must be >= 1");
     if (batch > kMaxBatch) return ffi::Error::InvalidArgument("end_effector_pose_runtime: batch > max_batch");
     if (xtool.size() != 16) return ffi::Error::InvalidArgument(
-        "end_effector_pose_runtime: xtool must be the 16-float col-major 4x4 SE(3) tool transform");
+        "end_effector_pose_runtime: xtool must be the 16-scalar col-major 4x4 SE(3) tool transform");
 
     const size_t row_bytes = nj * sizeof(T);
     const size_t dst_pitch = 3 * nj * sizeof(T);
@@ -6664,7 +6669,7 @@ static ffi::Error grid_rbd_jax_end_effector_pose_runtime_impl(
                       q.typed_data(),       row_bytes,
                       row_bytes, batch, cudaMemcpyDeviceToDevice, stream);
 
-    // stage the full 16-float X_tool into the shared device buffer (the kernel
+    // stage the full 16-scalar X_tool into the shared device buffer (the kernel
     // reads all 16: translation at [12..14], R_tool in the leading columns).
     T xt[16];
     for (int i = 0; i < 16; ++i) xt[i] = static_cast<T>(xtool[i]);
@@ -6695,7 +6700,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Arg<ffi::Buffer<GRID_FFI_T>>()
         .Ret<ffi::Buffer<GRID_FFI_T>>()
         .Attr<int64_t>("target_jid")
-        .Attr<ffi::Span<const float>>("xtool")
+        .Attr<ffi::Span<const T>>("xtool")
 .Attr<int64_t>("ctx_id"));
 #ifdef GRID_RBD_WITH_MUJOCO
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
@@ -6706,7 +6711,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Arg<ffi::Buffer<GRID_FFI_T>>()
         .Ret<ffi::Buffer<GRID_FFI_T>>()
         .Attr<int64_t>("target_jid")
-        .Attr<ffi::Span<const float>>("xtool")
+        .Attr<ffi::Span<const T>>("xtool")
 .Attr<int64_t>("ctx_id"));
 #endif  // GRID_RBD_WITH_MUJOCO
 #endif  // GRID_HAS_END_EFFECTOR_POSE_RUNTIME
@@ -6722,7 +6727,7 @@ static ffi::Error grid_rbd_jax_end_effector_pose_gradient_runtime_impl(
     cudaStream_t stream,
     ffi::Buffer<GRID_FFI_T> q,
     ffi::ResultBuffer<GRID_FFI_T> dee_out,
-    int64_t target_jid, ffi::Span<const float> xtool,
+    int64_t target_jid, ffi::Span<const T> xtool,
     int64_t ctx_id)
 {
     GRID_RBD_CTX_OR_FFI(ctx_id);
@@ -6733,7 +6738,7 @@ static ffi::Error grid_rbd_jax_end_effector_pose_gradient_runtime_impl(
     if (batch < 1) return ffi::Error::InvalidArgument("end_effector_pose_gradient_runtime: batch must be >= 1");
     if (batch > kMaxBatch) return ffi::Error::InvalidArgument("end_effector_pose_gradient_runtime: batch > max_batch");
     if (xtool.size() != 16) return ffi::Error::InvalidArgument(
-        "end_effector_pose_gradient_runtime: xtool must be the 16-float col-major 4x4 SE(3) tool transform");
+        "end_effector_pose_gradient_runtime: xtool must be the 16-scalar col-major 4x4 SE(3) tool transform");
 
     const size_t row_bytes = nj * sizeof(T);
     const size_t dst_pitch = 3 * nj * sizeof(T);
@@ -6770,7 +6775,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Arg<ffi::Buffer<GRID_FFI_T>>()
         .Ret<ffi::Buffer<GRID_FFI_T>>()
         .Attr<int64_t>("target_jid")
-        .Attr<ffi::Span<const float>>("xtool")
+        .Attr<ffi::Span<const T>>("xtool")
 .Attr<int64_t>("ctx_id"));
 #ifdef GRID_RBD_WITH_MUJOCO
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
@@ -6781,7 +6786,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Arg<ffi::Buffer<GRID_FFI_T>>()
         .Ret<ffi::Buffer<GRID_FFI_T>>()
         .Attr<int64_t>("target_jid")
-        .Attr<ffi::Span<const float>>("xtool")
+        .Attr<ffi::Span<const T>>("xtool")
 .Attr<int64_t>("ctx_id"));
 #endif  // GRID_RBD_WITH_MUJOCO
 #endif  // GRID_HAS_END_EFFECTOR_POSE_GRADIENT_RUNTIME
@@ -7228,7 +7233,7 @@ static ffi::Error grid_rbd_jax_plant_barrier_impl(
     cudaStream_t stream,
     ffi::Buffer<GRID_FFI_T> var, ffi::Buffer<GRID_FFI_T> lower, ffi::Buffer<GRID_FFI_T> upper,
     ffi::ResultBuffer<GRID_FFI_T> out, ffi::ResultBuffer<GRID_FFI_T> grad,
-    ffi::ResultBuffer<GRID_FFI_T> hess_diag, float mu,
+    ffi::ResultBuffer<GRID_FFI_T> hess_diag, T mu,
     int64_t ctx_id)
 {
     GRID_RBD_CTX_OR_FFI(ctx_id);
@@ -7271,17 +7276,17 @@ static ffi::Error grid_rbd_jax_plant_barrier_impl(
 
 static ffi::Error grid_rbd_jax_plant_joint_position_barrier_impl(
     cudaStream_t s, ffi::Buffer<GRID_FFI_T> v, ffi::Buffer<GRID_FFI_T> lo, ffi::Buffer<GRID_FFI_T> hi,
-    ffi::ResultBuffer<GRID_FFI_T> o, ffi::ResultBuffer<GRID_FFI_T> g, ffi::ResultBuffer<GRID_FFI_T> h, float mu, int64_t ctx_id) {
+    ffi::ResultBuffer<GRID_FFI_T> o, ffi::ResultBuffer<GRID_FFI_T> g, ffi::ResultBuffer<GRID_FFI_T> h, T mu, int64_t ctx_id) {
     return grid_rbd_jax_plant_barrier_impl<0>(s, v, lo, hi, o, g, h, mu, ctx_id);
 }
 static ffi::Error grid_rbd_jax_plant_joint_velocity_barrier_impl(
     cudaStream_t s, ffi::Buffer<GRID_FFI_T> v, ffi::Buffer<GRID_FFI_T> lo, ffi::Buffer<GRID_FFI_T> hi,
-    ffi::ResultBuffer<GRID_FFI_T> o, ffi::ResultBuffer<GRID_FFI_T> g, ffi::ResultBuffer<GRID_FFI_T> h, float mu, int64_t ctx_id) {
+    ffi::ResultBuffer<GRID_FFI_T> o, ffi::ResultBuffer<GRID_FFI_T> g, ffi::ResultBuffer<GRID_FFI_T> h, T mu, int64_t ctx_id) {
     return grid_rbd_jax_plant_barrier_impl<1>(s, v, lo, hi, o, g, h, mu, ctx_id);
 }
 static ffi::Error grid_rbd_jax_plant_joint_torque_barrier_impl(
     cudaStream_t s, ffi::Buffer<GRID_FFI_T> v, ffi::Buffer<GRID_FFI_T> lo, ffi::Buffer<GRID_FFI_T> hi,
-    ffi::ResultBuffer<GRID_FFI_T> o, ffi::ResultBuffer<GRID_FFI_T> g, ffi::ResultBuffer<GRID_FFI_T> h, float mu, int64_t ctx_id) {
+    ffi::ResultBuffer<GRID_FFI_T> o, ffi::ResultBuffer<GRID_FFI_T> g, ffi::ResultBuffer<GRID_FFI_T> h, T mu, int64_t ctx_id) {
     return grid_rbd_jax_plant_barrier_impl<2>(s, v, lo, hi, o, g, h, mu, ctx_id);
 }
 
@@ -7291,7 +7296,7 @@ static ffi::Error grid_rbd_jax_plant_joint_torque_barrier_impl(
             .Ctx<ffi::PlatformStream<cudaStream_t>>()                            \
             .Arg<ffi::Buffer<GRID_FFI_T>>().Arg<ffi::Buffer<GRID_FFI_T>>().Arg<ffi::Buffer<GRID_FFI_T>>() \
             .Ret<ffi::Buffer<GRID_FFI_T>>().Ret<ffi::Buffer<GRID_FFI_T>>().Ret<ffi::Buffer<GRID_FFI_T>>() \
-            .Attr<float>("mu").Attr<int64_t>("ctx_id"))
+            .Attr<T>("mu").Attr<int64_t>("ctx_id"))
 
 GRID_RBD_JAX_PLANT_BARRIER_BIND(grid_rbd_jax_plant_joint_position_barrier,
                                 grid_rbd_jax_plant_joint_position_barrier_impl);
@@ -8844,7 +8849,7 @@ static torch::Tensor torch_frame_acceleration_gradient(torch::Tensor q, torch::T
 // ── END GENERATED TORCH OP BODIES ──
 
 // ─── runtime-target multi-EE pose / pose-gradient (single-target torch ops) ──
-// SINGLE target jid + a SINGLE 16-float col-major 4x4 SE(3) tool transform per call
+// SINGLE target jid + a SINGLE 16-scalar col-major 4x4 SE(3) tool transform per call
 // (the Python wrapper loops the resolved jid list + stacks, mirroring _handle.py).
 // The transform is a 16-element CUDA float Tensor; its data_ptr is ALREADY a
 // contiguous device pointer to 16 T, so it is handed straight to the kernel's

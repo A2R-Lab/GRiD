@@ -340,14 +340,13 @@ def test_a_launch_size_in_a_local_must_be_a_constant():
 # ---------------------------------------------------------------------------------------------
 
 def test_every_launch_of_the_wrapper_asserts_its_reservation():
-    """135 launches; the two kernels the wrapper defines itself have no need constant."""
+    """The tool and contact wrappers check the device functions they call."""
     text = (WRAPPER / "wrapper_template.cu").read_text()
     assert rules.guard_wrapper_launches(text) == text
     code = rules.blank_comments_and_strings(text)
     launches = code.count("<<<")
-    own = len(re.findall(r"grid_rbd_(?:tool|contact)_fext_kernel<<<", code))
-    assert own == 2 and code.count("static_assert(") >= launches - own
-    assert len(re.findall(r">= grid::shared_memory_need::(?:\w+_kernel\w*|GRID_RBD_\w+_KERNEL)<", code)) == launches - own
+    assert code.count("static_assert(") >= launches
+    assert len(re.findall(r">= grid::shared_memory_need::(?:\w+_kernel\w*|GRID_RBD_\w+_KERNEL|f_ext_body(?:_runtime)?_device)<", code)) == launches
 
 
 # ---------------------------------------------------------------------------------------------

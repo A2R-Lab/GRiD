@@ -1457,7 +1457,12 @@ def kernel_needs(header):
 
     Overloads of one name are folded with ``max``; an instantiation a static_assert refuses needs 0."""
     needs = {}
-    for kernel in header.kernels():
+    # Two handwritten wrapper kernels launch these device functions directly.
+    # Their dynamic arenas are the complete transitive device requirements.
+    entries = header.kernels()
+    for name in ("f_ext_body_runtime_device", "f_ext_body_device"):
+        entries.extend(header.functions.get(name, ()))
+    for kernel in entries:
         template = [(kind, name, default) for kind, name, default in kernel.template]
         known = needs.setdefault(kernel.name, (kernel, template, {}))
         if [t[:2] for t in known[1]] != [t[:2] for t in template]:

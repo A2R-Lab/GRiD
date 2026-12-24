@@ -97,15 +97,8 @@ struct GridNoGil {
 // as the .so it dlopen'd. We therefore template the whole signature set + Runner
 // on the buffer C-type CT and register one pybind class per dtype (Runner =
 // float, RunnerF64 = double). The float path is unchanged.
-// NOTE on scalar arg types: in wrapper_template.cu `gravity` and `dt` are `T`
-// (so they become double in an fp64 .so) but `mu` is ALWAYS `float`. The
-// function-pointer signatures below must match EXACTLY (a by-value scalar
-// passed at the wrong width corrupts the ABI), so gravity/dt use CT and mu
-// stays float. The pybind11 METHOD parameters that receive these from Python
-// must ALSO be CT (not float): a Python float is a C double, so declaring the
-// param `float` would round -9.81 to fp32 BEFORE the (double) ABI call and cap
-// an fp64 .so's id/fd accuracy at ~4e-8 (the fp32 path is byte-identical either
-// way since CT==float there). So gravity/dt params are CT; mu stays float.
+// By-value gravity, dt and barrier weights use the same scalar type as the
+// buffers throughout Python, the function pointers and the C ABI.
 template <class CT>
 struct CAbi {
     using fn_int_v_t        = int (*)();
@@ -127,7 +120,7 @@ struct CAbi {
                                       CT*, int, const CT*, CT, CT, int);
     using fn_plant_cost_t   = int (*)(long long, const CT*, const CT*, const CT*,
                                       CT*, CT*, CT*, int);
-    using fn_plant_barrier_t = int (*)(long long, const CT*, const CT*, const CT*, float,
+    using fn_plant_barrier_t = int (*)(long long, const CT*, const CT*, const CT*, CT,
                                        CT*, CT*, CT*, int);
     using fn_plant_step_t   = int (*)(long long, const CT*, const CT*, CT*,
                                       int, const CT*, CT, CT, int);
@@ -1843,7 +1836,7 @@ public:
         arr_t var,
         arr_t lower,
         arr_t upper,
-        float mu, int N)
+        CT mu, int N)
     {
         require_plant((void*)fn, name);
         int batch = check_2d(var, N, name, "var");
@@ -1862,21 +1855,21 @@ public:
     joint_position_barrier(
         arr_t var,
         arr_t lower,
-        arr_t upper, float mu)
+        arr_t upper, CT mu)
     { return plant_barrier(fn_plant_pos_barrier_, "joint_position_barrier", var, lower, upper, mu, num_joints_); }
 
     std::tuple<py::array_t<CT>, py::array_t<CT>, py::array_t<CT>>
     joint_velocity_barrier(
         arr_t var,
         arr_t lower,
-        arr_t upper, float mu)
+        arr_t upper, CT mu)
     { return plant_barrier(fn_plant_vel_barrier_, "joint_velocity_barrier", var, lower, upper, mu, num_vel_); }
 
     std::tuple<py::array_t<CT>, py::array_t<CT>, py::array_t<CT>>
     joint_torque_barrier(
         arr_t var,
         arr_t lower,
-        arr_t upper, float mu)
+        arr_t upper, CT mu)
     { return plant_barrier(fn_plant_tor_barrier_, "joint_torque_barrier", var, lower, upper, mu, num_vel_); }
 
     // plant_step: x (batch, NX), u (batch, NV) -> x_kp1 (batch, NX).
@@ -2343,6 +2336,8 @@ public:
     py::array_t<CT> tool_fext(arr_t q, arr_t wrench, int jid, arr_t rc)
     {
         if (!fn_tool_fext_) throw std::runtime_error("tool_fext not available in this .so (register with enable_tool=True, force_rebuild=True)");
+        if (jid < 0 || jid >= num_bodies_)
+            throw std::invalid_argument("tool_fext: jid must identify a body in this robot");
         int batch = check_q(q, "tool_fext");
         if (wrench.size() != (py::ssize_t)6 * batch)
             throw std::invalid_argument("tool_fext: wrench must be (batch, 6)");
@@ -2411,22 +2406,22 @@ public:
     }
 
     // set_transform_params(params) — runtime-mutable joint-frame transform.
-    // params is a flat (6*num_joints,) array, joint-indexed ALL joints 0..NB-1,
+    // params is a flat (6*num_bodies,) array, joint-indexed ALL joints 0..NB-1,
     // each a [x,y,z,roll,pitch,yaw] raw URDF <origin> vector. Copies it into the
     // device d_transform_params table; all subsequent kernel calls rebuild each
     // joint's constant Xfixed from it (no recompile). Only available on a .so
-    // built with runtime_transform=True. The table is sized by NUM_JOINTS (one
-    // origin per joint), NOT NUM_BODIES.
+    // built with runtime_transform=True. The table is sized by NUM_BODIES (one
+    // origin per joint, independent of the configuration width).
     void set_transform_params(arr_t params) {
         if (!fn_set_transform_params_) throw std::runtime_error(
             "set_transform_params not available in this .so: register the robot with "
             "runtime_transform=True (and force_rebuild=True) to enable the mutable "
             "joint-origin table.");
-        const int want = 6 * num_joints_;
+        const int want = 6 * num_bodies_;
         if (params.ndim() != 1 || (int)params.shape(0) != want) {
             throw std::runtime_error(
                 "set_transform_params: params must be a flat (" + std::to_string(want) +
-                ",) array = 6 * num_joints ([x,y,z,roll,pitch,yaw] each); got "
+                ",) array = 6 * num_bodies ([x,y,z,roll,pitch,yaw] each); got "
                 "ndim=" + std::to_string(params.ndim()) +
                 ", size=" + std::to_string(params.size()));
         }

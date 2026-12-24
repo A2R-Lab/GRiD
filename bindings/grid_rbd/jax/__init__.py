@@ -290,7 +290,6 @@ class JaxRobotHandle(BaseDelegateMixin):
         self._mjx_view = None
         # Wave 2a: the element dtype tracks the .so (fp64 build => float64 arrays
         # + float64 gravity/dt attrs, matching the C++ GRID_FFI_T / .Attr<T>).
-        # mu / xtool stay np.float32 by C++ contract (Span<const float> / float mu).
         self._np_dt = np.float64 if base.dtype == "float64" else np.float32
 
     # ─── runtime context (W04-B B1) ─────────────────────────────────────
@@ -1450,7 +1449,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         for jid, off in zip(jids, offsets):
             # off is the 16-float col-major X_tool from _normalize_ee_offsets;
             # pass ALL 16 (translation lives at [12..14], not [0..2]).
-            xtool = np.ascontiguousarray(np.asarray(off, dtype=np.float32).reshape(-1))
+            xtool = np.ascontiguousarray(np.asarray(off, dtype=self._np_dt).reshape(-1))
             raw = self._ffi(target, out_type, vmap_method="broadcast_all")(
                 q, target_jid=np.int64(int(jid)), xtool=xtool)
             per_ee.append(raw)  # (..., 6)
@@ -1481,7 +1480,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         out_type = self._out(q, 6 * nv)
         per_ee = []
         for jid, off in zip(jids, offsets):
-            xtool = np.ascontiguousarray(np.asarray(off, dtype=np.float32).reshape(-1))
+            xtool = np.ascontiguousarray(np.asarray(off, dtype=self._np_dt).reshape(-1))
             raw = self._ffi(target, out_type, vmap_method="broadcast_all")(
                 q, target_jid=np.int64(int(jid)), xtool=xtool)
             per_ee.append(self._shape_out("end_effector_pose_gradient_runtime", raw))
@@ -1769,7 +1768,7 @@ class JaxRobotHandle(BaseDelegateMixin):
             jax.ShapeDtypeStruct((B, n), self._np_dt),
         )
         out, grad, hdiag = self._ffi(target, out_types)(
-            cast["var"], cast["lower"], cast["upper"], mu=np.float32(mu))
+            cast["var"], cast["lower"], cast["upper"], mu=self._np_dt(mu))
         return out[:, 0], grad, hdiag
 
     def joint_position_barrier(self, var, lower, upper, mu):

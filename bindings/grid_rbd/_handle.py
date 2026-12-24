@@ -1054,18 +1054,14 @@ class RobotHandle(ConventionMixin):
                 "set_transform_params requires a robot registered with "
                 "runtime_transform=True. Re-register with "
                 "register_robot(..., runtime_transform=True, force_rebuild=True).")
-        # The device d_transform_params table is 6*grid::NUM_JOINTS, where
-        # NUM_JOINTS is the PARSER body count (get_num_joints()) — NOT the handle's
-        # num_joints metadata (which is get_num_pos(), differing on a floating
-        # base, e.g. go2: 13 origins vs num_pos==19). Drive the row count off the
-        # persisted baked table, whose length is exactly that parser count.
-        nj = len(self._meta.get("transform_params", []))
+        # Each effective body has one origin, even when nq differs from nb.
+        nj = self.nb
         arr = np.ascontiguousarray(params, dtype=self._dt)
         if arr.shape == (nj, 6):
             arr = arr.reshape(-1)
         elif arr.shape != (6 * nj,):
             raise ValueError(
-                f"params must be ({nj}, 6) or ({6 * nj},) = 6*num_joints "
+                f"params must be ({nj}, 6) or ({6 * nj},) = 6*num_bodies "
                 f"([x,y,z,roll,pitch,yaw] each); got shape {arr.shape}.")
         arr = np.ascontiguousarray(arr, dtype=self._dt)
         self._runner.set_transform_params(arr)
