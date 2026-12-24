@@ -1044,6 +1044,20 @@ def _emit_geometric_hessian_store(self, nv, nx):
     self.gen_add_sync()
 
 
+def _gen_end_effector_index_check(self, function):
+    """First statement of a template that takes the end-effector index EE: refuse at compile
+    time an index this header has no end effector for. EE selects one 6-row block of the pose
+    and of its Jacobian, so an index past the last block reads past both. It is the second
+    template argument, where a tier or a flag written by mistake is read as an index
+    (``ee_pos_cost_kernel<T, grid::TIER_LITE>`` was end effector 1). The count is the one the
+    emitters size their buffers with: one when a named target is baked, else one per leaf."""
+    count = 1 if getattr(self, "_ee_target_name", "") else self.robot.get_total_leaf_nodes()
+    valid = "0" if count == 1 else "0 to " + str(count - 1)
+    self.gen_add_code_line('static_assert(EE >= 0 && EE < ' + str(count) + ', "' + function + ': EE is the end-effector index, '
+                           + valid + ' in this header. The template arguments are ' + function
+                           + '<T, EE, ...>: a tier or a flag in the place of EE is read as an index.");')
+
+
 def gen_ee_pos_cost(self, with_d2ee = False):
     """ee_pos_cost family. p(q) = grid::end_effector_pose (rows 0..2 of the 6-pose);
     J_p = rows 0..2 of grid::end_effector_pose_gradient (layout
@@ -1104,6 +1118,7 @@ def gen_ee_pos_cost(self, with_d2ee = False):
     self.gen_add_code_line("__device__")
     self.gen_add_code_line("void ee_pos_cost(T *s_out, const T *s_q, const T *s_p_des, const T *s_W, "
                            "T *s_end_effector_pose, T *s_scratch, const grid::robotModel<T> *d_robotModel) {", True)
+    _gen_end_effector_index_check(self, "ee_pos_cost")
     # EE pose via the caller-scratch inner path (NOT the auto-allocating _device, whose
     # extern __shared__ would alias an outer kernel's arena). using namespace grid lets the
     # shared XmatsHom/load/inner emit helpers resolve unqualified (same pattern as plant_step_gradient_kernel).
@@ -1144,6 +1159,7 @@ def gen_ee_pos_cost(self, with_d2ee = False):
     self.gen_add_code_line("__device__")
     self.gen_add_code_line("void ee_pos_cost_gradient(T *s_grad, const T *s_q, const T *s_p_des, const T *s_W, "
                            "T *s_end_effector_pose, T *s_end_effector_pose_gradient, T *s_scratch, const grid::robotModel<T> *d_robotModel) {", True)
+    _gen_end_effector_index_check(self, "ee_pos_cost_gradient")
     # Caller-scratch INNER path: lay out the (shared) XmatsHom + temp + linalg arena from s_scratch,
     # load the local homogeneous transforms ONCE, then call end_effector_pose_inner (p) and
     # end_effector_pose_gradient_inner (J_p) -- both read the same const s_Xhom. using namespace grid
@@ -1226,6 +1242,7 @@ def gen_ee_pos_cost(self, with_d2ee = False):
     self.gen_add_code_line("void ee_pos_cost_hessian(T *s_hess, const T *s_q, const T *s_p_des, const T *s_W, "
                            "T *s_end_effector_pose, T *s_end_effector_pose_gradient, T *s_end_effector_pose_hessian, "
                            "T *s_scratch, const grid::robotModel<T> *d_robotModel, T psd_reg_eps = static_cast<T>(1e-6)) {", True)
+    _gen_end_effector_index_check(self, "ee_pos_cost_hessian")
     self.gen_add_code_line("using namespace grid;")
     if not with_d2ee:
         self.gen_add_code_line("static_assert(GAUSS_NEWTON, \"full-Newton ee_pos_cost_hessian requires 'end_effector_pose_hessian' in the algorithm set; pass GAUSS_NEWTON=true for the J_p^T W J_p approximation\");")
@@ -1553,6 +1570,7 @@ def gen_tracking_cost_preset(self):
         "const T *s_qd_lower, const T *s_qd_upper, const T mu_qd, "
         "const T *s_u_lower, const T *s_u_upper, const T mu_u, "
         "T *s_end_effector_pose, T *s_scratch, const grid::robotModel<T> *d_robotModel) {", True)
+    _gen_end_effector_index_check(self, "tracking_cost")
     # Each term reuses s_scratch (EE arena, then tiny reduction buffers) and the
     # s_out[0] accumulator, so sync between every term. The first (EE) carries the
     # preset ACCUMULATE; the rest always add.
@@ -1598,6 +1616,7 @@ def gen_tracking_cost_preset(self):
         "const T *s_u_lower, const T *s_u_upper, const T mu_u, "
         "T *s_end_effector_pose, T *s_end_effector_pose_gradient, T *s_scratch, "
         "const grid::robotModel<T> *d_robotModel) {", True)
+    _gen_end_effector_index_check(self, "tracking_cost_gradient")
     self.gen_add_code_line("// ---- state-block gradient s_qk (NX) ----")
     self.gen_add_code_line("ee_pos_cost_gradient<T, EE, ACCUMULATE>(s_qk, s_x, s_ee_des, s_W, "
                            "s_end_effector_pose, s_end_effector_pose_gradient, s_scratch, d_robotModel);")
@@ -1643,6 +1662,7 @@ def gen_tracking_cost_preset(self):
         "const T *s_qd_lower, const T *s_qd_upper, const T mu_qd, "
         "const T *s_u_lower, const T *s_u_upper, const T mu_u, "
         "T *s_end_effector_pose_gradient, T *s_scratch, const grid::robotModel<T> *d_robotModel) {", True)
+    _gen_end_effector_index_check(self, "tracking_cost_hessian")
     self.gen_add_code_line("// ---- state-block GN hessian s_Qk (NX*NX) ----")
     # GAUSS_NEWTON=true pinned: tracking_cost_hessian is the solver-facing composite and
     # its consumers (GATO/MPCGPU rho schedules) rely on the PSD GN term; it also has no
@@ -1699,6 +1719,7 @@ def gen_tracking_cost_preset(self):
             "const T *s_u_lower, const T *s_u_upper, const T mu_u, "
             "const T fc_cost, const T *s_fc_ref, "
             "T *s_end_effector_pose, T *s_scratch, const grid::robotModel<T> *d_robotModel) {", True)
+        _gen_end_effector_index_check(self, "tracking_cost_fc")
         self.gen_add_code_line("tracking_cost<T, EE, ACCUMULATE>(s_out, s_x, s_u, s_x_des, s_u_des, s_ee_des, "
                                "s_Q, s_R, s_W, s_q_lower, s_q_upper, mu_q, s_qd_lower, s_qd_upper, mu_qd, "
                                "s_u_lower, s_u_upper, mu_u, s_end_effector_pose, s_scratch, d_robotModel);")
@@ -1731,6 +1752,7 @@ def gen_tracking_cost_preset(self):
             "const T fc_cost, const T *s_fc_ref, "
             "T *s_end_effector_pose, T *s_end_effector_pose_gradient, T *s_scratch, "
             "const grid::robotModel<T> *d_robotModel) {", True)
+        _gen_end_effector_index_check(self, "tracking_cost_gradient_fc")
         self.gen_add_code_line("tracking_cost_gradient<T, EE, ACCUMULATE>(s_qk, s_rk, s_x, s_u, s_x_des, s_u_des, s_ee_des, "
                                "s_Q, s_R, s_W, s_q_lower, s_q_upper, mu_q, s_qd_lower, s_qd_upper, mu_qd, "
                                "s_u_lower, s_u_upper, mu_u, s_end_effector_pose, s_end_effector_pose_gradient, s_scratch, d_robotModel);")
@@ -1760,6 +1782,7 @@ def gen_tracking_cost_preset(self):
             "const T fc_cost, "
             "T *s_R_nu_scratch, T *s_end_effector_pose_gradient, T *s_scratch, "
             "const grid::robotModel<T> *d_robotModel) {", True)
+        _gen_end_effector_index_check(self, "tracking_cost_hessian_fc")
         self.gen_add_code_line("// base composite: state block direct (honors ACCUMULATE), input block")
         self.gen_add_code_line("// into the NU-wide scratch — which must compose FRESH regardless (the")
         self.gen_add_code_line("// caller's ACCUMULATE is applied by the scatter below, not by the scratch).")
@@ -2644,6 +2667,7 @@ def gen_ee_pos_cost_kernel(self):
                            "const T *d_q, const T *d_p_des, const T *d_W, T *d_end_effector_pose, T *d_end_effector_pose_gradient, "
                            "const grid::robotModel<T> *d_robotModel, const int NUM_TIMESTEPS) {", True)
     gen_kernel_argument_checks(self, "ee_pos_cost_kernel", ['T', 'EE', 'MUJOCO_OUTPUT'])
+    _gen_end_effector_index_check(self, "ee_pos_cost_kernel")
     # Dynamic arena threaded as s_scratch into the caller-scratch cost inners (reused
     # serially across the value/gradient/hessian calls; the launch reserves the
     # gradient arena, which dominates). 16B aligned for the homogeneous-transform loads.
@@ -2684,9 +2708,11 @@ def gen_ee_pos_cost_kernel(self):
 def gen_barrier_kernel(self, base, count, var_offset):
     """`<base>_kernel` — one block/timestep value+grad+hess-diag for a barrier.
 
-    `count` bounded DOFs, reading the var slice at `var_offset`. Grad/hess are
-    written into standalone packed buffers (offset 0) since the Python surface
-    returns the per-DOF gradient/hessian-diagonal directly.
+    `d_var`, `d_lower` and `d_upper` hold `count` entries a sample: the bounded
+    variable itself, not the packed state. `var_offset` is where the variable
+    sits in the packed state, the default of the device functions; the kernel
+    does not use it, because every read here is on a sample's own view.
+    The gradient and Hessian diagonal are returned per entry.
     """
     N = str(count)
     self.gen_add_func_doc(base + "_kernel: value + grad + hess-diagonal per timestep",
@@ -2708,11 +2734,12 @@ def gen_barrier_kernel(self, base, count, var_offset):
     self.gen_add_end_control_flow()
     self.gen_add_sync()
     self.gen_add_code_line("const T *s_var = &d_var[size_t(k)*" + N + "]; const T *s_lo = &d_lower[size_t(k)*" + N + "]; const T *s_hi = &d_upper[size_t(k)*" + N + "];")
-    # value reads s_var[VAR_OFFSET + i]; we pass an offset-0 view, so call with VAR_OFFSET=0 semantics.
-    self.gen_add_code_line(base + "<T>(&d_out[k], s_var, s_lo, s_hi, mu, s_scratch);")
+    # The value function reads s_var[VAR_OFFSET .. VAR_OFFSET + COUNT) and its defaults are
+    # for the packed state [q; qd] (the velocity barrier defaults to VAR_OFFSET = NUM_POS).
+    # s_var is one sample of the caller's own array, so name both: the whole view, from 0.
+    self.gen_add_code_line(base + "<T, " + N + ", 0>(&d_out[k], s_var, s_lo, s_hi, mu, s_scratch);")
     self.gen_add_sync()
-    # grad/hess templates default VAR_OFFSET to the packed slice offset; we pass an
-    # offset-0 view of s_var and want offset-0 writes, so force both offsets to 0.
+    # The gradient and Hessian diagonal call the scalar helpers on the view directly.
     self.gen_add_parallel_loop("i", N)
     self.gen_add_code_line("d_grad[size_t(k)*" + N + " + i] = grid_plant_log_barrier_grad<T>(s_var[i], s_lo[i], s_hi[i], mu);")
     self.gen_add_code_line("d_hess_diag[size_t(k)*" + N + " + i] = grid_plant_log_barrier_hess<T>(s_var[i], s_lo[i], s_hi[i], mu);")

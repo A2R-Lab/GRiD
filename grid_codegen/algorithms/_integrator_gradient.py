@@ -1461,11 +1461,13 @@ def gen_integrator_gradient_kernel(self, compute_x_kp1=False, single_call_timing
             self.gen_add_end_control_flow()
         else:
             self.gen_kernel_load_inputs("q_qd_u",str(input_count))
-            _emit_mjx_input_convert()
             _emit_spill_pointers("0")
             self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
             self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
             self.gen_anti_licm_input_reload("q_qd_u", str(input_count), feedback_from="dAB", feedback_count=2 * n * 3 * n)
+            # On EVERY repetition: each one reloads the raw inputs, so a conversion
+            # ahead of the loop is undone before the device call reads them.
+            _emit_mjx_input_convert()
             _emit_device_call("0")
             self.gen_anti_licm_output_write("dAB", 2 * n * 3 * n)
             self.gen_add_end_control_flow()

@@ -26,7 +26,8 @@ def _emit_idsva_so_joint_dynamics_diag(self, out_name):
     the dqd2 block sits at NV^3 in ``out_name`` and the triple diagonal cell is
     NV^3 + vs*NV*NV + vs*NV + vs (the same cell under either index convention).
     Runs after any mimic fold, on the reduced slab, reading the reduced s_qd. Under
-    runtime_joint_dynamics f and w come from the table rows [nv+vs] and [2nv+vs].
+    runtime_joint_dynamics f and w come from the table rows [nv+vs] and [2nv+vs],
+    on every velocity slot (_jd_runtime).
     Byte-neutral for every sign-model or friction-free build.
     """
     if not self._jd_tanh_active():
@@ -34,8 +35,9 @@ def _emit_idsva_so_joint_dynamics_diag(self, out_name):
     NV = self.robot.get_num_vel()
     HAS_MIMIC = self.robot_has_mimic_joints()
     fb = self.robot.floating_base
+    RUNTIME = self._jd_runtime()
     fdiag = {}
-    for jid in range(self.robot.get_num_joints()):
+    for jid in (range(self.robot.get_num_joints()) if self.robot.robot_has_joint_friction() else ()):
         if fb and jid == 0:
             continue
         fr = float(self.robot.get_friction_by_id(jid))
@@ -48,11 +50,11 @@ def _emit_idsva_so_joint_dynamics_diag(self, out_name):
             vs = self.robot.get_joint_index_v(jid)
             alpha = 1.0
         fdiag[vs] = fdiag.get(vs, 0.0) + abs(alpha) * fr   # |alpha| f: _jd_alpha_fold
-    if not fdiag:
+    if not (fdiag or RUNTIME):
         return
-    RUNTIME = getattr(self, "runtime_joint_dynamics", False)
     w_vslot = self.get_friction_width_baked()
-    slots = sorted(fdiag.keys())
+    # a runtime table is read on EVERY slot: the setter can write friction where the URDF has none
+    slots = list(range(NV)) if RUNTIME else sorted(fdiag.keys())
     self.gen_add_sync()
     self.gen_add_code_line("// smooth friction second derivative: d2tau_dqd2 triple diagonal += -(2f/w^2) tanh(qd/w) sech^2(qd/w)")
     self.gen_add_parallel_loop("ind", str(len(slots)))

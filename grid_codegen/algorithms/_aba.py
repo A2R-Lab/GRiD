@@ -145,6 +145,46 @@ def _aba_jd_bias_term_cpp(self, jid):
     return " + ".join(terms)
 
 
+def _aba_jd_runtime_rest_cpp(self, vs, jid=None):
+    """runtime_joint_dynamics: the table terms of v-slot ``vs`` that the u-site
+    bias of body ``jid`` (_aba_jd_bias_term_cpp) does not carry, or "" on a baked
+    build. The setter can write damping or friction on a slot the URDF left at
+    zero, so every slot subtracts both; the URDF-nonzero terms stay inside the
+    u-site expression (an untouched table then reproduces the baked build bit
+    for bit) and these follow in a statement of their own, which subtracts an
+    exact zero until the table is written. ``jid=None`` (the floating root, a
+    slot of a multi-DoF joint) has no u-site term: both come from here."""
+    if not self._jd_runtime():
+        return ""
+    b = fr = 0.0
+    if jid is not None and _aba_jd_bias_term_cpp(self, jid):
+        b = float(self.robot.get_damping_by_id(jid)) if self.robot.robot_has_joint_damping() else 0.0
+        fr = float(self.robot.get_friction_by_id(jid)) if self.robot.robot_has_joint_friction() else 0.0
+    nv = self.robot.get_num_vel()
+    qd = "s_qd[" + str(vs) + "]"
+    terms = []
+    if b == 0.0:
+        terms.append("d_robotModel->d_joint_dynamics_params[" + str(vs) + "] * " + qd)
+    if fr == 0.0 and self._jd_tanh_active():
+        terms.append("d_robotModel->d_joint_dynamics_params[" + str(nv + vs)
+                     + "] * tanh(" + qd + " / d_robotModel->d_joint_dynamics_params[" + str(2 * nv + vs) + "])")
+    elif fr == 0.0:
+        terms.append("d_robotModel->d_joint_dynamics_params[" + str(nv + vs)
+                     + "] * static_cast<T>((" + qd + " > static_cast<T>(0)) - ("
+                     + qd + " < static_cast<T>(0)))")
+    return " + ".join(terms)
+
+
+def _aba_emit_jd_runtime_rest(self, lhs, vs, jid=None, guard=""):
+    """Emit ``lhs -= (rest);`` for the terms of _aba_jd_runtime_rest_cpp, if any."""
+    rest = _aba_jd_runtime_rest_cpp(self, vs, jid)
+    if rest:
+        if guard:
+            self.gen_add_code_line(guard + "{ " + lhs + " -= (" + rest + "); }")
+        else:
+            self.gen_add_code_line(lhs + " -= (" + rest + ");")
+
+
 def gen_aba_inner_floating(self):
     NJ = self.robot.get_num_joints()
     nv = self.robot.get_num_vel()
@@ -353,6 +393,10 @@ def gen_aba_inner_floating(self):
             self.gen_add_parallel_loop("col", "6")
             self.gen_add_code_line("int S_col = col < 3 ? col + 3 : col - 3;")
             self.gen_add_code_line("s_fb_cold[" + str(fbRhsOffset) + " + col] = s_tau[col] - s_temp[" + str(pAOffset) + " + S_col];")
+            # runtime_joint_dynamics: the six root slots have table entries like every other slot
+            for _root_slot in (range(6) if self._jd_runtime() else ()):
+                _aba_emit_jd_runtime_rest(self, "s_fb_cold[" + str(fbRhsOffset + _root_slot) + "]", _root_slot,
+                                          guard="if (col == " + str(_root_slot) + ") ")
             self.gen_add_end_control_flow()
             self.gen_add_sync()
             continue
@@ -370,6 +414,7 @@ def gen_aba_inner_floating(self):
         _jd_bias = _aba_jd_bias_term_cpp(self, jid)
         _jd_sub = (" - (" + _jd_bias + ")") if _jd_bias else ""
         self.gen_add_code_line("s_temp[" + str(uOffset + jid) + "] = s_tau[" + str(dof) + "]" + _jd_sub + " - static_cast<T>(" + str(S_sign) + ") * s_temp[" + str(pAOffset + jid6 + S_ind) + "] - dot_prod<T,6,1,1>(&s_temp[" + str(UOffset + jid6) + "], &s_temp[" + str(cOffset + jid6) + "]);")
+        _aba_emit_jd_runtime_rest(self, "s_temp[" + str(uOffset + jid) + "]", dof, jid)
         self.gen_add_end_control_flow()
         self.gen_add_sync()
 
@@ -894,10 +939,12 @@ def gen_aba_inner(self):
                     # (matches the scalar-D path and the canonical Featherstone ABA).
                     self.gen_add_serial_ops()
                     for k in range(3):
-                        _jd_bias = _aba_jd_bias_term_cpp(self, jid)
+                        # runtime_joint_dynamics: each slot of the block reads its own table row
+                        _jd_bias = "" if self._jd_runtime() else _aba_jd_bias_term_cpp(self, jid)
                         _jd_sub = (" - (" + _jd_bias + ")") if _jd_bias else ""
                         self.gen_add_code_line("s_temp[" + str(u3_off + k) + "] = s_tau[" + str(fblk[k]) + "]" + _jd_sub
                                                + " - s_temp[" + str(78*n + jid6 + k) + "];")
+                        _aba_emit_jd_runtime_rest(self, "s_temp[" + str(u3_off + k) + "]", fblk[k])
                     self.gen_add_end_control_flow()
                     self.gen_add_sync()
                     # UDinv = U(6x3) * Dinv(3x3) : col-major UDinv[6*c + r]
@@ -952,6 +999,7 @@ def gen_aba_inner(self):
                         pterm = "dot_prod<T,6,1,1>(S_skew, &s_temp[" + str(78*n + jid6) + "])"
                     self.gen_add_code_line("s_temp[" + str(96*n + jid) + "] = " + dterm + _aba_armature_term_cpp(self, _aba_vslot(self, jid)) + ";")
                     self.gen_add_code_line("s_temp[" + str(97*n + jid) + "] = s_tau[" + str(_tau_idx(jid)) + "]" + _jd_sub + " - " + pterm + ";")
+                    _aba_emit_jd_runtime_rest(self, "s_temp[" + str(97*n + jid) + "]", _tau_idx(jid), jid)
                     self.gen_add_end_control_flow()
                     self.gen_add_sync()
                     self.gen_add_parallel_loop("ind", "36")
@@ -982,6 +1030,7 @@ def gen_aba_inner(self):
                 _jd_bias = _aba_jd_bias_term_cpp(self, jid)
                 _jd_sub = (" - (" + _jd_bias + ")") if _jd_bias else ""
                 self.gen_add_code_line("  s_temp[" + str(97*n + jid) + "] = s_tau[" + str(jid) + "]" + _jd_sub + " - dot_prod<T,6,1,1>(S_skew, &s_temp[" + str(78*n + jid6) + "]); }")
+                _aba_emit_jd_runtime_rest(self, "s_temp[" + str(97*n + jid) + "]", jid, jid)
             self.gen_add_end_control_flow()
             self.gen_add_sync()
         else:
@@ -1022,6 +1071,8 @@ def gen_aba_inner(self):
                 _jd_bias = _aba_jd_bias_term_cpp(self, _pyjid)
                 if _jd_bias:
                     self.gen_add_code_line("if (jid == " + str(_pyjid) + ") { s_temp[97 * " + str(n) + " + jid] -= (" + _jd_bias + "); }")
+                _aba_emit_jd_runtime_rest(self, "s_temp[97 * " + str(n) + " + jid]", _pyjid, _pyjid,
+                                          guard="if (jid == " + str(_pyjid) + ") ")
             self.gen_add_end_control_flow()
             self.gen_add_sync()
         
