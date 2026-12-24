@@ -307,9 +307,11 @@ def _batch_params(params, q, num_bodies):
     """One inertial parameter vector for the whole batch, ``(W,)`` or ``(1, W)``,
     as ``(B, W)`` rows. Autograd sums the rows of the gradient back onto it, which
     is the gradient of the shared vector. Any other shape is left for the check."""
+    if q.ndim != 2:
+        raise RuntimeError(f"q must be a 2D tensor (batch, positions), got {tuple(q.shape)}")
     shape = tuple(getattr(params, "shape", ()))
     shared = len(shape) == 1 or (len(shape) == 2 and shape[0] == 1)
-    if shared and shape[-1] == 10 * num_bodies and hasattr(params, "expand") and q.ndim == 2:
+    if shared and shape[-1] == 10 * num_bodies and hasattr(params, "expand"):
         return params.expand(q.shape[0], shape[-1])
     return params
 

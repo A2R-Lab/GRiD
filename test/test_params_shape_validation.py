@@ -136,3 +136,14 @@ def test_shared_parameter_vector_gets_the_summed_gradient():
         shared = torch.zeros(shape, requires_grad=True)
         handle.inverse_dynamics_wrt_params(q, qd, shared).sum().backward()
         assert torch.equal(shared.grad.reshape(-1), rows.sum(0) * BATCH * NV)
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_torch_rejects_extra_state_axis_before_inferring_parameter_shape(method):
+    reached = []
+    handle = _torch_handle(reached)
+    q, = _arrays("torch", (1, BATCH, NQ))
+    rest = _arrays("torch", *[(BATCH, NV)] * (METHODS[method] - 1), (BATCH, WIDTH))
+    with pytest.raises(RuntimeError, match="q must be"):
+        getattr(handle, method)(q, *rest)
+    assert reached == []
