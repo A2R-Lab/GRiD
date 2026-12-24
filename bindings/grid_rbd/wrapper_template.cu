@@ -1426,8 +1426,6 @@ extern "C" int grid_rbd_tool_fext(long long ctx_id, const T* q, const T* wrench,
                    cudaMemcpyDeviceToHost) != cudaSuccess) return grid_rbd_fail(5);
     return force_output.clear() == cudaSuccess ? 0 : grid_rbd_fail(5);
 }
-#else
-extern "C" int grid_rbd_tool_fext(const T*, const T*, int, const T*, T*, int) { return 3; }
 #endif
 // [[unit: end]]
 
@@ -1511,8 +1509,6 @@ extern "C" int grid_rbd_contact_fext(long long ctx_id, const T* q, const T* f_c,
                    cudaMemcpyDeviceToHost) != cudaSuccess) return grid_rbd_fail(5);
     return force_output.clear() == cudaSuccess ? 0 : grid_rbd_fail(5);
 }
-#else
-extern "C" int grid_rbd_contact_fext(const T*, const T*, T*, int) { return 3; }
 #endif
 // [[unit: end]]
 

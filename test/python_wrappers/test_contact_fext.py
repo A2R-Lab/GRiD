@@ -138,6 +138,10 @@ def go2_subset_contact():
 
 def test_contact_fext_floating_dynamics_only_subset_matches_host_map(go2_subset_contact):
     h = go2_subset_contact
+    assert h._runner.has_contact_fext
+    assert not h._runner.has_tool_fext
+    with pytest.raises(NotImplementedError, match="enable_tool"):
+        h.tool_fext(np.zeros((1, h.nq)), np.zeros((1, 6)))
     frames = h.contact_frames
     assert [f["name"] for f in frames] == _GO2_FEET
     assert h._runner.num_contact_frames == len(_GO2_FEET)

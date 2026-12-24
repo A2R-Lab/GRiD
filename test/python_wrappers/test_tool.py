@@ -140,8 +140,8 @@ def test_tool_fext_matches_host_map(iiwa_tool, samples):
     """tool_fext (world-aligned tip wrench -> joint-local f_ext) matches an independent
     host recomputation from RBDReference's world FK, is nonzero only on the attach body,
     and shifts inverse_dynamics torques when fed as f_ext."""
-    if not getattr(iiwa_tool._runner, "has_tool_fext", False):
-        pytest.skip("this .so predates tool_fext (stale cache); rebuild with force_rebuild=True")
+    assert iiwa_tool._runner.has_tool_fext
+    assert not iiwa_tool._runner.has_contact_fext
     ref = _oracle()
     NB = iiwa_tool.num_bodies
     jid = int(iiwa_tool._resolve_ee_jids(_LEAF)[0])
