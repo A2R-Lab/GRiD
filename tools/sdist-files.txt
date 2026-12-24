@@ -54,6 +54,7 @@ external/URDFParser/SpatialAlgebra.py
 external/URDFParser/URDFParser.py
 external/URDFParser/__init__.py
 external/URDFParser/errors.py
+external/URDFParser/wellformed.py
 grid_codegen/GRiDCodeGenerator.py
 grid_codegen/__init__.py
 grid_codegen/_algo_profiles.py
