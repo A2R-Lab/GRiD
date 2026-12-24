@@ -108,6 +108,7 @@ The cache root is ``grid_rbd.default_cache_dir()``, by default
    ├── bykey/<input_key>          # stage-1 pointer -> content key
    ├── objects/<unit>-<key>.o     # per-unit object cache (multi-unit build)
    └── store/<content_key>/
+       ├── requests/<input_key>   # record for this build request
        ├── grid.cuh
        ├── wrapper.cu             # the fenced wrapper source of truth
        ├── wrapper_common.cuh     # + wrapper_<unit>.cu: the units nvcc compiles
@@ -160,6 +161,10 @@ content-key inputs are unchanged, the build reuses the library. See
   another are refused, even when they agree with each other. So is an entry
   written before the entry was recorded; registering it again links it from
   the cached objects.
+* The checks find stale, damaged and copied files, not records edited by hand to
+  match a replaced library. ``get_robot`` checks the library and its record and
+  does not read the generated sources; ``register_robot`` does. When in doubt,
+  register with ``force_rebuild=True``.
 
 These environment variables are part of the input key (the list is
 ``grid_codegen/env_knobs.py``):
@@ -450,8 +455,8 @@ arena does not fit.
 What a build contains
 ---------------------
 
-Use :py:meth:`~grid_rbd.RobotHandle.capabilities` of the NumPy handle to
-inspect a build.
+Use :py:meth:`~grid_rbd.RobotHandle.capabilities` to inspect a build. The JAX
+and PyTorch handles have the same method with the same result.
 For example, ``handle.capabilities()["world_wrench_jacobian"]["built"]``
 reports whether the generated header enabled this operation. It can be
 enabled by ``inverse_dynamics`` without appearing in the list of requested

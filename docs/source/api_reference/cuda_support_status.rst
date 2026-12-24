@@ -44,6 +44,10 @@ holds for each row of the ABI table. The ``f_ext`` column is the row's own
 field, the force argument of the kernel. Which handle has a public method,
 and what that method accepts, is under :ref:`python-backend-interfaces`.
 What each handle differentiates is under :ref:`differentiation-by-handle`.
+A ``no`` in the twin column does not mean that a method ignores the MuJoCo
+convention: ``fk_batched``, ``contact_fext``, ``tool_fext``,
+``forward_dynamics_parameter_gradient`` and the two ``*_wrt_params`` convert
+without a twin of their own.
 
 .. list-table:: Native registration of the operations in the ABI table
    :header-rows: 1
@@ -279,12 +283,9 @@ Integration schemes:
   RK4) do not compile for a robot with a spherical joint or for a MuJoCo
   twin. MuJoCo-convention integration supports Euler and semi-implicit Euler
   only.
-* ``plant_step_hessian`` supports Euler and semi-implicit Euler on fixed and
-  floating bases, and the build must include ``fdsva_so``.
-* The momentum cost uses the full ``2*NV`` tangent-state gradient and a
-  Gauss-Newton Hessian, and requires ``dccrba``.
-* ``fk_batched`` is a single-leaf pose helper. It is not generated for
-  spherical models or models with more than 32 joints.
+* The scheme limits of ``plant_step_hessian`` and the momentum cost are on
+  :doc:`../user_guide/algorithms/integrators_and_plant`, and the model limits of
+  ``fk_batched`` on :doc:`../user_guide/algorithms/kinematics`.
 
 .. _python-backend-interfaces:
 
@@ -365,9 +366,7 @@ How to interpret availability
    * - Case
      - Meaning
    * - Absent interface
-     - A ``No`` above. The framework handles have no ``fk_batched``. The
-       NumPy handle has the regressor and not the framework method
-       ``inverse_dynamics_wrt_params``.
+     - A ``No`` above.
    * - Not built
      - The method exists, and its operation was not selected for this robot
        artifact. Check the artifact's operations as described on
@@ -383,16 +382,9 @@ How to interpret availability
 Differences between the handles
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-* ``fk_batched`` is on the NumPy handle only.
 * ``plant_step_hessian`` on the JAX and PyTorch handles runs through the
   NumPy handle on concrete arrays and returns a framework array. It has no
   derivative rule there, and a traced or gradient-carrying call raises.
-* First-order differentiation (``torch`` ``backward``, ``jax.grad`` and
-  ``vjp``) runs the analytic gradient kernels through ``custom_vjp`` and
-  ``autograd.Function``. Higher-order differentiation through them is not
-  provided. The second-order tensors (``idsva_so``, ``fdsva_so``, the
-  explicit Hessians) are values, not operators that compose under autograd.
-  See :doc:`../user_guide/python/differentiation`.
 * ``inverse_dynamics_wrt_params``, ``forward_dynamics_wrt_params`` and
   ``forward_dynamics_parameter_gradient`` are on the JAX and PyTorch handles.
   They are local sensitivities of the compiled model, not parameterized
@@ -400,7 +392,8 @@ Differences between the handles
 * ``inverse_dynamics_wrt_params`` and ``forward_dynamics_wrt_params`` take an
   optional link-frame ``f_ext``. A world-fixed load
   (``wrench_convention="mujoco_world_com"``) raises ``NotImplementedError``
-  on both.
+  on both. Under the MuJoCo convention on a floating base they, and
+  ``forward_dynamics_parameter_gradient``, take no load at all.
 * ``xfrc_to_link_wrench`` and the three ``world_wrench_*`` methods run on the
   device on all three handles. In MuJoCo coordinates on a floating base the
   three ``world_wrench_*`` methods raise ``NotImplementedError`` on the JAX
@@ -409,7 +402,6 @@ Differences between the handles
   handles run through the NumPy handle on concrete arrays and return a
   framework array. ``contact_fext`` and ``tool_fext`` there also run through
   the NumPy handle and return a NumPy array.
-* ``capture`` is on the PyTorch handle only.
 
 .. _differentiation-by-handle:
 
@@ -533,19 +525,13 @@ Not covered by a byte-level assertion:
 Shared-Memory Fallbacks
 -----------------------
 
-A generated kernel keeps its scratch in shared memory when that fits the
-target budget, and otherwise moves buffers to the global workspace (see
-:doc:`../user_guide/cuda/resource_tier_system`). The default target is
-96 KiB:
+A kernel whose scratch does not fit the shared-memory target moves buffers to
+the global workspace. :doc:`../user_guide/cuda/resource_tier_system` describes
+the placements and :doc:`../contributing/cuda_validation` how to set the target.
+The selection depends on robot dimensions, base type and topology, never on a
+robot's name.
 
-.. code-block:: bash
-
-   GRID_CUDA_TARGET_SHARED_MEM_BYTES=98304
-
-Set a lower target to test the fallback paths. Set a higher one only when the
-deployment GPU supports that much dynamic shared memory. Before a launch the
-runtime compares the request with the device limit. The selection depends on
-robot dimensions, base type and topology, never on a robot's name.
+.. _known-limits:
 
 Known limits
 ------------
@@ -561,8 +547,95 @@ Known limits
   opt-in (``GRID_CUDA_FLOATING_SECOND_ORDER_ENABLE_FDSVA=1``) and outside
   the release receipt. The documented failing cases are iiwa14, rizon4 and
   gen3. The receipt checks the composed step Hessian separately.
-* FDSVA-SO on ``g1_floating`` needs a spilling placement under the sm_120
-  limit of about 100 KiB; the generator selects it.
+* Examples of launch limits on an RTX 5090 follow. The table is partial.
+  A call missing from the table may also exceed the limit. Base type,
+  precision, build options and GPU all matter. Reducing the batch size
+  cannot reduce the shared memory required by one block.
+  See :ref:`troubleshooting-calls-and-launches`.
+
+  In particular, ``plant_step_gradient`` also exceeds 101,376 bytes on
+  floating ``go2`` in float64 and on ``h1_2`` in either precision.
+  On ``h1_2`` in float64, ``integrator_gradient`` exceeds the limit too.
+  On ``h2_plus`` in float64, even ``forward_dynamics`` and ``minv``
+  exceed it.
+
+  .. list-table::
+     :header-rows: 1
+     :widths: 30 14 56
+
+     * - Robot and kernel
+       - Precision
+       - Request and alternative
+     * - ``g1`` floating, ``plant_step_gradient``
+       - float32
+       - 286,864 bytes of shared memory per block; the limit is 101,376. Call
+         ``integrator_gradient``, which returns the same matrices and fits.
+     * - ``h2_plus`` floating, ``plant_step_gradient`` and
+         ``integrator_gradient``
+       - float32
+       - 1,544,688 and 165,120 bytes. No first-order step gradient of this robot
+         fits.
+     * - ``g1`` floating and ``h1_2``, ``plant_step``
+       - float64
+       - 104,736 bytes on ``g1`` and up to 170,560 on ``h1_2``. Call
+         ``integrator``, which takes the same step.
+     * - ``h2_plus``, ``plant_step``
+       - both
+       - 199,696 bytes or more. In float32, use ``integrator`` for the same
+         step. In float64 both calls exceed the limit.
+     * - ``h1_2``, ``com_cost``
+       - float64
+       - Up to 146,544 bytes. ``com`` returns the position and Jacobian from which
+         you can form the cost.
+     * - ``h2_plus``, ``com_cost``
+       - both
+       - 160,976 bytes or more. As above.
+     * - ``h1_2`` floating, ``end_effector_pose_hessian``
+       - float64
+       - 110,384 bytes. No alternative in double precision.
+     * - ``h1_2`` fixed, ``crba``
+       - float64
+       - The thread stacks take 32.0 GB of device memory at the shared and lite
+         tiers, whatever the thread count, so the launch succeeds only on an
+         otherwise empty 32 GB card. The shipped launch table selects the
+         shared tier. At the minimal tier they take 20.9 GB.
+* Second-order forward dynamics (``fdsva_so``) loses digits in single precision.
+  The errors below are relative to the largest entry of a block; small entries of
+  the block can be wrong in every digit.
+
+  .. list-table::
+     :header-rows: 1
+     :widths: 34 66
+
+     * - Robot and states
+       - Error in float32
+     * - ``iiwa14``, 512 random states
+       - Above our strict bound of 6e-5 in 389. The worst is 1.1e-3, about three
+         correct digits.
+     * - ``g1`` floating, 24 states with zero torque
+       - Above the bound in all 24: up to 33 times it, and 51 times in the MuJoCo
+         convention.
+     * - The same at a quarter of the speed
+       - Up to 132 times, and 659 times in the MuJoCo convention, which is 3.9 %
+         of the largest entry.
+
+  An unloaded floating robot is the bad case: the terms cancel, and the error
+  does not shrink with them. The first-order results were inside the bound on the
+  test states. Build with ``dtype="float64"`` for this operation on such robots;
+  that build is itself an alpha feature (first item). Other robots were not
+  measured.
+* ``osc_inertia`` in single precision degrades near a singular pose, such as a
+  straight elbow. On ``iiwa14``, poses within about 0.03 rad of one can exceed the
+  bound, and within 0.003 rad the error can be larger than the result. Regularise the task matrix
+  there, or use ``dtype="float64"``.
+* ``plant_step_hessian`` allocates its output buffer on its first call, and a
+  workspace on robots that need one. Both are
+  sized by ``max_batch_size``, not by the batch of the call. On ``g1`` in float32
+  with ``max_batch_size=2784`` they take 29.6 GiB, and with the rest the call needs
+  more than a 32 GB card has. It is then refused at every batch size, with
+  ``rc=4`` and ``a device scratch allocation failed``, and the first buffer stays
+  allocated until the context closes. Register the robot again with a smaller
+  ``max_batch_size``. Other methods of the handle keep working.
 * Run Compute Sanitizer on a supported GPU and driver before treating a
   fallback path as sanitizer-clean.
 * The best tier depends on register pressure and occupancy. Measure on the

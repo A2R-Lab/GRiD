@@ -12,6 +12,53 @@ repository. Everything below describes the packaged A2R-Lab releases.
 
 ## Unreleased
 
+**Before running older builds.** Some generated kernels in 0.7.7 reserve
+too little shared memory. A call can corrupt a result or cause a CUDA error.
+Rebuild registered robots, prepared artifacts and standalone headers before
+using the affected calls. Restart processes that loaded the old code.
+
+Examples found in regenerated 0.7.7 headers include the following floating
+robots. This list does not cover every model or build option.
+
+| Model | Precision | Calls with undersized reservations |
+|---|---|---|
+| g1 | float64 | `plant_step` |
+| h1_2 | float64 | `plant_step`, `com_cost` |
+| h2_plus | float32 | `plant_step`, `com_cost` |
+| h2_plus | float64 | `plant_step`, `com_cost`, `ee_pos_cost` |
+
+For builds with `runtime_transform=True`, also rebuild before using
+`osc_inertia`, `idsva_so` or `fdsva_so`. Exposure depends on the selected
+tier. Some devices already refuse a launch. With the corrected sizes,
+more calls can exceed the device limit. For example, on h2_plus in
+float64, both `plant_step` and `integrator` exceed 101,376 bytes per block.
+
+**Migrating force inputs.** With `output_convention="mujoco"`, `tool_fext`
+and `contact_fext` now take MuJoCo positions and return world-frame
+`xfrc_applied` rows at the centres of mass. Build with `inverse_dynamics`
+as well as the appropriate tool or contact option. If you converted the
+old link-frame result explicitly, remove that conversion. Leaving it in
+place can silently apply the wrong load.
+
+```python
+# 0.7.7 workaround with an attached tool and a MuJoCo handle
+rows = h.tool_fext(q_standard, wrench)
+a = h.forward_dynamics(qpos, qvel, u, f_ext=rows, wrench_convention="grid_link_origin")
+
+# 0.7.8 with the same tool and handle convention
+rows = h.tool_fext(qpos, wrench)
+a = h.forward_dynamics(qpos, qvel, u, f_ext=rows)
+```
+
+Remove any `link_wrench_to_xfrc` around those outputs too. Recompute rows
+at each new position. A position derivative holds the supplied rows fixed in
+their own frame, so derivatives can differ between conventions even when
+the applied forces agree at that position. Existing callers supplying their
+own link-frame loads can still specify `wrench_convention="grid_link_origin"`.
+
+For frame methods, omit `target_jid` or use `None` for the generated
+default. An explicit `target_jid=-1` now raises an error.
+
 - Fixed a crash in `inverse_dynamics_gradient` and `forward_dynamics_gradient`
   for floating robots with very few bodies at `TIER_MINIMAL`. A loop over bodies
   ran five steps too far and read past shared memory. It is reproduced with one

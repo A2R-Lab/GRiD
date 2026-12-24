@@ -155,9 +155,9 @@ The site is Sphinx (``pydata_sphinx_theme``) under ``docs/source/`` plus the
 cover page under ``docs/landing/``:
 
 * Homepage text and first-screen navigation: ``docs/source/index.rst``.
-* Install, examples, CUDA status, validation and benchmark pages:
-  ``docs/source/user_guide/``; API landing text:
-  ``docs/source/api_reference/index.rst``.
+* Installation, Python, algorithm and CUDA pages: ``docs/source/user_guide/``.
+  API pages and the support matrix: ``docs/source/api_reference/``. Validation,
+  benchmark and generator pages: ``docs/source/contributing/``.
 * Add a new page to the nearest ``.. toctree::`` so Sphinx includes it. When a
   page moves or is merged, add its old path to ``docs/site_moves.json``
   (read by ``docs/build_site.py``) so published links keep working. When a

@@ -30,9 +30,10 @@ and the threads per block of each algorithm are performance choices that
 depend on the robot and the GPU. Measured choices are stored in
 ``grid_assets/launch_configs/<robot>/<gpu>.json``. The generator bakes the
 matching file into the header, and the host launchers and the Python handles
-take their defaults from it. If the GPU architecture has no matching file,
-the Python build tries the default profile. Missing entries use conservative
-settings. A handle can also load a profile at run time with ``apply_profile_overlay``.
+take their defaults from it. The repository has tables for one GPU, the RTX
+5090 (``rtx5090_sm120``), and six robots. On another architecture the build uses
+that robot's RTX 5090 table: the results are correct and the settings are not
+tuned for your GPU. Missing entries use conservative settings. A handle can also load a profile at run time with ``apply_profile_overlay``.
 
 **Checkout-only · GPU.** Run from the repository root to autotune a robot
 and write the override.
@@ -66,6 +67,44 @@ on a quiet GPU.
 To share a configuration, open a pull request that adds the one file. The
 checklist is in `grid_assets/launch_configs/README.md
 <https://github.com/A2R-Lab/GRiD/blob/main/grid_assets/launch_configs/README.md>`_.
+
+.. _requested-and-actual-threads:
+
+Requested and actual thread count
+---------------------------------
+
+A thread count is a request, whether it comes from ``set_threads_per_block(n)``,
+a launch profile or the table baked into the build. Each compiled kernel has a
+limit, ``maxThreadsPerBlock``, which follows from its launch bound and its
+register use. A request above the limit is lowered to the limit at launch. This
+happens without a warning, on the three Python handles and in the C++ host
+wrappers, and no call reports the count that ran. It is the smaller of the
+request and the limit.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 46 54
+
+   * - Read
+     - Value
+   * - ``handle.threads_per_block``
+     - The request set with ``set_threads_per_block``, unchanged by the limit;
+       ``-1`` when none is set.
+   * - ``handle.capabilities()[method]["threads"]``
+     - The request baked into the build, or ``None`` without a tuned entry.
+   * - ``handle.capabilities()[method]["max_threads"]``
+     - The limit of the standard kernel at its baked tier, or ``None`` where it
+       is not reported.
+
+``set_threads_per_block`` replaces the count of every kernel of the handle's
+context, and ``set_threads_per_block(0)`` returns to the baked counts. Every
+count computes the same quantity (:ref:`repeatability`); which is fastest
+depends on the kernel, the robot and the GPU. To
+compare thread counts, keep the requests at or below ``max_threads``: above it
+the same launch is repeated.
+
+A kernel that you launch from your own CUDA code is not lowered. The GPU refuses
+a launch above the limit (:ref:`troubleshooting-calls-and-launches`).
 
 .. _baked-launch-profile:
 

@@ -56,7 +56,9 @@ The rule set
      - none
    * - ``runtime offset``
      - 16 numbers (a 4x4 column-major SE(3) transform) or none; the target
-       joint index must be in ``[0, num_joints)``
+       joint id must be from 0 to ``num_bodies - 1``. The frame methods take
+       ``None`` for the default end effector and refuse ``-1``, and
+       ``reference_frame`` must be one of its three values
      - ``offset``, ``target_jid``
      - orthonormality of the rotation block
    * - ``scalar``
@@ -64,6 +66,12 @@ The rule set
        integrator kind is validated by name on every surface
      - none
      - finiteness, ``dt > 0``
+
+Joint ids count joints, mimic joints included, not configuration entries, so on
+a robot with mimic joints they go past ``nq``. A bad ``target_jid`` or
+``reference_frame`` raises ``ValueError`` before any launch on the three handles.
+``params`` of the two ``*_wrt_params`` is ``(B, 10*num_bodies)``; PyTorch also
+takes one vector for the whole batch.
 
 An ``nq``-wide ``qd``, ``qdd`` or ``u`` on a floating or spherical model is
 refused: with a hint that names ``nv`` on the NumPy and JAX surfaces, and by
@@ -88,15 +96,16 @@ Where each surface enforces the rules
      - ``check_array_2d`` in the pybind core for every array: 2D, last
        dim, same batch, ``batch >= 1``; ``batch > max_batch`` is the C ABI's
        rc 2
-     - ``ValueError`` (shape), ``RuntimeError`` (``max_batch``, rc codes)
+     - ``ValueError`` (shape, ``max_batch``), ``RuntimeError`` (rc codes)
    * - torch
-     - none: a CPU tensor, a non-contiguous tensor or a wrong dtype is
-       refused (the op never copies an input)
+     - Native ops require contiguous CUDA tensors of the handle dtype.
+       Some Python methods prepare a copy before calling the native op.
      - ``grid_torch_check`` per tensor (CUDA, contiguous, dtype, 2D, last
        dim); ``grid_torch_batch`` (``1 <= B <= max_batch``);
        ``grid_torch_check_rows`` for every operand after the leading one
        (inside the shared input pack, so no op can skip it); ``f_ext`` batch
-     - ``RuntimeError`` (``TORCH_CHECK``)
+     - ``RuntimeError`` (``TORCH_CHECK``) or ``ValueError`` for Python checks
+       such as the shape of ``params``
    * - JAX
      - ``jnp.asarray(x, dtype)`` in ``_prep_2d`` / ``_prep_plant``; device
        placement is XLA's
@@ -105,12 +114,24 @@ Where each surface enforces the rules
        call is covered too): ``GRID_RBD_FFI_VALIDATE_2D`` on the leading
        operand, ``GRID_RBD_FFI_VALIDATE_ROWS`` on every other one,
        ``1 <= B <= max_batch``
-     - ``ValueError`` (Python), ``XlaRuntimeError`` (native)
+     - ``ValueError`` (Python), ``TypeError`` (incompatible shapes during
+       conversion), ``jax.errors.JaxRuntimeError`` (native)
+
+On PyTorch the methods composed on the host (``plant_step_hessian``,
+``f_ext_gradient``, ``xfrc_gradient``, ``link_wrench_to_xfrc`` and the derivatives
+under a world-fixed load) follow the NumPy row: they cast and copy, and return
+on the device of the first argument. The ``world_wrench_*`` methods and
+``xfrc_to_link_wrench`` can also accept non-contiguous inputs.
+
+Put all JAX inputs on the GPU explicitly when using arrays committed to
+a CPU. For example, use ``jax.device_put(x, jax.devices("gpu")[0])``. A
+CPU dispatch can fail with "No FFI handler registered".
 
 The native checks are the contract. The Python checks run first to give a
 clearer message. An empty batch is refused on NumPy and PyTorch (``batch
-must be >= 1``). On JAX it returns an empty result, because XLA removes a
-zero-sized custom call and no handler runs.
+must be >= 1``). On JAX, XLA can remove a zero-sized custom call and return
+an empty result. Methods that convert world loads first can reject an
+empty batch before that happens. Use at least one sample on every backend.
 
 ``test/test_operand_validation_table.py`` checks the classification against
 the ABI table, so a new algorithm cannot add an unlisted operand.

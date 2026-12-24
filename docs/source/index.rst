@@ -8,9 +8,9 @@ dynamics, kinematics, collisions and analytical derivatives in batches.
   :doc:`try a bundled robot <user_guide/getting_started/first_result>`.
   Inspect the model on CPU or check dynamics on a CUDA GPU.
 * :doc:`Generate a header <user_guide/cuda/codegen>` to call GRiD from your own kernel.
-* :ref:`Upgrading from 0.7.6 <upgrading-from-0-7-6>` covers rebuilding robots
-  and updating the MuJoCo converters. For older code, also check the
-  :doc:`second-order field order <user_guide/getting_started/migrating_to_0_7_6>`.
+* :ref:`Upgrading from 0.7.7 <upgrading-from-0-7-7>` covers the one rebuild of
+  every robot and the changed C++ calls. The sections after it cover older
+  versions.
 * :doc:`Troubleshooting <user_guide/getting_started/troubleshooting>` explains the
   errors of a build, a launch and a full GPU.
 
@@ -73,7 +73,8 @@ binary does not.
 
 Complete, copy-paste examples for the Python surfaces are in the
 :ref:`quickstart <landing-quickstart>` below; the header-only path is on
-:doc:`user_guide/cuda/codegen`.
+:doc:`user_guide/cuda/codegen`. The :doc:`glossary <user_guide/glossary>`
+defines the terms of this site.
 
 What you get per robot
 ----------------------
@@ -94,7 +95,8 @@ What you get per robot
 * Collisions: self- and environment-collision checks with covering-sphere
   or native-primitive representations and coarse-to-fine evaluation in CUDA.
 * Conventions: Pinocchio by default; MuJoCo-convention values and
-  derivatives on fixed and floating bases (``handle.mujoco.<op>``).
+  derivatives on fixed and floating bases. See
+  :doc:`user_guide/python/mjx_convention` for the methods on ``handle.mujoco``.
 
 The test suites compare generated CUDA with CPU references and record GPU
 results in signed receipts. See :doc:`validation <contributing/cuda_validation>`
@@ -125,16 +127,18 @@ architecture. A runtime context carries the device arena, the streams and the
 model tables, so several isolated pipelines can share one GPU, one handle can
 swap inertial parameters at run time, and autograd refuses to differentiate a
 model that changed under it. GRiD targets a single GPU, from embedded
-Jetson-class devices to desktop cards, with one artifact per architecture. The
-tested deployment platform of this release is Linux x86_64; see
-:doc:`compatibility and known limitations <user_guide/getting_started/compatibility>`.
+Jetson-class devices to desktop cards, with one artifact per architecture. Each
+release is tested on Linux x86-64 with an RTX 5090. The Jetson AGX Orin has a
+test receipt for version 0.7.0;
+:doc:`compatibility and known limitations <user_guide/getting_started/compatibility>`
+lists what ran on each.
 
 .. _landing-quickstart:
 
 Quickstart
 ----------
 
-Start with :doc:`First result <user_guide/getting_started/first_result>`.
+Start with :doc:`Quick start <user_guide/getting_started/first_result>`.
 For collisions, the :ref:`go2 walkthrough <go2-first-run>` has a URDF, Python script and CUDA source to download.
 Inspect the robot on CPU, then compute self-clearance on the GPU and check
 the minimum independently in NumPy using the same world centres.

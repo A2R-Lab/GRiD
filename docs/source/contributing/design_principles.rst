@@ -4,7 +4,8 @@ Algorithm design principles
 This page states the rules that every generated algorithm follows and the
 reasons for them. The mechanics are on :doc:`codegen_architecture` (the
 emission layers) and :doc:`../user_guide/cuda/resource_tier_system` (tiers,
-placement parameters and the exposed constants). The procedure for a new
+placement parameters and the exposed constants). How work is spread over the
+threads of a block is on :doc:`parallelism_patterns`. The procedure for a new
 algorithm is :doc:`adding_an_algorithm`.
 
 Audience and entry points
@@ -279,9 +280,9 @@ Diagnostic tools
 * ``test/diagnostics/tier_baseline.py`` measures registers, shared memory
   and spill per algorithm and robot. The shipped picks came from an RTX 5090
   (sm_120) run. Its report is a local file.
-* ``test/diagnostics/tier_instantiation_smoke.py`` checks that the nine
-  single-overload kernels compile at all three tiers and that 17
-  ``static_assert`` statements hold for the per-tier sizes.
+* ``test/diagnostics/tier_instantiation_smoke.py`` checks that the
+  single-overload kernels compile at all three tiers and that the per-tier
+  sizes satisfy its ``static_assert`` statements.
 * ``gen_declare_shared_arena`` and its ``tier_workspace_expr`` keyword, in
   ``grid_codegen/helpers/_code_generation_helpers.py``, declare an arena
   that follows the tier.

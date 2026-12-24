@@ -10,8 +10,8 @@
 # cudaEvent-timed repeats after warm-up. The exit status is non-zero when the
 # correctness check fails. The CUDA architecture comes from GRID_CUDA_ARCH
 # ("120", "12.0", "sm_120" or "compute_120"), else from nvidia-smi, else the
-# generator's default of 86. --header PATH skips the Python generation step and
-# builds against that header (nvcc is then the only tool the script runs).
+# generator's default of 86. --header PATH skips the generation step and builds
+# against that header.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -35,19 +35,8 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-# Architecture: the same override and detection order as grid_codegen/cuda_env.py.
-arch_digits() {
-    if [ -n "${GRID_CUDA_ARCH:-}" ]; then
-        echo "$GRID_CUDA_ARCH" | sed -e 's/^sm_//' -e 's/^compute_//' -e 's/\.//g'
-    elif command -v nvidia-smi >/dev/null 2>&1 &&
-         cap="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d '[:space:]')" &&
-         [ -n "$cap" ]; then
-        echo "$cap" | sed 's/\.//g'
-    else
-        echo 86
-    fi
-}
-ARCH="sm_$(arch_digits)"
+ARCH="sm_$("$PY" -c 'import sys; from grid_codegen.cuda_env import detect_cuda_arch; print(detect_cuda_arch(sys.argv[1]))' \
+    "${GRID_CUDA_ARCH:-}")"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT

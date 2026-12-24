@@ -285,8 +285,9 @@ Thread-count assumptions
 
 Each generated header defines ``MAX_PERF_LEVEL_THREADS``, computed from the
 robot's parallel width, rounded up to a warp and capped at 512. It is 352
-for iiwa14 and 288 for go2 fixed. The host wrappers launch with
-``dim3(MAX_PERF_LEVEL_THREADS, 1, 1)`` by default.
+for iiwa14 and 288 for go2 fixed. It is the thread count of an algorithm
+without a tuned entry (``launch_cfg<GRID_ALGO_*>::THREADS``). A host wrapper
+takes its thread count as an argument.
 
 The constant is a suggestion. Every ``X_inner`` computes one timestep
 block-cooperatively with block-stride loops (``gen_add_parallel_loop``
@@ -298,11 +299,13 @@ i += blockDim.x*blockDim.y)``), so any block size that fits is correct.
 ``grid_rbd_set_threads_per_block`` in the C ABI). A smaller block is slower
 at the same batch size, because the work per block is constant.
 
-Each ``X_kernel`` is emitted with
-``__launch_bounds__(tier_max_threads<RESOURCE_TIER>())``. That bound is what
-``grid_rbd_kernel_max_threads`` reports and what the baked thread count is
-clamped against. Only the integrator family uses ``MAX_PERF_LEVEL_THREADS``
-as its bound.
+A kernel with a resource tier is emitted with
+``__launch_bounds__(tier_max_threads<RESOURCE_TIER>())``. The integrator
+kernels and ``plant_step_gradient_kernel`` use ``MAX_PERF_LEVEL_THREADS`` as
+their bound. The cost, barrier and world-wrench kernels, ``plant_step_kernel``
+and ``ee_pose_fk_batched_kernel`` have none. The limit that a launch must
+respect is ``maxThreadsPerBlock`` of the compiled kernel, which register use can
+put below the bound (:ref:`requested-and-actual-threads`).
 
 Target batch sizes
 ~~~~~~~~~~~~~~~~~~
@@ -344,20 +347,19 @@ The descriptor table has a sibling: ``grid_codegen/abi_specs.py`` (the
 ``ABI_SPECS`` rows) transcribes every C-ABI body of the Python binding
 (signature, packing, qdd/f_ext routing, launch template shape, output
 buffer/size, mjx-twin variance), and ``grid_codegen/wrapper_body_gen.py``
-emits six checked-in generated regions of
+emits these checked-in regions of
 ``bindings/grid_rbd/wrapper_template.cu`` from those rows:
 
-1. the ``extern "C"`` algorithm bodies (30+ functions),
-2. the ``grid_rbd_kernel_max_threads`` introspection branch table,
-3. all 30 ``grid_rbd_<algo>_mujoco`` twin bodies,
-4. the JAX FFI handlers,
-5. the torch op bodies,
-6. the torch op table.
+* the ``extern "C"`` algorithm bodies and their ``grid_rbd_<algo>_mujoco``
+  twins,
+* the ``grid_rbd_kernel_max_threads`` branch table and the kernel attributes
+  of each build family,
+* the JAX FFI handlers, the torch op bodies and the torch op table,
+* the world-wrench bodies, their JAX handlers and their torch ops.
 
-``grid_codegen/wrapper_plant_gen.py`` emits the remaining two generated
-regions, the JAX plant tail and the torch plant tail, for eight
-``BEGIN/END GENERATED`` regions in all. The regions live between those
-markers in the checked-in file; never hand-edit inside them. To change a
+``grid_codegen/wrapper_plant_gen.py`` emits the JAX and the torch plant tail.
+Each region lies between ``BEGIN GENERATED`` and ``END GENERATED`` markers in
+the checked-in file; never hand-edit inside them. To change a
 generated body, edit the spec row (or the emitter) and regenerate::
 
     .venv/bin/python -m grid_codegen.wrapper_body_gen          # rewrite
@@ -373,7 +375,7 @@ hand-written.
 
 The same table also drives the numpy Runner's pybind surface:
 ``grid_codegen/core_body_gen.py`` emits the generated region of
-``bindings/src/_core.cpp``, the 61 spec-backed value/gradient/second-order
+``bindings/src/_core.cpp``, the spec-backed value, gradient and second-order
 methods plus their ``has_*_mujoco`` accessors, from each row's
 ``inputs``/``py_out_dims``/``py_rc3_msg``/``py_twin_guard`` fields
 (``-m grid_codegen.core_body_gen`` to regenerate, ``--check`` gated by

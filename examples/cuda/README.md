@@ -1,52 +1,61 @@
 # Writing your own CUDA kernel against the generated GRiD header
 
-GRiD's value is the generated `grid::` CUDA it emits from a URDF. The
-high-level `grid_rbd` Python wrapper hides that CUDA; this directory shows how to
-call it yourself, which is what you do when you fuse GRiD dynamics into your own
-MPC/RL/controls kernel.
+GRiD writes a CUDA header, `grid.cuh`, for your robot. The `grid_rbd` Python
+package hides it; this directory shows how to call it from your own kernel, as
+you do when you fuse GRiD dynamics into an MPC, learning or control kernel.
 
-The notebook [`../notebooks/08_inline_cuda.ipynb`](../notebooks/08_inline_cuda.ipynb)
-is the tutorial version of this directory: it generates `grid.cuh`, writes a
-small kernel, compiles it with `nvcc` inline, and validates vs `RBDReference`,
-all in one *Run All*. This directory is the fuller, scripted walkthrough.
-
-The flagship walkthrough uses `inverse_dynamics` (the RNEA, the simplest
-algorithm) on the fixed-base KUKA iiwa14 (7 DoF). Everything here compiles and
-runs on an RTX 5090 (`sm_120`) and is numerically validated against the
-`RBDReference` numpy oracle.
-
-## Files
-
-| file | what it is |
+| File | What it is |
 |------|------------|
-| `inverse_dynamics_kernel_example.cu` | the flagship: three hand-written kernels (`_device`, `_inner`, batched) |
-| `idsva_so_host_example.cu` | a heavy second-order kernel (`idsva_so`) via the host function (`grid::idsva_so<T, ...>`) |
-| `fused_control_step/` | the deep tutorial: a computed-torque control step fused into one kernel around `grid::inverse_dynamics_device`, checked and timed against the host-function path (`build_and_time.sh`) |
-| `validate.py` / `validate_so.py` | diff the examples' output against the `RBDReference` oracle |
-| `build_and_validate.sh` | generate, compile, run and validate both examples, end to end |
-| `wrapper_types.md` | the `_inner`, `_device`, `_kernel`, host function and batch surface tour |
+| `build_and_validate.sh` | generates, compiles, runs and validates the two programs below |
+| `inverse_dynamics_kernel_example.cu` | three hand-written kernels around `inverse_dynamics`: `_device`, `_inner`, and a batch |
+| `idsva_so_host_example.cu` | a second-order algorithm called from the host |
+| `validate.py`, `validate_so.py` | compare the printed results with the `RBDReference` numpy reference |
+| `fused_control_step/` | a computed-torque control step fused into one kernel, compared with the host-function path |
+
+Both programs use the fixed-base KUKA iiwa14 in float32. The notebook
+[`08_inline_cuda`](../notebooks/08_inline_cuda.ipynb) runs the first one step by
+step from Python.
 
 ## Quickstart
 
 ```bash
-# from the repo root
 bash examples/cuda/build_and_validate.sh
 ```
 
-That prints the RNEA torques from each kernel and a per-block relative error vs
-the oracle (`worst rel_err ≈ 2.7e-07` on this box, float32, tol 1e-4).
+It prints the torques of each kernel and the relative error of each block against
+the reference (tolerance 1e-4; 1e-3 for the second-order tensors). `PYTHON`,
+`NVCC` and `GRID_CUDA_ARCH` override the interpreter, the compiler and the
+architecture.
+
+## Choose a layer
+
+The header offers an algorithm at up to four layers, each built on the one before:
+
+| Layer | Runs | You provide | Use it to |
+|---|---|---|---|
+| `<algo>_inner` | in your kernel | every scratch buffer, and `s_XImats` filled by `load_update_XImats_helpers` | share scratch between several algorithms in one kernel |
+| `<algo>_device` | in your kernel | inputs and outputs in shared memory, and the arena at launch | call one algorithm from your own kernel; the default choice |
+| `<algo>_kernel` | as a launch | packed device buffers and the launch | launch a batch while you own the buffers and copies |
+| `<algo>`, no suffix | on the host | a `gridData` with the host arrays filled | call one algorithm from host code |
+
+Not every algorithm has every layer, and a few names differ (the second-order device
+function is `idsva_so_device`). The comment at the top of `grid.cuh` lists the
+functions of your header with their signatures.
+
+A batch is not a layer of its own. GRiD computes one state per block and never
+splits a robot across blocks. `_kernel` and the host function loop over the batch
+themselves; around `_device` or `_inner` you write that loop (step 5).
 
 ## Step by step
 
-### 0. Generate the header for your robot (one command)
+### 0. Generate the header
 
 ```bash
 grid-generate grid_assets/robots/iiwa14.urdf --algorithm-list inverse_dynamics -o grid.cuh   # or your own URDF
 ```
 
-`--algorithm-list` restricts codegen to the kernels you need (smaller header,
-faster `nvcc`). `build_and_validate.sh` runs this command. More commands are in
-[`../codegen/README.md`](../codegen/README.md).
+`--algorithm-list` restricts the header to the kernels you need, which makes
+`nvcc` faster. More commands are in [`../codegen/README.md`](../codegen/README.md).
 
 ### 1. Include it
 
@@ -54,95 +63,76 @@ faster `nvcc`). `build_and_validate.sh` runs this command. More commands are in
 #include "grid.cuh"   // everything lives in namespace grid::
 ```
 
-The header vendors GLASS (the SIMT linalg backend) inline, so
-`-I GLASS/include` is not strictly required; we pass it anyway for parity with
-the test harness. `gpuErrchk` / `gpuErrchkKernel` are defined inside `grid.cuh`.
+The header is self-contained and needs no other include path. Compile it with the
+flags that `python -m grid_codegen.nvcc_flags` prints. `gpuErrchk` is defined in it.
 
-### 2. Reserve dynamic shared memory via the emitted macro
+### 2. Reserve dynamic shared memory
 
-Each algorithm emits a `*_DYNAMIC_SHARED_MEM_BYTES<T>()` macro giving the dynamic
-shared-memory arena size its kernels need. Grep your generated header for the
-exact name. For `inverse_dynamics` the emitted names are:
+Each algorithm has macros for the size of its shared-memory arena:
 
-| macro | used by |
+| Macro | Used by |
 |-------|---------|
-| `grid::INVERSE_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T>()` | the generated `_kernel` and its host launcher |
-| `grid::INVERSE_DYNAMICS_DEVICE_DYNAMIC_SHARED_MEM_BYTES<T>()` | the `_device` auto-scratch wrapper |
+| `grid::INVERSE_DYNAMICS_DEVICE_DYNAMIC_SHARED_MEM_BYTES<T>()` | a kernel of yours that calls `inverse_dynamics_device` |
+| `grid::INVERSE_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T>()` | the generated `inverse_dynamics_kernel`; larger, because it also holds the inputs and outputs |
 
-The macro prefix matches the algorithm's verbose function name, so the
-`inverse_dynamics` kernels are reserved with
-`INVERSE_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES`. Most algorithms follow the same
-rule (`FORWARD_DYNAMICS_`, `INVERSE_DYNAMICS_GRADIENT_`,
-`END_EFFECTOR_POSE_`, …); a handful keep their established proper names
-(`MINV_`, `ABA_`, `CRBA_`, `IDSVA_SO_`, …). When in doubt, grep the header you
-generated for `_DYNAMIC_SHARED_MEM_BYTES`.
+The prefix is the algorithm's name in capitals. Grep the header for
+`_DYNAMIC_SHARED_MEM_BYTES` to see them all.
 
-### 3. Write the kernel: two surfaces, pick one
+### 3. Write the kernel
 
-`grid::inverse_dynamics_device<T>(...)` is the easy surface. It declares the
-`extern __shared__` arena, carves out `s_vaf`/`s_XImats`/`s_temp`/linalg scratch,
-runs `load_update_XImats_helpers`, then the inner. You hand it shared-memory
-inputs/outputs only:
+With `_device` you hand over inputs and outputs in shared memory. The function
+carves its scratch out of the arena and fills `s_XImats` itself:
 
 ```cpp
 grid::inverse_dynamics_device<T>(
     s_c, s_q, s_qd, s_qdd, d_robotModel, /*d_f_ext=*/nullptr, gravity);
 ```
 
-Launch reserves `grid::INVERSE_DYNAMICS_DEVICE_DYNAMIC_SHARED_MEM_BYTES<T>()`.
-
-`grid::inverse_dynamics_inner<T>(...)` gives full control. It does no scratch
-management: you place every buffer, so you can share `s_XImats` with other
-fused algorithm calls. You must (1) lay out the scratch, (2) call
-`grid::load_update_XImats_helpers<T>(...)`, (3) call the inner:
+With `_inner` you place every buffer, fill `s_XImats`, then call:
 
 ```cpp
 __shared__ T s_vaf[18*grid::NUM_JOINTS];     // v/a/f, 6 each per body
-__shared__ T s_XImats[72*grid::NUM_JOINTS];  // 6x6 transform + inertia
-__shared__ T s_temp[6*grid::NUM_JOINTS];     // RNEA helper scratch
-grid::load_update_XImats_helpers<T>(s_XImats, s_q, /*topo=*/nullptr, d_robotModel, s_temp);
+__shared__ T s_XImats[72*grid::NUM_JOINTS];  // 6x6 transform + inertia per body
+__shared__ T s_temp[6*grid::NUM_JOINTS];     // helper scratch
+grid::load_update_XImats_helpers<T>(s_XImats, s_q, /*s_topology_helpers=*/nullptr, d_robotModel, s_temp);
 __syncthreads();
 grid::inverse_dynamics_inner<T>(
     s_c, s_vaf, s_q, s_qd, s_qdd, s_XImats,
     /*s_topology_helpers=*/nullptr, s_temp, /*d_f_ext=*/nullptr, gravity);
 ```
 
-`s_topology_helpers` is `nullptr` here because `grid::TOPOLOGY_HELPERS_COUNT == 0`
-for iiwa14; robots that need it allocate `TOPOLOGY_HELPERS_COUNT` ints and fill them
-with `load_update_XImats_helpers` (or the fill loop the kernels use). The count is
-`(not serial) * (5n + 1) + (not identical S) * n` with `n = max(NUM_POS, NUM_JOINTS)`:
-zero for a serial chain whose joints all turn about +Z (iiwa14), `n` for a serial chain
-with any other cardinal or skew axis (a three-joint +Z, -Z, +X arm: 3; rizon4: 7), and
-`5n + 1` more when the tree branches (go2, g1). Whenever the count is nonzero the
-`_inner` functions read the block, so a consumer must pass a filled one; a header
-generated with `DEBUG_MODE=True` asserts the pointer is not null at the top of every
-helper-reading `_inner`. `grid::TOPOLOGY_HELPERS_T_COUNT<T>()` is the block's footprint
-in T elements, for arenas sized in T from the `*_SHARED_MEM_COUNT` constants.
+These sizes are for a fixed base. The comment above each function in the header gives
+the sizes for your robot. A buffer that is too small corrupts its neighbour without
+an error, and per-body buffers must not be sized by `NUM_VEL`.
 
-See `wrapper_types.md` for when to reach for `_inner` vs `_device` vs `_kernel`
-vs the host function.
+`s_topology_helpers` holds `grid::TOPOLOGY_HELPERS_COUNT` ints that describe the
+tree and the joint axes. The count is `(not serial) * (5n + 1) + (not identical S) * n`
+with `n = max(NUM_POS, NUM_JOINTS)`: zero for a serial chain whose joints all turn
+about +Z (iiwa14), `n` for a serial chain with any other axis (a three-joint +Z, -Z,
++X arm: 3; rizon4: 7), and `5n + 1` more when the tree branches (go2, g1). When it is
+nonzero, pass a block that `load_update_XImats_helpers` has filled. A header generated
+with `DEBUG_MODE=True` asserts that the pointer is not null. In an arena sized in T
+from the `*_SHARED_MEM_COUNT` constants, reserve `grid::TOPOLOGY_HELPERS_T_COUNT<T>()`
+elements for it.
 
-### 4. Initialise the header, register the smem, launch, check errors
+### 4. Initialise, register, launch, check
 
-The header needs its streams created and its kernels' dynamic shared-memory
-attributes registered once, before the first launch. Two spellings:
+The header needs its streams, and the shared memory of the kernels you launch
+registered once before the first launch:
 
 ```cpp
-// (a) aggregate — simplest; registers (and so compiles) EVERY kernel in the header
+// (a) every kernel in the header
 cudaStream_t *streams = grid::init_grid<T>();
 
-// (b) per algorithm — register only what you launch (what the test runners do)
+// (b) only what you launch
 cudaStream_t *streams = grid::init_grid_streams<T>();
 gpuErrchk(grid::init_grid_kernel_attr_inverse_dynamics_checked<T>());
 ```
 
-The examples here use (a): their headers were generated with a one-entry
-`algorithm_list`, so "every kernel" is the one. With a full-profile header
-prefer (b). A translation unit compiles every kernel it address-takes, so
-`init_grid<T>()` makes compile time and RAM scale with the whole header rather
-than with what you call. The per-algorithm twins are named
-`init_grid_kernel_attr_<algo>_checked<T>()` (grep your header). The *Compile
-time and footprint* section of the codegen tutorial on the site has the levers.
+A program compiles every kernel it registers, so (a) makes the compile time and
+memory grow with the whole header. It is fine for the headers of
+`build_and_validate.sh`, which hold one algorithm each; with a larger header use
+(b), as `fused_control_step/` does.
 
 Your own kernel is not in the header, so register its shared memory yourself:
 
@@ -150,79 +140,74 @@ Your own kernel is not in the header, so register its shared memory yourself:
 gpuErrchk(cudaFuncSetAttribute(my_kernel,
     cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem_bytes));
 my_kernel<<<1, threads, smem_bytes>>>(...);
-gpuErrchk(cudaPeekAtLastError());     // catches launch-config failures
-gpuErrchk(cudaDeviceSynchronize());   // catches in-kernel faults
+gpuErrchk(cudaPeekAtLastError());     // a refused launch
+gpuErrchk(cudaDeviceSynchronize());   // a fault inside the kernel
 ```
 
-Register the opt-in dynamic shared memory before launching, or the launch fails
-with `cudaErrorInvalidValue`. Always check `cudaGetLastError`
-(`cudaPeekAtLastError`) after the launch: a refused launch computes nothing and
-leaves the output buffer as it was, zeros in a fresh buffer, which reads as a
-wrong answer. This is the most common error when writing against GRiD kernels.
+Always check after the launch. A launch without the registration is refused with
+`cudaErrorInvalidValue`, computes nothing and leaves the output buffer as it was,
+which reads as a wrong answer. This is the most common error when writing against
+GRiD kernels.
 
-Keep `threads <= grid::MAX_PERF_LEVEL_THREADS`; at the default tier the kernels
-carry `__launch_bounds__` at that cap (`grid::tier_max_threads<TIER>()` for
-another tier), and launching wider is an invalid config. One warp (32) is
-sufficient for a 7-DoF arm.
+Keep `threads <= grid::MAX_PERF_LEVEL_THREADS`, or `grid::tier_max_threads<TIER>()`
+for another tier; a generated kernel refuses a wider launch. One warp (32) is
+enough for a 7-DoF arm. `grid::<ALGO>_SUGGESTED_THREADS` is the smallest multiple of
+32 that covers the widest loop of an algorithm; a fused kernel takes the largest
+over the algorithms it calls.
 
-### 5. Batched: one block per robot/timestep
-
-GRiD runs one problem per block and never splits one robot across blocks. To
-process a batch of `B` states, launch `B` blocks; block `k` handles timestep
-`k`, with a grid-stride loop so the kernel is correct for `B > gridDim.x`:
+### 5. Batch: one block per state
 
 ```cpp
 my_batched_kernel<<<B, threads, smem_bytes>>>(d_cB, d_qB, d_qdB, d_qddB, B, ...);
 ```
 
-The single-block design scales without further work: the batched kernel wraps
-the same `_device` call in a `for (k = blockIdx.x; k < B; k += gridDim.x)` loop.
+Inside, wrap the same call in `for (int k = blockIdx.x; k < B; k += gridDim.x)`, so
+the kernel is also correct when `B` is larger than the grid.
 
-## Second-order example (the other end of the layering)
+## Calling an algorithm from the host
 
-`idsva_so_host_example.cu` runs `idsva_so` (analytical second-order inverse
-dynamics: `d2tau/dq`, `d2tau/dqd`, `d2tau/dvdq`, `dM/dq`) through the generated
-host function (`grid::idsva_so<T, ...>`, unsuffixed; there is no `_host`
-symbol). This is the layer for calling a heavy algorithm while GRiD owns the
-`gridData`, the host-device memcpy, the L2-pinned `d_workspace`, and the
-launch. It validates block-by-block at `worst rel_err ≈ 2.7e-6` (float32,
-tol 1e-3). Its header uses the fixed-base second-order token:
+The host function copies the inputs in, launches the generated kernel and copies
+the results out. It is the layer for an algorithm you only want to call, above all a
+second-order one, whose workspace it also manages. `idsva_so_host_example.cu` shows
+the whole life cycle: `init_grid`, `init_robotModel`, `init_gridData`, the call,
+`close_grid`.
 
-```python
-gen_all_code(algorithm_list=["idsva_so_body_frame"], output_path="grid_so.cuh")
+```cpp
+grid::idsva_so_body_frame<T>(
+    hd_data, d_robotModel, /*d_f_ext=*/nullptr, gravity, num_timesteps,
+    block_dimms, thread_dimms, streams);
 ```
 
-See `wrapper_types.md` for why a heavy kernel wants the host function while
-your own fused kernel wants `_inner`/`_device`.
+Template arguments after `T` select variants, and their order differs between
+algorithms. For `inverse_dynamics` they are `USE_QDD_FLAG`, `USE_COMPRESSED_MEM`,
+the data kind, `MUJOCO_OUTPUT` (a `bool`) and `RESOURCE_TIER` (an `int`). A `bool` in
+the place of the tier, or a tier in the place of the flag, does not compile, and the
+message lists the order. `fused_control_step/` calls it with the first two set.
 
-## Fused control step (the deep tutorial)
+The result of `idsva_so_body_frame` is four `NV x NV x NV` blocks back to back:
+`d2tau_dqdq`, `d2tau_dvdq`, `d2tau_dvdv` and `dM_dq`.
 
-`fused_control_step/fused_control_step.cu` is the kernel this directory's
-surfaces exist for: one block per state runs a PD term, GRiD's inverse
-dynamics (`grid::inverse_dynamics_device`) and an Euler step on shared-memory
-operands, with no launch or host round trip between the stages. The same
-step through the generated host function `grid::inverse_dynamics<T, ...>`
-(copies in, kernel, copies out, host loops around it) is the layered
-reference; the binary checks the two agree to 1e-4 relative and reports
-the median cudaEvent time of each.
+## Fused control step
+
+`fused_control_step/fused_control_step.cu` computes a PD term, inverse dynamics and
+an Euler step in one kernel, on shared-memory operands, with no launch or host copy
+between them. The same step through the host function is the reference; the program
+fails unless the two agree to 1e-4 relative, and then times both.
 
 ```bash
 bash examples/cuda/fused_control_step/build_and_time.sh --batch 256 --repeats 200 [--json out.json]
+bash examples/cuda/fused_control_step/build_and_time.sh --correctness-only    # no timing, for a shared GPU
 ```
 
-The script registers the one generated kernel it launches through
-`init_grid_kernel_attr_inverse_dynamics_checked` and the fused kernel's
-arena by hand (spelling (b) above). The tutorial page on the site walks
-through the kernel in build order; the measured ratio belongs to the
-release measurements page, not to this README.
+The [tutorial on the site](https://a2r-lab.org/GRiD/docs/user_guide/cuda/fused_cuda_control_step.html)
+builds the kernel up in order, and the measured times are on the release
+measurements page.
 
-## Adapting to another robot / algorithm
+## Another robot or algorithm
 
-1. Change the URDF in the `grid-generate` command (and add `-f` for a
-   floating base; then `q` is length `NUM_JOINTS` while `qd`/`qdd`/torques are
-   length `NUM_VEL`, and you load via the floating helpers; see
-   `test/cuda_equivalents/cuda_equivalence_runner.cu` for the floating pattern).
-2. Add your algorithm(s) to `algorithm_list`.
-3. Grep the new header for the algorithm's `*_DYNAMIC_SHARED_MEM_BYTES` macro and
-   `void <algo>_inner(` / `_device(` signatures, because buffer order can differ
-   per algorithm. Update the kernel accordingly.
+1. Change the URDF in the `grid-generate` command, and add `-f` for a floating base.
+   `q` is then `NUM_POS` wide while velocities, accelerations and torques are `NUM_VEL`
+   wide; `test/cuda_equivalents/cuda_equivalence_runner.cu` shows the floating pattern.
+2. Change `--algorithm-list`.
+3. Read the signatures and the arena macro in the new header, because the buffer order
+   differs per algorithm, and update the kernel.

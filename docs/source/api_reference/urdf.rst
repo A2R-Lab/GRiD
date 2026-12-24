@@ -223,9 +223,22 @@ Where the built model differs from the file
 Parse options and errors
 ------------------------
 
+* A file that is not well-formed XML raises ``URDFParseError`` with the line and
+  column, before any robot is built. So does a model whose links do not form one
+  tree: several root links, a loop, a link declared twice, or a joint that names
+  a link the file does not declare. Without collision geometry the reader also accepts an
+  undeclared namespace prefix, blank space before ``<?xml ...?>`` and ``--``
+  inside a comment.
+* A revolute, continuous, prismatic or helical joint without ``<axis>`` raises.
+  The URDF default of ``1 0 0`` is not applied, so write the axis.
 * ``strict_inertial=True`` rejects a missing or degenerate ``<inertial>``
   on a moving body with ``URDFParseError``. Root, base and dummy links are
   exempt. The default keeps parsing and warns.
+* Through 0.7.7 a damaged file could load as a robot with fewer joints and no
+  message. If a file that you have used is refused now, repair it, register the
+  robot again, compare its joints with the ones you expect, and recompute
+  results that came from a robot without them. ``grid_rbd.describe_model`` checks
+  a file without a GPU.
 * A parse failure raises; ``parse`` does not return ``None``. The typed
   exceptions are in ``errors.py``: ``URDFParseError``,
   ``UnsupportedJointTypeError`` and ``MimicResolutionError``. Missing files,
@@ -268,8 +281,8 @@ The accessor families below take ``XXX`` as one of:
    # A single object by its ID or by its name as defined in the URDF
    get_XXX_by_id(lid) # jid for joints 
    get_XXX_by_name(name)
-   # A list of the objects that occur in the given bfs level
-   get_XXX_by_bfs_level(name)
+   # A list of the objects that occur in the given bfs level (get_S_by_bfs_level has no s)
+   get_XXXs_by_bfs_level(level)
    # A list of the object ordered by their IDs or by their names as defined in the URDF
    # Note: The base link/inertia exists at index -1 and so will appear at the beginning of the list
    get_XXXs_ordered_by_id(reverse = False)

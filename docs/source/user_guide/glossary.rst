@@ -30,10 +30,10 @@ defined here.
       fits the target.
 
    ``_inner`` / ``_device`` / ``_kernel`` / host
-      The four generated layers of an algorithm: the computational core,
-      which places no scratch; the ``__device__`` function that owns scratch
-      placement; the ``__global__`` batch entry point; and the host wrapper
-      that performs the host-device copies
+      The three public layers of an algorithm are the ``__device__`` function
+      that owns scratch placement, the ``__global__`` batch entry point and
+      the host wrapper that performs the host-device copies. ``_inner`` is the
+      computational core underneath
       (:doc:`../contributing/codegen_architecture`).
 
    mjx / twin / pin

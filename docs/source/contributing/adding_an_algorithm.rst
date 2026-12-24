@@ -165,8 +165,8 @@ Step-by-step recipe (worked example: ``fdsva_so``)
 
       template <typename T, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER, bool MUJOCO_OUTPUT = false>
       __global__ void fdsva_so_kernel(/*...*/) {
-          __shared__ T s_temp[fdsva_so_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>() / sizeof(T)];
-          // ... allocate s_inputs, s_outputs ...
+          extern __shared__ unsigned char s_arena[];   // FDSVA_SO_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>() bytes
+          // ... carve s_inputs, s_outputs and s_temp out of s_arena ...
           for (int k = blockIdx.x; k < NUM_TIMESTEPS; k += gridDim.x) {
               // ... load inputs ...
               fdsva_so_device<T, ...>(/* placement flags chosen per RESOURCE_TIER */);

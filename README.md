@@ -8,6 +8,89 @@
 
 GRiD is a GPU-accelerated library for robot dynamics, kinematics and collisions with analytical derivatives and Hessians.
 
+## Quick start
+
+You need Linux on x86-64 and Python 3.10 or later to install GRiD and inspect a robot. To compute on the GPU you also
+need an NVIDIA GPU with its driver, the [CUDA Toolkit](https://developer.nvidia.com/cuda-downloads) (`nvcc` on your
+`PATH`) and g++. We test Ubuntu 24.04, Python 3.12, CUDA Toolkit 13.2, g++ 13.3 and an RTX 5090. CUDA 12 toolkits are untested.
+
+**1. Install**
+
+```sh
+python3 -m venv .venv && . .venv/bin/activate
+python -m pip install 'grid-rbd==0.7.7'
+```
+
+**2. Check the install on the CPU** (seconds, no compiler)
+
+```python
+from grid_rbd import example_urdf
+from grid_rbd.conventions import built_geometry
+
+model = built_geometry(example_urdf("go2"), preview_sphere_resolution_m=0.075)
+desc = model["descriptor"]
+print(desc["nq"], desc["nv"], len(model["spheres"]))
+```
+
+This prints `12 12 52`: the position width, the velocity width and the number of spheres that cover the robot. A warning
+about links without inertia comes first and is expected here.
+
+**3. Compute on the GPU**
+
+```python
+import numpy as np
+import grid_rbd
+
+robot = grid_rbd.load_robot(grid_rbd.example_urdf("iiwa14"))  # or the path of your own URDF
+q = np.full((4, robot.nq), 0.5, np.float32)                   # a batch of four states
+qd = np.zeros((4, robot.nv), np.float32)
+qdd = np.ones((4, robot.nv), np.float32)                      # the accelerations we ask for
+u = robot.inverse_dynamics(q, qd, qdd)                        # joint torques that produce them
+print(robot.forward_dynamics(q, qd, u)[0])                    # those torques give back ones
+```
+
+The first load compiles the robot, which takes a few minutes. Later loads take seconds.
+
+The [quick start page](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/first_result.html) continues from here: your own
+robot checked against a CPU reference, a gradient with JAX, where compiled robots are stored, and what to do when the first build fails.
+
+### Python guide
+See [the robot handle](https://a2r-lab.org/GRiD/docs/user_guide/python/robot_handle.html),
+[installation](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/installation.html) and
+[troubleshooting](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/troubleshooting.html).
+The [go2 walkthrough](https://a2r-lab.org/GRiD/docs/user_guide/cuda/collisions.html#go2-first-run)
+computes sphere clearance for two poses and checks it against NumPy.
+Deep tutorial: [gradient descent through GRiD with plain JAX](https://a2r-lab.org/GRiD/docs/user_guide/python/jax_ik_gradient_descent.html)
+(`examples/python/ik_gradient_descent.py`).
+
+### Header-only CUDA
+[Generate a header on CPU](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/installation.html#header-only-use)
+from the packaged iiwa14, then include `grid.cuh` in your own kernels. Use `nvcc` with the flags
+printed by `python -m grid_codegen.nvcc_flags`. The compiled program runs without Python.
+
+See [Generate CUDA for a robot](https://a2r-lab.org/GRiD/docs/user_guide/cuda/codegen.html) and
+[`examples/cuda/`](https://github.com/A2R-Lab/GRiD/tree/main/examples/cuda).
+Deep tutorial: [fuse dynamics into your own kernel](https://a2r-lab.org/GRiD/docs/user_guide/cuda/fused_cuda_control_step.html)
+(`examples/cuda/fused_control_step/`, checked and timed against the host-function path).
+
+### Checkout, containers and upgrades
+For development and the full collection of sample URDFs, work from a checkout: `git clone --recursive
+https://github.com/A2R-Lab/GRiD.git && cd GRiD && bash install/base_install.sh && source .venv/bin/activate`.
+
+A Docker image with grid-rbd, `jax[cuda12]`, a cu128 torch wheel and the generated iiwa14 header is published as
+`ghcr.io/a2r-lab/grid:<version>` (`install/docker/Dockerfile`; run with `--gpus all`). A conda recipe
+(`install/environment.yml`) and a uv recipe are on the
+[installation](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/installation.html) page; neither is tested.
+
+GRiD is alpha software. Upgrading to 0.7.8 requires one rebuild of every compiled robot.
+[Upgrading from 0.7.7](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/installation.html#upgrading-from-0-7-7)
+has the steps for this release, and the pages it links to have those for older ones. The
+[changelog](https://github.com/A2R-Lab/GRiD/blob/main/CHANGELOG.md) lists every change, and the
+[compatibility page](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/compatibility.html)
+the RTX 5090 and Jetson Orin receipts with their recorded versions, test scope and environments.
+
+## What GRiD generates
+
 ![The GRiD package ecosystem: a user's URDF goes through URDFParser to the code generator (built on GLASS) and RBDReference, producing CUDA C++ with NumPy, JAX, and PyTorch wrappers; benchmarks and tests, backed by pytest-gpu-proof and external oracles, produce validated outputs and performance benchmarks.](https://raw.githubusercontent.com/A2R-Lab/GRiD/main/docs/imgs/GRiD.png)
 
 GRiD generates optimized, robot-specific CUDA C++ from a URDF: rigid-body dynamics, kinematics, their analytical
@@ -25,69 +108,9 @@ The full documentation is the website, <https://a2r-lab.org/GRiD/>: installation
 [How do I…?](https://a2r-lab.org/GRiD/docs/how_do_i.html) index, API reference, release measurements and contributing.
 This README points to it.
 
-Install the current [PyPI release](https://pypi.org/project/grid-rbd/). GRiD is alpha
-software. [Upgrading from 0.7.6](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/installation.html#upgrading-from-0-7-6)
-requires rebuilding robots and updating standalone MuJoCo converter calls.
-If you use `idsva_so`, switch positional unpacking to named fields when upgrading from
-0.7.5. Two same-shaped derivative blocks changed places. See the
-[0.7.6 migration guide](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/migrating_to_0_7_6.html)
-and [changelog](https://github.com/A2R-Lab/GRiD/blob/main/CHANGELOG.md). The
-[compatibility page](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/compatibility.html)
-lists the RTX 5090 and Jetson Orin receipts with their recorded versions, test scope and environments.
 The [original ICRA 2022 paper](https://a2r-lab.org/publication/grid/)
 describes the implementation preserved in the archival [robot-acceleration/GRiD](https://github.com/robot-acceleration/GRiD)
 repository; it does not describe the feature set or the performance of this release.
-
-## Try GRiD on CPU
-
-Install the package in a fresh Python environment. The wheel includes two robots.
-
-```sh
-python -m pip install 'grid-rbd==0.7.7'
-```
-
-Inspect the fixed-base go2 without compiling CUDA.
-
-```python
-from grid_rbd import example_urdf
-from grid_rbd.conventions import built_geometry
-
-model = built_geometry(example_urdf("go2"), preview_sphere_resolution_m=0.075)
-desc = model["descriptor"]
-print(desc["nq"], desc["nv"], len(model["spheres"]))
-```
-
-Expect `12 12 52` for the position width, velocity width and preview sphere count.
-
-### Python wrappers
-With an NVIDIA GPU and CUDA toolkit, try [First result](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/first_result.html)
-to check forward dynamics on both bundled robots. The [go2 walkthrough](https://a2r-lab.org/GRiD/docs/user_guide/cuda/collisions.html#go2-first-run)
-computes sphere clearance for two poses and checks it against NumPy.
-
-See [the robot handle](https://a2r-lab.org/GRiD/docs/user_guide/python/robot_handle.html) and
-[installation](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/installation.html), and
-[troubleshooting](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/troubleshooting.html) for build, memory and launch errors.
-Deep tutorial: [gradient descent through GRiD with plain JAX](https://a2r-lab.org/GRiD/docs/user_guide/python/jax_ik_gradient_descent.html)
-(`examples/python/ik_gradient_descent.py`).
-
-### Header-only CUDA
-[Generate a header on CPU](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/installation.html#header-only-use)
-from the packaged iiwa14, then include `grid.cuh` in your own kernels. Use `nvcc` with the flags
-printed by `python -m grid_codegen.nvcc_flags`. The compiled program runs without Python.
-
-See [Generate CUDA for a robot](https://a2r-lab.org/GRiD/docs/user_guide/cuda/codegen.html) and
-[`examples/cuda/`](https://github.com/A2R-Lab/GRiD/tree/main/examples/cuda).
-Deep tutorial: [fuse dynamics into your own kernel](https://a2r-lab.org/GRiD/docs/user_guide/cuda/fused_cuda_control_step.html)
-(`examples/cuda/fused_control_step/`, checked and timed against the host-function path).
-
-Installation needs no GPU or compiler. Registering a robot compiles its CUDA on a machine with a compatible NVIDIA
-GPU, CUDA toolkit and C++17 host compiler; the first load takes minutes and later loads reuse the cache. For development and the full collection of sample URDFs, work from a checkout: `git clone --recursive
-https://github.com/A2R-Lab/GRiD.git && cd GRiD && bash install/base_install.sh && source .venv/bin/activate`.
-
-A Docker image with grid-rbd, `jax[cuda12]`, a cu128 torch wheel and the generated iiwa14 header is published as
-`ghcr.io/a2r-lab/grid:<version>` (`install/docker/Dockerfile`; run with `--gpus all`). A conda recipe
-(`install/environment.yml`) and a uv recipe are on the
-[installation](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/installation.html) page; neither is tested in CI.
 
 ## Where things are documented
 
@@ -96,8 +119,8 @@ A Docker image with grid-rbd, `jax[cuda12]`, a cu128 torch wheel and the generat
 | Everyday tasks, index of everything | [How do I…?](https://a2r-lab.org/GRiD/docs/how_do_i.html) |
 | Python API (`register_robot`/`load_robot`, backends, env knobs, fp64 alpha) | [the robot handle](https://a2r-lab.org/GRiD/docs/user_guide/python/robot_handle.html) · [JAX and PyTorch](https://a2r-lab.org/GRiD/docs/user_guide/python/jax_and_pytorch.html) · [building and caching](https://a2r-lab.org/GRiD/docs/user_guide/getting_started/building_and_caching.html) |
 | `grid-generate` CLI, the generated header, debug/print helpers | [Generate CUDA for a robot](https://a2r-lab.org/GRiD/docs/user_guide/cuda/codegen.html) |
-| Floating-base conventions (`pinocchio` / `legacy` orderings), URDF parsing | [URDF API](https://a2r-lab.org/GRiD/docs/api_reference/urdf.html) |
-| Supported joints, algorithms and restrictions; per-backend inventory | [CUDA support status](https://a2r-lab.org/GRiD/docs/api_reference/cuda_support_status.html) · [backend coverage](https://a2r-lab.org/GRiD/docs/api_reference/backend_coverage.html) |
+| URDF parsing, joint ordering and supported joints | [URDF API](https://a2r-lab.org/GRiD/docs/api_reference/urdf.html) |
+| Supported joints, algorithms and restrictions; per-backend inventory | [CUDA support status](https://a2r-lab.org/GRiD/docs/api_reference/cuda_support_status.html) · [methods by Python handle](https://a2r-lab.org/GRiD/docs/api_reference/cuda_support_status.html#python-backend-interfaces) |
 | C++ API layers (`*_device` / `*_kernel` / host wrapper) | [codegen architecture](https://a2r-lab.org/GRiD/docs/contributing/codegen_architecture.html) |
 | Tests, signed GPU receipts, fixing a red receipt CI job | [CUDA validation](https://a2r-lab.org/GRiD/docs/contributing/cuda_validation.html) |
 | Benchmark harness, bench-only troubleshooting (e.g. `--ptxas-opt-level`) | [benchmarks](https://a2r-lab.org/GRiD/docs/contributing/benchmarks.html) |

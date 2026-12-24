@@ -1,5 +1,4 @@
-# Generated GRiD headers are build artifacts -- regenerate with the gen_*.py
-# helpers / build_and_validate.sh, never commit them.
+# Generated headers are build artifacts: grid-generate writes them. Never commit one.
 grid.cuh
 grid_so.cuh
 *.o
