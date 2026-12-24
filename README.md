@@ -10,16 +10,18 @@ GRiD is a GPU-accelerated library for robot dynamics, kinematics and collisions 
 
 ## Quick start
 
-You need Linux on x86-64 and Python 3.10 or later to install GRiD and inspect a robot. To compute on the GPU you also
+You need Linux on x86-64 with glibc 2.34 or newer and CPython 3.10–3.13 to install GRiD and inspect a robot. To compute on the GPU you also
 need an NVIDIA GPU with its driver, the [CUDA Toolkit](https://developer.nvidia.com/cuda-downloads) (`nvcc` on your
 `PATH`) and g++. We test Ubuntu 24.04, Python 3.12, CUDA Toolkit 13.2, g++ 13.3 and an RTX 5090. CUDA 12 toolkits are untested.
 
-**1. Install**
+**1. Install the published wheel**
 
 ```sh
 python3 -m venv .venv && . .venv/bin/activate
 python -m pip install 'grid-rbd==0.7.7'
 ```
+
+For the optional JAX gradient example, install `"jax[cuda12]"` before the first GPU build to avoid recompiling.
 
 **2. Check the install on the CPU** (seconds, no compiler)
 

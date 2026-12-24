@@ -29,10 +29,10 @@ The rule set
      - finite values, joint limits, unit quaternion on a floating base
    * - ``force``
      - ``(B, 6 * num_bodies)`` body-major ``[angular; linear]`` local-frame
-       wrenches; the native buffer must physically carry the state's ``B``
-       (numpy and torch refuse a broadcast ``(1, 6NB)``; the JAX method
-       materializes a supported broadcast before the FFI call, whose handler
-       still refuses a mismatched physical batch). ``xfrc`` has the same
+       wrenches. All three handles expand one shared load (unbatched or
+       one row) to the state batch before the native call. A control
+       ``u`` still needs one entry per velocity and one row per state,
+       even with a world-fixed load. ``xfrc`` has the same
        shape with MuJoCo ``xfrc_applied`` rows, ``[force; torque]``
        world-aligned at each body centre of mass. ``point`` is the optional
        application point of those rows, ``(B, 3 * num_bodies)`` at the
@@ -93,9 +93,9 @@ Where each surface enforces the rules
      - ``np.ascontiguousarray(x, dtype)`` in the handle, and the pybind
        ``py::array_t<c_style | forcecast>`` boundary (a non-contiguous or
        differently typed array is copied and cast, never rejected)
-     - ``check_array_2d`` in the pybind core for every array: 2D, last
-       dim, same batch, ``batch >= 1``; ``batch > max_batch`` is the C ABI's
-       rc 2
+     - The Python and pybind checks enforce rank, width, matching batches
+       and ``1 <= batch <= max_batch`` before the native call. Direct C ABI
+       callers get return code 2 above the limit.
      - ``ValueError`` (shape, ``max_batch``), ``RuntimeError`` (rc codes)
    * - torch
      - Native ops require contiguous CUDA tensors of the handle dtype.
@@ -109,9 +109,9 @@ Where each surface enforces the rules
    * - JAX
      - ``jnp.asarray(x, dtype)`` in ``_prep_2d`` / ``_prep_plant``; device
        placement is XLA's
-     - Python: 2D or 1D-under-``vmap``, last dim, same batch, ``max_batch``.
-       Native (every FFI handler, so a traced program or a direct handler
-       call is covered too): ``GRID_RBD_FFI_VALIDATE_2D`` on the leading
+     - Python checks configuration widths and matching batches. Plant
+       widths and some world-load shapes reach the native FFI checks,
+       including in traced programs. These use ``GRID_RBD_FFI_VALIDATE_2D`` on the leading
        operand, ``GRID_RBD_FFI_VALIDATE_ROWS`` on every other one,
        ``1 <= B <= max_batch``
      - ``ValueError`` (Python), ``TypeError`` (incompatible shapes during
@@ -119,9 +119,14 @@ Where each surface enforces the rules
 
 On PyTorch the methods composed on the host (``plant_step_hessian``,
 ``f_ext_gradient``, ``xfrc_gradient``, ``link_wrench_to_xfrc`` and the derivatives
-under a world-fixed load) follow the NumPy row: they cast and copy, and return
-on the device of the first argument. The ``world_wrench_*`` methods and
-``xfrc_to_link_wrench`` can also accept non-contiguous inputs.
+under a world-fixed load) cast inputs to the handle dtype for computation.
+Results use the **dtype and device of the first tensor**. A float32 input
+therefore gives a float32 result even with a float64 handle. Pass tensors
+in the handle dtype to retain its precision. The ``world_wrench_*`` methods
+and ``xfrc_to_link_wrench`` can also accept non-contiguous inputs.
+Host compositions require concrete inputs. Use eager JAX or PyTorch with
+gradients disabled for these methods. The differentiable value methods
+accept world-fixed loads on the device.
 
 Put all JAX inputs on the GPU explicitly when using arrays committed to
 a CPU. For example, use ``jax.device_put(x, jax.devices("gpu")[0])``. A

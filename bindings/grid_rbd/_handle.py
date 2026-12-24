@@ -3344,13 +3344,12 @@ class RobotHandle(ConventionMixin):
         return self._runner.nonlinear_effects(q, qd, float(gravity), self._link_wrench(q, f_ext, wrench_convention, _convention))
 
     def coriolis_matrix(self, q, qd, *, _convention=None):
-        """Coriolis matrix C(q,qd). Returns ``(B, NV, NV)`` row-major, with
-        ``C·qd + g(q) = nonlinear_effects(q, qd)``. Matches
-        ``RBDReference.coriolis_matrix(q, qd)``.
+        """Coriolis matrix C(q, qd), shape ``(B, NV, NV)``, row-major.
 
-        With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
-        MuJoCo-convention and the returned ``C`` is the mjx-frame Coriolis matrix
-        (congruence ``G C Gᵀ``, computed natively in the kernel)."""
+        In standard coordinates ``C·qd + g(q) = nonlinear_effects(q, qd)``.
+        On a floating base the MuJoCo interface returns ``G C Gᵀ``, omitting
+        the rate of the coordinate transform. When the base turns, call
+        ``nonlinear_effects`` directly for the bias."""
         return self._direct_call(
             "coriolis_matrix", _convention, q, qd, shape_output=True)
 
@@ -3407,9 +3406,9 @@ class RobotHandle(ConventionMixin):
         raises a clear ``RuntimeError`` only on the rare oversized-pool case (see
         :py:meth:`dccrba`).
 
-        With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
-        MuJoCo-convention and the returned Ȧ has its columns reframed into the mjx
-        frame (computed natively in the kernel)."""
+        On a floating base the MuJoCo interface returns ``Ȧ G⁻¹``, omitting
+        the rate of the coordinate transform. For the full time derivative
+        of ``ccrba``, contract the last axis of ``dccrba`` with ``qvel``."""
         return self._direct_call(
             "cmm_time_variation", _convention, q, qd, shape_output=True)
 
@@ -3437,8 +3436,9 @@ class RobotHandle(ConventionMixin):
         ``target_jid`` / ``reference_frame`` are RUNTIME parameters (default:
         leaf-EE joint / ``LOCAL_WORLD_ALIGNED``); see :py:meth:`frame_jacobian`.
 
-        With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
-        MuJoCo-convention and Jdot is column-reframed (mjx frame)."""
+        On a floating base the MuJoCo interface returns ``J̇ G⁻¹``, omitting
+        the rate of the coordinate transform. When the base turns, use
+        ``frame_acceleration`` directly for acceleration."""
         return self._direct_call(
             "frame_jacobian_dot", _convention, q, qd, frame=(target_jid, reference_frame), shape_output=True)
 

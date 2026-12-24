@@ -52,6 +52,7 @@ PIP_PIN = r"^\s*(?:python -m )?pip install ['\"]?grid-rbd==([^'\"\s]+)"
 
 INSTALL_PINS = {
     "README.md": PIP_PIN,
+    "docs/source/user_guide/getting_started/first_result.rst": PIP_PIN,
     "docs/source/user_guide/cuda/collisions.rst": PIP_PIN,
     "install/environment.yml": r"^\s*-\s+grid-rbd(?:\[[^\]]+\])?==([^\s#]+)",
     "install/docker/Dockerfile": r"^ARG GRID_RBD_VERSION=([^\s#]+)",

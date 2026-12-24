@@ -1229,24 +1229,26 @@ class TorchRobotHandle(BaseDelegateMixin):
         """Centroidal-momentum-matrix time variation Ȧ = dA(q(t))/dt, shape
         ``(B, 6, NV)`` = ``Σ_i (∂A/∂q_i)·qd_i``.
 
-        With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
-        MuJoCo-convention and Ȧ has its columns reframed (computed in-kernel)."""
+        On a floating base the MuJoCo interface returns ``Ȧ G⁻¹``, omitting
+        the rate of the coordinate transform. For the full time derivative
+        of ``ccrba``, contract the last axis of ``dccrba`` with ``qvel``."""
         return self._direct_call(
             "cmm_time_variation", _convention, q, qd, shape_output=True)
 
     def coriolis_matrix(self, q, qd, *, _convention=None):
-        """Coriolis matrix C(q,qd). Returns ``(B, NV, NV)`` row-major, with
-        ``C·qd + g(q) = nonlinear_effects(q, qd)`` (gravity unused by C; the
-        kwarg mirrors the host wrapper signature).
+        """Coriolis matrix C(q, qd), shape ``(B, NV, NV)``, row-major.
 
-        With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
-        MuJoCo-convention and the returned ``C`` is the mjx-frame Coriolis matrix."""
+        In standard coordinates ``C·qd + g(q) = nonlinear_effects(q, qd)``.
+        On a floating base the MuJoCo interface returns ``G C Gᵀ``, omitting
+        the rate of the coordinate transform. When the base turns, call
+        ``nonlinear_effects`` directly for the bias."""
         return self._direct_call(
             "coriolis_matrix", _convention, q, qd, shape_output=True)
 
     def kinetic_energy_regressor(self, q, qd, *, _convention=None):
         """Kinetic-energy regressor y_KE, length ``10*num_bodies``, with
-        ``KE = y_KE · π``. Returns ``(B, 10*num_bodies)`` (gravity unused).
+        ``KE = y_KE · π + 0.5 * sum(armature * qd**2)``. The regressor
+        excludes the separate armature term.
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention; the regressor is frame-INVARIANT (inputs converted in-kernel)."""
@@ -1283,8 +1285,9 @@ class TorchRobotHandle(BaseDelegateMixin):
         ``target_jid`` / ``reference_frame`` are runtime int op args (default:
         leaf-EE joint / ``LOCAL_WORLD_ALIGNED``); see :py:meth:`frame_jacobian`.
 
-        With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
-        MuJoCo-convention and Jdot is column-reframed (mjx frame)."""
+        On a floating base the MuJoCo interface returns ``J̇ G⁻¹``, omitting
+        the rate of the coordinate transform. When the base turns, use
+        ``frame_acceleration`` directly for acceleration."""
         return self._direct_call(
             "frame_jacobian_dot", _convention, q, qd, frame=(target_jid, reference_frame), shape_output=True)
 

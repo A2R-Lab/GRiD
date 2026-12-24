@@ -10,7 +10,7 @@ of the time: a few minutes each for a robot arm, once per robot.
 1. What you need
 ----------------
 
-Use Linux x86-64 with glibc 2.34 or newer and Python 3.10 or newer.
+Use Linux x86-64 with glibc 2.34 or newer and CPython 3.10–3.13.
 The GPU examples were tested on Ubuntu 24.04 with Python 3.12, an RTX 5090,
 driver |primary-driver|, CUDA Toolkit 13.2 and g++ 13.3. Step 6 used JAX
 0.10.0 with its CUDA 12 plugin. JAX 0.12.1 passed the 0.7.7 installation
@@ -37,13 +37,16 @@ If ``nvcc`` is not found after you installed the toolkit, add it to the path:
 
    python3 -m venv .venv
    . .venv/bin/activate
-   python -m pip install grid-rbd "jax[cuda12]"
+   python -m pip install 'grid-rbd==0.7.7'
 
 If ``python3 -m venv`` fails on Ubuntu, run ``sudo apt install python3-venv``
-first. JAX is used only in step 6, and its CUDA 12 plugin works beside a CUDA 13
-toolkit. You may leave ``"jax[cuda12]"`` out. If you add it later, GRiD compiles
-each robot again, because the compiled library contains the JAX interface.
-:doc:`installation` covers PyTorch, containers and other setups.
+first. The command above installs the published wheel. To test a development
+build, install its wheel file in the fresh environment instead.
+
+For the optional gradient in step 6, run ``python -m pip install "jax[cuda12]"``
+before step 4. Its CUDA 12 plugin works beside a CUDA 13 toolkit. Adding JAX
+after building a robot requires recompilation to include the JAX interface.
+See :doc:`installation` for PyTorch, containers and other setups.
 
 3. Check the install on the CPU
 -------------------------------
