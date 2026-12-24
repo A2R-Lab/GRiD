@@ -218,6 +218,7 @@ public:
         }
 
         // Metadata symbols — required.
+        plant_shared_bytes_ = reinterpret_cast<decltype(plant_shared_bytes_)>(opt_sym("grid_rbd_plant_shared_bytes"));
         fn_num_joints_       = reinterpret_cast<fn_int_v_t>(require_sym("grid_rbd_num_joints"));
         fn_num_vel_          = reinterpret_cast<fn_int_v_t>(require_sym("grid_rbd_num_vel"));
         fn_num_ees_          = reinterpret_cast<fn_int_v_t>(require_sym("grid_rbd_num_ees"));
@@ -2114,6 +2115,16 @@ public:
                               "robot class) — re-register with it in "
                               "algorithm_list and rebuild";
         std::string m = std::string(fn) + " failed: rc=" + std::to_string(rc);
+        if (rc == 209 && plant_shared_bytes_) {
+            size_t limit = 0;
+            size_t need = plant_shared_bytes_(fn, &limit);
+            if (need > limit)
+                return m + " (CUDA error " + cuda_err(9) + " at kernel LAUNCH: needs "
+                    + std::to_string(need) + " bytes of shared memory per block, this GPU allows "
+                    + std::to_string(limit) + ". Nothing was computed. This kernel has no resource tiers. "
+                    "set_threads_per_block(n) does not change the request. Use a device with sufficient "
+                    "shared memory or a smaller model.)";
+        }
         if (rc == 1)
             m += " (bad argument, or the .so's runtime arena failed to initialize)";
         else if (rc == 2)
@@ -2586,6 +2597,7 @@ private:
         return hold.data();
     }
 
+    size_t (*plant_shared_bytes_)(const char*, size_t*) = nullptr;
     void* handle_ = nullptr;
     std::string so_key_;   // canonical .so path = the shared-runtime ownership key
 

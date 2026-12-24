@@ -1014,7 +1014,7 @@ class RobotHandle(ConventionMixin):
 
     @property
     def transform_params(self):
-        """The BAKED 6-param-per-joint origin table, shape ``(num_joints, 6)``.
+        """The BAKED 6-param-per-joint origin table, shape ``(num_bodies, 6)``.
 
         Each row is ``[x, y, z, roll, pitch, yaw]`` — the raw URDF ``<origin>``
         translation + rpy of joint ``i`` (joint-indexed, ALL joints 0..NB-1).
@@ -1033,7 +1033,7 @@ class RobotHandle(ConventionMixin):
         """Update the device-resident joint-origin table at runtime (no recompile).
 
         ``params`` is the 6-param-per-joint table — either flat
-        ``(6*num_joints,)`` or ``(num_joints, 6)`` — in the same layout / basis
+        ``(6*num_bodies,)`` or ``(num_bodies, 6)`` — in the same layout / basis
         as :py:attr:`transform_params` (joints 0..NB-1, each
         ``[x, y, z, roll, pitch, yaw]``). All subsequent algorithm calls rebuild
         each joint's constant ``Xfixed`` from the updated table. The kinematic

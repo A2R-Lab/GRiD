@@ -63,6 +63,9 @@ def _stand_in(folder, optional=()):
     assert len(required) > 40 and set(_SIZES) | _ALWAYS_OK <= set(required)
     assert set(optional) <= set(re.findall(r'opt_sym\("(\w+)"\)', core)), "not a symbol the loader looks for"
     lines = ["static int code = 0;", "void stand_in_set_rc(int rc) { code = rc; }"]
+    if "grid_plant_step" in optional:
+        lines.append("unsigned long grid_rbd_plant_shared_bytes(const char *op, unsigned long *limit) { "
+                     "*limit = 101376; return __builtin_strcmp(op, \"plant_step\") == 0 ? 104732 : 0; }")
     for name in [*required, *optional]:
         value = str(_SIZES[name]) if name in _SIZES else "0" if name in _ALWAYS_OK else "code"
         lines.append(f"long long {name}(void) {{ return {value}; }}")
@@ -331,6 +334,13 @@ def test_error_2_at_a_direct_launch_does_not_say_to_lower_the_threads(plant_libr
     assert "thread stacks" in message and "set_threads_per_block(n) does not help" in message
     assert "lower the threads" not in message and "smaller resource tier" not in message
     assert "free device memory" in message
+
+
+def test_plant_limit_reports_both_byte_counts(plant_library):
+    message = _failure(plant_library, 209, lambda h: h.plant_step(X, STATE, 0.01))
+    assert "plant_step failed" in message
+    assert "104732 bytes" in message and "allows 101376" in message
+    assert "lower the threads" not in message and "smaller resource tier" not in message
 
 
 def test_a_refused_step_gradient_names_no_remedy_that_its_kernel_lacks(plant_library):

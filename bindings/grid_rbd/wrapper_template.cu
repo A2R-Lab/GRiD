@@ -319,6 +319,26 @@ extern "C" long long grid_rbd_device_pool_used(void) {
 
 // ─── metadata ────────────────────────────────────────────────────────────────
 
+// The caller asks only after an invalid-configuration error. Keep the device
+// query off the successful path and distinguish capacity from other errors.
+extern "C" size_t grid_rbd_plant_shared_bytes(const char *op, size_t *limit) {
+    if (grid::grid_get_max_dynamic_shared_memory_bytes(limit) != cudaSuccess) return 0;
+    const std::string name(op);
+#ifdef GRID_PLANT_HAS_STEP
+    if (name == "plant_step" || name == "plant_step_mujoco") return grid_plant::PLANT_STEP_DYNAMIC_SHARED_MEM_BYTES<T>();
+#endif
+#ifdef GRID_PLANT_HAS_STEP_GRADIENT
+    if (name == "plant_step_gradient" || name == "plant_step_gradient_mujoco") return grid_plant::PLANT_STEP_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>();
+#endif
+#ifdef GRID_PLANT_HAS_COM_COST
+    if (name == "com_cost" || name == "com_cost_mujoco") return grid_plant::COM_COST_DYNAMIC_SHARED_MEM_BYTES<T>();
+#endif
+#ifdef GRID_PLANT_HAS_EE_COST
+    if (name == "ee_pos_cost" || name == "ee_pos_cost_mujoco") return grid_plant::EE_POS_COST_DYNAMIC_SHARED_MEM_BYTES<T>();
+#endif
+    return 0;
+}
+
 extern "C" int grid_rbd_num_joints()     { return grid::NUM_JOINTS; }
 extern "C" int grid_rbd_num_vel()        { return grid::NUM_VEL; }
 extern "C" int grid_rbd_num_ees()        { return GRID_RBD_NUM_EES; }
@@ -4415,8 +4435,7 @@ extern "C" int grid_plant_step_hessian_mujoco(long long ctx_id,
 // scheduler owns the work.
 
 // fp64 (Wave 2a): the JAX surface follows the .so's element type T — buffers are
-// GRID_FFI_T (F32/F64) and the gravity/dt attrs are T (the fp32-attr rounding cap
-// documented in _core.cpp:49-57 applies here too; mu stays float by contract).
+// GRID_FFI_T (F32/F64). Gravity, dt, barrier weights and tool transforms use T.
 #if defined(GRID_RBD_WITH_JAX)
 
 // [[unit: prelude; surface: jax]]
@@ -7338,7 +7357,8 @@ static ffi::Error grid_rbd_jax_plant_step_impl(
     if (plant_alloc(g_ctx)) return ffi::Error::Internal("plant_alloc failed");
     const int nx = grid::NUM_POS + grid::NUM_VEL;
     const int nv = grid::NUM_VEL;
-    if (grid_plant::plant_step_check_shared_memory<T>() != cudaSuccess) return ffi::Error::Internal("plant_step full-shared arena exceeds device capacity; use integrator");
+    if (cudaError_t err = grid_plant::plant_step_check_shared_memory<T>(); err != cudaSuccess)
+        return ffi::Error::Internal(grid_rbd_launch_refusal("plant_step", err, grid_plant::PLANT_STEP_DYNAMIC_SHARED_MEM_BYTES<T>()));
     auto dims = x.dimensions();
     if (dims.size() != 2 || (int)dims[1] != nx)
         return ffi::Error::InvalidArgument("plant_step: x must be 2D (B, NX)");
@@ -7400,7 +7420,8 @@ static ffi::Error grid_rbd_jax_plant_step_gradient_impl(
     const int nx = grid::NUM_POS + grid::NUM_VEL;
     const int nv = grid::NUM_VEL;
     const int dab = 2 * nv * 3 * nv;
-    if (grid_plant::plant_step_gradient_check_shared_memory<T>() != cudaSuccess) return ffi::Error::Internal("plant_step_gradient full-shared arena exceeds device capacity; use integrator_gradient");
+    if (cudaError_t err = grid_plant::plant_step_gradient_check_shared_memory<T>(); err != cudaSuccess)
+        return ffi::Error::Internal(grid_rbd_launch_refusal("plant_step_gradient", err, grid_plant::PLANT_STEP_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>()));
     auto dims = x.dimensions();
     if (dims.size() != 2 || (int)dims[1] != nx)
         return ffi::Error::InvalidArgument("plant_step_gradient: x must be 2D (B, NX)");
@@ -7442,7 +7463,8 @@ static ffi::Error grid_rbd_jax_plant_ee_pos_cost_impl(
 {
     GRID_RBD_CTX_OR_FFI(ctx_id);
     if (plant_alloc(g_ctx)) return ffi::Error::Internal("plant_alloc failed");
-    if (grid_plant::ee_pos_cost_check_shared_memory<T>() != cudaSuccess) return ffi::Error::Internal("ee_pos_cost full-shared arena exceeds device capacity");
+    if (cudaError_t err = grid_plant::ee_pos_cost_check_shared_memory<T>(); err != cudaSuccess)
+        return ffi::Error::Internal(grid_rbd_launch_refusal("ee_pos_cost", err, grid_plant::EE_POS_COST_DYNAMIC_SHARED_MEM_BYTES<T>()));
     const int nq = grid::NUM_POS;
     const int nx = 2 * grid::NUM_VEL;
     auto dims = q.dimensions();
@@ -7494,7 +7516,8 @@ static ffi::Error grid_rbd_jax_plant_com_cost_impl(
 {
     GRID_RBD_CTX_OR_FFI(ctx_id);
     if (plant_alloc(g_ctx)) return ffi::Error::Internal("plant_alloc failed");
-    if (grid_plant::com_cost_check_shared_memory<T>() != cudaSuccess) return ffi::Error::Internal("com_cost full-shared arena exceeds device capacity");
+    if (cudaError_t err = grid_plant::com_cost_check_shared_memory<T>(); err != cudaSuccess)
+        return ffi::Error::Internal(grid_rbd_launch_refusal("com_cost", err, grid_plant::COM_COST_DYNAMIC_SHARED_MEM_BYTES<T>()));
     const int nq = grid::NUM_POS;
     const int nx = 2 * grid::NUM_VEL;
     auto dims = q.dimensions();
@@ -9267,7 +9290,8 @@ static torch::Tensor torch_plant_step(torch::Tensor x, torch::Tensor u, double d
     GRID_RBD_CTX_OR_THROW(ctx_id);
     grid_torch_plant_init(g_ctx);
     const int nx = grid::NUM_POS + grid::NUM_VEL, nv = grid::NUM_VEL;
-    TORCH_CHECK(grid_plant::plant_step_check_shared_memory<T>() == cudaSuccess, "plant_step full-shared arena exceeds device capacity; use integrator");
+    if (cudaError_t err = grid_plant::plant_step_check_shared_memory<T>(); err != cudaSuccess)
+        TORCH_CHECK(false, grid_rbd_launch_refusal("plant_step", err, grid_plant::PLANT_STEP_DYNAMIC_SHARED_MEM_BYTES<T>()));
     grid_torch_check_n(x, "plant_step: x", nx);
     grid_torch_check_n(u, "plant_step: u", nv);
     int batch = grid_torch_batch(x);
@@ -9313,7 +9337,8 @@ static torch::Tensor torch_plant_step_gradient(torch::Tensor x, torch::Tensor u,
     grid_torch_plant_init(g_ctx);
     const int nx = grid::NUM_POS + grid::NUM_VEL, nv = grid::NUM_VEL;
     const int dab = 2 * nv * 3 * nv;
-    TORCH_CHECK(grid_plant::plant_step_gradient_check_shared_memory<T>() == cudaSuccess, "plant_step_gradient full-shared arena exceeds device capacity; use integrator_gradient");
+    if (cudaError_t err = grid_plant::plant_step_gradient_check_shared_memory<T>(); err != cudaSuccess)
+        TORCH_CHECK(false, grid_rbd_launch_refusal("plant_step_gradient", err, grid_plant::PLANT_STEP_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>()));
     grid_torch_check_n(x, "plant_step_gradient: x", nx);
     grid_torch_check_n(u, "plant_step_gradient: u", nv);
     int batch = grid_torch_batch(x);
@@ -9353,7 +9378,8 @@ static std::vector<torch::Tensor> torch_ee_pos_cost(torch::Tensor q, torch::Tens
     cudaMemcpyAsync(g_plant.d_in_a, q.data_ptr<T>(),     (size_t)batch * nq * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     cudaMemcpyAsync(g_plant.d_in_b, p_des.data_ptr<T>(), (size_t)batch * 3  * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     cudaMemcpyAsync(g_plant.d_in_c, W.data_ptr<T>(),     (size_t)batch * 3  * sizeof(T), cudaMemcpyDeviceToDevice, stream);
-    TORCH_CHECK(grid_plant::ee_pos_cost_check_shared_memory<T>() == cudaSuccess, "ee_pos_cost full-shared arena exceeds device capacity");
+    if (cudaError_t err = grid_plant::ee_pos_cost_check_shared_memory<T>(); err != cudaSuccess)
+        TORCH_CHECK(false, grid_rbd_launch_refusal("ee_pos_cost", err, grid_plant::EE_POS_COST_DYNAMIC_SHARED_MEM_BYTES<T>()));
     auto out  = grid_torch_empty(batch, 1, q);
     auto grad = grid_torch_empty(batch, nx, q);
     auto hess = grid_torch_empty(batch, (nx) * (nx), q);
@@ -9391,7 +9417,8 @@ static std::vector<torch::Tensor> torch_com_cost(torch::Tensor q, torch::Tensor 
     cudaMemcpyAsync(g_plant.d_in_a, q.data_ptr<T>(),     (size_t)batch * nq * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     cudaMemcpyAsync(g_plant.d_in_b, p_des.data_ptr<T>(), (size_t)batch * 3  * sizeof(T), cudaMemcpyDeviceToDevice, stream);
     cudaMemcpyAsync(g_plant.d_in_c, W.data_ptr<T>(),     (size_t)batch * 3  * sizeof(T), cudaMemcpyDeviceToDevice, stream);
-    TORCH_CHECK(grid_plant::com_cost_check_shared_memory<T>() == cudaSuccess, "com_cost full-shared arena exceeds device capacity");
+    if (cudaError_t err = grid_plant::com_cost_check_shared_memory<T>(); err != cudaSuccess)
+        TORCH_CHECK(false, grid_rbd_launch_refusal("com_cost", err, grid_plant::COM_COST_DYNAMIC_SHARED_MEM_BYTES<T>()));
     auto out  = grid_torch_empty(batch, 1, q);
     auto grad = grid_torch_empty(batch, nx, q);
     auto hess = grid_torch_empty(batch, (nx) * (nx), q);
