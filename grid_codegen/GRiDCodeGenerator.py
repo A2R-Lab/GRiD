@@ -1376,6 +1376,11 @@ class GRiDCodeGenerator:
         from .mujoco_kernel_rules import refuse_unconverted_kernels as _refuse_unconverted_kernels
         self.code_str = _refuse_unconverted_kernels(self.code_str, floating_base=self.robot.floating_base,
                                                     ball_joint=self.robot.robot_has_spherical())
+        # Every launch reserves the shared memory its kernel lays out, or generation stops here
+        # (shared_memory_rules). The header then states each kernel's need and asserts it at
+        # every launch, so a size that falls behind a layout does not compile.
+        from .shared_memory_rules import guard_header as _guard_shared_memory
+        self.code_str = _guard_shared_memory(self.code_str, getattr(self, "kernel_launch_sizes", None))
         # M3 F0 (docs/open-tasks/header_fragments_design_2026-09-14.md): slice
         # the stream on the fragment sentinels and STRIP them, so the written
         # grid.cuh is byte-identical to the pre-F0 emission (gate:

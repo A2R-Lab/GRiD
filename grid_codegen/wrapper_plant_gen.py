@@ -400,7 +400,13 @@ def gen_jax_plant_tail() -> str:
              + _fence("ee_pos_cost", _jax_cost_block("ee_pos_cost"), "jax") + [""]
              + _fence("com_cost", _jax_cost_block("com_cost"), "jax") + [""]
              + _fence("momentum_cost", _jax_cost_block("momentum_cost"), "jax"))
-    return "\n".join(parts) + "\n"
+    return _guard("\n".join(parts) + "\n")
+
+
+def _guard(text: str) -> str:
+    """Every launch of the tail asserts that it reserves what its kernel lays out."""
+    from .shared_memory_rules import guard_wrapper_launches
+    return guard_wrapper_launches(text)
 
 
 # ── torch surface ────────────────────────────────────────────────────────────
@@ -559,7 +565,7 @@ def gen_torch_plant_tail() -> str:
              + _fence("ee_pos_cost", _torch_cost_block("ee_pos_cost"), "torch") + [""]
              + _fence("com_cost", _torch_cost_block("com_cost"), "torch") + [""]
              + _fence("momentum_cost", _torch_cost_block("momentum_cost"), "torch"))
-    return "\n".join(parts) + "\n"
+    return _guard("\n".join(parts) + "\n")
 
 
 # ── region location + rewrite ────────────────────────────────────────────────
