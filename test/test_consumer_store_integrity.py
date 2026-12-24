@@ -70,7 +70,7 @@ def store(tmp_path, monkeypatch):
             "nv": json.loads((gen / "model_descriptor.json").read_text())["nv"],
             "double": (gen / "grid.cuh").read_text().endswith("// T = double\n"),
             "source": sources[0].read_text(), "headers": [h.read_text() for h in headers],
-            "command": [a for a in cmd[2:]], "link_flags": list(flags), "link": next(serial),
+            "command": [a for a in cmd[1:] if a != f"-I{gen}"], "link_flags": list(flags), "link": next(serial),
             "host": kw["toolchain"].identity, "toolchain": artifacts._toolchain_tag()}))
         if state.during_build is not None:
             state.during_build(gen)
@@ -210,6 +210,9 @@ def test_two_builders_that_meet_the_same_edited_copy_leave_one_sound_repair(stor
 
 # ─── a copy from another build of the same model: the header is the same ──────────────────────
 
+ENVIRONMENT = {"shared kernel flags": ("GRID_NVCC_FP_FLAGS", "ieee"), "device list": ("GRID_RBD_CUDA_ARCHS", "90,120")}
+
+
 def _two_builds(store, differing):
     """Two builds of iiwa14 that differ in one compile input. The generated header is the same."""
     include = store.work / "include"
@@ -246,6 +249,17 @@ def _two_builds(store, differing):
         finally:
             FakeToolchain.identity, artifacts._toolchain_tag = host, tag
         return built_one, built_other, one
+    elif differing in ENVIRONMENT:
+        # Read from the environment by every build; the other one is made under another value.
+        built_one = store.build("one", **one)
+        name, value = ENVIRONMENT[differing]
+        assert name not in os.environ
+        os.environ[name] = value
+        try:
+            built_other = store.build("other", **other)
+        finally:
+            del os.environ[name]
+        return built_one, built_other, one
     elif differing == "declared header":
         declared.write_text("// one\n")
         built_one = store.build("one", headers=[declared], **one)
@@ -263,7 +277,8 @@ def _what_was_built(artifact):
 
 @pytest.mark.parametrize("lookup", ["pointer", "content key"])
 @pytest.mark.parametrize("differing", ["source file", "source text", "define", "include directory", "link flag",
-                                       "declared header", "extra flag", "host compiler", "toolchain version"])
+                                       "declared header", "extra flag", "host compiler", "toolchain version",
+                                       *ENVIRONMENT])
 def test_copy_from_another_build_of_the_same_model_is_rebuilt_for_this_request(store, monkeypatch, differing, lookup):
     one, other, request = _two_builds(store, differing)
     assert one.content_key != other.content_key and one.header.read_bytes() == other.header.read_bytes()
@@ -287,7 +302,7 @@ def test_copy_from_another_build_of_the_same_model_is_rebuilt_for_this_request(s
 
 
 @pytest.mark.parametrize("lookup", ["pointer", "content key"])
-@pytest.mark.parametrize("differing", ["extra flag", "host compiler", "toolchain version"])
+@pytest.mark.parametrize("differing", ["extra flag", "host compiler", "toolchain version", *ENVIRONMENT])
 def test_copy_of_another_build_beside_this_entrys_own_identity_record_is_rebuilt(store, monkeypatch, differing, lookup):
     """As above, but the identity record of the place is kept (it states this request's compilers
     and flags), so only what the entry's own record states of its build inputs can tell."""

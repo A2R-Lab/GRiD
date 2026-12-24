@@ -31,7 +31,11 @@ class FakeToolchain:
 
 
 def compile_command(gen, arch, incs, defs, toolchain):
-    """A stand-in shaped like `_artifacts._compile_command`: the staging directory, the
-    consumer's include directories and defines, then the toolchain's flags, so that each of
-    them reaches the content key as it does with nvcc."""
-    return ["fake-nvcc", f"-I{gen}", *(f"-I{d}" for d in incs), *(f"-D{d}" for d in defs), *toolchain.compile_flags()]
+    """A stand-in shaped like `_artifacts._compile_command`: the shared kernel flags and the
+    devices (both can come from the environment), the staging directory, the consumer's
+    include directories and defines, then the toolchain's flags, so that each of them reaches
+    the content key as it does with nvcc."""
+    from grid_rbd._cache import effective_cuda_archs
+    from grid_rbd._compile import _nvcc_default_flags
+    devices = [f"-gencode=arch=compute_{a},code=sm_{a}" for a in effective_cuda_archs(arch) or [arch]]
+    return ["fake-nvcc", *_nvcc_default_flags(), *devices, f"-I{gen}", *(f"-I{d}" for d in incs), *(f"-D{d}" for d in defs), *toolchain.compile_flags()]
