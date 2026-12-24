@@ -378,3 +378,22 @@ def test_the_lines_on_stderr_that_the_messages_name_are_the_ones_the_library_pri
     assert "GPUassert: %s %s %d" in printed
     assert "GRID shared-memory request for %s is %zu bytes, but this device supports %zu bytes per block" in printed
     assert re.search(r'grid_check_dynamic_shared_memory_bytes\(\\?"plant_step_gradient \(', printed)
+
+
+@pytest.mark.parametrize("nq,nb", [(19, 13), (8, 9), (39, 51)])
+def test_native_transform_count_and_tool_id_follow_bodies(tmp_path, monkeypatch, nq, nb):
+    monkeypatch.setitem(_SIZES, "grid_rbd_num_joints", nq)
+    monkeypatch.setitem(_SIZES, "grid_rbd_num_bodies", nb)
+    lib = _stand_in(tmp_path, optional=("grid_rbd_set_transform_params", "grid_rbd_tool_fext"))
+    table = np.zeros((nb, 6), dtype=np.float32)
+    q = np.zeros((1, nq), dtype=np.float32)
+    with RobotHandle("bounds", str(lib[0]), {"runtime_transform": True,
+                                           "transform_params": table.tolist()}) as handle:
+        handle.set_transform_params(handle.transform_params)
+        for count in (6*nq, 6*nb-1, 6*nb+1):
+            with pytest.raises((RuntimeError, ValueError), match="set_transform_params"):
+                handle._runner.set_transform_params(np.zeros(count, np.float32))
+        for jid in (-1, nb):
+            with pytest.raises(ValueError, match="jid"):
+                handle._runner.tool_fext(q, table[0], jid, table[0, :3])
+        assert handle._runner.tool_fext(q, table[0], nb-1, table[0, :3]).shape == (1, 6*nb)
