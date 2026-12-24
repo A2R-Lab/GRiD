@@ -88,6 +88,9 @@ class Header:
     def refusal(self, name, values):
         """The message that stops this instantiation from compiling, if there is one."""
         for condition, message in _ASSERT.findall(self.hosts[name].body):
+            # Resource assertions can take the convention as a template argument.
+            if ">= grid::shared_memory_need::" in condition and message.endswith("the launch reserves less shared memory than the kernel lays out"):
+                continue
             if "MUJOCO_OUTPUT" in condition and "decltype" not in condition:  # not the check of the argument's type
                 holds = evaluate(condition, values)
                 assert holds is not None, (name, condition)

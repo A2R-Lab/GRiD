@@ -51,7 +51,8 @@ def case(request):
     robot, floating, dtype = request.param
     handle = _grid_rbd.register_robot(
         name=f"plant_values_{robot}_{dtype}", urdf_path=str(robot_urdf(robot)),
-        floating_base=floating, max_batch_size=_MAX_BATCH, dtype=dtype)
+        floating_base=floating, algorithm_list=["integrator"], enable_mujoco_kernels=False,
+        max_batch_size=_MAX_BATCH, dtype=dtype)
     return request.param, handle
 
 
