@@ -4,16 +4,9 @@ A tour of the `grid_rbd` Python package in the order a new user needs it.
 Each notebook covers one idea in at most twelve cells and ends on an `assert`
 that states a piece of physics, so a clean *Run All* means the numbers hold.
 
-| # | Notebook | Covers |
-|---|---|---|
-| 01 | [`01_quickstart_iiwa14`](01_quickstart_iiwa14.ipynb) | Load a robot; forward and inverse dynamics, mass matrix; gravity, Coriolis and energy terms; external forces. Ends on `M qdd + h = u`. |
-| 02 | [`02_kinematics`](02_kinematics.ipynb) | End-effector pose and its Jacobian; `frame_jacobian` and `frame_velocity` with the frame and reference frame chosen per call. Ends on `v = J qd`. |
-| 03 | [`03_gradients_secondorder`](03_gradients_secondorder.ipynb) | Analytic first-order gradients and the second-order tensors of `idsva_so` and `fdsva_so`, read by field name. |
-| 04 | [`04_jax_backend`](04_jax_backend.ipynb) | JAX: `jit`, `vmap`, `grad`, and a `lax.scan` rollout that stays on the GPU. Needs the `jax` extra. |
-| 05 | [`05_autograd_torch`](05_autograd_torch.ipynb) | PyTorch: autograd through the dynamics, and inverse kinematics by `loss.backward()` through `end_effector_pose`. Needs the `torch` extra. |
-| 06 | [`06_floating_base_contacts`](06_floating_base_contacts.ipynb) | go2 with a floating base: the configuration layout, centre of mass and centroidal momentum, integration on the quaternion, and foot forces through `contact_fext`. Ends on the contact Jacobian predicting the torque change. |
-| 07 | [`07_plant_control`](07_plant_control.ipynb) | Building blocks for trajectory optimization: the discrete step, its linearization and second-order sensitivity, costs and barriers. |
-| 08 | [`08_inline_cuda`](08_inline_cuda.ipynb) | Optional last step: generate `grid.cuh`, compile a kernel that calls `grid::inverse_dynamics_device`, run it and compare with the reference. Runs from a checkout. |
+[`../README.md`](../README.md#notebooks-the-python-package-in-order) lists what each
+notebook teaches. Read 01 first; 02 and 03 build on it, and 04 to 08 can be read in
+any order after that.
 
 The scripts in [`../python/`](../python/) continue from here, one task each.
 [`../codegen/`](../codegen/) and [`../cuda/`](../cuda/) are the track for

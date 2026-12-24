@@ -1,11 +1,12 @@
 // =============================================================================
-// GRiD CUDA usage example: a HEAVY (second-order) kernel via the _host surface.
+// GRiD CUDA usage example: a HEAVY (second-order) kernel via its host function.
 //
 // Companion to inverse_dynamics_kernel_example.cu. That one shows the low-level
 // `_inner`/`_device` surfaces you write your OWN kernel against. This one shows
 // the OTHER end of the layering: for a heavy algorithm you just want to *call*,
-// reach for the generated `_host` wrapper -- it owns the gridData bookkeeping,
-// the host<->device memcpy, the L2-pinned d_workspace, and the launch. This is
+// reach for the generated host function (the algorithm's name with no suffix) --
+// it owns the gridData bookkeeping, the host<->device memcpy, the L2-pinned
+// d_workspace, and the launch. This is
 // the recommended way to run idsva_so (the analytical second-order inverse
 // dynamics: d2tau_dqdq, d2tau_dvdq, d2tau_dvdv, dM_dq).
 //
@@ -30,15 +31,15 @@ static void run() {
     if (threads > grid::MAX_PERF_LEVEL_THREADS) threads = grid::MAX_PERF_LEVEL_THREADS;
     const dim3 thread_dimms(threads, 1, 1);
 
-    // The _host lifecycle: streams + model (compile-time constants) + a gridData
+    // The host lifecycle: streams + model (compile-time constants) + a gridData
     // that bundles every host/device buffer this algorithm reads or writes,
     // including the L2-pinned d_workspace the second-order kernel spills to.
     cudaStream_t *streams = grid::init_grid<T>();
     grid::robotModel<T> *d_robotModel = grid::init_robotModel<T>();
     grid::gridData<T> *hd_data = grid::init_gridData<T, 1>();
 
-    // Fill the HOST inputs (q, qd, qdd) -- the _host wrapper copies them to the
-    // device for us. Deterministic, matching examples/cuda/validate_so.py.
+    // Fill the HOST inputs (q, qd, qdd) -- the host function copies them to
+    // the device for us. Deterministic, matching examples/cuda/validate_so.py.
     const int np = grid::NUM_POS, nv = grid::NUM_VEL;
     for (int i = 0; i < np; ++i) hd_data->h_q_qd_u[i] = static_cast<T>(0.1 * (i + 1));
     for (int i = 0; i < nv; ++i) {

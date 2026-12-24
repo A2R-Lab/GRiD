@@ -1,7 +1,11 @@
 """CPU-only checks for documented interfaces and runnable input examples."""
 import ast
+import contextlib
 import csv
 import importlib.util
+import inspect
+import io
+import json
 import os
 import re
 import shutil
@@ -28,6 +32,19 @@ def _load_script(path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _iiwa14_header(tmp_path, **options):
+    """The parsed packaged iiwa14 and the text of a header generated for it."""
+    from grid_codegen.GRiDCodeGenerator import GRiDCodeGenerator
+    from grid_rbd import example_urdf
+    from URDFParser import URDFParser
+
+    path = tmp_path / "grid.cuh"
+    with contextlib.redirect_stdout(io.StringIO()):
+        robot = URDFParser().parse(str(example_urdf("iiwa14")))
+        GRiDCodeGenerator(robot).gen_all_code(output_path=str(path), **options)
+    return robot, path.read_text()
 
 
 go2_self_clearance = _load_script(ROOT / "examples/python/go2_self_clearance.py")
@@ -392,20 +409,11 @@ def test_upgrade_examples_use_the_installed_model_layout():
 
 def test_inverse_dynamics_trace_matches_the_generated_header(tmp_path):
     """The trace on the code generation page: its names, its table entries, its line of code and its torque."""
-    import contextlib
-    import io
-
-    from grid_codegen.GRiDCodeGenerator import GRiDCodeGenerator
-    from grid_rbd import example_urdf
     from RBDReference import RBDReference
-    from URDFParser import URDFParser
 
     page = (ROOT / "docs/source/contributing/codegen_architecture.rst").read_text()
     trace = page.split(".. _trace-inverse-dynamics:", 1)[1].split("Orchestrator signature", 1)[0]
-    with contextlib.redirect_stdout(io.StringIO()):
-        robot = URDFParser().parse(str(example_urdf("iiwa14")))
-        GRiDCodeGenerator(robot).gen_all_code(output_path=str(tmp_path / "grid.cuh"), algorithm_list=["inverse_dynamics"])
-    header = (tmp_path / "grid.cuh").read_text()
+    robot, header = _iiwa14_header(tmp_path, algorithm_list=["inverse_dynamics"])
 
     names = set(re.findall(r"``((?:inverse_dynamics|init_XImats|load_update|launch_cfg|INVERSE)\w*|[hsd]_\w+)", trace))
     assert len(names) >= 15
@@ -427,22 +435,12 @@ def test_inverse_dynamics_trace_matches_the_generated_header(tmp_path):
 
 def test_documented_placement_parameters_match_the_generated_signatures(tmp_path):
     """Each device function of the tier page is listed with the template parameters the header gives it."""
-    import contextlib
-    import io
-
-    from grid_codegen.GRiDCodeGenerator import GRiDCodeGenerator
-    from grid_rbd import example_urdf
-    from URDFParser import URDFParser
-
     page = (ROOT / "docs/source/user_guide/cuda/resource_tier_system.rst").read_text()
     section = page.split("Inline-CUDA entry points\n---", 1)[1].split("\n.. _", 1)[0]
     listed = re.findall(r"``(\w+_(?:device|contract))<T, ([\w, ]+)>", section)
     assert len(listed) == 5
-    with contextlib.redirect_stdout(io.StringIO()):
-        robot = URDFParser().parse(str(example_urdf("iiwa14")))
-        GRiDCodeGenerator(robot).gen_all_code(output_path=str(tmp_path / "grid.cuh"), algorithm_list=[
-            "fdsva_so", "forward_dynamics_gradient", "end_effector_pose_hessian"])
-    header = (tmp_path / "grid.cuh").read_text()
+    _, header = _iiwa14_header(tmp_path, algorithm_list=[
+        "fdsva_so", "forward_dynamics_gradient", "end_effector_pose_hessian"])
     for name, parameters in listed:
         template = re.search(rf"template <typename T, ([^>]*)>\s+__device__[^\n]*\n\s*void {name}\(", header)
         assert template, name
@@ -474,18 +472,7 @@ def test_troubleshooting_quotes_messages_that_the_code_produces():
 
 def test_joint_barriers_add_and_costs_overwrite_by_default(tmp_path):
     """The accumulation rules of the troubleshooting page, read from the emitted functions."""
-    import contextlib
-    import io
-
-    from grid_codegen.GRiDCodeGenerator import GRiDCodeGenerator
-    from grid_rbd import example_urdf
-    from URDFParser import URDFParser
-
-    with contextlib.redirect_stdout(io.StringIO()):
-        robot = URDFParser().parse(str(example_urdf("iiwa14")))
-        GRiDCodeGenerator(robot).gen_all_code(output_path=str(tmp_path / "grid.cuh"), emit_plant=True,
-                                              algorithm_list=["end_effector_pose_hessian"])
-    header = (tmp_path / "grid.cuh").read_text()
+    _, header = _iiwa14_header(tmp_path, emit_plant=True, algorithm_list=["end_effector_pose_hessian"])
     functions = re.findall(r"template <([^>]*)>\s+__device__\s+void (\w+_(?:cost|barrier)(?:_gradient|_hessian)?)\(", header)
     costs = [(name, args) for args, name in functions if name.endswith(("cost", "cost_gradient", "cost_hessian"))]
     barriers = [(name, args) for args, name in functions if "barrier" in name]
@@ -495,3 +482,179 @@ def test_joint_barriers_add_and_costs_overwrite_by_default(tmp_path):
         body = header.split(f"void {name}(", 1)[1].split("/**", 1)[0]
         assert re.search(r"s_(out|grad|hess)\[[^\]]*\] \+= ", body), name
         assert not re.search(r"s_(out|grad|hess)\[[^\]]*\] = ", body), name
+
+
+BACKEND_HANDLES = dict(zip(("numpy", "jax", "torch"), HANDLES))
+
+
+def _example_code():
+    """The Python of every example: a script as it is, a notebook as its code cells in order."""
+    for path in sorted((ROOT / "examples").rglob("*")):
+        if path.suffix == ".py" and path.name != "conftest.py":
+            yield path.relative_to(ROOT / "examples").as_posix(), path.read_text()
+        elif path.suffix == ".ipynb":
+            cells = json.loads(path.read_text())["cells"]
+            yield path.relative_to(ROOT / "examples").as_posix(), "\n".join(
+                "".join(cell["source"]) for cell in cells if cell["cell_type"] == "code")
+
+
+def _example_text():
+    """The Markdown of every notebook."""
+    for path in sorted((ROOT / "examples/notebooks").glob("*.ipynb")):
+        cells = json.loads(path.read_text())["cells"]
+        yield path.relative_to(ROOT / "examples").as_posix(), "\n\n".join(
+            "".join(cell["source"]) for cell in cells if cell["cell_type"] == "markdown")
+
+
+def _signature(function):
+    """The signature of a method that is parsed and not imported; ``self`` is left out."""
+    a, P = function.args, inspect.Parameter
+    positional = a.posonlyargs + a.args
+    required = len(positional) - len(a.defaults)
+    parameters = [P(p.arg, P.POSITIONAL_OR_KEYWORD, default=P.empty if i < required else None)
+                  for i, p in enumerate(positional)][1:]
+    parameters += [P(a.vararg.arg, P.VAR_POSITIONAL)] if a.vararg else []
+    parameters += [P(p.arg, P.KEYWORD_ONLY, default=P.empty if d is None else None)
+                   for p, d in zip(a.kwonlyargs, a.kw_defaults)]
+    parameters += [P(a.kwarg.arg, P.VAR_KEYWORD)] if a.kwarg else []
+    return inspect.Signature(parameters)
+
+
+def _api_errors(source, classes):
+    """Calls and reads of the grid_rbd package and of its handles that the code of this checkout does not offer."""
+    import grid_rbd
+
+    handles, errors, checked = {}, [], 0
+    package = {name: getattr(grid_rbd, name) for name in grid_rbd.__all__}
+    methods = {name: _resolved_methods(classes, name) for name in HANDLES}
+    # Instance attributes: self.<name> = ... in the class or a base.
+    stored = {name: {t.attr for owner in {name, *(o for o, _ in methods[name].values())}
+                     for n in ast.walk(classes[owner]) if isinstance(n, (ast.Assign, ast.AnnAssign))
+                     for t in ast.walk(n) if isinstance(t, ast.Attribute) and isinstance(t.ctx, ast.Store)}
+              for name in HANDLES}
+
+    def fits(call, signature, label, skip=()):
+        if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
+            bind = signature.bind_partial   # *args or **options: the names that are written out still have to exist
+        else:
+            bind = signature.bind
+        try:
+            bind(*(a for a in call.args if not isinstance(a, ast.Starred)),
+                 **{k.arg: None for k in call.keywords if k.arg and k.arg not in skip})
+        except TypeError as error:
+            errors.append(f"line {call.lineno}: {label}: {error}")
+
+    tree = ast.parse(source)
+    nodes = sorted((n for n in ast.walk(tree) if hasattr(n, "lineno")), key=lambda n: (n.lineno, n.col_offset))
+    for node in nodes:      # which names hold a handle, and of which backend
+        target, value = None, None
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            target, value = node.targets[0].id, node.value
+        elif isinstance(node, ast.With) and isinstance(node.items[0].optional_vars, ast.Name):
+            target, value = node.items[0].optional_vars.id, node.items[0].context_expr
+        elif isinstance(node, ast.FunctionDef) and any(a.arg == "robot" for a in node.args.args):
+            handles.setdefault("robot", "RobotHandle")
+        if isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and isinstance(value.func.value, ast.Name):
+            base, name = value.func.value.id, value.func.attr
+            if base == "grid_rbd" and name in ("load_robot", "register_robot"):
+                backend = next((k.value.value for k in value.keywords if k.arg == "backend"), "numpy")
+                handles[target] = BACKEND_HANDLES[backend]
+            elif base in handles and name == "context":
+                handles[target] = handles[base]
+    called = {id(n.func): n for n in nodes if isinstance(n, ast.Call)}
+    for node in nodes:
+        if not (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)):
+            continue
+        base, name, call = node.value.id, node.attr, called.get(id(node))
+        if base == "grid_rbd" and name != "conventions":
+            checked += 1
+            if name not in package:
+                errors.append(f"line {node.lineno}: grid_rbd.{name} does not exist")
+            elif call and name == "load_robot":     # its other keywords go to register_robot
+                own = set(inspect.signature(grid_rbd.load_robot).parameters)
+                fits(call, inspect.signature(grid_rbd.load_robot), "grid_rbd.load_robot")
+                unknown = {k.arg for k in call.keywords} - own - set(inspect.signature(grid_rbd.register_robot).parameters)
+                errors.extend(f"line {node.lineno}: grid_rbd.load_robot: no option {k}" for k in sorted(unknown))
+            elif call:
+                fits(call, inspect.signature(package[name]), f"grid_rbd.{name}")
+        elif base in handles:
+            checked += 1
+            if name in methods[handles[base]]:
+                if call:
+                    fits(call, _signature(methods[handles[base]][name][1]), f"{handles[base]}.{name}")
+            elif name not in stored[handles[base]]:
+                errors.append(f"line {node.lineno}: {handles[base]}.{name} does not exist")
+    return errors, checked
+
+
+def test_examples_call_the_package_as_it_is():
+    """Every name and argument an example uses exists. The GPU lanes run the examples; this finds a stale call on the CPU."""
+    classes = _handle_classes()
+    counts = {}
+    for path, source in _example_code():
+        errors, counts[path] = _api_errors(source, classes)
+        assert not errors, (path, errors)
+    # A script that loads a robot and has nothing checked means that the scan lost track of its handle.
+    assert all(counts[path] >= 5 for path, source in _example_code() if "load_robot(" in source), counts
+
+
+@pytest.mark.parametrize("line,message", [
+    ("robot.forward_dynamic(q, qd, u)", "RobotHandle.forward_dynamic does not exist"),
+    ("robot.forward_dynamics(q)", "missing a required argument"),
+    ("robot.forward_dynamics(q, qd, u, force=f)", "unexpected keyword argument 'force'"),
+    ("grid_rbd.load_robot(urdf, runtime_inertias=True)", "no option runtime_inertias"),
+    ("grid_rbd.load(urdf)", "grid_rbd.load does not exist"),
+])
+def test_a_stale_example_call_is_found(line, message):
+    load = "robot = grid_rbd.load_robot(urdf)\nrobot.forward_dynamics(q, qd, u, f_ext=f)\n"
+    classes = _handle_classes()
+    assert _api_errors(load, classes)[0] == []
+    errors, _ = _api_errors(load + line, classes)
+    assert len(errors) == 1 and message in errors[0], errors
+
+
+def test_examples_index_lists_each_example_once():
+    """examples/README.md: one table row per example, and no dead link in the README files of the folder."""
+    examples = ROOT / "examples"
+    link = re.compile(r"\]\((?!https?://)([^)#]+)(?:#[^)]*)?\)")
+    readmes = sorted(examples.rglob("README.md"))
+    assert len(readmes) == 4
+    for readme in readmes:
+        for target in link.findall(readme.read_text()):
+            assert (readme.parent / target).exists(), (readme, target)
+
+    index = (examples / "README.md").read_text()
+    rows = [line for line in index.splitlines() if line.startswith("| [")]
+    listed = [link.search(row.split("|")[1]).group(1).rstrip("/") for row in rows]
+    helpers = {"notebooks/conftest.py", "cuda/validate.py", "cuda/validate_so.py"}
+    runnable = {path.relative_to(examples).as_posix() for path in examples.rglob("*")
+                if path.suffix in (".py", ".ipynb", ".sh")} - helpers
+    runnable = {name.replace("/build_and_time.sh", "") for name in runnable} | {"codegen/README.md"}
+    assert sorted(listed) == sorted(runnable)
+    for row in rows:
+        needs = {need.strip() for need in row.split("|")[-2].split(",")}
+        assert needs <= {"CPU", "GPU", "JAX", "PyTorch", "Checkout"} and len(needs & {"CPU", "GPU"}) == 1, row
+
+
+def test_jax_notebook_lists_every_differentiable_method():
+    from grid_codegen.abi_specs import ABI_SPECS
+
+    source = dict(_example_text())["notebooks/04_jax_backend.ipynb"]
+    table = source.split("| Method | Differentiable inputs |", 1)[1].split("\n\n", 1)[0]
+    rows = [row.split("|")[1:3] for row in table.splitlines()[2:]]
+    listed = {method for methods, _ in rows for method in re.findall(r"`(\w+)`", methods)}
+    assert listed == {name for name, spec in ABI_SPECS.items() if spec.vjp is not None}
+
+
+def test_cuda_readme_names_exist_in_the_generated_header(tmp_path):
+    """The ``grid::`` names of the CUDA walkthrough, and the template arguments it lists in order."""
+    page = (ROOT / "examples/cuda/README.md").read_text()
+    _, header = _iiwa14_header(tmp_path, algorithm_list=["inverse_dynamics", "idsva_so_body_frame"])
+    names = set(re.findall(r"grid::(\w+)", page))
+    assert len(names) >= 12
+    assert not {name for name in names if not re.search(rf"\b{name}\b", header)}
+    template = re.search(r"template <typename T, ([^>]*)>\s+__host__\s+void inverse_dynamics\(", header).group(1)
+    order = [part.split("=")[0].split()[-1] for part in template.split(",")]
+    assert order == ["USE_QDD_FLAG", "USE_COMPRESSED_MEM", "KIND", "MUJOCO_OUTPUT", "RESOURCE_TIER"]
+    paragraph = page.split("Template arguments after `T`", 1)[1].replace("the data kind", "`KIND`")
+    assert re.findall(r"`([A-Z_]+)`", paragraph)[:5] == order
