@@ -46,14 +46,15 @@ Surface (parity with the plain ``RobotHandle``):
 from __future__ import annotations
 
 import ctypes
+import functools
 import threading
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from .._handle import _integrator_code, _resolve_frame_args
-from .._surface_common import BaseDelegateMixin, MujocoDerivativeViewMixin, MujocoViewBase, _registered_artifact, _external_force_rows
+from .._handle import _check_params_shape, _integrator_code, _resolve_frame_args
+from .._surface_common import BaseDelegateMixin, MujocoDerivativeViewMixin, MujocoParameterViewMixin, MujocoViewBase, _registered_artifact, _external_force_rows
 
 # 2026-11-03: the MuJoCo-convention integrator_gradient twin's velocity rows
 # (d qd_{k+1} / dq, d qd_{k+1} / dqd) disagree with finite differences of the
@@ -163,10 +164,73 @@ def _register_method_target(
     return target_name
 
 
+# ─── second differentiation in the inertial parameters ───────────────────────
+
+_SECOND_DIFFERENTIATION_IN_PARAMS = (
+    "{name}: the jax handle provides first derivatives only. Differentiating this gradient again with "
+    "respect to params needs the derivative of the value, or of an analytic gradient kernel, in the "
+    "inertial parameters. The kernels read the inertia table of the library and not the params array, so "
+    "JAX would return zero, which is a wrong number. Use finite differences of the first gradient in the "
+    "table (set_inertia_params). The first gradient and its derivative in the cotangent alone are "
+    "unaffected.")
+
+
+@functools.lru_cache(maxsize=None)
+def _params_guard():
+    """``guard(name, value, params)``: ``value`` unchanged, with a derivative in ``params`` that raises.
+
+    A kernel result carries no trace of ``params``, so differentiating it in ``params``
+    gives a silent zero. (In any other input JAX itself refuses: the input reaches an
+    FFI call.) The guard gives the result a tangent that depends on ``params`` and
+    cannot be evaluated or transposed. It is a primitive so that this happens only
+    where the derivative is used: a reverse pass that sends no cotangent here returns
+    its exact zero, and a derivative in the cotangent alone passes through in both
+    modes. Forward mode outside ``jit`` evaluates every tangent as it goes, so there
+    the refusal comes as soon as a guarded result is differentiated in ``params``."""
+    import jax
+    from jax.extend.core import Primitive
+    from jax.interpreters import ad, batching, mlir
+
+    def refuse(*_, name, **__):
+        raise NotImplementedError(_SECOND_DIFFERENTIATION_IN_PARAMS.format(name=name))
+
+    def transpose(cotangent, tangent, *, name, shape):
+        if isinstance(cotangent, ad.Zero):
+            return [None]
+        refuse(name=name)
+
+    def batch(operands, axes, *, name, shape):
+        (tangent,), (axis,) = operands, axes
+        return missing.bind(tangent, name=name, shape=(tangent.shape[axis], *shape)), 0
+
+    missing = Primitive("grid_rbd_missing_derivative_in_params")
+    missing.def_impl(refuse)
+    missing.def_abstract_eval(lambda tangent, *, name, shape: jax.core.ShapedArray(shape, tangent.dtype))
+    ad.primitive_jvps[missing] = refuse
+    ad.primitive_transposes[missing] = transpose
+    batching.primitive_batchers[missing] = batch
+    mlir.register_lowering(missing, refuse)
+
+    @functools.partial(jax.custom_jvp, nondiff_argnums=(0,))
+    def guard(name, value, params):
+        return value
+
+    @functools.partial(guard.defjvp, symbolic_zeros=True)
+    def guard_jvp(name, primals, tangents):
+        (value, _), (d_value, d_params) = primals, tangents
+        zero = jax.custom_derivatives.SymbolicZero
+        if isinstance(d_params, zero):
+            return value, d_value
+        lost = missing.bind(d_params, name=name, shape=value.shape)
+        return value, lost if isinstance(d_value, zero) else d_value + lost
+
+    return guard
+
+
 # ─── mjx view ────────────────────────────────────────────────────────────────
 
 
-class _JaxMujocoView(MujocoDerivativeViewMixin, MujocoViewBase):
+class _JaxMujocoView(MujocoDerivativeViewMixin, MujocoParameterViewMixin, MujocoViewBase):
     """MuJoCo-native, differentiable view over a :class:`JaxRobotHandle`
     (``handle.mujoco``). Method surface shared with the torch view via
     grid_rbd._surface_common; each method stays ``jax.grad``/``jax.vmap``-able
@@ -202,11 +266,11 @@ class JaxRobotHandle(BaseDelegateMixin):
 
     def _direct_call(self, key, convention, *inputs, width, gravity=None, frame=None, shape_output=False):
         from grid_codegen.abi_specs import ABI_SPECS
-        target = self._mt(convention, key, "grid_rbd_jax_" + key)
         attrs = {}
-        if frame is not None:
-            tj, rf = _resolve_frame_args(self._base._meta, *frame)
+        if frame is not None:   # checked first: nothing is registered or launched for an invalid frame
+            tj, rf = _resolve_frame_args(self._base._meta, *frame, self._base.num_bodies)
             attrs.update(target_jid=np.int64(tj), reference_frame=np.int64(rf))
+        target = self._mt(convention, key, "grid_rbd_jax_" + key)
         if ABI_SPECS[key].takes_gravity:
             attrs["gravity"] = self._np_dt(gravity)
         arrays = self._prep_2d(key, *inputs)
@@ -240,6 +304,20 @@ class JaxRobotHandle(BaseDelegateMixin):
     @property
     def device_profile(self) -> dict:
         return self._base.device_profile
+
+    def capabilities(self):
+        """What the build this handle holds can do: the dictionary that
+        :py:meth:`grid_rbd.RobotHandle.capabilities` returns, with the same keys
+        and values, read from the library and the runtime context this handle
+        calls.
+
+        Nothing is looked up by name, no other library is opened and no launch
+        setting is changed. The answer therefore describes this handle even
+        when it was loaded from another cache directory or its name has been
+        registered again since. A key is a native operation of the build: a few
+        have no method on this handle (``fk_batched`` is NumPy only), and
+        ``built`` says nothing about differentiability."""
+        return self._base.capabilities()
 
     @property
     def model_version(self) -> int:
@@ -463,6 +541,9 @@ class JaxRobotHandle(BaseDelegateMixin):
             def forward(*args):
                 head, primals = args[:len(scalars)], args[len(scalars):]
                 out, residual = evaluate(True, (*head, *(p.value for p in primals)))
+                if recipe.param_grad_op:
+                    params = primals[-1].value
+                    out, residual = _params_guard()(key, out, params), (*residual, params)
                 return out, (residual, tuple(() if p.perturbed else None for p in primals))
 
             def pullback(*args):
@@ -470,7 +551,16 @@ class JaxRobotHandle(BaseDelegateMixin):
                 if isinstance(ct, jax.custom_derivatives.SymbolicZero):
                     ct = jnp.zeros(ct.shape, ct.dtype)
                 wanted = frozenset(n for n, mark in zip(operands, marks, strict=True) if mark is not None)
-                return backward(*head, residual, ct, wanted)
+                if not recipe.param_grad_op:
+                    return backward(*head, residual, ct, wanted)
+                *residual, params = residual
+                grads = backward(*head, tuple(residual), ct, wanted)
+                # The state gradients depend on the inertial parameters, and in the forward form
+                # (Minv is a factor) every gradient does. In the inverse form the regressor and
+                # the load map do not: what is left is the cotangent, guarded with the value.
+                return tuple(_params_guard()(key, g, params)
+                             if g is not None and (recipe.u_via_minv or n in recipe.wrt) else g
+                             for n, g in zip(operands, grads, strict=True))
 
             value.defvjp(forward, pullback, symbolic_zeros=True)
             return value
@@ -560,18 +650,33 @@ class JaxRobotHandle(BaseDelegateMixin):
         #    exactly as the plain fd VJP. ───────────────────────────────────────
         def fd_pi_bwd(gravity, res, ct, wanted):
             q, qd, u, fe, stamp = res
+
+            def param_grad():
+                if not mjx:
+                    return self._shape_out(
+                        "forward_dynamics_parameter_gradient",
+                        checked("forward_dynamics_parameter_gradient", nv * npar, stamp, q, qd, u, fe,
+                                gravity=self._np_dt(gravity)))
+                # The parameter gradient has no MuJoCo kernel: -Minv Y(qpos, qvel, qacc)
+                # from the twins that exist, qacc being the forward dynamics of the call.
+                state = dict(q=q, qd=qd, u=u, f_ext=fe)
+                qacc = self._ffi(_t("forward_dynamics", "grid_rbd_jax_forward_dynamics"), self._out(q, nv),
+                                 vmap_method=VM)(*(state[n] for n in jax_buffer_inputs_for(ABI_SPECS["forward_dynamics"])),
+                                                 gravity=self._np_dt(gravity))
+                regressor = self._shape_out(
+                    "inverse_dynamics_regressor",
+                    checked("inverse_dynamics_regressor", nv * npar, stamp, q, qd, qacc, gravity=self._np_dt(gravity)))
+                minv = self._shape_out("minv", checked("minv", nv * nv, stamp, q), mjx=True)
+                return -(minv[..., :, :, None] * regressor[..., None, :, :]).sum(-2)
+
             g = vjp_backward(ABI_SPECS["forward_dynamics_wrt_params"].vjp, ct, {
                 "grad": lambda: self._shape_out(
                     "forward_dynamics_gradient",
                     checked("forward_dynamics_gradient", 2 * nv * nv, stamp, q, qd, u, fe,
                             gravity=self._np_dt(gravity))),
-                # wrt_params is pin-only → always the pin symmetrize (no mjx=).
                 # minv declares NO gravity attr (BIND_1IN) — do not pass one.
-                "minv": lambda: self._shape_out("minv", checked("minv", nv * nv, stamp, q)),
-                "param_grad": lambda: self._shape_out(
-                    "forward_dynamics_parameter_gradient",
-                    checked("forward_dynamics_parameter_gradient", nv * npar, stamp, q, qd, u, fe,
-                            gravity=self._np_dt(gravity))),
+                "minv": lambda: self._shape_out("minv", checked("minv", nv * nv, stamp, q), mjx=mjx),
+                "param_grad": param_grad,
                 "load": lambda: self._link_force_jacobian("forward_dynamics_wrt_params", q, stamp=stamp),
             }, nv=nv, nq=nj, q=q, mjx=mjx, configuration_layout=configuration_layout, wanted=wanted)
             return (g["q"], g["qd"], g["u"], g["f_ext"], g["params"])
@@ -900,7 +1005,8 @@ class JaxRobotHandle(BaseDelegateMixin):
         return self._differentiable(self._resolve_convention(_convention))["forward_dynamics"](
             gravity, q, qd, u, fe)
 
-    def inverse_dynamics_wrt_params(self, q, qd, params, *, gravity: float = -9.81, f_ext=None, wrench_convention=None):
+    def inverse_dynamics_wrt_params(self, q, qd, params, *, gravity: float = -9.81, f_ext=None, wrench_convention=None,
+                                    _convention=None):
         """Inverse-dynamics bias c = ID(q, qd, qdd=0), differentiable w.r.t. the
         per-link inertial parameters ``params`` (π) as well as ``q``/``qd``.
 
@@ -911,17 +1017,29 @@ class JaxRobotHandle(BaseDelegateMixin):
         exists so ``jax.grad``/``jax.vjp`` can flow the analytic
         ``∂c/∂π = Y(q,qd,qdd=0)`` (regressor) to ``params``. This is the
         linearization of the bias around the compiled model — the outer-loop
-        system-ID gradient. ``q``/``qd`` gradients are unchanged.
+        system-ID gradient. ``q``/``qd`` gradients are unchanged. First derivatives
+        only: a second differentiation that needs the derivative of a kernel result
+        in ``params`` raises ``NotImplementedError``.
+
+        With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
+        MuJoCo-convention, the value is :py:meth:`inverse_dynamics` at zero MuJoCo
+        acceleration and every cotangent is in MuJoCo coordinates. A load is not
+        accepted there.
 
         Returns (B, NV). ``jax.vmap``-able over the leading batch axis.
         """
-        self._refuse_world_wrench("inverse_dynamics_wrt_params", f_ext, wrench_convention, None)
+        convention = self._resolve_convention(_convention)
+        self._refuse_world_wrench("inverse_dynamics_wrt_params", f_ext, wrench_convention, convention)
+        self._refuse_mjx_f_ext("inverse_dynamics", f_ext, convention)
         (q, qd) = self._prep_2d("inverse_dynamics_wrt_params", q, qd)
         import jax.numpy as jnp
         params = jnp.asarray(params, dtype=self._np_dt)
-        return self._differentiable()["inverse_dynamics_wrt_params"](gravity, q, qd, self._f_ext_or_zeros(q, f_ext), params)
+        _check_params_shape("inverse_dynamics_wrt_params", q.shape, params.shape, self.num_bodies)
+        return self._differentiable(convention)["inverse_dynamics_wrt_params"](
+            gravity, q, qd, self._f_ext_or_zeros(q, f_ext), params)
 
-    def forward_dynamics_wrt_params(self, q, qd, u, params, *, gravity: float = -9.81, f_ext=None, wrench_convention=None):
+    def forward_dynamics_wrt_params(self, q, qd, u, params, *, gravity: float = -9.81, f_ext=None, wrench_convention=None,
+                                    _convention=None):
         """Forward dynamics qdd = FD(q, qd, u), differentiable w.r.t. the per-link
         inertial parameters ``params`` (π) as well as ``q``/``qd``/``u``.
 
@@ -929,15 +1047,25 @@ class JaxRobotHandle(BaseDelegateMixin):
         The forward value is independent of ``params`` (baked-in inertia); the
         VJP flows the analytic ``∂qdd/∂π = -M⁻¹·Y`` (the
         ``forward_dynamics_parameter_gradient`` kernel) to ``params``.
-        ``q``/``qd``/``u`` gradients are unchanged.
+        ``q``/``qd``/``u`` gradients are unchanged. First derivatives only: a second
+        differentiation that needs the derivative of a kernel result in ``params``
+        raises ``NotImplementedError``.
+
+        With ``output_convention="mujoco"`` (floating base) ``q``/``qd``/``u`` are
+        MuJoCo-convention, the value is :py:meth:`forward_dynamics` there and every
+        cotangent is in MuJoCo coordinates. A load is not accepted there.
 
         Returns (B, NV). ``jax.vmap``-able over the leading batch axis.
         """
-        self._refuse_world_wrench("forward_dynamics_wrt_params", f_ext, wrench_convention, None)
+        convention = self._resolve_convention(_convention)
+        self._refuse_world_wrench("forward_dynamics_wrt_params", f_ext, wrench_convention, convention)
+        self._refuse_mjx_f_ext("forward_dynamics", f_ext, convention)
         (q, qd, u) = self._prep_2d("forward_dynamics_wrt_params", q, qd, u)
         import jax.numpy as jnp
         params = jnp.asarray(params, dtype=self._np_dt)
-        return self._differentiable()["forward_dynamics_wrt_params"](gravity, q, qd, u, self._f_ext_or_zeros(q, f_ext), params)
+        _check_params_shape("forward_dynamics_wrt_params", q.shape, params.shape, self.num_bodies)
+        return self._differentiable(convention)["forward_dynamics_wrt_params"](
+            gravity, q, qd, u, self._f_ext_or_zeros(q, f_ext), params)
 
     def inverse_dynamics_regressor(self, q, qd, qdd=None, *, gravity: float = -9.81,
                                    _convention=None):
@@ -960,10 +1088,19 @@ class JaxRobotHandle(BaseDelegateMixin):
             q, qd, qdd, gravity=self._np_dt(gravity))
         return self._shape_out("inverse_dynamics_regressor", flat)
 
-    def forward_dynamics_parameter_gradient(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, wrench_convention=None):
+    def forward_dynamics_parameter_gradient(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, wrench_convention=None,
+                                            _convention=None):
         """FD inertial-parameter gradient ∂qdd/∂π = -M⁻¹·Y. Returns
-        (B, NV, 10*NUM_BODIES), row-major (NV, 10*NB) per sample."""
-        self._refuse_world_wrench("forward_dynamics_parameter_gradient", f_ext, wrench_convention, None)
+        (B, NV, 10*NUM_BODIES), row-major (NV, 10*NB) per sample.
+
+        With ``output_convention="mujoco"`` (floating base) ``q``/``qd``/``u`` are
+        MuJoCo-convention and the rows are those of ``qacc``: the base-linear rows
+        are in the world frame. A load is not accepted there."""
+        convention = self._resolve_convention(_convention)
+        self._refuse_world_wrench("forward_dynamics_parameter_gradient", f_ext, wrench_convention, convention)
+        if self._mjx_active(convention):
+            self._refuse_mjx_f_ext("forward_dynamics", f_ext, convention)
+            return self._parameter_gradient_mujoco(q, qd, u, gravity, convention)
         import jax
         import jax.numpy as jnp
         target = _register_method_target(

@@ -174,12 +174,26 @@ def _finalize_context(runner, cid):
         pass
 
 
-def _frame_args(target_jid, reference_frame):
-    """Normalize the frame_jacobian[_dot] runtime frame kwargs to the C ABI's
-    (int target_jid, int reference_frame), where -1 means "use the codegen
-    leaf-EE / LWA default baked into the host wrapper". ``reference_frame`` may
-    be an int (0/1/2) or one of LOCAL / WORLD / LOCAL_WORLD_ALIGNED."""
-    tj = -1 if target_jid is None else int(target_jid)
+def _frame_args(target_jid, reference_frame, num_joints):
+    """Check the frame_jacobian[_dot] runtime frame kwargs and normalize them to
+    the C ABI's (int target_jid, int reference_frame), where -1 means "use the
+    codegen leaf-EE / LWA default baked into the host wrapper" and is what
+    ``None`` becomes. ``reference_frame`` may be an int (0/1/2) or one of
+    LOCAL / WORLD / LOCAL_WORLD_ALIGNED.
+
+    ``target_jid`` indexes per-joint tables in the kernel, and the JAX and
+    PyTorch operators launch it without a check of their own: an id outside
+    ``0 .. num_joints - 1`` raises ``ValueError`` here, before any launch. The
+    native bound is the configuration width, which is not the joint count on a
+    floating base."""
+    if target_jid is None:
+        tj = -1
+    else:
+        tj = int(target_jid)
+        if not 0 <= tj < num_joints:
+            raise ValueError(
+                f"target_jid must be a joint id from 0 to {num_joints - 1} (this robot has "
+                f"{num_joints} joints), or None for the default end-effector joint; got {target_jid!r}")
     if reference_frame is None:
         rf = -1
     elif isinstance(reference_frame, str):
@@ -192,10 +206,26 @@ def _frame_args(target_jid, reference_frame):
         rf = _REFERENCE_FRAME_CODES[key]
     else:
         rf = int(reference_frame)
+        if rf not in (0, 1, 2):
+            raise ValueError(
+                "reference_frame must be LOCAL (0), WORLD (1) or LOCAL_WORLD_ALIGNED (2), or None "
+                f"for LOCAL_WORLD_ALIGNED; got {reference_frame!r}")
     return tj, rf
 
 
-def _resolve_frame_args(meta, target_jid, reference_frame):
+def _check_params_shape(name, q_shape, params_shape, num_bodies):
+    """``params`` of a ``*_wrt_params`` operator: ``10*num_bodies`` wide, with the
+    leading axes of ``q``. The forward value does not read it, so nothing else
+    would notice a wrong shape before a gradient is taken."""
+    width = 10 * num_bodies
+    want = (*q_shape[:-1], width)
+    if tuple(params_shape) != want:
+        raise ValueError(
+            f"{name}: params must have shape {want}: the batch of q and 10*num_bodies = {width} "
+            f"inertial parameters per sample; got {tuple(params_shape)}")
+
+
+def _resolve_frame_args(meta, target_jid, reference_frame, num_joints):
     """Like :func:`_frame_args` but resolves the ``-1`` "use default" sentinels
     to concrete values for the jax/torch DIRECT-kernel FFI path.
 
@@ -204,7 +234,7 @@ def _resolve_frame_args(meta, target_jid, reference_frame):
     and ``reference_frame<0`` -> ``LOCAL_WORLD_ALIGNED`` (2) before the launch.
     The FFI/torch handlers launch the kernel directly and do NOT resolve, so the
     Python wrapper must substitute the same defaults the launcher bakes in."""
-    tj, rf = _frame_args(target_jid, reference_frame)
+    tj, rf = _frame_args(target_jid, reference_frame, num_joints)
     if tj < 0:
         leaf = meta.get("leaf_jids")
         if not leaf:
@@ -233,9 +263,14 @@ class _MujocoView(MujocoDerivativeViewMixin, MujocoViewBase):
     centroidal/energy (now on MujocoViewBase), and the derivative / kinematics
     / integrator / plant methods (MujocoDerivativeViewMixin) — matching the
     jax/torch views method-for-method. Derivative methods need a .so built
-    with the mjx kernel twins on a floating base (clear error otherwise)."""
+    with the mjx kernel twins on a floating base (clear error otherwise).
+    ``fk_batched`` is on this view only, as it is on this handle only."""
 
     __slots__ = ()
+
+    def fk_batched(self, qpos, *, use_warp: bool = False):
+        """Batched end-effector pose ``[xyz, wxyz]`` from mjx-convention qpos."""
+        return self._h.fk_batched(qpos, use_warp=use_warp, _convention="mujoco")
 
 
 
@@ -375,7 +410,7 @@ class RobotHandle(ConventionMixin):
     def _direct_call(self, key, convention, *inputs, gravity=None, frame=None, shape_output=False):
         """Call a native state-input operator through its active convention."""
         from grid_codegen.abi_specs import ABI_SPECS, torch_tensor_args
-        scalars = _frame_args(*frame) if frame is not None else ()
+        scalars = _frame_args(*frame, self.num_bodies) if frame is not None else ()
         arrays = [np.ascontiguousarray(value, dtype=self._dt) for value in inputs]
         mujoco = self._mjx_active(convention)
         if mujoco:
@@ -843,18 +878,37 @@ class RobotHandle(ConventionMixin):
         """The currently attached tool dict ``{joint, row, Xtool}`` or ``None``."""
         return getattr(self, "_tool", None)
 
-    def tool_fext(self, q, wrench, *, joint=None, offset=None):
-        """Map a world-aligned tool-tip wrench to a joint-local ``f_ext`` array.
+    def tool_fext(self, q, wrench, *, joint=None, offset=None, _convention=None):
+        """Map a world-aligned tool-tip wrench to ``f_ext`` rows in this handle's convention.
 
         ``wrench`` is ``(B, 6)`` = ``[n_w; f_w]`` (moment about the tool tip; world axes)
-        per timestep. Returns ``(B, 6*num_bodies)`` joint-local f_ext ([angular;linear]
-        per body) that feeds straight into :py:meth:`inverse_dynamics` /
-        :py:meth:`forward_dynamics` / :py:meth:`aba` as ``f_ext=...`` — i.e. the effect
-        of the tool pushing on the world (grinding, pushing, a second gripper finger).
+        per timestep. Returns ``(B, 6*num_bodies)`` rows, one 6-vector per body, that
+        feed straight into :py:meth:`inverse_dynamics` / :py:meth:`forward_dynamics` /
+        :py:meth:`aba` as ``f_ext=...`` — i.e. the effect of the tool pushing on the
+        world (grinding, pushing, a second gripper finger).
 
         With a tool attached (via :py:meth:`attach_tool`) the contact body + tip offset
         default to that tool; otherwise pass ``joint`` (a joint name) and ``offset``
-        (the 3-vector tip point in the joint frame). Needs an ``enable_tool`` .so."""
+        (the 3-vector tip point in the joint frame). Needs an ``enable_tool`` .so.
+
+        ``q`` follows the handle's convention, and so do the rows returned: they
+        are in the layout this handle's ``f_ext=`` reads by default, so
+        ``f_ext=handle.tool_fext(...)`` is right in both conventions with no other
+        argument. In the standard convention they are link-frame wrenches
+        (``[angular; linear]`` at each link origin). Under
+        ``output_convention="mujoco"`` they are MuJoCo ``xfrc_applied`` rows
+        (``[force; torque]``, world-aligned at each centre of mass) of the same
+        load at ``q``, which needs ``inverse_dynamics`` in the build. They are already
+        in the default layout: do not convert them again with
+        :py:meth:`link_wrench_to_xfrc` and do not pass
+        ``wrench_convention="grid_link_origin"``.
+
+        The rows are for this ``q`` only. A gradient in ``q`` and a multi-stage
+        integrator hold the rows they are given fixed: link-frame rows in the link,
+        ``xfrc_applied`` rows in the world. The two conventions therefore agree on
+        inverse and forward dynamics at ``q``, but their gradients in ``q`` can differ
+        by as much as the load itself contributes, and neither contains the change of
+        the rows with ``q``. Compute the rows again at every configuration."""
         if not getattr(self._runner, "has_tool_fext", False):
             raise NotImplementedError(
                 "tool_fext needs an enable_tool .so (re-register with "
@@ -870,11 +924,25 @@ class RobotHandle(ConventionMixin):
         if offset is None:
             offset = np.zeros(3)
         jid = int(self._resolve_ee_jids(joint)[0])
+        given = q
+        if self._mjx_active(_convention):
+            from . import _mujoco
+            q = _mujoco.q_mjx_to_pin(np.asarray(q, dtype=np.float64), True)
         q = np.ascontiguousarray(q, dtype=self._dt)
         w = np.ascontiguousarray(wrench, dtype=self._dt)
         rc = np.ascontiguousarray(np.asarray(offset, dtype=self._dt).reshape(-1)[:3])
         raw = self._runner.tool_fext(q, w, jid, rc)     # (B, 6*num_bodies)
-        return raw
+        return self._rows_for_convention(given, raw, _convention)
+
+    def _rows_for_convention(self, q, rows, convention):
+        """Link-frame rows ``(B, 6*num_bodies)`` in the layout ``f_ext=`` reads by
+        default on this handle: unchanged in the standard convention, MuJoCo
+        ``xfrc_applied`` rows of the same load at ``q`` under the MuJoCo one
+        (:py:meth:`link_wrench_to_xfrc`, with ``q`` as the caller gave it)."""
+        if self._resolve_convention(convention) != "mujoco":
+            return rows
+        xfrc = self.link_wrench_to_xfrc(q, rows, _convention=convention)
+        return np.ascontiguousarray(xfrc.reshape(xfrc.shape[0], -1), dtype=self._dt)
 
     # ─── multi-contact f_ext (contact_frames) ────────────────────────────────
 
@@ -884,26 +952,49 @@ class RobotHandle(ConventionMixin):
         order == the ``contact_fext`` ``f_c`` column order) or ``None``."""
         return self._meta.get("contact_frames")
 
-    def contact_fext(self, q, f_c):
-        """Map per-contact-frame world-aligned wrenches to joint-local ``f_ext``.
+    def contact_fext(self, q, f_c, *, _convention=None):
+        """Map per-contact-frame world-aligned wrenches to ``f_ext`` rows in this handle's convention.
 
         ``f_c`` is ``(B, 6*num_contact_frames)``: per registered frame (in
         registration order) a 6-vector ``[n_w; f_w]`` — WORLD-ALIGNED axes,
         moment about the contact-frame origin (pinocchio LOCAL_WORLD_ALIGNED;
         the same wrench convention as :py:meth:`tool_fext`). Returns
-        ``(B, 6*num_bodies)`` joint-local f_ext ready to pass as ``f_ext=`` to
-        :py:meth:`inverse_dynamics` / :py:meth:`forward_dynamics` /
+        ``(B, 6*num_bodies)`` rows, one 6-vector per body, ready to pass as
+        ``f_ext=`` to :py:meth:`inverse_dynamics` / :py:meth:`forward_dynamics` /
         :py:meth:`aba` and their gradients — e.g. stance-foot reaction forces
-        on a quadruped/humanoid. Needs a ``contact_frames=[...]`` .so."""
+        on a quadruped/humanoid. Needs a ``contact_frames=[...]`` .so.
+
+        ``q`` follows the handle's convention, and so do the rows returned: they
+        are in the layout this handle's ``f_ext=`` reads by default, so
+        ``f_ext=handle.contact_fext(...)`` is right in both conventions with no other
+        argument. In the standard convention they are link-frame wrenches
+        (``[angular; linear]`` at each link origin). Under
+        ``output_convention="mujoco"`` they are MuJoCo ``xfrc_applied`` rows
+        (``[force; torque]``, world-aligned at each centre of mass) of the same
+        load at ``q``, which needs ``inverse_dynamics`` in the build. They are already
+        in the default layout: do not convert them again with
+        :py:meth:`link_wrench_to_xfrc` and do not pass
+        ``wrench_convention="grid_link_origin"``.
+
+        The rows are for this ``q`` only. A gradient in ``q`` and a multi-stage
+        integrator hold the rows they are given fixed: link-frame rows in the link,
+        ``xfrc_applied`` rows in the world. The two conventions therefore agree on
+        inverse and forward dynamics at ``q``, but their gradients in ``q`` can differ
+        by as much as the load itself contributes, and neither contains the change of
+        the rows with ``q``. Compute the rows again at every configuration."""
         frames = self._meta.get("contact_frames")
         if not frames or not getattr(self._runner, "has_contact_fext", False):
             raise NotImplementedError(
                 "contact_fext needs a contact_frames .so (re-register with "
                 "register_robot(..., contact_frames=[...], force_rebuild=True)).")
+        given = q
+        if self._mjx_active(_convention):
+            from . import _mujoco
+            q = _mujoco.q_mjx_to_pin(np.asarray(q, dtype=np.float64), True)
         q = np.ascontiguousarray(q, dtype=self._dt)
         fc = np.ascontiguousarray(f_c, dtype=self._dt)
         raw = self._runner.contact_fext(q, fc)          # (B, 6*num_bodies)
-        return raw
+        return self._rows_for_convention(given, raw, _convention)
 
     def _tool_tip_default(self, ee_joint_names, ee_offsets):
         """If a tool with a tip frame is attached and the caller gave no explicit
@@ -2455,7 +2546,7 @@ class RobotHandle(ConventionMixin):
         q = np.ascontiguousarray(q, dtype=self._dt)
         return self._runner.end_effector_pose(q)
 
-    def fk_batched(self, q, *, use_warp: bool = False) -> np.ndarray:
+    def fk_batched(self, q, *, use_warp: bool = False, _convention=None) -> np.ndarray:
         """Large-batch forward kinematics, one block (thread variant) or warp
         (warp variant) per sample.
 
@@ -2464,10 +2555,17 @@ class RobotHandle(ConventionMixin):
         frame, where the last four are the unit quaternion (w, x, y, z).
 
         `use_warp=True` runs the warp-cooperative per-sample inner; both
-        variants return identical poses. Fixed AND floating base supported
-        (floating q = [x,y,z, qx,qy,qz,qw, joints], pin convention); mimic
-        joints fold inline. Raises only for spherical-joint or >32-joint
-        robots (those route through end_effector_pose)."""
+        variants return identical poses. Fixed AND floating base supported;
+        mimic joints fold inline. Raises only for spherical-joint or >32-joint
+        robots (those route through end_effector_pose).
+
+        ``q`` follows the handle's convention: on a floating base it is
+        ``[x,y,z, qx,qy,qz,qw, joints]`` in the standard convention and
+        ``[x,y,z, qw,qx,qy,qz, joints]`` with ``output_convention="mujoco"``.
+        The pose returned is the same in both."""
+        if self._mjx_active(_convention):
+            from . import _mujoco
+            q = _mujoco.q_mjx_to_pin(np.asarray(q, dtype=np.float64), True)
         q = np.ascontiguousarray(q, dtype=self._dt)
         return self._runner.fk_batched(q, use_warp)
 
