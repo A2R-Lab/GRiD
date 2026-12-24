@@ -322,16 +322,15 @@ def test_the_registration_of_every_kernel_names_none_that_refuses_the_flag(float
 
 
 def test_mujoco_kernels_opt_in_to_shared_memory(go2, fr3):
-    assert len(set(go2.registered("init_grid_kernel_attrs_checked"))) == 24
-    assert len(set(fr3.registered("init_grid_kernel_attrs_checked"))) == 19
-    # G1 needs more than 48 KiB per block. Opting in the default convention
-    # does not set the attribute on the MuJoCo instantiation.
-    registered = {name for name, _ in go2.registered("init_grid_kernel_attrs_checked")}
-    for short in ("coriolis_matrix", "cmm_time_variation", "dccrba", "com", "ccrba", "energy",
-                  "forward_dynamics_parameter_gradient", "integrator_with_gradient"):
-        kernel = short + "_kernel"
-        assert kernel in registered
-        assert kernel in {name for name, _ in go2.registered(f"init_grid_kernel_attr_{short}_mjx_checked")}
+    from grid_codegen.kernel_attrs import MJX_KERNEL_OVERLOADS
+
+    for header in (go2, fr3):
+        expected = {(f.name, len(f.parameters)) for f in header.kernels
+                    if f.flag and not f.refusal and f.name.removesuffix("_kernel") in MJX_KERNEL_OVERLOADS}
+        assert set(header.registered("init_grid_kernel_attrs_checked")) == expected
+        for kernel, count in expected:
+            short = kernel.removesuffix("_kernel")
+            assert (kernel, count) in header.registered(f"init_grid_kernel_attr_{short}_mjx_checked")
 
 
 @pytest.mark.parametrize("floats", [True, False], ids=["floating", "fixed"])

@@ -886,9 +886,15 @@ cudaError_t grid_rbd_family_dyn_values_init_attrs(const char **failed_op) {
 #endif
 #if GRID_HAS_GENERALIZED_GRAVITY
     { cudaError_t _e = grid::init_grid_kernel_attr_generalized_gravity_checked<T>(failed_op); if (_e != cudaSuccess) return _e; }
+#ifdef GRID_RBD_WITH_MUJOCO
+    { cudaError_t _e = grid::init_grid_kernel_attr_generalized_gravity_mjx_checked<T>(failed_op); if (_e != cudaSuccess) return _e; }
+#endif
 #endif
 #if GRID_HAS_NONLINEAR_EFFECTS
     { cudaError_t _e = grid::init_grid_kernel_attr_nonlinear_effects_checked<T>(failed_op); if (_e != cudaSuccess) return _e; }
+#ifdef GRID_RBD_WITH_MUJOCO
+    { cudaError_t _e = grid::init_grid_kernel_attr_nonlinear_effects_mjx_checked<T>(failed_op); if (_e != cudaSuccess) return _e; }
+#endif
 #endif
 #if GRID_HAS_CORIOLIS_MATRIX
     { cudaError_t _e = grid::init_grid_kernel_attr_coriolis_matrix_checked<T>(failed_op); if (_e != cudaSuccess) return _e; }
@@ -949,6 +955,9 @@ cudaError_t grid_rbd_family_regressors_init_attrs(const char **failed_op) {
 #endif
 #if GRID_HAS_KINETIC_ENERGY_REGRESSOR
     { cudaError_t _e = grid::init_grid_kernel_attr_kinetic_energy_regressor_checked<T>(failed_op); if (_e != cudaSuccess) return _e; }
+#ifdef GRID_RBD_WITH_MUJOCO
+    { cudaError_t _e = grid::init_grid_kernel_attr_kinetic_energy_regressor_mjx_checked<T>(failed_op); if (_e != cudaSuccess) return _e; }
+#endif
 #endif
 #if GRID_HAS_POTENTIAL_ENERGY_REGRESSOR
     { cudaError_t _e = grid::init_grid_kernel_attr_potential_energy_regressor_checked<T>(failed_op); if (_e != cudaSuccess) return _e; }

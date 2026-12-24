@@ -383,6 +383,15 @@ def test_every_launch_of_a_registered_robot_reserves_its_layout(robot, base, dty
     # the header and the wrapper as one program, at the precision the handle compiles
     report = rules.check_shared_memory_reservations(None, sources=with_wrapper(text), scalar=scalar)
     assert report.short() == [] and report.overflows() == [] and report.problems == []
+    # The MuJoCo specialization needs its own opt-in above CUDA's 48 KiB default.
+    # Include C++-only batched kernels. Timing kernels have separate launch rules.
+    if base == "floating":
+        from grid_codegen.kernel_attrs import MJX_KERNEL_OVERLOADS
+
+        large = {r["kernel"].split("::")[-1].removesuffix("_kernel") for r in report.rows
+                 if r["kernel"].endswith("_kernel") and "MUJOCO_OUTPUT=true" in r["arguments"]
+                 and r["reserved"] > 48 * 1024 and not r["opts_in"]}
+        assert large <= MJX_KERNEL_OVERLOADS.keys(), large - MJX_KERNEL_OVERLOADS.keys()
     wrapper_sites = {row["site"] for row in report.rows if row["site"].startswith("wrapper_template.cu")}
     assert len(wrapper_sites) >= 100
     # a launch that no instantiation reaches is one a static_assert of the header refuses
