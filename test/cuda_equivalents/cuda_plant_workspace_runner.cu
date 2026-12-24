@@ -132,11 +132,11 @@ template<L layout> int run(const char *input,const char *output,int threads) {
     free(host_arena);
     cudaFuncAttributes attr;CK(cudaFuncGetAttributes(&attr,composed<layout>));
     int limit;CK(cudaDeviceGetAttribute(&limit,cudaDevAttrMaxSharedMemoryPerBlockOptin,0));
+    printf("shared=%zu workspace=%zu outer_dynamic=64 static=%zu regs=%d local=%zu limit=%d\n",
+           SH<layout>,A::workspace_bytes(),attr.sharedSizeBytes,attr.numRegs,attr.localSizeBytes,limit);
     if(SH<layout>+attr.sharedSizeBytes>size_t(limit)) return 8;
     CK(cudaFuncSetAttribute(composed<layout>,cudaFuncAttributeMaxDynamicSharedMemorySize,SH<layout>));
     CK(cudaFuncSetAttribute(grid_plant::plant_step_hessian_kernel<T,IT>,cudaFuncAttributeMaxDynamicSharedMemorySize,stock_sh));
-    printf("shared=%zu workspace=%zu outer_dynamic=64 static=%zu regs=%d local=%zu limit=%d\n",
-           SH<layout>,A::workspace_bytes(),attr.sharedSizeBytes,attr.numRegs,attr.localSizeBytes,limit);
     for(int repeat=0;repeat<3;repeat++) {
         if(repeat<2) {
             std::vector<unsigned char> bytes(B*SLOT<layout>,0xa5);

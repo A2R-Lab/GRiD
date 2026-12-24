@@ -285,7 +285,7 @@ def test_changing_compiler_during_compilation_does_not_publish_the_object(env, t
     def replace_while_compiling(cmd, **kw):
         result = fake(cmd, **kw)
         if "-c" in cmd:
-            host.write_text("replaced")
+            host.write_text("replacement host")  # size changes even on coarse timestamp filesystems
         return result
 
     monkeypatch.setattr(_compile.subprocess, "run", replace_while_compiling)

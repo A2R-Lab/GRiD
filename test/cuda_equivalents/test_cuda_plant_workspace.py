@@ -1,6 +1,7 @@
 """Bounded public binder acceptance, not timing or downstream acceptance."""
 from grid_codegen.nvcc_flags import kernel_flags
 from pathlib import Path
+import re
 import subprocess
 
 import numpy as np
@@ -63,17 +64,18 @@ def workspace_case(request,tmp_path_factory):
 def test_composed_workspace(workspace_case,spill):
     path,exe,dtype,expected,robot,z,integrator=workspace_case
     n=robot.get_num_vel();nh=18*n**3;nj=6*n*n;nx=2*n
-    # Full FP64 is intentionally beyond the physical limit: test its admission
-    # separately, never launch it as a positive row. FP32 exercises both shapes.
-    if n==7 and dtype==np.float64 and not spill:
-        result=subprocess.run([str(exe),str(path/'input.bin'),str(path/'not-written.bin'),'17','0'],capture_output=True,text=True)
-        assert result.returncode==8, result.stdout+result.stderr
-        return
     baseline=None
     for threads in (1,17,32,64,256):
         output=path/f'out-{spill}-{threads}.bin'
         result=subprocess.run([str(exe),str(path/'input.bin'),str(output),str(threads),str(int(spill))],capture_output=True,text=True)
         (path/f'run-{spill}-{threads}.log').write_text(result.stdout+result.stderr)
+        # The full iiwa14 FP64 layout exceeds the desktop limit but fits on Orin.
+        # Accept refusal only if the measured static and dynamic sizes prove it.
+        if n == 7 and dtype == np.float64 and not spill:
+            sizes = {key: int(value) for key, value in re.findall(r"(shared|static|limit)=(\d+)", result.stdout)}
+            if sizes["shared"] + sizes["static"] > sizes["limit"]:
+                assert result.returncode == 8 and threads == 1, result.stdout + result.stderr
+                return
         assert result.returncode==0,result.stdout+result.stderr+f' exit={result.returncode}'
         actual=np.fromfile(output,dtype=dtype).reshape(expected.shape)
         if path.name.startswith('workspace_branching_'):
