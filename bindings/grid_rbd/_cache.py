@@ -1040,7 +1040,9 @@ def source_reasons(entry_dir: Path, options: dict[str, Any], cuda_arch: int, max
     # size, precision, device or runtime table is not this library's.
     stated = {"max_batch": int(max_batch), "cuda_arch": int(cuda_arch),
               "dtype": "float64" if options.get("dtype") == "float64" else "float32"}
-    other = sorted(k for k, v in stated.items() if type(meta.get(k)) is not type(v) or meta[k] != v)
+    # (A record that states no precision is a float32 build: that is how the handle reads it.)
+    recorded = {"dtype": "float32", **meta}
+    other = sorted(k for k, v in stated.items() if type(recorded.get(k)) is not type(v) or recorded[k] != v)
     other += sorted(k for k in ("runtime_inertia", "runtime_transform", "runtime_joint_dynamics", "runtime_armature")
                     if bool(meta.get(k)) != bool(options.get(k)))
     if other:

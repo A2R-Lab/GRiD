@@ -348,3 +348,18 @@ def test_record_whose_batch_size_is_not_the_requests_number_is_named(robots, val
     record = json.loads((so.parent / "meta.json").read_text())
     (so.parent / "meta.json").write_text(json.dumps(dict(record, max_batch=value)))
     assert robots.reasons("iiwa14", so.parent)[0].startswith("compile options:")
+
+
+def test_record_that_states_no_precision_is_a_single_precision_build_as_the_handle_reads_it(robots):
+    """`RobotHandle` takes a record without `dtype` for float32. So does the check: such a record
+    is the library's for a float32 request, and asking for it costs no rebuild."""
+    key, so, _ = robots.warm("iiwa14")
+    path = so.parent / "meta.json"
+    record = json.loads(path.read_text())
+    assert record.pop("dtype") == "float32"
+    path.write_text(json.dumps(record))
+    assert robots.reasons("iiwa14", so.parent) == []
+    path.write_text(json.dumps(dict(record, dtype="float64")))
+    assert robots.reasons("iiwa14", so.parent)[0].startswith("compile options:")
+    path.write_text(json.dumps(dict(record, dtype=None)))
+    assert robots.reasons("iiwa14", so.parent)[0].startswith("compile options:")
