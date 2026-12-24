@@ -11,7 +11,10 @@ CPU only: the store, the keys and the records are real, generation and compilati
 """
 import hashlib
 import json
+import multiprocessing
+import os
 import shutil
+import signal
 from pathlib import Path
 
 import pytest
@@ -20,7 +23,7 @@ import grid_rbd
 from grid_assets import robot_urdf
 from grid_rbd import _cache
 
-from test.wrapper_build_stubs import ARCH, BuildStubs, _clean_generation_env  # noqa: F401  (autouse fixture)
+from test.wrapper_build_stubs import ARCH, BuildStubs, _HandleStub, _clean_generation_env  # noqa: F401  (autouse fixture)
 
 NV = {"iiwa14": 7, "go2": 12}
 
@@ -247,12 +250,32 @@ def test_proof_names_the_entry_and_its_library_and_a_pointer_needs_the_requests_
     _before_proofs(so.parent)
     assert "no proof that this request leads to it" in _cache.request_reasons(so.parent, plan["input_key"])[0]
     _cache.record_request(so.parent, plan["input_key"])
-    assert _proofs(so.parent) == {plan["input_key"]: {"content_key": key, "library_sha256": meta["library_sha256"]}}
+    assert _proofs(so.parent) == {plan["input_key"]: {"input_key": plan["input_key"], "content_key": key,
+                                                      "library_sha256": meta["library_sha256"]}}
     assert _cache.request_reasons(so.parent, plan["input_key"]) == []
     assert _cache.request_reasons(so.parent, other) and _cache.library_reasons(so.parent) == []
     before = (so.parent / "requests" / plan["input_key"]).stat().st_mtime_ns
     _cache.record_request(so.parent, plan["input_key"])
     assert (so.parent / "requests" / plan["input_key"]).stat().st_mtime_ns == before, "written once"
+
+
+@pytest.mark.parametrize("proof", ["another request's, copied to this name", "one that names no request"])
+def test_proof_is_accepted_only_for_the_request_it_states(robots, proof):
+    """The file name alone is not a statement: a copy under another request's name is no proof of
+    that request. It says nothing against the library either, so the entry stays usable."""
+    key, so, meta = robots.warm("go2")
+    mine, other = (robots.warm(r, plan_only=True)["input_key"] for r in ("go2", "iiwa14"))
+    _cache.record_request(so.parent, mine)
+    copied = so.parent / "requests" / other
+    if proof == "one that names no request":
+        copied.write_text(json.dumps({"content_key": key, "library_sha256": meta["library_sha256"]}))
+    else:
+        shutil.copy2(so.parent / "requests" / mine, copied)
+    assert "no proof that this request leads to it" in "".join(_cache.request_reasons(so.parent, other))
+    assert _cache.request_reasons(so.parent, mine) == [] == _cache.library_reasons(so.parent)
+    # Once the request is generated and does lead here, the file becomes its proof.
+    _cache.record_request(so.parent, other)
+    assert _proofs(so.parent)[other]["input_key"] == other and _cache.request_reasons(so.parent, other) == []
 
 
 @pytest.mark.parametrize("donor", ["another robot", "the same joints, another mass", "another precision"])
@@ -300,6 +323,61 @@ def test_damaged_proof_makes_the_entry_unusable_not_the_process(robots, damage):
         (so.parent / "requests").write_text("x")
     assert len(_cache.library_reasons(so.parent)) == 1
     assert _cache.request_reasons(so.parent, input_key) or damage.startswith("proof of")
+
+
+@pytest.mark.parametrize("writer", ["still writing", "killed before it wrote", "killed half way"])
+def test_proof_another_process_is_writing_or_never_finished_is_not_read_as_a_proof(robots, monkeypatch, writer):
+    """The real writer, in a process of its own, stopped after it created its temporary file and
+    before the rename. Nothing was tampered with: the entry must stay loadable and reusable."""
+    key, so, _ = robots.warm("iiwa14")
+    input_key = robots.warm("iiwa14", plan_only=True)["input_key"]
+    _before_proofs(so.parent)
+    context = multiprocessing.get_context("fork")
+    writing, go_on = context.Event(), context.Event()
+
+    def write_the_proof():
+        fdopen = os.fdopen
+
+        def stopped(fd, *args, **kw):
+            if writer == "killed half way":
+                os.write(fd, b'{"content_key": "')
+            writing.set()
+            if writer != "still writing":
+                go_on.wait(60)
+                os.kill(os.getpid(), signal.SIGKILL)
+            assert go_on.wait(60)
+            return fdopen(fd, *args, **kw)
+
+        os.fdopen = stopped
+        _cache.record_request(so.parent, input_key)
+
+    process = context.Process(target=write_the_proof, daemon=True)
+    process.start()
+    try:
+        assert writing.wait(60)
+        if writer != "still writing":
+            go_on.set()
+            process.join(60)
+            assert process.exitcode == -signal.SIGKILL
+        left = [p.name for p in (so.parent / "requests").iterdir()]
+        assert len(left) == 1 and left[0].endswith(".tmp"), left
+        assert _cache.library_reasons(so.parent) == []
+        monkeypatch.setattr(grid_rbd, "RobotHandle", _HandleStub)
+        monkeypatch.setattr(grid_rbd, "detect_cuda_arch", lambda: ARCH)
+        assert Path(grid_rbd.get_robot("iiwa14", cache_dir=robots.cache_dir).so_path) == so
+        assert _cache.request_reasons(so.parent, input_key), "it is no proof of the request either"
+    finally:
+        go_on.set()
+        process.join(60)
+        if process.is_alive():
+            process.kill()
+            process.join(10)
+            pytest.fail("the writing process had to be killed")
+    # The lock went with the writer, and the next writer needs no repair.
+    _cache.record_request(so.parent, input_key)
+    assert _cache.request_reasons(so.parent, input_key) == [] == _cache.library_reasons(so.parent)
+    compiled = robots.compile_calls
+    assert robots.warm("iiwa14")[:2] == (key, so) and robots.compile_calls == compiled
 
 
 def test_record_that_is_not_whole_proves_nothing(robots):

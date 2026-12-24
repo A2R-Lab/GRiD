@@ -3,6 +3,7 @@ from __future__ import annotations
 import json, os, time
 from pathlib import Path
 import importlib
+import pytest
 gcmod = importlib.import_module("grid_rbd.gc_cache")   # the package exports the FUNCTION under this name
 from grid_rbd._cache import save_manifest, keymap_record
 
@@ -68,3 +69,44 @@ def test_cli_dry_run(tmp_path, capsys):
 def test_missing_cache_is_a_noop(tmp_path):
     r = gcmod.gc_cache(tmp_path / "nothing")
     assert r["entries_removed"] == [] and not r["executed"]
+
+
+# ─── damaged shapes: a named error, or garbage; never a raw error, and no deletion on a guess ──
+
+@pytest.mark.parametrize("execute", [False, True])
+@pytest.mark.parametrize("entry", [None, 7, "text", ["x"], {}, {"cache_key": None}, {"cache_key": ["ccc"]},
+                                   {"cache_key": "../../x"}, {"cache_key": "a" * 70000}], ids=lambda e: repr(e)[:28])
+def test_list_entry_that_is_no_registration_is_named_and_nothing_is_deleted(tmp_path, entry, execute):
+    """It may have bound any entry of the store, so which ones are garbage is not known."""
+    cd = _cache(tmp_path)
+    save_manifest(cd, {"schema_version": 1, "robots": {"r1": {"cache_key": "aaa"}, "bent": entry}})
+    before = sorted(p.relative_to(cd) for p in cd.rglob("*"))
+    with pytest.raises(RuntimeError, match="'bent'.*malformed.*Register those robots again") as error:
+        gcmod.gc_cache(cd, execute=execute)
+    assert type(error.value) is RuntimeError and str(cd / "manifest.json") in str(error.value)
+    assert sorted(p.relative_to(cd) for p in cd.rglob("*") if p.name != "manifest.lock") == before
+
+
+@pytest.mark.parametrize("content", [b"", b"\xff\xfe\x00", b"../../manifest.json", b"a" * 70000, b"aa\x00a"], ids=lambda c: repr(c)[:20])
+def test_pointer_that_is_not_a_content_key_is_a_dangling_one(tmp_path, content):
+    cd = _cache(tmp_path)
+    (cd / "bykey" / "in-bent").write_bytes(content)
+    assert gcmod.gc_cache(cd)["pointers_removed"] == 3 and (cd / "bykey" / "in-bent").exists()
+    assert gcmod.gc_cache(cd, execute=True)["pointers_removed"] == 3
+    assert sorted(p.name for p in (cd / "bykey").iterdir()) == ["in-aaa"]
+
+
+@pytest.mark.parametrize("shape", ["a directory", "a link to itself"])
+def test_pointer_that_is_no_file_does_not_stop_the_collection(tmp_path, shape):
+    cd = _cache(tmp_path)
+    bent = cd / "bykey" / "in-bent"
+    bent.mkdir() if shape == "a directory" else bent.symlink_to("in-bent")
+    gcmod.gc_cache(cd, execute=True)
+    assert (cd / "bykey" / "in-aaa").exists() and not (cd / "bykey" / "in-ccc").exists()
+
+
+def test_lock_file_that_is_a_directory_is_an_error_that_names_it(tmp_path):
+    cd = _cache(tmp_path)
+    (cd / "manifest.lock").mkdir()
+    with pytest.raises(RuntimeError, match="manifest.lock.*Remove what stands in its place"):
+        gcmod.gc_cache(cd)

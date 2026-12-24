@@ -60,7 +60,7 @@ from typing import Any, Sequence
 from . import _cache
 from ._cache import (_KEY_SCHEMA, UNREADABLE, _arch_loadable, _sweep_dead_staging_dirs, canonical_options,
                      default_cache_dir, detect_cuda_arch, effective_cuda_archs, entry_fault, entry_metadata,
-                     keymap_lookup, keymap_record, package_version, publish_entry, read_build_inputs,
+                     keymap_lookup, write_pointer as keymap_record, package_version, publish_entry, read_build_inputs,
                      stale_hit_reasons, write_build_inputs)
 from ._compile import _model_code_options, _model_inputs, _nvcc_default_flags, _build_jobs, find_nvcc, generate_grid_cuh
 from ._store import REBUILD_HELP, atomic_write_text, publish_object, staging_dir
@@ -455,15 +455,19 @@ def _unit_object_key(unit: Path, gen_dir: Path, headers: list[Path], compile_cmd
 
 
 # ─── the compile half ─────────────────────────────────────────────────────────
+def _device_flags(cuda_arch: int) -> list[str]:
+    """The devices a unit is compiled for: the request's, and those of GRID_RBD_CUDA_ARCHS."""
+    archs = effective_cuda_archs(cuda_arch)
+    return [f"-gencode=arch=compute_{a},code=sm_{a}" for a in (archs if archs is not None else [cuda_arch])]
+
+
 def _compile_command(gen_dir: Path, cuda_arch: int, include_dirs: list[Path], defines: list[str],
                      toolchain) -> list[str]:
     """The nvcc command of every consumer unit; the toolchain carries the consumer's extra
     flags, the host compiler selection and the symbol isolation flags."""
     nvcc = find_nvcc()
-    archs = effective_cuda_archs(cuda_arch)
-    gencode_archs = archs if archs is not None else [cuda_arch]
     cmd = [nvcc] + toolchain.prepend + _nvcc_default_flags()
-    cmd += [f"-gencode=arch=compute_{a},code=sm_{a}" for a in gencode_archs]
+    cmd += _device_flags(cuda_arch)
     cmd.append(f"-I{gen_dir}")
     cmd.append(f"-I{_collision_include_dir()}")
     for d in _glass_include_dirs():
@@ -861,14 +865,16 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
     # input in `built_from`, so each request that reaches an entry states the same ones and
     # a record that states others is another build's: the consumer's files, defines and link
     # flags, the flags every unit is compiled with as the toolchain resolved them (the
-    # caller's extra flags among them), the host compiler, and nvcc and GLASS by the tag the
-    # key carries. `requested` reaches the key only through the generated header: two
-    # requests can differ there and share an entry.
+    # caller's extra flags among them), the kernel flags all GRiD builds share and the devices
+    # (GRID_NVCC_FP_FLAGS and GRID_RBD_CUDA_ARCHS change these two), the host compiler, and
+    # nvcc and GLASS by the tag the key carries. `requested` reaches the key only through the
+    # generated header: two requests can differ there and share an entry.
     built_from = {"artifact": artifact_name, "sources": {p.name: file_digest(p) for p in srcs},
                   "source_paths": [str(p) for p in srcs], "headers": {p.name: file_digest(p) for p in hdrs},
                   "include_dirs": [str(d) for d in incs], "defines": defs, "link_flags": lflags,
                   "compile_flags": toolchain.compile_flags(), "consumer_toolchain": toolchain.identity,
-                  "toolchain_tag": _toolchain_tag()}
+                  "toolchain_tag": _toolchain_tag(),
+                  "kernel_flags": _nvcc_default_flags(), "device_flags": _device_flags(cuda_arch)}
     requested = {"urdf_sha256": hashlib.sha256(urdf_bytes).hexdigest(), "code_options": code_options}
     sampled = exclude_always_overlapping or overlap_named_poses is not None or overlap_margin_m is not None
 
