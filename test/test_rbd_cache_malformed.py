@@ -236,6 +236,27 @@ def test_lock_file_that_is_a_directory_is_an_error_that_names_it(cache):
     assert type(outcomes["register"]) is RuntimeError and str(cache.cache_dir / "manifest.lock") in str(outcomes["register"])
 
 
+@pytest.mark.parametrize("shape", ["a file", "a link to itself", "a link to nowhere"])
+def test_something_else_where_the_pointer_directory_belongs_is_an_error_that_names_it(cache, shape):
+    bykey, aside = cache.cache_dir / "bykey", cache.cache_dir / "bykey-aside"
+    bykey.rename(aside)
+    if shape == "a link to nowhere":
+        bykey.symlink_to("nothing")
+    else:
+        _replace_with(bykey, shape)
+    outcomes = _calls(cache)
+    for call in ("get", "get other"):
+        assert Path(outcomes[call].so_path).is_file(), "a named lookup reads no pointer"
+    for call in ("register", "register other"):
+        error = outcomes[call]
+        assert type(error) is RuntimeError and str(bykey) in str(error) and "Remove" in str(error), error
+    built = cache.compile_calls
+    bykey.unlink()                  # what the message says
+    assert _warm(cache, "probe")[:2] == cache.probe[:2] and _other(cache)[:2] == cache.other[:2]
+    assert cache.compile_calls == built, "the compiled robots were kept"
+    _sound(cache)
+
+
 # ─── the records and files of the entry the list names ────────────────────────────────────────
 
 RECORD_SHAPES = ["", "not json", "null", "[]", "7", DEEP, HUGE, b"\xff\xfe\x00{\x80", "a directory", "a link to itself"]

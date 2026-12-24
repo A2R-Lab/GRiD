@@ -60,7 +60,7 @@ from typing import Any, Sequence
 from . import _cache
 from ._cache import (_KEY_SCHEMA, UNREADABLE, _arch_loadable, _sweep_dead_staging_dirs, canonical_options,
                      default_cache_dir, detect_cuda_arch, effective_cuda_archs, entry_fault, entry_metadata,
-                     keymap_lookup, keymap_record, package_version, publish_entry, read_build_inputs,
+                     keymap_lookup, write_pointer as keymap_record, package_version, publish_entry, read_build_inputs,
                      stale_hit_reasons, write_build_inputs)
 from ._compile import _model_code_options, _model_inputs, _nvcc_default_flags, _build_jobs, find_nvcc, generate_grid_cuh
 from ._store import REBUILD_HELP, atomic_write_text, publish_object, staging_dir

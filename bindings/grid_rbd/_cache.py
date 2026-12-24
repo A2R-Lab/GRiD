@@ -1092,13 +1092,31 @@ def keymap_lookup(cache_dir: Path, input_key: str) -> str | None:
     return mapped if _CONTENT_KEY.fullmatch(mapped) else None
 
 
-def keymap_record(cache_dir: Path, input_key: str, content_key: str) -> None:
+def write_pointer(cache_dir: Path, input_key: str, content_key: str) -> None:
+    """Write the pointer file. A failure is the OSError as it is: the consumer store, which
+    has pointers of its own, names it as an artifact error."""
     bykey = cache_dir / "bykey"
     bykey.mkdir(parents=True, exist_ok=True)
     pointer = bykey / input_key
     if pointer.is_dir() and not pointer.is_symlink():
         shutil.rmtree(pointer)      # a directory where the pointer file belongs: no rename replaces it
     atomic_write_text(pointer, content_key + "\n")
+
+
+def keymap_record(cache_dir: Path, input_key: str, content_key: str) -> None:
+    """Write a robot's pointer. Something else where the directory of the pointers belongs is
+    an error of the cache that names it."""
+    try:
+        write_pointer(cache_dir, input_key, content_key)
+    except OSError as exc:
+        bykey = cache_dir / "bykey"
+        if isinstance(exc, PermissionError) or bykey.is_dir() or not os.path.lexists(bykey):
+            raise
+        raise RuntimeError(
+            f"{bykey} of the robot cache is not a directory, and no registration can be recorded there "
+            f"({type(exc).__name__}: {exc.strerror or exc}). Remove what stands in its place, or point "
+            "cache_dir= / GRID_RBD_CACHE_DIR at another directory. The compiled robots are kept: "
+            "registering them again afterwards reuses them.") from exc
 
 
 def load_manifest(cache_dir: Path) -> dict[str, Any]:
