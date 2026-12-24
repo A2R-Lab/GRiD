@@ -876,6 +876,7 @@ def library_reasons(entry_dir: Path) -> list[str]:
 # An entry written before proofs existed has none: its first registration generates the
 # sources once to prove the request, compiles nothing, and writes the proof.
 REQUESTS_DIR = "requests"
+_INPUT_KEY = re.compile(r"[0-9a-f]{64}")
 
 
 def record_request(entry_dir: Path, input_key: str) -> None:
@@ -910,9 +911,13 @@ def _proof_reasons(entry_dir: Path, library_digest: str) -> list[str]:
     """Why the proofs in an entry do not belong to what it holds now: [] = each names this
     entry and this library, or there is none. (Which request a proof states is
     `request_reasons`' question: a copy under another name proves nothing for that name and
-    says nothing against the library.)"""
+    says nothing against the library.)
+
+    Only files named by an input key are proofs. A writer makes its temporary file in the same
+    directory and renames it: until then, or for ever when the writer was killed, the
+    directory holds an empty or half-written file that nobody published as a proof."""
     try:
-        proofs = sorted((entry_dir / REQUESTS_DIR).iterdir())
+        proofs = sorted(p for p in (entry_dir / REQUESTS_DIR).iterdir() if _INPUT_KEY.fullmatch(p.name))
     except OSError as exc:
         if not is_damage(exc):
             raise
