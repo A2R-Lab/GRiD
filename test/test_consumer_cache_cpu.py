@@ -414,7 +414,7 @@ def test_prepared_profile_follows_source_and_explicit_override(consumer, monkeyp
     assert explicit.content_key != unknown.content_key
 
 
-@pytest.mark.parametrize("value", [None, "older", True, "lie-series-1", "workspace-slots-1", "workspace-slots-2", "workspace-slots-4"])
+@pytest.mark.parametrize("value", [None, "older", True, "lie-series-1", "workspace-slots-1", "workspace-slots-2", "workspace-slots-3"])
 def test_prepared_artifact_rejects_stale_numerics_and_rebuilds(consumer, value):
     first = consumer.build()
     record = first.store_dir / "build_inputs.json"
