@@ -209,3 +209,28 @@ def test_repair_restores_damaged_entry_on_disk_full(tmp_path, monkeypatch):
     assert (entry / "robot.so").read_text() == "old"
     assert (entry / "meta.json").is_dir()
     assert (stage / "robot.so").read_text() == "new"
+
+
+def test_repair_holds_lock_while_displacing_damage(tmp_path, monkeypatch):
+    """A successful writer must never be displaced by an earlier repair resuming."""
+    import fcntl
+    from grid_rbd import _cache
+    entry = _stage(tmp_path, "old")
+    (entry / "meta.json").unlink()
+    (entry / "meta.json").mkdir()
+    original = os.replace
+    checked = []
+
+    def check_lock(src, dst):
+        if src == entry:
+            # A second open file description models a competing publisher.
+            with (tmp_path / ".locks" / (entry.name + ".lock")).open("r") as competitor:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(competitor.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            checked.append(src)
+        original(src, dst)
+
+    monkeypatch.setattr(os, "replace", check_lock)
+    first = _cache.publish_entry(_stage(tmp_path, "first"), entry, "robot.so")
+    second = _cache.publish_entry(_stage(tmp_path, "second"), entry, "robot.so")
+    assert checked == [entry] and first == second == {"value": "first"}
