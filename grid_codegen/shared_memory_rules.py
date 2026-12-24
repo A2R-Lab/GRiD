@@ -1723,10 +1723,16 @@ def check_shared_memory_reservations(text, declared=None, sources=None, scalar=N
     """Raise unless every launch in the text reserves the shared memory its kernel lays out.
 
     For a finished header, or with ``sources`` (``[(file name, text), ...]``) for a header and
-    the files that launch its kernels, as one program with ``scalar`` as their ``T``. Fails as
+    the files that launch its kernels, as one program with ``scalar`` as their ``T``: then the
+    NumPy, JAX and PyTorch surfaces of the bindings are all read, at that precision. Fails as
     ``guard_header`` does, and also when a ``shared_memory_need`` constant differs from the
     layout or an assertion of the text does not hold. Returns the ``Report``."""
-    header = Header(sources or text, {"GRID_CUDA_DEBUG_LAYOUT": "1"}, scalar=scalar)
+    defines = {"GRID_CUDA_DEBUG_LAYOUT": "1"}
+    if sources:
+        defines.update({"GRID_RBD_WITH_JAX": "1", "GRID_RBD_WITH_TORCH": "1"})
+        if scalar == "double":
+            defines["GRID_WRAPPER_T_DOUBLE"] = "1"
+    header = Header(sources or text, defines, scalar=scalar)
     report = analyse(header)
     _raise(_failures(header, report, declared))
     return report

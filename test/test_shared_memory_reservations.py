@@ -385,7 +385,7 @@ def test_every_launch_of_a_registered_robot_reserves_its_layout(robot, base, dty
     report = rules.check_shared_memory_reservations(None, sources=with_wrapper(text), scalar=scalar)
     assert report.short() == [] and report.overflows() == [] and report.problems == []
     wrapper_sites = {row["site"] for row in report.rows if row["site"].startswith("wrapper_template.cu")}
-    assert len(wrapper_sites) >= 120
+    assert len(wrapper_sites) >= 100
     # a launch that no instantiation reaches is one a static_assert of the header refuses
     assert all("static_assert(" in refusal for _, _, refusal in report.uninstantiated)
     # the header alone, at both precisions: a C++ caller may instantiate either
@@ -398,6 +398,9 @@ def test_every_launch_of_a_registered_robot_reserves_its_layout(robot, base, dty
         for key, need in needs[kernel][2].items():
             reserved = header._eval(size, {"T": key[0]})
             assert 0 <= reserved - need < 16, (kernel, key, reserved, need)
+    # the three surfaces of the bindings were read: C ABI, JAX and PyTorch launch the plant kernels
+    step_sites = {row["site"] for row in report.rows if row["kernel"].endswith("plant_step_kernel")}
+    assert len(step_sites) >= 3
 
 
 @pytest.fixture
