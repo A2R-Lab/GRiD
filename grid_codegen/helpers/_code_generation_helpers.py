@@ -1,4 +1,5 @@
 import os
+import re
 from typing import NamedTuple
 
 # GRID_NO_LICM_BARRIER=1 suppresses the anti-LICM machinery (volatile input
@@ -1606,6 +1607,15 @@ def gen_declare_shared_arena(self, t_buffers, temp_mem_size, include_topology_he
     # C++ sum expression so the (debug-only) layout assert stays exact at every
     # tier. has_expr_count => the t_region_count int is incomplete; use the expr.
     has_expr_count = any(not isinstance(count, int) for _, count in t_buffers)
+    # What was carved, and where in the stream: the emitter of a launch-size constant reads this
+    # (shared_arena_counts) so that the constant is the layout, not a second computation of it.
+    if not hasattr(self, "shared_arena_log"):
+        self.shared_arena_log = []
+    # the function being emitted: its "void name(" is the last one in the stream, a few lines up
+    owner = re.findall(r"\bvoid\s+(\w+)\s*\(", self.code_str[-8000:])
+    self.shared_arena_log.append((owner[-1] if owner else None, arena_base_expr,
+                                  None if has_expr_count or tier_workspace_expr is not None else t_region_count,
+                                  topology_count, getattr(self, "shared_arena_branch", None)))
     t_region_count_expr = " + ".join(["0"] + [str(count) for _, count in t_buffers]
                                      + ([str(int(ximat_size))] if ximat_size else [])
                                      + ([str(temp_size_int)] if temp_size_int else []))
@@ -1680,6 +1690,33 @@ def gen_declare_shared_arena(self, t_buffers, temp_mem_size, include_topology_he
         self.gen_add_code_line("assert(s_arena_offset == grid_shared_arena_bytes<T>(" + str(t_region_count) + ", " + str(topology_count) + "));")
     self.gen_add_code_line("#endif")
     self.gen_add_code_line("(void)s_arena_offset;")
+
+def shared_arena_counts(self, functions, base = None, without = ()):
+    """The largest arena the named, already emitted functions carve: ``(T count, int count)``.
+
+    ``without`` names branches to leave out: an emitter sets ``self.shared_arena_branch`` while it
+    writes a carve that only some template arguments instantiate, and a kernel that never
+    passes those arguments does not reserve for it.
+
+    ``base`` None selects the carves of the kernel's own dynamic block (``extern __shared__``);
+    a name selects the carves from that caller-provided pointer. A launch-size constant built
+    from this is the layout itself. Raises when a function carved nothing, or carved an arena
+    whose size depends on the tier: such a kernel needs a per-tier constant."""
+    found = {}
+    for owner, carved_from, t_count, int_count, branch in getattr(self, "shared_arena_log", []):
+        if owner not in functions or carved_from != base or branch in without:
+            continue
+        if t_count is None:
+            raise RuntimeError(owner + ": its shared arena is sized per tier; no single launch size covers it")
+        found.setdefault(owner, []).append((t_count, int_count))
+    missing = [name for name in functions if name not in found]
+    if missing:
+        raise RuntimeError("no shared-arena layout was recorded for " + ", ".join(missing)
+                           + "; a launch size cannot be derived from it")
+    counts = [c for group in found.values() for c in group]
+    if len({int_count for _, int_count in counts}) != 1:
+        raise RuntimeError("the arenas of " + ", ".join(functions) + " hold different integer counts")
+    return max(t for t, _ in counts), counts[0][1]
 
 def gen_arena_carve_struct(self, struct_name, layout, sizer_expr,
                            expected_t_count = None,

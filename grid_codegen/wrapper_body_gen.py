@@ -1944,6 +1944,25 @@ def _fenced(key: str, text: str, surface: str | None = None) -> str:
 
 
 # Every generated region of the template: (begin marker, end marker, generator).
+def _guarded(generate):
+    """A region generator whose launches carry the assertion that the launch reserves what its
+    kernel lays out (shared_memory_rules.guard_wrapper_launches)."""
+    import functools
+    from .shared_memory_rules import guard_wrapper_launches
+
+    @functools.wraps(generate)
+    def guarded():
+        return guard_wrapper_launches(generate())
+    return guarded
+
+
+gen_mjx_block = _guarded(gen_mjx_block)
+gen_torch_bodies_block = _guarded(gen_torch_bodies_block)
+gen_jax_handlers_block = _guarded(gen_jax_handlers_block)
+gen_world_wrench_block = _guarded(gen_world_wrench_block)
+gen_world_wrench_jax_block = _guarded(gen_world_wrench_jax_block)
+gen_world_wrench_torch_block = _guarded(gen_world_wrench_torch_block)
+
 REGIONS = (
     (BEGIN, END, gen_block),
     (CEIL_BEGIN, CEIL_END, gen_ceil_block),
@@ -2016,6 +2035,9 @@ def main() -> int:
         _old, tail = rest.split(end, 1)
         new = head + gen().rstrip("\n") + tail
     new = render_specialized_signatures(new)
+    # the hand-written launches get the same assertion as the generated ones
+    from .shared_memory_rules import guard_wrapper_launches
+    new = guard_wrapper_launches(new)
     if check:
         if new != src:
             print("GENERATED BLOCK DRIFT: rerun python -m grid_codegen.wrapper_body_gen",

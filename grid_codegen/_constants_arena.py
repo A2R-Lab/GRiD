@@ -624,7 +624,7 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
     # single-body emit with the gravity shim; its picks are (0,0,0) and unused.
     _idsva_bf_BC = 36 * self.robot.get_num_bodies()
     _idsva_bf_TP = idsva_so_body_frame_tot_span(self.robot.get_num_bodies())
-    _idsva_bf_base_smem = (3*n) + XI_size                                  # whole s_temp -> global
+    _idsva_bf_base_smem = (3*n) + XI_size + rt_xfixed_reserve              # whole s_temp -> global; the rt band stays
     _idsva_bf_full     = (3*n) + idsva_so_body_frame_inner_temp_count + XI_size + 4*nv**3 + rt_xfixed_reserve
     _idsva_bf_out      = (3*n) + idsva_so_body_frame_inner_temp_count + XI_size + rt_xfixed_reserve
     _idsva_so_body_tiers = [
@@ -785,7 +785,7 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
         ("spill_df_du",          fdsva_so_base_no_df_du + _temp_spilled,        True,  True,  True,  True,  False, False, False),
         ("spill_Minv",           fdsva_so_base_no_df_du_no_Minv + _temp_spilled,True,  True,  True,  True,  True,  False, False),
         # pool->global: smem = base (inputs + qdd + Minv + df_du + XI), no pool/outputs/contraction.
-        ("pool_global",          fdsva_so_base_t_count,                         True,  True,  False, False, False, True,  False),
+        ("pool_global",          fdsva_so_base_t_count + rt_xfixed_reserve,     True,  True,  False, False, False, True,  False),
     ]
     _fdsva_so_arenas = compose_arena_rungs("fdsva_so", self._arena_ctx)   # Step 3.4 fold
     # S1 (h2_plus smem triage): on nv~81 humanoids even the guaranteed-fit
