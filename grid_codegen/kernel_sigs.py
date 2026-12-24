@@ -243,9 +243,7 @@ class HostSpec:
     trailing: str = ""
 
     def declaration(self, single_call_timing, compute_only):
-        # idsva_so dispatches to the body/world implementation selected at generation.
-        kernel = "idsva_so_body_frame" if self.key == "idsva_so" else self.key
-        roles = SIGNATURES[kernel][0].roles
+        roles = SIGNATURES[self.key][0].roles
         name = self.name or self.key
         args = ["gridData<T, KIND> *hd_data", "const robotModel<T> *d_robotModel"]
         if "FEXT" in roles:

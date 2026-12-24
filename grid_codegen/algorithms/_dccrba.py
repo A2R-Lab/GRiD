@@ -821,7 +821,6 @@ def gen_cmm_time_variation_host(self, mode=0):
     ws_bytes = ("GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()" if single_call_timing
                 else "GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()*static_cast<size_t>(_grid_ws_n)")
     self.gen_add_code_line("if (!CMM_J_IN_SMEM<RESOURCE_TIER>() && hd_data->d_workspace != nullptr) {gpuErrchk(grid_begin_l2_persisting(0, hd_data->d_workspace, " + ws_bytes + "));}")
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"cmm_time_variation\", " + macro + "));")
     if single_call_timing:
         self.gen_add_code_lines(func_call_code)
     else:
@@ -956,7 +955,6 @@ def gen_dccrba_host(self, mode=0):
     func_call_code = [func_call, "gpuErrchkKernel();"]
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"dccrba\", " + macro + "));")
     if single_call_timing:
         self.gen_add_code_lines(func_call_code)
     else:

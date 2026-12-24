@@ -1110,7 +1110,6 @@ def gen_inverse_dynamics_host(self, mode = 0):
     # wrap function call in timing (if needed)
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"inverse_dynamics\", INVERSE_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T>()));")
     self.gen_add_host_launch(func_call_code, single_call_timing)
     if not compute_only:
         # then transfer memory back

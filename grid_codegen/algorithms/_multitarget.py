@@ -542,7 +542,6 @@ def _gen_mt_host(self, name, doc, out_size_expr, mode):
     func_call_code = [func_call_mem_adjust, func_call_mem_adjust2, "gpuErrchkKernel();"]
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"" + name + "\", " + macro + "));")
     # Spill tiers index d_workspace per BLOCK slot -> clamp the launch grid to
     # the slot count (no-op in the memory-comfortable default).
     self.gen_add_workspace_clamped_launch(func_call_code)

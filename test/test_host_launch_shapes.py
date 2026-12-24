@@ -39,8 +39,9 @@ enum cudaError_t { cudaSuccess, cudaErrorInvalidConfiguration = 9 };
 struct dim3 { unsigned x, y, z; dim3(unsigned a, unsigned b, unsigned c) : x(a), y(b), z(c) {} };
 struct Data { int workspace_timestep_slots; };
 static int errors = 0;
+static cudaError_t memory_check = cudaSuccess;
 #define gpuErrchk(e) { if ((e) != cudaSuccess) ++errors; }
-static void launch(dim3 g) { std::printf(" %u,%u,%u", g.x, g.y, g.z); }
+static void launch(dim3 g) { if (memory_check != cudaSuccess) std::abort(); std::printf(" %u,%u,%u", g.x, g.y, g.z); }
 '''
 
 
@@ -73,7 +74,20 @@ def _hosts(text):
         grids = {_LAUNCH.search(x).group(1) for x in launches}
         assert len(grids) == 1, (match.group(1), grids)
         at = body.index(launches[0])
+        # Exercise the generated refusal before any copy or launch. Substitute only
+        # the device query and verify that it checks the bytes actually launched.
+        first_use = next(i for i, x in enumerate(body) if "cudaMemcpy" in x or "<<<" in x)
+        guards = [x for x in body[:first_use] if "grid_check_dynamic_shared_memory_bytes(" in x]
+        assert len(guards) == 1, match.group(1)
+        guard = guards[0]
+        if match.group(1).startswith("end_effector_pose_hessian"):
+            # The target limit has a more specific message and must also stop the call.
+            assert any("GRID_CUDA_TARGET_SHARED_MEM_BYTES" in x and "return;" in x
+                       for x in body[:body.index(guard)])
+        check = re.search(r'grid_check_dynamic_shared_memory_bytes\("[^"]+", (.+?)\);', guard)
+        assert check and all(check[1] == x.split("<<<")[1].split(">>>")[0].split(",", 2)[2].strip() for x in launches), match.group(1)
         kept = [x.strip() for x in body[:at] if _SHAPE_LINE.search(x)]
+        kept.insert(1, guard.replace(check[0], "memory_check;"))
         found[match.group(1)] = (any("d_workspace" in x for x in launches),
                                  [*kept, f"launch({grids.pop()});"])
     return found
@@ -91,6 +105,8 @@ def _run(text, tmp_path):
                for name, (_, body) in hosts.items()]
     source.append("int main() {")
     for name in hosts:
+        source.append(f'{{ Data d{{1}}; errors = 0; memory_check = cudaErrorInvalidConfiguration; '
+                      f'{name}(&d, {BATCH}, dim3(1,1,1)); if (errors != 1) return 1; memory_check = cudaSuccess; }}')
         for slots in SLOTS:
             for shape in SHAPES:
                 source.append(f'{{ Data d{{{slots}}}; errors = 0; std::printf("{name}"); '

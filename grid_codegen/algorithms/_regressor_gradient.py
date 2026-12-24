@@ -529,7 +529,6 @@ def gen_inverse_dynamics_regressor_gradient_host(self, mode=0):
     func_call_code = [func_call_start + func_call_end]
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code, kernel_errcheck=True)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"inverse_dynamics_regressor_gradient\", INVERSE_DYNAMICS_REGRESSOR_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()));")
     if not single_call_timing:
         self.gen_add_workspace_slot_count()
     ws_bytes = ("GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()" if single_call_timing

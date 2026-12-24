@@ -712,11 +712,23 @@ def host_declares_mujoco(self, mujoco=None):
 
 
 def gen_host_wrapper(self, spec, single_call_timing, compute_only, *, kind_rule="dynamics",
-                     extra_tparams="", compressed=True, tier=True, mujoco=None, mujoco_needs=None):
+                     extra_tparams="", compressed=True, tier=True, mujoco=None, mujoco_needs=None,
+                     target_check=None):
     """Emit the shared declaration of a host wrapper from its kernel specification."""
+    from grid_codegen.algo_registry import descriptor_for
+    from grid_codegen.kernel_attrs import _tier_variant_bytes
+
     start, end = spec.declaration(single_call_timing, compute_only)
-    return gen_host_wrapper_head(self, spec.key, start, end, kind_rule, extra_tparams,
-                                 compressed=compressed, tier=tier, mujoco=mujoco, mujoco_needs=mujoco_needs)
+    mjx_host = gen_host_wrapper_head(self, spec.key, start, end, kind_rule, extra_tparams,
+                                     compressed=compressed, tier=tier, mujoco=mujoco, mujoco_needs=mujoco_needs)
+    if target_check:
+        self.gen_add_code_line(target_check)
+    # The idsva_so dispatcher delegates to a checked wrapper except in its timing form.
+    if spec.name != "idsva_so" or single_call_timing:
+        size = _tier_variant_bytes(descriptor_for(spec.key).bytes_macro, "RESOURCE_TIER")
+        self.gen_add_code_line(f'{{ const cudaError_t _smem = grid_check_dynamic_shared_memory_bytes("{spec.key}", {size}); '
+                               'if (_smem != cudaSuccess) { gpuErrchk(_smem); return; } }')
+    return mjx_host
 
 
 def gen_host_wrapper_head(self, name, func_def_start, func_def_end, kind_rule="dynamics",

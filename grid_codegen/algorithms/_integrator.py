@@ -909,7 +909,6 @@ def gen_integrator_host(self, mode=0):
     func_call_code = [func_call_start + func_call_end, "gpuErrchkKernel();"]
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"integrator\", INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()));")
     # Pin the spilled Minv-F section in L2 when any tier spills it.
     if not single_call_timing:
         self.gen_add_workspace_slot_count()

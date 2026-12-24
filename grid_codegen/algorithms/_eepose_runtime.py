@@ -263,7 +263,6 @@ def _gen_runtime_host(self, base_name, out_field, out_count, single_call_timing=
     func_call_code = [func_call_mem_adjust, func_call_mem_adjust2, "gpuErrchkKernel();"]
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"" + base_name + "\", " + smem + "));")
     self.gen_add_host_launch(func_call_code, single_call_timing)
     if not compute_only:
         self.gen_add_code_lines(["// finally transfer the result back",

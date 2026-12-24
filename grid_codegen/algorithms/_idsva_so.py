@@ -3057,7 +3057,6 @@ def gen_idsva_so_body_frame_host(self, mode = 0):
     # actual kernel work. Other algorithms (FD/ABA/etc.) already do this.
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code, kernel_errcheck=True)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"idsva_so\", IDSVA_SO_BODY_FRAME_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()));")
     if single_call_timing:
         self.gen_add_code_lines(func_call_code)
     else:
@@ -4954,7 +4953,6 @@ def gen_idsva_so_world_frame_host(self, mode = 0):
     # kernel-completion time (not just async-launch overhead).
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code, kernel_errcheck=True)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"idsva_so_world_frame\", IDSVA_SO_WORLD_FRAME_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()));")
     if single_call_timing:
         self.gen_add_code_lines(func_call_code)
     else:
@@ -5079,7 +5077,7 @@ def gen_idsva_so_dispatcher_host(self, mode = 0):
     frame_suffix = "world_frame" if _idsva_so_use_world_frame(self) else "body_frame"
     smem_macro = f"IDSVA_SO_{frame_suffix.upper()}_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()"
 
-    host = HostSpec("idsva_so")
+    host = HostSpec(f"idsva_so_{frame_suffix}", name="idsva_so")
 
     self.gen_add_func_doc(
         f"Dispatching IDSVA-SO wrapper (forwards to {frame_suffix} at codegen time)",
@@ -5122,7 +5120,6 @@ def gen_idsva_so_dispatcher_host(self, mode = 0):
             "gpuErrchkKernel();",
         ])
         self.gen_add_code_line("// then call the kernel")
-        self.gen_add_code_line(f"gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"idsva_so\", {smem_macro}));")
         self.gen_add_code_line("struct timespec start, end; clock_gettime(CLOCK_MONOTONIC,&start);")
         self.gen_add_code_line(
             f"{kernel_tmpl}<<<block_dimms,thread_dimms,{smem_macro}>>>(hd_data->d_idsva_so,{kernel_workspace_arg}hd_data->d_q_qd_u,stride_q_qd,d_robotModel,d_f_ext,gravity,num_timesteps);"

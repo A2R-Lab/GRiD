@@ -658,7 +658,6 @@ def gen_f_ext_gradient_dq_host(self, mode=0):
     func_call_code = [func_call_mem_adjust, func_call_mem_adjust2, "gpuErrchkKernel();"]
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"f_ext_gradient_dq\", F_EXT_GRADIENT_DQ_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()));")
     # mimic-spill: L2-pin d_workspace when the tier spills the per-sub slab into it
     # (non-mimic robots never spill, so SLAB_IN_SMEM stays true and this is a no-op).
     if not single_call_timing:
@@ -914,7 +913,6 @@ def gen_f_ext_gradient_host(self, mode=0):
     func_call_code = [func_call_mem_adjust, func_call_mem_adjust2, "gpuErrchkKernel();"]
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"f_ext_gradient\", F_EXT_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()));")
     # g1-spill: L2-pin d_workspace when the default tier spills s_dqdd_dfext into it.
     if not single_call_timing:
         self.gen_add_workspace_slot_count()

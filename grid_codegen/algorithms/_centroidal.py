@@ -249,7 +249,6 @@ def gen_id_bias_host(self, gravity_only, mode=0):
     func_call_code = [func_call_mem, func_call_mem2, "gpuErrchkKernel();"]
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"" + name + "\", " + macro + "));")
     if single_call_timing:
         self.gen_add_code_lines(func_call_code)
     else:
@@ -887,7 +886,6 @@ def _gen_kin_centroidal_host(self, name, out_buf, out_size, has_qd, has_gravity,
     ws_bytes = ("GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()" if single_call_timing
                 else "GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()*static_cast<size_t>(_grid_ws_n)")
     self.gen_add_code_line("if (!" + name.upper() + "_J_IN_SMEM<RESOURCE_TIER>() && hd_data->d_workspace != nullptr) {gpuErrchk(grid_begin_l2_persisting(0, hd_data->d_workspace, " + ws_bytes + "));}")
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"" + name + "\", " + macro + "));")
     if single_call_timing:
         self.gen_add_code_lines(func_call_code)
     else:

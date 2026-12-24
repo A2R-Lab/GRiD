@@ -771,7 +771,6 @@ def gen_coriolis_matrix_host(self, mode=0):
     func_call_code = [func_call_mem, func_call_mem2]
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code, kernel_errcheck=True)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"coriolis_matrix\", CORIOLIS_MATRIX_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()));")
     if single_call_timing:
         self.gen_add_code_lines(func_call_code)
     else:

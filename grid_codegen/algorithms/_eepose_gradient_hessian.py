@@ -361,7 +361,6 @@ def gen_end_effector_pose_host(self, mode = 0, fixed_target_name = ""):
     # wrap function call in timing (if needed)
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"end_effector_pose\", END_EFFECTOR_POSE_DYNAMIC_SHARED_MEM_BYTES<T>()));")
     self.gen_add_host_launch(func_call_code, single_call_timing)
     if not compute_only:
         # then transfer memory back
@@ -1080,7 +1079,6 @@ def gen_end_effector_pose_gradient_host(self, mode = 0, fixed_target_name = ""):
     # wrap function call in timing (if needed)
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"end_effector_pose_gradient\", END_EFFECTOR_POSE_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()));")
     if not single_call_timing:
         self.gen_add_workspace_slot_count()
     workspace_bytes = "GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()" if single_call_timing else "GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()*static_cast<size_t>(_grid_ws_n)"
@@ -2593,8 +2591,22 @@ def gen_end_effector_pose_hessian_host(self, mode = 0, fixed_target_name = ""):
     # (naming the tier positionally to reach the trailing flag). The pin Hessian +
     # bundled pose-gradient transform to the mjx convention under the flag. Default
     # false -> byte-identical pin codegen.
+    # Report both limits before a generic device error can hide the tier-specific remedy.
+    target_check = (
+        "if (END_EFFECTOR_POSE_HESSIAN_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>() > "
+        "GRID_CUDA_TARGET_SHARED_MEM_BYTES) {size_t grid_device_limit = 0; "
+        "(void)grid_get_max_dynamic_shared_memory_bytes(&grid_device_limit); fprintf(stderr,\"GRID "
+        "end_effector_pose_hessian needs %zu bytes of shared memory per block at this resource tier. This header "
+        "was generated for at most %d (GRID_CUDA_TARGET_SHARED_MEM_BYTES) and this device supports %zu. %s\\n\", "
+        "END_EFFECTOR_POSE_HESSIAN_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>(), GRID_CUDA_TARGET_SHARED_MEM_BYTES, "
+        "grid_device_limit, D2EE_OUT_IN_SMEM<RESOURCE_TIER>() ? \"This tier keeps the Hessian output in shared "
+        "memory; TIER_LITE and TIER_MINIMAL ask for less where this header moves it out.\" : \"This tier already "
+        "keeps the Hessian output out of shared memory, and the generator has no deeper placement for this kernel: "
+        "it runs only on a device that supports the request, from a header generated with a target at least that "
+        "large.\"); gpuErrchk(cudaErrorInvalidConfiguration); return;}"
+    )
     mjx_host = gen_host_wrapper(self, host, single_call_timing, compute_only,
-        kind_rule='kinematics')
+        kind_rule='kinematics', target_check=target_check)
     eeph_kernel_tmpl = ("end_effector_pose_hessian_kernel" + ident_suffix(fixed_target_name) +
                         ("<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "<T, RESOURCE_TIER>"))
     func_call_start = eeph_kernel_tmpl + "<<<block_dimms,thread_dimms,END_EFFECTOR_POSE_HESSIAN_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_end_effector_pose_hessian,hd_data->d_end_effector_pose_gradient,hd_data->d_workspace,hd_data->d_q,stride_q,"
@@ -2619,12 +2631,6 @@ def gen_end_effector_pose_hessian_host(self, mode = 0, fixed_target_name = ""):
     # wrap function call in timing (if needed)
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    # Both limits on ONE line before the check: a default C++ build exits in gpuErrchk and would never reach
-    # the device line below. The remedy depends on the tier, so the text does too: the only placement this
-    # kernel has is the output out of shared memory (_D2EE_PICK_FLAGS), and a higher target only helps on a
-    # device that supports the request.
-    self.gen_add_code_line("if (END_EFFECTOR_POSE_HESSIAN_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>() > GRID_CUDA_TARGET_SHARED_MEM_BYTES) {size_t grid_device_limit = 0; (void)grid_get_max_dynamic_shared_memory_bytes(&grid_device_limit); fprintf(stderr,\"GRID end_effector_pose_hessian needs %zu bytes of shared memory per block at this resource tier. This header was generated for at most %d (GRID_CUDA_TARGET_SHARED_MEM_BYTES) and this device supports %zu. %s\\n\", END_EFFECTOR_POSE_HESSIAN_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>(), GRID_CUDA_TARGET_SHARED_MEM_BYTES, grid_device_limit, D2EE_OUT_IN_SMEM<RESOURCE_TIER>() ? \"This tier keeps the Hessian output in shared memory; TIER_LITE and TIER_MINIMAL ask for less where this header moves it out.\" : \"This tier already keeps the Hessian output out of shared memory, and the generator has no deeper placement for this kernel: it runs only on a device that supports the request, from a header generated with a target at least that large.\"); gpuErrchk(cudaErrorInvalidConfiguration);}")
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"end_effector_pose_hessian\", END_EFFECTOR_POSE_HESSIAN_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()));")
     # No L2 persistence: at LITE/MINIMAL the end_effector_pose_hessian spill target IS the output
     # buffer (d_end_effector_pose_hessian), which is written once and read once -- no benefit from
     # L2 pinning.
