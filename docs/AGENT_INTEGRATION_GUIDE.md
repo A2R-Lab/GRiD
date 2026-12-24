@@ -363,8 +363,8 @@ time, one compiled robot serves all).
 | `inverse_dynamics_regressor(q,qd,qdd=None)` | `(B,NV,10·NB)` | the joint-torque regressor `Y`, `tau = Y·π`; all three backends |
 | `inverse_dynamics_wrt_params(q,qd,params)` | | differentiable in π; jax/torch; autograd flows `∂c/∂π = Y` to `params` |
 | `forward_dynamics_parameter_gradient(q,qd,u)` | `(B,NV,10·NB)` | jax/torch; `∂q̈/∂π = −M⁻¹Y` |
-| `tool_fext(q, wrench)` | `(B,6·NB)` | maps a world-aligned tool-tip wrench to joint-local `f_ext`; needs `enable_tool=True` |
-| `contact_fext(q, f_c)` | `(B,6·NB)` | maps per-contact-frame wrenches to joint-local `f_ext`; needs `register_robot(contact_frames=[...])` |
+| `tool_fext(q, wrench)` | `(B,6·NB)` | maps a world-aligned tool-tip wrench to `f_ext` rows in the layout this handle's `f_ext=` reads; needs `enable_tool=True` |
+| `contact_fext(q, f_c)` | `(B,6·NB)` | maps per-contact-frame wrenches to `f_ext` rows in the same layout; needs `register_robot(contact_frames=[...])` |
 
 The canonical per-backend surface list is the section "Methods by Python
 handle" of `docs/source/api_reference/cuda_support_status.rst`.
@@ -383,7 +383,7 @@ outside the signed receipt.
 differentiable method carries GRiD's own analytic Jacobian (a matvec FFI call). On JAX:
 `inverse_dynamics`/`forward_dynamics`/`aba`/`end_effector_pose`/`integrator` + the π-regressor VJP
 + `f_ext` parity. On torch: `inverse_dynamics`/`forward_dynamics`/`aba`/`end_effector_pose`/
-`integrator` (the rest are forward-only). The `inverse_dynamics` gradient is qdd-aware (includes
+`integrator`/`inverse_dynamics_wrt_params`/`forward_dynamics_wrt_params`. The `inverse_dynamics` gradient is qdd-aware (includes
 the `∂(M·q̈)/∂q` term). A forward-only method never drops a gradient: differentiating one raises
 (jax: `ValueError`, "cannot be differentiated"; torch: `NotImplementedError` naming the method, when
 grad mode is on and an input requires a gradient). Detach the inputs or use `torch.no_grad()` to take
@@ -404,9 +404,9 @@ the value. `grid_rbd.torch.FORWARD_ONLY_METHODS` lists them.
 
 ## Runtime-mutable model parameters (no recompile)
 
-Two opt-in tables let you change the model after compile with no nvcc rebuild, on all
-three backends: the jax/torch kernels read the same device-resident table the numpy mutator
-writes, so one `set_*_params` call is seen by every surface over that `.so`:
+The three backends share device tables for each loaded library. The inertia and
+transform tables are shown below. See [runtime model parameters](source/user_guide/python/runtime_model_parameters.rst)
+for `runtime_armature` and `runtime_joint_dynamics`, including how to reset a table.
 
 | Build flag | Mutator | Table shape | Mutates |
 |------------|---------|-------------|---------|
@@ -506,7 +506,7 @@ builds its cost from the `grid_plant` menu passes `cost_frames=[...]` (named
 joints or fixed joints) to `register_robot` or `gen_all_code`, which bakes the
 frames the position, orientation and twist terms address by index and pulls
 the frame Jacobian family into the build; the plant concept page lists the
-activations and terms. See `examples/cuda/wrapper_types.md`.
+activations and terms. See "Choose a layer" in `examples/cuda/README.md`.
 
 ## Recommended practice
 
@@ -596,7 +596,7 @@ h.detach_tool()                    # restore the baked robot
   finger DOFs (that would need a recompile). Hold the fingers with `qd=0` (optionally stiff via
   `runtime_joint_dynamics`). Only an articulated tool (one that adds a DOF) needs a rebuild.
 - For tip forces (grinding, pushing, a second gripper finger), `h.tool_fext(q, wrench)` maps a
-  world-aligned tool-tip wrench `(B, 6)` = `[n_w; f_w]` to a joint-local `f_ext` `(B, 6*num_bodies)`
+  world-aligned tool-tip wrench `(B, 6)` = `[n_w; f_w]` to `f_ext` rows `(B, 6*num_bodies)` in the handle's convention
   you pass straight to `inverse_dynamics(f_ext=...)` / `aba(f_ext=...)`. The `∂/∂f_c` and `∂/∂q`
   derivatives are validated at the device level (`grid::f_ext_body_jacobian_d{fc,q}_runtime_device`)
   for solvers that need the chain-rule term.

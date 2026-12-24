@@ -57,16 +57,25 @@ exactly. ``configuration_layout`` is a view of these blocks sorted by q
 start. The Python property ``num_joints`` equals ``nq``. ``joint_names`` is
 indexed by effective joint ID, not by q or v slot.
 
-``joint_names``, ``configuration_layout`` and ``capabilities()`` are members of
-the NumPy handle. A JAX or PyTorch handle ``h`` gives the same information
-through its descriptor and its name:
+``joint_names`` and ``configuration_layout`` are members of the NumPy handle.
+A JAX or PyTorch handle ``h`` gives the same information through its
+descriptor. ``capabilities()`` is a member of every handle and describes the
+build that handle holds:
 
 .. code-block:: python
 
    joints = h.model_descriptor["joints"]
    names = [j["name"] for j in joints]                       # by joint ID
    blocks = [(j["name"], j["q_start"], j["local_nq"]) for j in joints]
-   built = grid_rbd.get_robot(h.name).capabilities()         # opens no second library
+   built = h.capabilities()["minv"]["built"]                 # this handle's build
+
+Do not look a handle up again by name to inspect it.
+``grid_rbd.get_robot(h.name)`` reads the default cache directory, where the
+name can be missing or can mean another build, and it applies the NumPy launch
+profile to the runtime context that ``h`` uses. A key of the result is a native
+operation of the build. A few are not methods of every handle
+(:ref:`python-backend-interfaces`), and ``built`` says nothing about
+differentiability.
 
 .. list-table:: Local parameterizations
    :header-rows: 1
@@ -228,6 +237,36 @@ a previously inspected model on cold and reused builds. The returned
 its generated-header representation, and the header/binary hashes without
 reading the original source or invoking a compiler. These are consistency
 checks, not authentication against an attacker replacing all files and hashes.
+
+``build_artifact`` reuses a stored entry only if the entry records the same
+request, compile options, compiler and devices, and its files have the recorded
+digests. An entry is found by the content of the headers GRiD ships, so another
+installation of the same GRiD version reuses it, wherever it is installed.
+``force_rebuild=True`` replaces any entry.
+
+* The checks find stale, damaged and copied files. They do not find an artifact
+  that was replaced and whose digest was rewritten in the record to match.
+* A forced rebuild replaces an entry in place. A process that kept the path of
+  the earlier build finds the new files there.
+
+``list_artifacts(consumer, compatibility=True)`` adds a ``"compatibility"``
+record to each entry, from the records in the store alone. It loads nothing,
+reads no file contents and probes no device.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 76
+
+   * - ``"verdict"``
+     - Meaning
+   * - ``"incompatible"``
+     - ``load_artifact`` would refuse the entry; ``"reasons"`` says why.
+   * - ``"compatible"``
+     - Every check that was made passed. ``"not_checked"`` names the others: always
+       the file contents, and the device unless you pass ``cuda_arch=``. It is not
+       a promise that the load succeeds.
+   * - ``"unchecked"``
+     - The records could not be read.
 
 Consumer artifact schema 2 requires this association. Rebuild an older
 prepared artifact; do not copy a new descriptor onto an old binary.

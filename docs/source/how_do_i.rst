@@ -14,13 +14,15 @@ How do I…?
    * - Fix an install, build, memory or launch error
      - :doc:`user_guide/getting_started/troubleshooting`
    * - Upgrade from an older release
-     - :ref:`upgrading-from-0-7-6`
+     - :ref:`upgrading-from-0-7-7`, then the sections after it
    * - Call GRiD from Python
      - :doc:`user_guide/python/robot_handle`
    * - Keep data on the GPU with JAX or PyTorch
      - :doc:`user_guide/python/jax_and_pytorch`
    * - Differentiate through a call
      - :doc:`user_guide/python/differentiation`
+   * - Solve inverse kinematics with ``jax.grad``
+     - :doc:`user_guide/python/jax_ik_gradient_descent`
    * - Use MuJoCo-convention inputs and outputs
      - :doc:`user_guide/python/mjx_convention`
    * - Convert between GRiD, Pinocchio and MuJoCo coordinates
@@ -55,7 +57,8 @@ How do I…?
    * - Understand the generated code
      - :ref:`trace-inverse-dynamics`
    * - Add an algorithm
-     - :doc:`contributing/adding_an_algorithm`
+     - :doc:`contributing/adding_an_algorithm` and
+       :doc:`contributing/parallelism_patterns`
    * - Run the tests, or fix a failing receipt check
      - :doc:`contributing/cuda_validation`
    * - Benchmark GRiD

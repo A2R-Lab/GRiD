@@ -29,7 +29,8 @@ Install the ``jax`` extra and a CUDA build of jax
 
 The methods are ``ffi_call`` targets that run on the CUDA streams JAX supplies
 and work under ``jax.jit``. Inputs may be numpy arrays or ``jax.Array``; JAX
-moves them to the device before the call. ``idsva_so`` and ``fdsva_so`` return
+moves them to the device before the call, except an array committed to another
+device (:doc:`../../api_reference/operand_validation`). ``idsva_so`` and ``fdsva_so`` return
 the same named blocks as on the NumPy handle.
 
 PyTorch
@@ -57,12 +58,12 @@ library when torch is present at registration.
 .. note::
 
    The backward pass runs torch's own CUDA kernels, so the installed torch
-   wheel must carry kernels for the GPU's compute capability. We run torch
-   2.12.0 cu128 on an RTX 5090 (sm_120) with a CUDA 13.2 ``nvcc``. A torch
-   wheel without sm_120 kernels fails in the backward with torch's "no kernel
-   image is available" error. Other torch wheels are untested. GRiD's own
-   kernels are built by ``nvcc`` for the detected architecture and are not
-   affected.
+   wheel must carry kernels for the GPU's compute capability. On an RTX 5090
+   (sm_120) we use a cu128 wheel. A torch wheel without kernels for your GPU
+   fails in the backward with torch's "no kernel image is available" error.
+   GRiD's own kernels are built by ``nvcc`` for the detected architecture and
+   are not affected. :doc:`../getting_started/compatibility` lists the wheels
+   we ran.
 
 Captured CUDA graphs
 ~~~~~~~~~~~~~~~~~~~~
@@ -77,10 +78,12 @@ is recorded.
    g = h.capture("forward_dynamics", q, qd, u)   # warmup + capture
    qdd = g(q_new, qd_new, u_new)                 # copy_ + replay
 
-A graph holds device addresses and the model epoch of its capture. A replay
-after a runtime-parameter mutation or after the context was closed raises
-``RuntimeError``; capture again. ``static_out`` is overwritten by the next
-replay, so clone it to keep a value (:doc:`runtime_contexts`).
+``static_out`` is overwritten by the next replay, so clone it to keep a value.
+Use ordinary calls for methods that copy data from the CPU during capture.
+On iiwa14 and go2 we observed capture refusals for the runtime end-effector
+pose and its gradient, ``armature_regressor``, and calls to ``xfrc_to_link_wrench``
+or ``world_wrench_*`` with a host-side ``point`` argument. See
+:doc:`runtime_contexts` for replay restrictions.
 
 .. _host-round-trips-numpy-allocate-once-reuse:
 

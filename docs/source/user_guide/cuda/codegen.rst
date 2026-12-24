@@ -45,10 +45,10 @@ are defined in ``grid_codegen/_algo_profiles.py``.
    * - ``all`` (explicit profile)
      - every default algorithm: dynamics, gradients, second order, kinematics,
        integrators, regressors, centroidal and energy terms (the opt-in keys
-       ``frame_jacobian``, ``frame_jacobian_dot``, ``osc_inertia``,
+       must be named: the seven frame operations of ``frame-jacobian``,
        ``end_effector_pose_runtime``, ``end_effector_pose_gradient_runtime``,
-       ``idsva_so_world_frame``, ``integrator_hessian`` must be named
-       explicitly)
+       ``idsva_so_world_frame``, ``integrator_hessian`` and
+       ``forward_dynamics_armature_gradient``)
    * - ``dynamics``
      - inverse / forward dynamics, ``minv``, ``aba``, ``crba``, both
        first-order gradients, the second-order pair, and the integrator
@@ -70,7 +70,8 @@ are defined in ``grid_codegen/_algo_profiles.py``.
      - ``end_effector_pose`` with its gradient and Hessian
    * - ``frame-jacobian``
      - ``end_effector_pose``, ``minv``, ``frame_jacobian``,
-       ``frame_jacobian_dot``, ``osc_inertia``
+       ``frame_jacobian_dot``, ``osc_inertia``, ``frame_velocity``,
+       ``frame_acceleration`` and the gradients of the last two
    * - ``regressor``
      - ``inverse_dynamics``, ``inverse_dynamics_regressor`` and the kinetic /
        potential energy regressors
@@ -171,7 +172,7 @@ block on shared-memory operands:
 
 .. code-block:: shell
 
-   nvcc -arch=sm_90 $(python -m grid_codegen.nvcc_flags) my_kernel.cu -o my_kernel   # pick your GPU's arch
+   nvcc -arch=sm_120 $(python -m grid_codegen.nvcc_flags) my_kernel.cu -o my_kernel   # pick your GPU's arch
 
 ``python -m grid_codegen.nvcc_flags`` (also ``grid-generate
 --print-nvcc-flags``) prints the flag list GRiD compiles generated headers

@@ -53,32 +53,16 @@ rather than counting joints.
 
 ``gravity`` (signed, default ``-9.81``) and ``f_ext`` are keyword-only on every
 operation that takes them. ``crba`` and ``minv`` take neither, since the mass
-matrix does not depend on gravity. ``f_ext`` has shape ``(B, 6*num_bodies)``,
-body-major, ``[angular; linear]`` in each body's local frame; see
-:doc:`../python/external_forces`.
+matrix does not depend on gravity. :doc:`../python/external_forces` gives the
+shape and frame of ``f_ext``.
 
 Each operation has a CUDA host entry ``grid::<name>`` (host arrays in, host
 arrays out, copies included) and a ``<name>_compute_only`` variant that runs
 the kernel on data already on the GPU; see :doc:`../cuda/codegen`.
 
-.. list-table:: Reference calls on ``rbd = RBDReference(robot)``
-   :header-rows: 1
-   :widths: 62 38
-
-   * - Reference call
-     - Generator source (``grid_codegen/algorithms/``)
-   * - ``(c, v, a, f) = rbd.inverse_dynamics(q, qd, qdd=None, gravity=-9.81)``
-     - ``_inverse_dynamics.py``
-   * - ``qdd = rbd.aba(q, qd, tau, gravity=-9.81, f_ext=None)``
-     - ``_aba.py``
-   * - ``M = rbd.crba(q)``
-     - ``_crba.py``
-   * - ``Minv = rbd.minv(q, output_dense=True)``
-     - ``_minv.py``
-   * - ``rbd.idsva_so(q, qd, qdd)``
-     - ``_idsva_so.py``
-   * - ``out = rbd.fdsva_so(q, qd, u)``
-     - ``_fdsva_so.py``
+The matching reference calls on ``rbd = RBDReference(robot)`` are on
+:doc:`../../api_reference/rbd`. The generator of an operation ``<name>`` is
+``grid_codegen/algorithms/_<name>.py``.
 
 .. _dynamics-inverse-dynamics:
 .. _inverse-dynamics-overview:
@@ -98,7 +82,7 @@ available as ``h.nonlinear_effects``, and ``h.generalized_gravity`` is its
 
 ``h.inverse_dynamics_gradient`` returns :math:`\partial\tau/\partial(q, \dot
 q)` as ``(B, nv, 2*nv)``, with the ``q`` block first. The reference
-``rbd.inverse_dynamics_gradient(q, qd, qdd, gravity=-9.81)`` returns the same
+``rbd.inverse_dynamics_gradient(q, qd, qdd)`` returns the same
 blocks as ``np.hstack((dc_dq, dc_dqd))``. ``h.inverse_dynamics_regressor``
 returns the inertial-parameter regressor :math:`Y(q, \dot q, \ddot q)` with
 :math:`\tau = Y\pi`. A regressor-gradient kernel is generated for CUDA callers
@@ -130,10 +114,6 @@ the same arguments. The forward-dynamics gradient and
 :ref:`dynamics-fdsva-so` are built on ``forward_dynamics``, so a workload that
 needs derivatives usually calls it for the value as well. The release table
 reports ``forward_dynamics`` and has no separate ``aba`` row.
-
-In single precision the forward-dynamics family can amplify rounding on
-high-velocity states. The release collection keeps such a cell only under an
-explicit relative-L2 warning gate, described under :ref:`dynamics-minv`.
 
 .. _dynamics-crba:
 .. _crba-overview:
@@ -178,11 +158,10 @@ output_dense=True)``. In the reference, ``output_dense=False`` on the direct
 scalar-joint path leaves only the upper triangle populated; it is not an LTL
 factorization, and the dense fallback can return the full inverse regardless.
 
-Because ``minv`` enters the forward-dynamics derivative composition, its
-rounding contributes to single-precision discrepancies there. The release
-collection keeps an entrywise-failing fp32 forward-dynamics-family cell only
-if every checked block also satisfies a 0.1 % relative-L2 gate; other
-failures are excluded. That policy is not a universal entrywise error bound.
+``minv`` enters forward dynamics and its derivatives, so its rounding
+contributes to their single-precision error, most at high joint velocity.
+:doc:`../python/robot_handle` states the measured accuracy, and
+:doc:`../../release_measurements` how the release tables mark such cells.
 
 .. _dynamics-idsva:
 .. _idsva-overview:
@@ -245,6 +224,9 @@ d2qdd_dvdv, d2qdd_dudq)``. The mixed block is indexed [output, velocity,
 configuration tangent], and the last block [output, generalized force,
 configuration tangent]. The inner pass uses the IDSVA-SO variant the
 dispatcher selects for the base type.
+
+In single precision this operation loses digits, most on an unloaded floating
+robot (:ref:`known-limits`).
 
 FDSVA-SO needs more shared memory than any other GRiD kernel. On sm_120 (RTX
 5090) the per-block dynamic shared-memory limit is about 100 KiB, and a large

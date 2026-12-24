@@ -62,7 +62,8 @@ Runtime results keep a separate target axis, unlike the flattened baked
 outputs.
 
 ``fk_batched`` returns the first leaf's pose as ``[tx, ty, tz, qw, qx, qy,
-qz]``, not a transform for every body. It takes Pinocchio-convention inputs,
+qz]``, not a transform for every body. It reads ``q`` in the handle's
+convention and returns the same pose in both. It
 exists on the NumPy handle only, and is generated only for non-spherical
 models with at most 32 joints. Use ``end_effector_pose`` otherwise.
 

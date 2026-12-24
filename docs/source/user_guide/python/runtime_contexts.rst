@@ -101,11 +101,8 @@ which also advances on every context creation, so the values are not
 contiguous. A new context or a re-created default context gets a fresh value.
 Launch overrides do not change it.
 
-A thread override is a request, not permission to exceed a compiled kernel's
-resource limit. Native, JAX and PyTorch launches clamp to that kernel's
-``maxThreadsPerBlock``, so the requested value is not the executed thread
-count; ``kernel_max_threads`` reports the limit for the algorithms that expose
-it.
+A thread override is a request. A launch lowers it to the limit of the
+compiled kernel without a warning (:ref:`requested-and-actual-threads`).
 
 The version keeps autograd correct across mutations. A torch or JAX forward
 stamps the version it ran under on the device when it executes, also under

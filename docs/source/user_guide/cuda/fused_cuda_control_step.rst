@@ -260,5 +260,5 @@ Adapting the kernel
        algorithm.
    * - Several algorithms sharing one ``XImats`` load
      - Use the ``_inner`` layer with caller-placed scratch
-       (``examples/cuda/wrapper_types.md``,
+       (``examples/cuda/README.md``, "Choose a layer",
        :doc:`../../contributing/codegen_architecture`).

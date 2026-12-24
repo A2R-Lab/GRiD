@@ -37,14 +37,9 @@ Signature
    Y    = h.inverse_dynamics_regressor(q, qd, qdd)   # (B, NV, 10*num_bodies)
 
 The centroidal quantities follow the Pinocchio convention: ``[linear;
-angular]`` at the centre of mass, world aligned. The ten inertial parameters
-per body use GRiD's order
-``[m, hx, hy, hz, Ixx, Ixy, Ixz, Iyy, Iyz, Izz]``: ``h = m*c`` and the
-inertia is about the body-frame origin, not the centre of mass. This differs
-from Pinocchio's ``toDynamicParameters`` (which places ``Iyy`` before
-``Ixz``); do not multiply a GRiD regressor by an unconverted Pinocchio vector.
-See :ref:`constructing-a-regressor-parameter-vector` for a CPU-tested
-parameter-vector construction and regressor identity check.
+angular]`` at the centre of mass, world aligned. The regressors use ten
+parameters per body in GRiD's order, which is not Pinocchio's
+(:ref:`constructing-a-regressor-parameter-vector`).
 
 With ``pi`` the stacked parameter vector, the energy regressors satisfy
 ``KE = y_KE . pi + 0.5 * sum(armature * qd**2)`` and ``PE = y_PE . pi``. Rotor
@@ -68,10 +63,14 @@ Notes
   launch remain subject to the GPU's resource limits.
 * On mimic robots every operation returns reduced coordinates.
 * With ``output_convention="mujoco"`` the bias matches MuJoCo's
-  ``qfrc_bias``, the Coriolis matrix is the congruence-transformed matrix in
-  the MuJoCo frame, the centroidal momentum is unchanged and the columns of
-  the centroidal matrix are expressed in the MuJoCo frame. See
-  :doc:`../python/mjx_convention`.
+  ``qfrc_bias``, the centroidal momentum is unchanged and the columns of
+  the centroidal matrix are expressed in the MuJoCo frame
+  (:doc:`../python/mjx_convention`).
+* On a floating base in MuJoCo coordinates ``coriolis_matrix`` and
+  ``cmm_time_variation`` return the standard matrices transformed by the base
+  rotation. There ``C·qvel + g`` is not ``nonlinear_effects`` and the second is
+  not the time derivative of the centroidal matrix
+  (:ref:`mujoco-outputs-that-are-not-derivatives`).
 * The CUDA host entries have the same names (``grid::nonlinear_effects``,
   ``grid::coriolis_matrix``, ``grid::ccrba`` and so on), each with a
   ``_compute_only`` variant. The references are the ``_energy.py`` and

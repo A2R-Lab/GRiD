@@ -87,9 +87,10 @@ Inertial parameter order
 
 The regressors use ten parameters per body in the order
 ``[m, hx, hy, hz, Ixx, Ixy, Ixz, Iyy, Iyz, Izz]``: mass, first moment and
-inertia about the body origin. Read them from the parser's merged body
-inertias, not from the link order of the original XML. Pinocchio's
-dynamic-parameter vector has another order and must be converted.
+inertia about the body origin, not the centre of mass. Read them from the
+parser's merged body inertias, not from the link order of the original XML.
+Pinocchio's ``toDynamicParameters`` places ``Iyy`` before ``Ixz``, so convert it
+before you multiply a GRiD regressor by it.
 
 .. literalinclude:: ../../../examples/model_inputs.py
    :language: python

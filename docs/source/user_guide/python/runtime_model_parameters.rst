@@ -68,9 +68,24 @@ against any torque below the friction level. GRiD applies friction as a
 torque, which is zero at rest. MuJoCo also enforces joint limits and contacts,
 which GRiD's dynamics do not model.
 
-A ``runtime_joint_dynamics`` build stores the width as the third row of the
-mutable table, so ``set_joint_dynamics(friction_width=)`` changes it without a
-recompile. The handle reports ``friction_model`` and ``joint_friction_width``.
+A ``runtime_joint_dynamics=True`` build applies the table of
+``set_joint_dynamics`` on every velocity slot, for damping and friction,
+whatever the URDF declares. The six slots of a floating base are included, in
+the standard base coordinates.
+
+* With ``use_joint_dynamics=True`` the table starts from the URDF values.
+  Without it the table starts at zero. The ``joint_damping`` and
+  ``joint_friction`` properties always report the build values.
+  Each call resets omitted arguments to those values. For example, setting
+  friction alone after setting damping restores the original damping.
+  Pass all the values you want to keep together.
+* With ``friction_model="tanh"`` the table has a third row, the width, on every
+  robot, so ``set_joint_dynamics(friction_width=)`` changes it without a
+  recompile.
+* Through 0.7.7 a value was ignored without an error where the URDF value was
+  zero, and everywhere without ``use_joint_dynamics``.
+
+``nonlinear_effects`` includes the joint torque. The handle reports ``friction_model`` and ``joint_friction_width``.
 The reference is ``RBDReference(robot, use_joint_dynamics=True,
 friction_model=, friction_width=)``.
 

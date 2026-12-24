@@ -412,4 +412,4 @@ Starting with an empty cache, run the command twice to see ``Compiled CUDA consu
 on the first run and ``Reused CUDA build.`` on the second.
 
 For the mesh-based Gen3 example and inspection of the cover baked into a
-prepared artifact, see :doc:`../python/coordinate_conventions`.
+prepared artifact, see :ref:`inspecting-the-fitted-geometry`.

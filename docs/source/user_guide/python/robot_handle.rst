@@ -84,7 +84,9 @@ More operations by task
        ``end_effector_pose_gradient_runtime`` for per-call targets.
        Both differentiate in the tangent coordinates of the configuration.
    * - Work in a task frame
-     - ``frame_jacobian_dot`` gives the time derivative of the Jacobian.
+     - ``frame_jacobian_dot`` gives the time derivative of the Jacobian, in
+       standard coordinates only
+       (:ref:`why <mujoco-outputs-that-are-not-derivatives>`).
        ``osc_inertia`` gives the operational-space inertia.
    * - Differentiate frame motion
      - Pair ``frame_velocity`` with ``frame_velocity_gradient``, or
@@ -94,7 +96,7 @@ More operations by task
      - ``com`` returns the centre of mass and its Jacobian. ``ccrba``
        returns the momentum matrix and momentum. Use ``dccrba`` for
        the matrix's configuration derivative and ``cmm_time_variation``
-       for its time derivative along a velocity.
+       for its time derivative along a velocity, in standard coordinates only.
    * - Identify inertial parameters
      - Compare ``energy`` with the predictions of ``kinetic_energy_regressor``
        and ``potential_energy_regressor``. On JAX and PyTorch,
@@ -104,6 +106,10 @@ More operations by task
 A method that was not built into the robot (``algorithm_list``) raises an
 error that names it. :doc:`../../api_reference/cuda_support_status` lists
 availability by backend and joint type.
+
+``set_threads_per_block(n)`` requests a thread count for every kernel of the
+handle. A kernel with a lower limit runs at that limit, without a warning
+(:ref:`requested-and-actual-threads`).
 
 Precision
 ---------
@@ -165,11 +171,9 @@ Choose the derivative width by the quantity you are differentiating.
   Its gradient maps tangent state and control perturbations to a tangent
   state change, so its shape is ``(B, 2*nv, 3*nv)``. On quaternion models
   the :py:meth:`~grid_rbd.RobotHandle.plant_step_hessian` differentiates
-  this moving gradient and can be asymmetric.
+  this moving gradient and can be asymmetric. ``plant_step_hessian`` takes only
+  concrete arrays on JAX and PyTorch (:ref:`differentiation-by-handle`).
 
-``plant_step_hessian`` is computed by the NumPy handle. The JAX and PyTorch
-handles run it through that handle on concrete arrays and return a framework
-array; a traced or gradient-carrying call raises.
 :doc:`../algorithms/integrators_and_plant` gives input layouts, diagonal
 weights and derivative scope, and
 :doc:`../../api_reference/integration_conventions` what the step derivatives

@@ -13,10 +13,12 @@ the launch profile in ``grid_assets/launch_configs/<robot>/<gpu>.json`` (see
 Tiers
 -----
 
-Every generated ``__global__`` kernel and every inline-callable ``_device`` or
-``_inner`` function takes a template parameter ``int RESOURCE_TIER``, default
-``TIER_SHARED``. A host wrapper takes it last
-(:ref:`host-wrapper-template-arguments`). The tier selects a launch bound, a shared-memory footprint
+The kernels of the dynamics, kinematics and integration operations take a
+template parameter ``int RESOURCE_TIER``, default ``TIER_SHARED``. A host
+wrapper takes it last (:ref:`host-wrapper-template-arguments`). The cost,
+barrier, wrench and regressor kernels have no tier
+(:ref:`inline-cuda-entry-points`), and an ``_inner`` function takes a
+placement flag instead (below). The tier selects a launch bound, a shared-memory footprint
 and a register limit, so that a GRiD routine fits the resource budget of the
 kernel that calls it.
 
@@ -266,11 +268,10 @@ robot such as h1_2 maps the lower tiers to deeper levels. The generated
 robot you generated.
 
 Pinning the workspace in persisting L2 cache is off by default
-(``GRID_CUDA_ENABLE_L2_PERSISTING`` is ``0``). In a controlled comparison on
-an RTX 5090 it never helped and slowed 17 of 51 cells, by up to 23 %. Build
-with ``-DGRID_CUDA_ENABLE_L2_PERSISTING=1`` to enable it if your GPU or
-workload measures otherwise. The experiment is recorded in
-:ref:`the design principles <design-l2-pinning>`.
+(``GRID_CUDA_ENABLE_L2_PERSISTING`` is ``0``), because it did not help in our
+comparison (:ref:`the design principles <design-l2-pinning>`). Build with
+``-DGRID_CUDA_ENABLE_L2_PERSISTING=1`` to enable it if your GPU or workload
+measures otherwise.
 
 Block-wide parallelism in the inners
 ------------------------------------
@@ -382,7 +383,8 @@ you launch it yourself.
    * - ``<T, RESOURCE_TIER, MUJOCO_OUTPUT>``
      - Most kernels of the dynamics and kinematics operations.
    * - ``<T, IT, RESOURCE_TIER, MUJOCO_OUTPUT>``
-     - The integrator kernels. ``IT`` is the ``IntegratorType``.
+     - The integrator kernels and ``grid_plant::plant_step_hessian_kernel``.
+       ``IT`` is the ``IntegratorType``.
    * - ``<T, RESOURCE_TIER>``
      - ``f_ext_gradient_kernel``, ``f_ext_gradient_dq_kernel`` and
        ``inverse_dynamics_regressor_gradient_kernel``.
@@ -407,10 +409,9 @@ Where a function takes both, ``d_f_ext`` precedes ``gravity``.
 * ``end_effector_pose_hessian_device<T, RESOURCE_TIER>``. The part of its
   scratch that grows with ``num_ees*n²`` follows the tier. The rest stays in
   shared memory at every tier.
-* ``idsva_so_device<T, RESOURCE_TIER>``. It calls the world-frame inner for a
-  floating base, for any robot with a spherical joint and for a fixed base
-  with ``nv >= NV_FIXED_WORLD_THRESHOLD`` (20), and the body-frame inner
-  otherwise, selected at generation time (:ref:`dynamics-idsva`). The inner scratch follows the tier.
+* ``idsva_so_device<T, RESOURCE_TIER>``. It calls the world-frame or the
+  body-frame inner, selected at generation time (:ref:`dynamics-idsva`). The
+  inner scratch follows the tier.
 
 Example::
 
