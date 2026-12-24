@@ -678,7 +678,7 @@ _ARENA_FULL_FNS: dict[str, Callable[[ArenaCtx], int]] = {
     "end_effector_pose_hessian":
         lambda c: c.n + 6*c.nv*c.n_leaf + c.d2ee_out + c.d2ee_inner + c.XHom,
     "osc_inertia":
-        lambda c: c.osc_XI + c.XHom + c.nv*c.nv + c.minv_F + 6*c.nv + c.nv*6 + 72 + c.osc_temp,
+        lambda c: c.osc_XI + c.XHom + c.nv*c.nv + c.minv_F + 6*c.nv + c.nv*6 + 72 + c.osc_temp + c.rt,
     # ── Integrators (s_temp domain) ──
     "integrator":
         lambda c: (3*c.n + c.nv + 3*c.nv + 3*(c.n + c.nv) + (c.n + c.nv) + c.XI + c.rt
@@ -778,7 +778,10 @@ _ARENA_RUNG_FNS: dict[str, tuple[Callable[[ArenaCtx], int], ...]] = {
         lambda c: c.fdsva_base + c.fdsva_temp_spilled,                      # workspace_temp_spill
         lambda c: (c.fdsva_base - 2*c.nv*c.nv) + c.fdsva_temp_spilled,      # spill_df_du
         lambda c: (c.fdsva_base - 2*c.nv*c.nv - c.nv*c.nv) + c.fdsva_temp_spilled,  # spill_Minv
-        lambda c: c.fdsva_base,                                             # pool_global
+        # + c.rt: with the pool in the workspace the kernel still carves the 36*NJ band in which
+        # load_update_XImats rebuilds Xfixed under runtime_transform (shared_memory_rules found the
+        # launch 36*NJ scalars short of the layout at this rung, and at the three below).
+        lambda c: c.fdsva_base + c.rt,                                      # pool_global
     ),
     # ── 3.5 idsva_so dispatch ladders. Body ladder (5-rung) is FIXED-BASE only —
     # the generator composes/asserts it just on fixed base (floating body uses a
@@ -789,13 +792,13 @@ _ARENA_RUNG_FNS: dict[str, tuple[Callable[[ArenaCtx], int], ...]] = {
         lambda c: (3*c.n) + c.idsva_body_inner + c.XI + c.rt,               # global_output: 4nv³ output -> ws
         lambda c: (3*c.n) + c.idsva_body_inner + c.XI + c.rt - 36*c.NB,     # output_bc: + BC(36NB) -> ws
         lambda c: (3*c.n) + c.idsva_body_inner + c.XI + c.rt - c.idsva_bf_tot_span,  # output_tp: + IC/BC/f totals -> ws
-        lambda c: (3*c.n) + c.XI,                                           # output_temp: whole s_temp -> ws (no rt)
+        lambda c: (3*c.n) + c.XI + c.rt,                                    # output_temp: whole s_temp -> ws (the rt band stays)
     ),
     "idsva_so_world_frame": (
         lambda c: (3*c.n) + c.idsva_world_inner + c.XI + c.rt + 4*c.nv**3,  # full: output + s_temp in smem
         lambda c: (3*c.n) + c.idsva_world_inner + c.XI + c.rt,              # global_output: 4nv³ output -> ws
         lambda c: (3*c.n) + c.idsva_world_inner + c.XI + c.rt - c.idsva_world_cold,  # output_cold: + cold quad -> ws
-        lambda c: (3*c.n) + c.XI,                                           # output_temp: whole s_temp -> ws (no rt)
+        lambda c: (3*c.n) + c.XI + c.rt,                                    # output_temp: whole s_temp -> ws (the rt band stays)
     ),
     # ── 3.5c core-gradient + aba ladders ──
     "inverse_dynamics_gradient": (
@@ -849,8 +852,8 @@ _ARENA_RUNG_FNS: dict[str, tuple[Callable[[ArenaCtx], int], ...]] = {
     ),
     # ── 3.5e kinematics ladders (XmatsHom domain; degenerate 3rd rung == 2nd) ──
     "osc_inertia": (
-        lambda c: c.osc_XI + c.XHom + c.nv*c.nv + c.minv_F + 6*c.nv + c.nv*6 + 72 + c.osc_temp,  # full: s_F in smem
-        lambda c: c.osc_XI + c.XHom + c.nv*c.nv + 6*c.nv + c.nv*6 + 72 + c.osc_temp,             # spill_F: s_F -> ws
+        lambda c: c.osc_XI + c.XHom + c.nv*c.nv + c.minv_F + 6*c.nv + c.nv*6 + 72 + c.osc_temp + c.rt,  # full: s_F in smem
+        lambda c: c.osc_XI + c.XHom + c.nv*c.nv + 6*c.nv + c.nv*6 + 72 + c.osc_temp + c.rt,             # spill_F: s_F -> ws
     ),
     "end_effector_pose_gradient": (
         lambda c: c.n + 6*c.n*c.n_leaf + c.eeg_inner + c.XHom,   # full: inner + output in smem
