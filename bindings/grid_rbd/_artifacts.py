@@ -274,11 +274,24 @@ def _validate_python_exports(path: Path, python_extension: bool) -> None:
                          "pass python_extension=True for a Python extension and False for a native library")
 
 
+def _collision_xml(text: str, name) -> ET.Element:
+    """The model for the collision readers, which need every namespace prefix declared."""
+    from URDFParser import URDFParseError
+    from URDFParser.wellformed import check_well_formed
+    check_well_formed(text, name)
+    try:
+        return ET.fromstring(text)
+    except ET.ParseError as exc:
+        raise URDFParseError(f"URDF '{name}' cannot be used with collision geometry: {exc}. The "
+                             "collision readers accept no undeclared prefix, no blank before "
+                             "<?xml and no '--' in a comment.") from exc
+
+
 def _collision_mesh_identity(urdf_path: Path) -> list[dict[str, str]]:
     """Resolve with the spherizer's rules before considering a fast cache hit."""
     from grid_codegen.algorithms._spherize import _resolve_mesh_path
     dependencies = []
-    for link in ET.parse(urdf_path).getroot().findall("link"):
+    for link in _collision_xml(Path(urdf_path).read_text(), urdf_path).findall("link"):
         for mesh in link.findall("collision/geometry/mesh"):
             filename = mesh.get("filename", "")
             resolved = _resolve_mesh_path(filename, str(urdf_path.parent))

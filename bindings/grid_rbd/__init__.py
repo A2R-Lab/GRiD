@@ -635,9 +635,8 @@ def warm_robot(
     from grid_codegen.sphere_overlap_policy import overlap_input_identity, overlap_options
     sampling = overlap_options(exclude_always_overlapping, overlap_named_poses, overlap_margin_m)
     if collision or sampling:
-        from ._artifacts import _collision_mesh_identity
-        import xml.etree.ElementTree as ET
-        if urdf_p is None and ET.fromstring(urdf_bytes).find(".//collision/geometry/mesh") is not None:
+        from ._artifacts import _collision_mesh_identity, _collision_xml
+        if urdf_p is None and _collision_xml(urdf_string, "urdf_string").find(".//collision/geometry/mesh") is not None:
             raise ValueError("pass urdf_path to resolve and hash collision mesh inputs")
         code_options["collision"] = True
         code_options["collision_res"] = float(collision_res)
