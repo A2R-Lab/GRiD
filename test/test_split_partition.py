@@ -51,8 +51,8 @@ def test_branched_clearance_oracle_and_device_caller_are_shard_inputs():
     assert "test/diagnostics/branched_clearance.cu" in paths
 
 
-def test_wrapper_fingerprints_follow_local_imports():
-    """Every repo-local module a wrapper test imports is in its shard paths
+def test_shard_fingerprints_follow_local_imports():
+    """Every repo-local module a GPU test imports is in its shard paths
     and in the receipt-level lists, so an edit to a helper stales its users."""
     import yaml
     try:
@@ -64,13 +64,19 @@ def test_wrapper_fingerprints_follow_local_imports():
     release = yaml.safe_load((rss.REPO_ROOT / "test/gpu-proof-policy-release.yaml").read_text())
     scope = set(listed["fingerprint_paths"]) & set(release["required_fingerprint_paths"])
     assert "test/shard_inputs.py" in scope
-    seen = {}
-    for source in sorted(rss.WRAPPERS_DIR.glob("test_*.py")):
-        helpers = rss.wrapper_fingerprint_paths(source.stem)
-        assert helpers == sorted(set(helpers))
-        seen[source.stem] = helpers
-        for path in helpers:
-            assert any(path == root or path.startswith(root + "/") for root in scope), path
+    def check_suite(directory, paths_for):
+        seen = {}
+        for source in sorted(directory.glob("test_*.py")):
+            helpers = paths_for(source.stem)
+            assert helpers == sorted(set(helpers))
+            seen[source.stem] = helpers
+            for path in helpers:
+                assert any(path == root or path.startswith(root + "/") for root in scope), (source, path)
+        return seen
+
+    cuda = check_suite(rss.CUDA_DIR, lambda mod: rss._shard_fingerprint_paths({mod}))
+    assert "test/index_width.py" in cuda["test_cuda_index_width"]
+    seen = check_suite(rss.WRAPPERS_DIR, rss.wrapper_fingerprint_paths)
     assert "test/test_armature_mixed_spherical.py" in seen["test_armature_mixed_spherical"]
     assert "test/python_wrappers/test_runtime_inertia.py" in seen["test_tool"]
     assert "test/python_wrappers/_cabi_canary.py" in seen["test_numpy_host_transfer"]

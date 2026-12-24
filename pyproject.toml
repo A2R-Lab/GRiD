@@ -148,7 +148,7 @@ fingerprint_paths = [
     "test/diagnostics/branched_clearance.py", "test/diagnostics/branched_clearance.cu",
     "test/diagnostics/excluded_clearance.py", "test/fixtures/gen3_overlap_015.json", "test/_sphere_cover_fixture.py",
     "test/cuda_equivalents", "test/python_wrappers", "test/conftest.py",
-    "test/helpers.py", "test/test_model_descriptor.py", "test/test_manifold_conventions.py",
+    "test/helpers.py", "test/index_width.py", "test/test_model_descriptor.py", "test/test_manifold_conventions.py",
     "test/ee_constant_slot_warnings.py", "test/run_gpu_proof.sh", "test/run_split_suite.py",
     "test/shard_inputs.py",
     "test/compile_sched.py", "test/resource_admission.py", "test/resource_history.py", "test/prewarm_cuda_flagship.py",

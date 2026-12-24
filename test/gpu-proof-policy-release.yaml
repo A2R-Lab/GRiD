@@ -68,6 +68,7 @@ required_fingerprint_paths:
   - test/diagnostics/branched_clearance.cu
   - test/conftest.py
   - test/helpers.py
+  - test/index_width.py
   - test/test_model_descriptor.py
   - test/test_manifold_conventions.py
   - test/ee_constant_slot_warnings.py
