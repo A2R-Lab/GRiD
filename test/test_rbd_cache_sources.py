@@ -247,12 +247,32 @@ def test_proof_names_the_entry_and_its_library_and_a_pointer_needs_the_requests_
     _before_proofs(so.parent)
     assert "no proof that this request leads to it" in _cache.request_reasons(so.parent, plan["input_key"])[0]
     _cache.record_request(so.parent, plan["input_key"])
-    assert _proofs(so.parent) == {plan["input_key"]: {"content_key": key, "library_sha256": meta["library_sha256"]}}
+    assert _proofs(so.parent) == {plan["input_key"]: {"input_key": plan["input_key"], "content_key": key,
+                                                      "library_sha256": meta["library_sha256"]}}
     assert _cache.request_reasons(so.parent, plan["input_key"]) == []
     assert _cache.request_reasons(so.parent, other) and _cache.library_reasons(so.parent) == []
     before = (so.parent / "requests" / plan["input_key"]).stat().st_mtime_ns
     _cache.record_request(so.parent, plan["input_key"])
     assert (so.parent / "requests" / plan["input_key"]).stat().st_mtime_ns == before, "written once"
+
+
+@pytest.mark.parametrize("proof", ["another request's, copied to this name", "one that names no request"])
+def test_proof_is_accepted_only_for_the_request_it_states(robots, proof):
+    """The file name alone is not a statement: a copy under another request's name is no proof of
+    that request. It says nothing against the library either, so the entry stays usable."""
+    key, so, meta = robots.warm("go2")
+    mine, other = (robots.warm(r, plan_only=True)["input_key"] for r in ("go2", "iiwa14"))
+    _cache.record_request(so.parent, mine)
+    copied = so.parent / "requests" / other
+    if proof == "one that names no request":
+        copied.write_text(json.dumps({"content_key": key, "library_sha256": meta["library_sha256"]}))
+    else:
+        shutil.copy2(so.parent / "requests" / mine, copied)
+    assert "no proof that this request leads to it" in "".join(_cache.request_reasons(so.parent, other))
+    assert _cache.request_reasons(so.parent, mine) == [] == _cache.library_reasons(so.parent)
+    # Once the request is generated and does lead here, the file becomes its proof.
+    _cache.record_request(so.parent, other)
+    assert _proofs(so.parent)[other]["input_key"] == other and _cache.request_reasons(so.parent, other) == []
 
 
 @pytest.mark.parametrize("donor", ["another robot", "the same joints, another mass", "another precision"])
