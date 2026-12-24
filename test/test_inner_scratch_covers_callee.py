@@ -10,6 +10,7 @@ test/cuda_equivalents/test_cuda_mimic_scratch_bounds.py.
 import contextlib
 import io
 import re
+from pathlib import Path
 
 import pytest
 
@@ -86,3 +87,28 @@ def test_scratch_last_moves_every_scratch_carve_and_nothing_else(tmp_path):
     assert sorted(moved.splitlines()) == sorted(header.splitlines())
     for block in re.finditer(r'T \*s_temp = grid_arena_ptr<T>\(s_arena, s_arena_offset\);\n[^\n]*\n([^\n]*)\n', moved):
         assert 'grid_align_up(s_arena_offset, alignof(int))' not in block.group(1)
+
+
+def test_go2_runtime_body_scratch_holds_forward_transforms(tmp_path):
+    """The Lite tier used to spill only totals, leaving 5118 slots for 5184 values."""
+    from grid_rbd import warm_robot
+    from grid_rbd._compile import generate_grid_cuh
+    path = robot_urdf("go2")
+    options = warm_robot("go2", str(path), plan_only="options", dtype="float64",
+                         floating_base=False, runtime_transform=True, cuda_arch=120)["code_options"]
+    header = tmp_path / "grid.cuh"
+    generate_grid_cuh(Path(path), options, header)
+    text = header.read_text()
+    bodies = int(re.search(r"const int NUM_BODIES = (\d+);", text)[1])
+    # Xup is the twelfth 6x6 matrix per body. A whole-scratch spill instead
+    # uses the global workspace and leaves only Xfixed in this shared slot.
+    for kernel in ("idsva_so_body_frame_kernel", "idsva_so_body_frame_kernel_single_timing"):
+        blocks = re.findall(r"void " + kernel + r"\(.*?\n        \}", text, re.S)
+        assert blocks
+        for block in blocks:
+            sizes = _carved_scratch(block, kernel)
+            placements = re.findall(r"idsva_so_body_frame_inner<T, (true|false),", block)
+            assert len(placements) == len(sizes)
+            for shared, size in zip(placements, sizes):
+                if shared == "true":
+                    assert size >= 12 * 36 * bodies

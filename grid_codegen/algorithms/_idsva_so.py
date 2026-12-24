@@ -2885,19 +2885,13 @@ def gen_idsva_so_body_frame_public_dvdq_layout_repair(self):
 
 
 def _emit_idsva_so_body_frame_kernel_body_for_flags(self, n, NUM_POS, use_qdd_input, single_call_timing,
-                                                    use_global_output, s_temp_in_global, bc_in_global, tp_in_global=False):
+                                                    use_global_output, s_temp_in_global, bc_in_global):
     """Emit the idsva_so body-frame kernel body for one tier's spill flags.
 
     Flags (see the per-tier ladder in GRiDCodeGenerator.py):
       - use_global_output: 4*NV^3 output tensor lives in d_idsva_so (global) vs s_idsva_so (smem).
       - s_temp_in_global:  the whole inner s_temp arena routes to d_workspace (guaranteed-fit fallback).
       - bc_in_global:      surgical — only the cold BC buffer routes to d_workspace (inner BC_IN_SMEM=false).
-      - tp_in_global:      surgical — only the backward-accumulation region IC_tot/BC_tot/f_tot
-                           (idsva_so_body_frame_tot_span) routes to d_workspace (inner
-                           TP_IN_SMEM=false); BC slides down to fill the vacated smem so the
-                           arena shrinks by exactly that span.
-    bc_in_global and tp_in_global are mutually exclusive (separate rungs). Floating-base
-    (diagnostic) uses the gravity-shim spill at the SO offset regardless of flags.
     """
     extra_t_buffers = [("s_q_qd_u", 3*NUM_POS)]
     if not use_global_output:
@@ -2906,33 +2900,19 @@ def _emit_idsva_so_body_frame_kernel_body_for_flags(self, n, NUM_POS, use_qdd_in
         extra_t_buffers.append(("s_qdd", n))
     inner_temp = self.gen_idsva_so_body_frame_inner_temp_mem_size()
     bc_slab = 36 * self.robot.get_num_bodies()
-    tp_slab = idsva_so_body_frame_tot_span(self.robot.get_num_bodies())
-    # smem s_temp allocation per rung:
-    #   - s_temp_in_global (whole-arena rung): 0 (inner repoints s_temp -> d_workspace).
-    #   - bc_in_global (surgical BC rung): inner_temp - BC. BC is the LAST (top) 36*NB
-    #     slab (see gen_idsva_so_body_frame_inner var layout), so dropping its tail keeps
-    #     every hot buffer below in place. This MUST match the per-tier launch smem bytes
-    #     (GRiDCodeGenerator.py: _idsva_bf_out - _idsva_bf_BC) or the kernel arena and the
-    #     launch disagree and the top slab reads OOB.
-    #   - tp_in_global (surgical tot rung): inner_temp - idsva_so_body_frame_tot_span. The tot
-    #     region sits just below BC; when it spills, BC slides down to fill it so the smem arena
-    #     shrinks by exactly that span. MUST match _constants_arena.py: _idsva_bf_out - _idsva_bf_TP.
-    #   - otherwise (PERF / global_output rungs): full inner_temp.
-    if s_temp_in_global:
-        smem_temp = 0
-    elif bc_in_global:
-        smem_temp = inner_temp - bc_slab
-    elif tp_in_global:
-        smem_temp = inner_temp - tp_slab
-    else:
-        smem_temp = inner_temp
+    smem_temp = 0 if s_temp_in_global else inner_temp - (bc_slab if bc_in_global else 0)
+    if not self.robot.floating_base and not s_temp_in_global:
+        # Xup uses the twelfth matrix slab during the forward sweep, even
+        # when later phases reuse its storage. Check before adding Xfixed.
+        if smem_temp < 12 * bc_slab:
+            raise ValueError("idsva_so body scratch does not cover Xup")
     self.gen_XImats_helpers_temp_shared_memory_code(smem_temp, extra_t_buffers = extra_t_buffers)
     # `d_temp_spill` is the typed view into d_workspace handed to the inner as its
     # `d_workspace` arg. The inner does the s_temp/BC repoint itself (inner-owns
-    # placement): whole-arena rung -> inner sets s_temp = d_temp_spill; surgical BC/t-p rung
-    # -> inner sets BC / t = d_temp_spill; floating shim -> gravity-Hessian uses it directly.
+    # placement): whole-arena rung -> inner sets s_temp = d_temp_spill; surgical BC rung
+    # -> inner sets BC = d_temp_spill; floating shim -> gravity-Hessian uses it directly.
     self.gen_add_code_line("T *d_temp_spill = nullptr; (void)d_temp_spill;")
-    needs_workspace = self.robot.floating_base or s_temp_in_global or bc_in_global or tp_in_global
+    needs_workspace = self.robot.floating_base or s_temp_in_global or bc_in_global
     if not needs_workspace:
         self.gen_add_code_line("(void)d_workspace;")
     if use_qdd_input:
@@ -2941,15 +2921,12 @@ def _emit_idsva_so_body_frame_kernel_body_for_flags(self, n, NUM_POS, use_qdd_in
         self.gen_add_code_line(f"T *s_q = s_q_qd_u; T *s_qd = &s_q_qd_u[{NUM_POS}]; T *s_qdd = &s_q_qd_u[{2*NUM_POS}];")
     bc_in_smem_expr = "false" if bc_in_global else "true"
     scratch_in_smem_expr = "false" if s_temp_in_global else "true"
-    # Only thread the 4th template arg when t/p actually spills, so every non-tp rung emits
-    # the same <T, SCRATCH, BC> instantiation it did before (Gate A: byte-identical default).
-    tp_in_smem_expr = "false" if tp_in_global else None
     so_off = "GRID_SO_WORKSPACE_TEMP_OFFSET_BYTES<T>()"
     ts_off = ("grid_workspace_slot()*GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>() + " + so_off) if not single_call_timing else so_off
 
     def _emit_spill_ptrs():
         # Whichever spill is active routes through d_temp_spill; the inner consumes it.
-        if self.robot.floating_base or bc_in_global or s_temp_in_global or tp_in_global:
+        if self.robot.floating_base or bc_in_global or s_temp_in_global:
             self.gen_add_code_line(gen_workspace_repoint_line("d_temp_spill", ts_off))
 
     if not single_call_timing:
@@ -2963,7 +2940,7 @@ def _emit_idsva_so_body_frame_kernel_body_for_flags(self, n, NUM_POS, use_qdd_in
         if use_global_output:
             self.gen_add_code_line("// Write directly to RAM due to output tensor size")
             self.gen_add_code_line(f"T *s_idsva_so = &d_idsva_so[size_t(k)*{4*n**3}];")
-        self.gen_idsva_so_body_frame_inner_function_call({"d_f_ext_name": "(d_f_ext ? d_f_ext + static_cast<size_t>(k)*6*NUM_BODIES : nullptr)"}, bc_in_smem_expr = bc_in_smem_expr, scratch_in_smem_expr = scratch_in_smem_expr, tp_in_smem_expr = tp_in_smem_expr)
+        self.gen_idsva_so_body_frame_inner_function_call({"d_f_ext_name": "(d_f_ext ? d_f_ext + static_cast<size_t>(k)*6*NUM_BODIES : nullptr)"}, bc_in_smem_expr = bc_in_smem_expr, scratch_in_smem_expr = scratch_in_smem_expr)
         self.gen_idsva_so_body_frame_public_dvdq_layout_repair()
         _emit_public_idsva_slabs(self)
         if not use_global_output: self.gen_kernel_save_result("idsva_so",str(4*n**3),stride=str(4*n**3))
@@ -2984,7 +2961,7 @@ def _emit_idsva_so_body_frame_kernel_body_for_flags(self, n, NUM_POS, use_qdd_in
         if use_global_output:
             self.gen_add_code_line("// Write directly to RAM due to output tensor size")
             self.gen_add_code_line("T *s_idsva_so = d_idsva_so;")
-        self.gen_idsva_so_body_frame_inner_function_call({"d_f_ext_name": "d_f_ext"}, bc_in_smem_expr = bc_in_smem_expr, scratch_in_smem_expr = scratch_in_smem_expr, tp_in_smem_expr = tp_in_smem_expr)
+        self.gen_idsva_so_body_frame_inner_function_call({"d_f_ext_name": "d_f_ext"}, bc_in_smem_expr = bc_in_smem_expr, scratch_in_smem_expr = scratch_in_smem_expr)
         self.gen_idsva_so_body_frame_public_dvdq_layout_repair()
         _emit_public_idsva_slabs(self)
         self.gen_add_end_control_flow()
@@ -3030,18 +3007,16 @@ def gen_idsva_so_body_frame_kernel(self, use_qdd_input = False, single_call_timi
     self.gen_add_code_line("__maxnreg__(64)")
     self.gen_add_code_line(func_def, True)
 
-    table = self._idsva_so_body_tier_table  # [(name, t_count, use_global_output, s_temp_in_global, bc_in_global, tp_in_global), ...]
     if not getattr(self, "idsva_so_body_frame_use_ladder", False):
         # Floating-base diagnostic path: single body, legacy gravity-shim spill.
         ugo = getattr(self, "idsva_so_body_frame_use_global_output", False)
         _emit_idsva_so_body_frame_kernel_body_for_flags(self, n, NUM_POS, use_qdd_input, single_call_timing,
-                                                             ugo, False, False, False)
+                                                             ugo, False, False)
     else:
         picks = self.idsva_so_body_frame_spill_tier_3way
         def _emit_idsva_so_body_body(pick):
-            _, _, ugo, stg, bcg, tpg = table[pick]
             _emit_idsva_so_body_frame_kernel_body_for_flags(self, n, NUM_POS, use_qdd_input, single_call_timing,
-                                                                 ugo, stg, bcg, tpg)
+                                                                 *self._idsva_so_body_tier_table[pick])
         self.gen_tier_dispatch(picks, _emit_idsva_so_body_body)
     self.gen_add_end_function()
 
