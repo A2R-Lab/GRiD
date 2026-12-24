@@ -1615,7 +1615,7 @@ def gen_declare_shared_arena(self, t_buffers, temp_mem_size, include_topology_he
     owner = re.findall(r"\bvoid\s+(\w+)\s*\(", self.code_str[-8000:])
     self.shared_arena_log.append((owner[-1] if owner else None, arena_base_expr,
                                   None if has_expr_count or tier_workspace_expr is not None else t_region_count,
-                                  topology_count))
+                                  topology_count, getattr(self, "shared_arena_branch", None)))
     t_region_count_expr = " + ".join(["0"] + [str(count) for _, count in t_buffers]
                                      + ([str(int(ximat_size))] if ximat_size else [])
                                      + ([str(temp_size_int)] if temp_size_int else []))
@@ -1691,16 +1691,20 @@ def gen_declare_shared_arena(self, t_buffers, temp_mem_size, include_topology_he
     self.gen_add_code_line("#endif")
     self.gen_add_code_line("(void)s_arena_offset;")
 
-def shared_arena_counts(self, functions, base = None):
+def shared_arena_counts(self, functions, base = None, without = ()):
     """The largest arena the named, already emitted functions carve: ``(T count, int count)``.
+
+    ``without`` names branches to leave out: an emitter sets ``self.shared_arena_branch`` while it
+    writes a carve that only some template arguments instantiate, and a kernel that never
+    passes those arguments does not reserve for it.
 
     ``base`` None selects the carves of the kernel's own dynamic block (``extern __shared__``);
     a name selects the carves from that caller-provided pointer. A launch-size constant built
     from this is the layout itself. Raises when a function carved nothing, or carved an arena
     whose size depends on the tier: such a kernel needs a per-tier constant."""
     found = {}
-    for owner, carved_from, t_count, int_count in getattr(self, "shared_arena_log", []):
-        if owner not in functions or carved_from != base:
+    for owner, carved_from, t_count, int_count, branch in getattr(self, "shared_arena_log", []):
+        if owner not in functions or carved_from != base or branch in without:
             continue
         if t_count is None:
             raise RuntimeError(owner + ": its shared arena is sized per tier; no single launch size covers it")

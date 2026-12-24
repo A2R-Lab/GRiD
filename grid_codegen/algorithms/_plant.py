@@ -1254,8 +1254,10 @@ def gen_ee_pos_cost(self, with_d2ee = False):
         self.gen_add_code_line("if constexpr (!GAUSS_NEWTON) {", True)
         _ee_scratch_newton = max(self.gen_end_effector_pose_inner_temp_mem_size(_tgt),
                                  self.gen_end_effector_pose_hessian_inner_temp_mem_size(_tgt))
+        self.shared_arena_branch = "newton"     # ee_pos_cost_kernel passes GAUSS_NEWTON=true: not its arena
         self.gen_XmatsHom_helpers_temp_shared_memory_code(_ee_scratch_newton,
                                                           arena_base_expr = "s_scratch")
+        self.shared_arena_branch = None
         self.gen_load_update_XmatsHom_helpers_function_call()
         self.gen_end_effector_pose_inner_function_call(fixed_target_name = _tgt)
         self.gen_add_sync()
@@ -1966,7 +1968,7 @@ def declare_launch_size(self, kernel, size):
     self.kernel_launch_sizes[kernel] = size
 
 
-def gen_full_shared_launch_size(self, name, functions, base, remedy):
+def gen_full_shared_launch_size(self, name, functions, base, remedy, without = ()):
     """Emit ``<NAME>_DYNAMIC_SHARED_MEM_BYTES<T>()`` and ``<name>_check_shared_memory<T>()`` for a
     kernel whose device functions own a full-shared arena.
 
@@ -1975,7 +1977,7 @@ def gen_full_shared_launch_size(self, name, functions, base, remedy):
     the largest arena those functions were emitted with (shared_arena_counts), so it follows
     their layout. These kernels take no workspace and no tier: on a robot where the arena
     exceeds the device limit the check refuses the launch."""
-    t_count, int_count = self.shared_arena_counts(functions, base)
+    t_count, int_count = self.shared_arena_counts(functions, base, without)
     constant = name.upper() + "_DYNAMIC_SHARED_MEM_BYTES"
     declare_launch_size(self, name + "_kernel", "grid_plant::" + constant + "<T>()")
     self.gen_add_code_lines([
@@ -2708,8 +2710,9 @@ def gen_ee_pos_cost_kernel(self):
                                "d_W per-axis weight (3 per timestep)",
                                "d_end_effector_pose / d_end_effector_pose_gradient global scratch (6*NUM_EES / 6*NUM_VEL*NUM_EES per timestep)",
                                "NUM_TIMESTEPS is the batch size"], None)
+    # the kernel calls the Hessian with GAUSS_NEWTON=true, so the Newton branch's arena is not laid out
     gen_full_shared_launch_size(self, "ee_pos_cost", ["ee_pos_cost", "ee_pos_cost_gradient", "ee_pos_cost_hessian"],
-                                "s_scratch", "")
+                                "s_scratch", "", without = ("newton",))
     mjx_tmpl = ", auto MUJOCO_OUTPUT = false"
     self.gen_add_code_line("template <typename T, int EE = 0" + mjx_tmpl + ">")
     self.gen_add_code_line("__global__")
