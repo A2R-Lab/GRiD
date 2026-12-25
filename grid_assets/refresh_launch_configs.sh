@@ -9,25 +9,25 @@
 #           `bash test/benchmarks/run_tier_sweep_phased.sh overnight 4` (it cache-HITS
 #           the content-addressed binaries -> NO recompile) and pass --sweep-dir, OR let
 #           this script pick the latest tier_sweep_phased_* dir.
-#   stage 1: config/sweep_to_autotune_best.py   -> ONE clean autotune_best (this run only).
-#   stage 2: config/autotune_to_launch_config.py -> bake `bases` per robot (symbol->short
+#   stage 1: grid_assets/sweep_to_autotune_best.py   -> ONE clean autotune_best (this run only).
+#   stage 2: grid_assets/autotune_to_launch_config.py -> bake `bases` per robot (symbol->short
 #            key, per-algo merge, preserves ffi_bases). GPU-free.
 #   stage 3 (--with-ffi, GPU/overnight): test/benchmarks/autotune_ffi.py -> `ffi_bases`.
 #            Big robots (g1/h2_plus) get a non-SO .so subset (SO ffi falls back to host).
 #   stage 4: print git diff of grid_assets/launch_configs/ (NEVER commits).
 #
-# WHY NOT config/autotune_robot.sh: it builds a FULL monolithic per-tier binary, so g1/h2_plus
+# WHY NOT grid_assets/autotune_robot.sh: it builds a FULL monolithic per-tier binary, so g1/h2_plus
 # hit the ~hour SO recompile (only the SPLIT noSO/SO binaries are cached). The sweep above
 # reuses those cached split binaries.
 #
 # Usage:
-#   bash config/refresh_launch_configs.sh                      # latest sweep, bake bases only
-#   bash config/refresh_launch_configs.sh --sweep-dir DIR      # bake from a specific sweep
-#   bash config/refresh_launch_configs.sh --with-ffi           # also (re)tune ffi_bases (GPU)
-#   DRY_RUN=1 bash config/refresh_launch_configs.sh --with-ffi # print commands only
+#   bash grid_assets/refresh_launch_configs.sh                      # latest sweep, bake bases only
+#   bash grid_assets/refresh_launch_configs.sh --sweep-dir DIR      # bake from a specific sweep
+#   bash grid_assets/refresh_launch_configs.sh --with-ffi           # also (re)tune ffi_bases (GPU)
+#   DRY_RUN=1 bash grid_assets/refresh_launch_configs.sh --with-ffi # write picks, print remaining commands
 set -uo pipefail
-REPO_ROOT="/home/plancher/Desktop/GRiD"
-cd "$REPO_ROOT"
+REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)" || exit 1
+cd -- "$REPO_ROOT" || exit 1
 export PATH=/usr/local/cuda/bin:$PATH
 PY="$REPO_ROOT/.venv/bin/python"
 
@@ -42,7 +42,7 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --with-ffi) WITH_FFI=1; shift ;;
     --sweep-dir) SWEEP_DIR="$2"; shift 2 ;;
-    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,30p' "$REPO_ROOT/grid_assets/refresh_launch_configs.sh"; exit 0 ;;
     *) echo "ERROR: unknown arg '$1'" >&2; exit 2 ;;
   esac
 done
@@ -65,8 +65,8 @@ echo "########## refresh_launch_configs  sweep=$SWEEP_DIR  with_ffi=$WITH_FFI  $
 
 # stage 1: harvest this sweep's picks into ONE clean autotune_best
 # (always runs even under DRY_RUN — GPU-free, and the bake/ffi discovery needs it)
-echo "+ $PY config/sweep_to_autotune_best.py --sweep-dir $SWEEP_DIR --out $BEST"
-"$PY" config/sweep_to_autotune_best.py --sweep-dir "$SWEEP_DIR" --out "$BEST" || exit 1
+echo "+ $PY grid_assets/sweep_to_autotune_best.py --sweep-dir $SWEEP_DIR --out $BEST"
+"$PY" grid_assets/sweep_to_autotune_best.py --sweep-dir "$SWEEP_DIR" --out "$BEST" || exit 1
 
 # discover (robot, base) pairs present in the harvested best
 mapfile -t PAIRS < <("$PY" - "$BEST" <<'PYEOF'
@@ -83,7 +83,7 @@ PYEOF
 for p in "${PAIRS[@]}"; do
   set -- $p; r="$1"; b="$2"
   echo "--- [$r/$b] bake bases ---"
-  run "$PY" config/autotune_to_launch_config.py --robot "$r" --bases "$b" \
+  run "$PY" grid_assets/autotune_to_launch_config.py --robot "$r" --bases "$b" \
       --gpu-key "$GPU_KEY" --cuda-arch "$CUDA_ARCH" --gpu-name "$GPU_NAME" \
       --autotune-N "$AUTOTUNE_N" --best "$BEST"
 done

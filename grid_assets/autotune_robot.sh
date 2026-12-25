@@ -12,12 +12,12 @@
 #      timing is what we tune on). Serial build (--compile-jobs 1, one
 #      per-algo TU at a time) so the big-robot SO TUs never OOM the box.
 #   3. Converts the swept winners into grid_assets/launch_configs/<robot>/<gpu>.json in the
-#      documented schema (via config/autotune_to_launch_config.py).
+#      documented schema (via grid_assets/autotune_to_launch_config.py).
 #   4. Prints next steps: re-codegen + rebuild to pick up the values, and how to
 #      PR the JSON to crowdsource the matrix.
 #
 # USAGE
-#   bash config/autotune_robot.sh <robot> [base ...]
+#   bash grid_assets/autotune_robot.sh <robot> [base ...]
 #       <robot>     robot id (iiwa14 | go2 | g1 | h2_plus | ...; must be a codegen robot)
 #       [base ...]  one or more of: fixed floating   (default: fixed floating)
 #
@@ -26,9 +26,9 @@
 #   AUTOTUNE_DRY_RUN=1       skip the actual sweep (detection + plumbing check only)
 #
 # EXAMPLES
-#   bash config/autotune_robot.sh iiwa14                 # fixed + floating
-#   bash config/autotune_robot.sh go2 floating           # floating only
-#   GPU_KEY=a40_sm86 bash config/autotune_robot.sh g1     # forced GPU key
+#   bash grid_assets/autotune_robot.sh iiwa14                 # fixed + floating
+#   bash grid_assets/autotune_robot.sh go2 floating           # floating only
+#   GPU_KEY=a40_sm86 bash grid_assets/autotune_robot.sh g1     # forced GPU key
 #
 # Run on a QUIET GPU — timing must be isolated (close other GPU workloads).
 set -uo pipefail
@@ -46,8 +46,8 @@ PY="$REPO_ROOT/.venv/bin/python"
 
 # ---- args ----------------------------------------------------------------
 if [ "$#" -lt 1 ]; then
-  echo "Usage: bash config/autotune_robot.sh <robot> [fixed floating]" >&2
-  echo "  e.g. bash config/autotune_robot.sh iiwa14 fixed floating" >&2
+  echo "Usage: bash grid_assets/autotune_robot.sh <robot> [fixed floating]" >&2
+  echo "  e.g. bash grid_assets/autotune_robot.sh iiwa14 fixed floating" >&2
   exit 2
 fi
 ROBOT="$1"; shift
@@ -147,7 +147,7 @@ else
   done
 
   # Merge this run's per-cell picks -> a fresh autotune_best_<host>.json for the bake step.
-  "$PY" config/sweep_to_autotune_best.py --sweep-dir "$SWEEPDIR" --out "$BEST_FILE" \
+  "$PY" grid_assets/sweep_to_autotune_best.py --sweep-dir "$SWEEPDIR" --out "$BEST_FILE" \
     || { echo "ERROR: autotune_best merge failed." >&2; exit 1; }
 
   if [ ! -f "$BEST_FILE" ]; then
@@ -161,7 +161,7 @@ fi
 if [ "${AUTOTUNE_DRY_RUN:-0}" = "1" ] && [ ! -f "$BEST_FILE" ]; then
   echo "=== AUTOTUNE_DRY_RUN: no autotune_best file to convert (expected in a dry run) ==="
 else
-  "$PY" config/autotune_to_launch_config.py \
+  "$PY" grid_assets/autotune_to_launch_config.py \
       --robot "$ROBOT" --bases "${BASES[@]}" \
       --gpu-key "$GPU_KEY" --cuda-arch "$CUDA_ARCH" \
       --gpu-name "$GPU_NAME" --autotune-N "$AUTOTUNE_N" \
