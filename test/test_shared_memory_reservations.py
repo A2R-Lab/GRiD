@@ -510,7 +510,7 @@ def test_small_floating_robot_reserves_mujoco_hessian_workspace(joints, tmp_path
     urdf.write_text(f'<robot name="chain">{links}{chain}</robot>')
     model = URDFParser().parse(str(urdf), floating_base=True)
     out = tmp_path / "grid.cuh"
-    GRiDCodeGenerator(model).gen_all_code(output_path=str(out), vendor_glass=False)
+    GRiDCodeGenerator(model).gen_all_code(output_path=str(out))
     text = out.read_text()
     count = int(re.search(r'GRID_SO_WORKSPACE_BYTES_PER_TIMESTEP\(\) \{ return sizeof\(T\) \* static_cast<size_t>\((\d+)\)', text)[1])
     last = int(re.search(r'T \*s_d_Mi = d_mjx_scratch \+ (\d+);', text)[1])
