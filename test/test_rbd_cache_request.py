@@ -368,3 +368,41 @@ def test_entry_record_no_parser_takes_is_refused_by_name_and_repaired_by_registr
 @pytest.mark.parametrize("shape", ["a file", "a link to itself"])
 def test_something_else_where_an_entry_belongs_is_replaced_by_registration(cache, shape):
     _something_else_where_an_entry_belongs(cache, shape)
+
+
+def test_planning_never_creates_store_locks(robots):
+    _, so, _ = robots.warm("iiwa14")
+    store = so.parent.parent
+    shutil.rmtree(store / ".locks")
+    store.chmod(0o555)
+    try:
+        assert robots.warm("iiwa14", plan_only=True)["cached"]
+        assert not (store / ".locks").exists()
+    finally:
+        store.chmod(0o755)
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_lookup_waits_for_replacement(robots, named, monkeypatch):
+    import concurrent.futures
+    import threading
+
+    _, so, _ = robots.warm("iiwa14")
+    entered = threading.Event()
+    acquire = _cache.entry_lock
+
+    def observed(path, *args, **kwargs):
+        if path == so.parent:
+            entered.set()
+        return acquire(path, *args, **kwargs)
+
+    monkeypatch.setattr(_cache, "entry_lock", observed)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        with acquire(so.parent):
+            if named:
+                result = pool.submit(_get, robots.cache_dir, monkeypatch, "iiwa14")
+            else:
+                result = pool.submit(robots.warm, "iiwa14")
+            assert entered.wait(timeout=5)
+            assert not result.done()
+        assert result.result(timeout=10)

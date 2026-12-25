@@ -675,7 +675,7 @@ def warm_robot(
             entry_dir = store_dir(cache_dir, mapped)
             # Publication moves the previous entry aside before installing
             # its replacement. Inspect one generation throughout this lookup.
-            with _cache.entry_lock(entry_dir):
+            with _cache.entry_lock(entry_dir, read_only=bool(plan_only)):
                 mapped_meta = entry_metadata(entry_dir, "robot.so")
                 # A pointer file is a hint. The entry it leads to must hold the proof that this
                 # request was generated and led there, or the sources are generated again.
@@ -872,23 +872,26 @@ def get_robot(name: str, cache_dir: str | Path | None = None, *,
                               _profile_overlay=_profile_overlay, **register_opts)
     cache_key = entry["cache_key"]
     so_path = store_dir(root, cache_key) / "robot.so"
-    if not so_path.exists():
-        raise RuntimeError(
-            f"Robot {name!r} is registered but its compiled library is missing from "
-            f"the cache ({so_path}). Rebuild it with grid_rbd.register_robot("
-            f"name={name!r}, urdf_path=..., force_rebuild=True); grid_rbd.gc_cache() "
-            f"lists and removes other dangling cache entries."
-        )
-    # Load-compatibility (2026-09-24): the manifest is a name -> content-key
-    # binding with no validation of its own; before this check a pre-identity
-    # entry loaded and died on an undefined symbol. No GPU detectable -> the
-    # arch is taken from the entry (the runtime fails on its own terms then).
-    identity = _cache.load_identity(detect_cuda_arch() or int(entry.get("cuda_arch", 0)))
-    reasons = (load_incompat_reasons(so_path.parent, identity) or library_reasons(so_path.parent)
-               or _cache.registration_reasons(entry, so_path.parent))
-    if reasons:
-        raise StaleRobotError(name, reasons)
-    handle = RobotHandle(name, str(so_path), entry)
+    # Keep the checked library in place through the load, even during a
+    # force rebuild. A compiler-free deployment may have a read-only store.
+    with _cache.entry_lock(so_path.parent, read_only=True):
+        if not so_path.exists():
+            raise RuntimeError(
+                f"Robot {name!r} is registered but its compiled library is missing from "
+                f"the cache ({so_path}). Rebuild it with grid_rbd.register_robot("
+                f"name={name!r}, urdf_path=..., force_rebuild=True); grid_rbd.gc_cache() "
+                f"lists and removes other dangling cache entries."
+            )
+        # Load-compatibility (2026-09-24): the manifest is a name -> content-key
+        # binding with no validation of its own; before this check a pre-identity
+        # entry loaded and died on an undefined symbol. No GPU detectable -> the
+        # arch is taken from the entry (the runtime fails on its own terms then).
+        identity = _cache.load_identity(detect_cuda_arch() or int(entry.get("cuda_arch", 0)))
+        reasons = (load_incompat_reasons(so_path.parent, identity) or library_reasons(so_path.parent)
+                   or _cache.registration_reasons(entry, so_path.parent))
+        if reasons:
+            raise StaleRobotError(name, reasons)
+        handle = RobotHandle(name, str(so_path), entry)
     handle.output_convention = output_convention
     if _profile_overlay:
         handle.apply_profile_overlay(_profile_overlay)  # E6 (no-op until tuned); jax/torch override

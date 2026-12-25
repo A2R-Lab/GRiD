@@ -71,12 +71,22 @@ def entry_metadata(entry: Path, artifact: str) -> dict | None:
 
 
 @contextmanager
-def entry_lock(entry: Path):
+def entry_lock(entry: Path, *, read_only=False):
     # Lock inode lives outside the replaceable entry and is never unlinked.
     locks = entry.parent / ".locks"
-    locks.mkdir(parents=True, exist_ok=True)
-    with (locks / (entry.name + ".lock")).open("a+") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    path = locks / (entry.name + ".lock")
+    if read_only:
+        try:
+            handle = path.open("r")
+        except FileNotFoundError:
+            # A deployed snapshot may omit the lock directory altogether.
+            yield
+            return
+    else:
+        locks.mkdir(parents=True, exist_ok=True)
+        handle = path.open("a+")
+    with handle as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_SH if read_only else fcntl.LOCK_EX)
         try:
             yield
         finally:
