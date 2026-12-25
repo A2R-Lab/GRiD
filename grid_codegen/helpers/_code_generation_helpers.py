@@ -226,6 +226,10 @@ def _id_S_desc(self, jid):
 
 
 def gen_add_code_line(self, new_code_line, add_indent_after = False):
+    # In generated void wrappers a failed launch or sync must stop before
+    # copy-back. Keep the public macro usable in callers with other return types.
+    if new_code_line == "gpuErrchkKernel();":
+        new_code_line += " if (grid_last_error() != cudaSuccess) { return; }"
     self._append_code(self.indent_level * "    " + new_code_line + "\n")
     if add_indent_after:
         self.indent_level += 1

@@ -10,9 +10,9 @@ def gen_add_gpu_err(self):
     # Sticky first-error slot + accessors. Emitted in BOTH modes so embedders can
     # always compile against grid_last_error()/grid_consume_last_error(); in the
     # default (fail-fast) mode the slot simply never becomes nonzero because
-    # gpuAssert exits first. `inline` + function-local static = one process-wide
+    # gpuAssert exits first. `inline` + function-local static = one per-thread
     # copy across the per-algo TU split (ODR), same reason gpuAssert is inline.
-    self.gen_add_code_line("__host__ inline cudaError_t* grid_last_error_slot(){ static cudaError_t e = cudaSuccess; return &e; }")
+    self.gen_add_code_line("__host__ inline cudaError_t* grid_last_error_slot(){ static thread_local cudaError_t e = cudaSuccess; return &e; }")
     self.gen_add_code_line("__host__ inline cudaError_t grid_last_error(){ return *grid_last_error_slot(); }")
     self.gen_add_code_line("__host__ inline cudaError_t grid_consume_last_error(){ cudaError_t e = *grid_last_error_slot(); *grid_last_error_slot() = cudaSuccess; return e; }")
     # Default mode is FAIL-FAST (exit) — every direct consumer (bench runners,
@@ -21,8 +21,7 @@ def gen_add_gpu_err(self):
     # .so kills the host interpreter with no traceback) opt in with
     # -DGRID_GPUERRCHK_NO_EXIT: gpuAssert then records the FIRST error in the
     # sticky slot and returns; the caller checks grid_consume_last_error() at its
-    # ABI boundary. Not atomic — concurrent host threads may race the first-error
-    # pick, but never lose error-ness (slot only moves away from cudaSuccess).
+    # ABI boundary on the calling thread. Other contexts must not consume it.
     self.gen_add_code_line("__host__")
     # `inline` is required so the per-algo TU split (multiple .o files all
     # including grid.cuh) doesn't trip ODR multiple-definition errors at link.

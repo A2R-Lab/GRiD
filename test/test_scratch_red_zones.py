@@ -1,0 +1,59 @@
+"""Run generated writes on a CPU. This checks bounds, not races, reads or numerical values."""
+import os
+from pathlib import Path
+import re
+import subprocess
+
+import pytest
+
+from grid_assets import robot_urdf
+from grid_rbd import warm_robot
+from grid_rbd._compile import generate_grid_cuh
+
+ROOT = Path(__file__).resolve().parents[1]
+STUB = ROOT / "test/scratch"
+
+
+def instrument(header):
+    # Keep the launch geometry, byte count and kernel arguments from the actual call.
+    header = re.sub(r"//[^\n]*", "", header)
+    header = re.sub(r"/\*.*?\*/", "", header, flags=re.S)
+    header, launches = re.subn(
+        r"(\w+(?:<[^;{}]*?>)?)<<<([^;]+?)>>>\(",
+        r"for (emu::Run block(\2); block.next();) \1(", header)
+    assert launches and "<<<" not in header
+    header = re.sub(r"extern __shared__ (?:__align__\(\d+\) )?([\w ]+?) (\w+)\[\];",
+                    r"\1 *\2 = reinterpret_cast<\1 *>(emu::dyn);", header)
+    header = header.replace("size_t s_arena_offset =", "emu::Off s_arena_offset =")
+    header = header.replace("grid_arena_ptr<", "emu_arena_ptr<")
+    header, bands = re.subn(
+        r"(size_t GRID_(?:GRAD_WORKSPACE|SO_WORKSPACE|FDSVA_SO_SPILL)_BYTES_PER_TIMESTEP\(\) \{ return [^;]+);",
+        r"\1 + emu::pad;", header)
+    assert bands == 3 and "emu::Off" in header and "emu_arena_ptr" in header
+    return header
+
+
+def run_header(header, tmp_path, dtype):
+    (tmp_path / "grid.cuh").write_text(instrument(header))
+    cuda = Path(os.environ.get("CUDA_HOME", "/usr/local/cuda")) / "include"
+    scalar = "double" if dtype == "float64" else "float"
+    exe = tmp_path / "run"
+    subprocess.run(["g++", "-std=c++17", "-pthread", "-DGRID_GPUERRCHK_NO_EXIT",
+                    "-DSCALAR=" + scalar, "-I", cuda, "-I", tmp_path, "-I", ROOT / "external/GLASS",
+                    "-I", ROOT / "external/GLASS/src", STUB / "run.cpp", "-o", exe], check=True)
+    subprocess.run([exe], cwd=tmp_path, check=True, timeout=90,
+                   env=dict(os.environ, GRID_WORKSPACE_TIMESTEP_SLOTS="3"))
+
+
+@pytest.mark.parametrize("robot,dtype,options", [
+    ("iiwa14", "float32", {}),
+    ("go2", "float64", {"runtime_transform": True}),
+    ("go2", "float64", {"floating_base": True}),
+    ("fr3", "float64", {"enable_tool": True}),
+])
+def test_generated_writes(robot, dtype, options, tmp_path):
+    urdf = robot_urdf(robot)
+    plan = warm_robot(robot, str(urdf), plan_only="options", dtype=dtype, cuda_arch=120, **options)
+    path = tmp_path / "grid.cuh"
+    generate_grid_cuh(urdf, plan["code_options"], path)
+    run_header(path.read_text(), tmp_path, dtype)
