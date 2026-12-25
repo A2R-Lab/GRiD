@@ -861,8 +861,8 @@ def gen_ww_jax_conversion() -> str:
     L += [f'    GRID_RBD_FFI_VALIDATE_ROWS(xfrc, "{name}: xfrc", 6 * grid::NUM_BODIES, batch);',
           f"    auto kernel = {_ww_kernel(name)};",
           "    const size_t smem = grid::XFRC_TO_LINK_WRENCH_DYNAMIC_SHARED_MEM_BYTES<T>();",
-          "    if (grid_rbd_allow_smem(kernel, smem) != cudaSuccess)",
-          f'        return ffi::Error::Internal("{name}: could not set the shared memory size");',
+          "    if (cudaError_t err = grid_rbd_allow_smem(kernel, smem); err != cudaSuccess)",
+          f'        return ffi::Error::Internal(grid_rbd_launch_refusal("{name}", err, smem));',
           "    cudaMemcpyAsync(out->typed_data(), xfrc.typed_data(), (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T),",
           "                    cudaMemcpyDeviceToDevice, stream);",
           f"    kernel<<<grid_rbd_grid_for(g_ctx, batch), {_WW_THREADS}, smem, stream>>>(",
@@ -888,8 +888,8 @@ def gen_ww_jax_map(name: str) -> str:
     L += [f'    GRID_RBD_FFI_VALIDATE_ROWS(point, "{name}: point", 3 * grid::NUM_BODIES, batch);',
           f"    auto kernel = {_ww_kernel(kernel)};",
           f"    const size_t smem = grid::{kernel.upper()}_DYNAMIC_SHARED_MEM_BYTES<T>();",
-          "    if (grid_rbd_allow_smem(kernel, smem) != cudaSuccess)",
-          f'        return ffi::Error::Internal("{name}: could not set the shared memory size");',
+          "    if (cudaError_t err = grid_rbd_allow_smem(kernel, smem); err != cudaSuccess)",
+          f'        return ffi::Error::Internal(grid_rbd_launch_refusal("{name}", err, smem));',
           f"    kernel<<<grid_rbd_grid_for(g_ctx, batch), {_WW_THREADS}, smem, stream>>>(",
           f"        {', '.join(args)});",
           f'    GRID_RBD_FFI_CHECK_LAUNCH("{kernel}_kernel");',
@@ -920,7 +920,7 @@ def gen_ww_jax_step() -> str:
           "    const T *d_xfrc = xfrc.typed_data();",
           "    cudaError_t attribute = cudaSuccess;"]
     L += _ww_step_switch("    ", f'return ffi::Error::InvalidArgument("{name}: bad it code");')
-    L += [f'    if (attribute != cudaSuccess) return ffi::Error::Internal("{name}: could not set the shared memory size");',
+    L += [f'    if (attribute != cudaSuccess) return ffi::Error::Internal(grid_rbd_launch_refusal("{name}", err, smem));',
           f'    GRID_RBD_FFI_CHECK_LAUNCH("{name}_kernel");',
           "    cudaMemcpyAsync(x_kp1_out->typed_data(), g_data->d_x_kp1,",
           "                    (size_t)batch * (grid::NUM_POS + grid::NUM_VEL) * sizeof(T), cudaMemcpyDeviceToDevice, stream);",
@@ -951,7 +951,7 @@ def _ww_torch_rows(name, tensor, width):
 
 def _ww_torch_attribute(name):
     return ["    cudaError_t attribute = grid_rbd_allow_smem(kernel, smem);",
-            f'    TORCH_CHECK(attribute == cudaSuccess, "{name}: could not set the shared memory size: ", cudaGetErrorName(attribute));']
+            f'    TORCH_CHECK(attribute == cudaSuccess, grid_rbd_launch_refusal("{name}", attribute, smem));']
 
 
 def _ww_torch_stamps(name, *, schema=False):
@@ -1046,7 +1046,7 @@ def gen_ww_torch_step() -> str:
           "    const T *d_xfrc = xfrc.data_ptr<T>();",
           "    cudaError_t attribute = cudaSuccess;"]
     L += _ww_step_switch("    ", f'TORCH_CHECK(false, "{name}: bad integrator-type code");')
-    L += [f'    TORCH_CHECK(attribute == cudaSuccess, "{name}: could not set the shared memory size: ", cudaGetErrorName(attribute));',
+    L += [f'    TORCH_CHECK(attribute == cudaSuccess, grid_rbd_launch_refusal("{name}", attribute, smem));',
           f'    grid_torch_check_launch("{name}_kernel");',
           "    cudaMemcpyAsync(out.data_ptr<T>(), g_data->d_x_kp1, (size_t)batch * (grid::NUM_POS + grid::NUM_VEL) * sizeof(T), cudaMemcpyDeviceToDevice, stream);",
           "    // leave the force buffer zero for later calls",
@@ -1358,6 +1358,7 @@ def emit_torch_body(key: str) -> str:
              if templated else "T")
     L = [sig, "    GRID_RBD_CTX_OR_THROW(ctx_id);", decls, *check_lines,
          "    int batch = grid_torch_batch(q);",
+         f'    grid_torch_check_smem("{key}", {smem_bytes_call(spec)});',
          "    cudaStream_t stream = at::cuda::getCurrentCUDAStream();"]
     if role == "grad":
         L.append("    grid_torch_stamp_check(g_ctx, stream, stamp_expect);")
@@ -1485,6 +1486,7 @@ def emit_jax_handler(key: str) -> str:
     # the padded NUM_JOINTS-pitched staging rows receive NUM_VEL entries (leading slots).
     for b in packed[1:] + (["qdd"] if staged_qdd else []):
         L.append(f'    GRID_RBD_FFI_VALIDATE_ROWS({b}, "{key}: {b}", grid::NUM_VEL, batch);')
+    L.append(f'    GRID_RBD_FFI_CHECK_SMEM("{key}", {smem_bytes_call(spec)});')
     L.append("    const size_t q_bytes = nj * sizeof(T), v_bytes = grid::NUM_VEL * sizeof(T);")
     L.append("    const size_t dst_pitch = 3 * nj * sizeof(T);")
     slots = ["0", "nj", "2*nj"]

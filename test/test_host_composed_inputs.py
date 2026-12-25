@@ -28,6 +28,8 @@ class _RecordingBase:
     """Stands in for the NumPy handle: records the shape of ``q``."""
     num_bodies = BODIES
     num_vel = num_joints = NQ
+    max_batch = 8
+    num_ees = 1
     dtype = "float32"
     floating_base = False
 
@@ -168,3 +170,26 @@ def test_empty_load_gradient_refuses_before_requesting_columns():
     h._runner = SimpleNamespace(num_bodies=BODIES)
     with pytest.raises(ValueError, match="empty batch"):
         h._unit_load_columns(np.empty((0, NQ)), pytest.fail)
+
+
+def test_jax_runtime_transform_preserves_double_translation():
+    jax = pytest.importorskip("jax")
+    h, tensor = _framework_handle("jax")
+    h._np_dt = h._base._dt = np.float64
+    h._base._resolve_ee_jids = lambda names: [0]
+    h._base._normalize_ee_offsets = grid_rbd.RobotHandle._normalize_ee_offsets.__get__(h._base)
+    h._mt = lambda *args: "runtime"
+    translation = 1 + 2.0**-32
+    seen = []
+
+    def ffi(target, shape, **kwargs):
+        def call(q, *, target_jid, xtool):
+            seen.append(xtool[12])
+            return jax.numpy.zeros(shape.shape, dtype=shape.dtype)
+        return call
+
+    h._ffi = ffi
+    with jax.experimental.enable_x64() if hasattr(jax.experimental, "enable_x64") else jax.enable_x64(True):
+        for fn in (h.end_effector_pose_runtime, h.end_effector_pose_gradient_runtime):
+            fn(tensor(np.zeros((1, NQ))), ee_offsets=[[translation, 0, 0]])
+    assert seen == [translation, translation]

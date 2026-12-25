@@ -1312,7 +1312,7 @@ class _Walker:
             if isinstance(self.env.get(reserved_text), _Lazy):
                 shown = self.env[reserved_text].text        # the expression a local was set from
             body = self.header.text[self.function.start:self.function.end]
-            opts_in = bool(re.search(r"\bgrid_rbd_allow_smem\s*\(|\bcudaFuncSetAttribute\s*\(", body))
+            opts_in = bool(re.search(r"\bgrid_rbd_(?:allow_smem|prepare_plant)\s*\(|\bcudaFuncSetAttribute\s*\(", body))
             for kernel in kernels:
                 binding = self.bind(kernel, targs_text, offset)
                 if binding is None:

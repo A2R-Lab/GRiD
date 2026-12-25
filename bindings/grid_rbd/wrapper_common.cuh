@@ -61,7 +61,7 @@ struct GridMirrorRetarget {
 
 // The error this host thread has not reported yet: one held by grid_rbd_allow_smem or the
 // runtime's last error. Both are cleared. The FFI and Torch adapters read only these; the
-// sticky slot is process-wide and may belong to a C-ABI call on another thread.
+// generated wrappers' sticky slot belongs to the C ABI on this thread.
 // Errors of other libraries never show up here: nvcc links this .so its own static copy of
 // the CUDA runtime, and that copy holds the record.
 inline thread_local cudaError_t grid_rbd_held_error = cudaSuccess;
@@ -84,6 +84,14 @@ static inline cudaError_t grid_rbd_allow_smem(KernelPtr kernel, size_t bytes) {
     if (grid_rbd_held_error == cudaSuccess) grid_rbd_held_error = pending;
     return cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)bytes);
 }
+// A void dispatch helper reports a failed opt-in through its caller's normal
+// post-launch check. Never submit the kernel on an unsuccessful opt-in.
+template <typename KernelPtr>
+static inline bool grid_rbd_prepare_plant(KernelPtr kernel, size_t bytes) {
+    const cudaError_t err = grid_rbd_allow_smem(kernel, bytes);
+    if (grid_rbd_held_error == cudaSuccess) grid_rbd_held_error = err;
+    return grid_rbd_held_error == cudaSuccess;
+}
 // The return code of a failed C-ABI call. Every error record is cleared, or the next
 // healthy call would report this failure.
 static inline int grid_rbd_fail(int rc) { (void)grid_rbd_take_error(); return rc; }
@@ -100,6 +108,8 @@ static inline int grid_rbd_rc(cudaError_t e) {
 #include <string>
 static inline std::string grid_rbd_launch_refusal(const char *ksym, cudaError_t e, size_t smem) {
     std::string m = std::string(ksym) + " launch failed: " + cudaGetErrorName(e);
+    if (std::string(ksym) == "plant_step_gradient" && e == cudaErrorInvalidConfiguration)
+        m += ". Try integrator_gradient if its tier fits this GPU";
     size_t limit = 0;
     if (smem > 0 && grid::grid_get_max_dynamic_shared_memory_bytes(&limit) == cudaSuccess && smem > limit)
         m += ": the kernel needs " + std::to_string(smem) + " bytes of shared memory per block and this GPU allows "
@@ -263,7 +273,7 @@ struct GridCtxRef {
     GridCtx *g_ctx = (ctxptr); grid::gridData<T> *g_data = g_ctx->data; grid::robotModel<T> *g_robot = g_ctx->robot; \
     cudaStream_t *g_streams = g_ctx->streams; PlantBuffers &g_plant = *g_ctx->plant; \
     (void)g_ctx; (void)g_data; (void)g_robot; (void)g_streams; (void)g_plant
-#define GRID_RBD_CTX_OR_RETURN(id) GridCtxRef _cref(id); if (!_cref.ctx) return _cref.rc; GRID_RBD_CTX_LOCALS(_cref.ctx)
+#define GRID_RBD_CTX_OR_RETURN(id) grid::grid_last_smem_refusal() = {}; GridCtxRef _cref(id); if (!_cref.ctx) return _cref.rc; GRID_RBD_CTX_LOCALS(_cref.ctx)
 // Mutators (B2): exclusive admission — every admitted call has completed its
 // submission and no new one is admitted until the mutator returns.
 #define GRID_RBD_CTX_MUT_OR_RETURN(id) GridCtxRef _cref(id, /*exclusive=*/true); if (!_cref.ctx) return _cref.rc; GRID_RBD_CTX_LOCALS(_cref.ctx)

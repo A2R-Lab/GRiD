@@ -56,14 +56,17 @@ _ALWAYS_OK = {"grid_rbd_init", "grid_rbd_close", "grid_rbd_ctx_close", "grid_rbd
               "grid_rbd_set_threads_per_block", "grid_rbd_kernel_max_threads"}
 
 
-def _stand_in(folder, optional=()):
+def _stand_in(folder, optional=(), *, capacity=False):
     """(path, set_rc): every other exported call returns the code given to set_rc."""
     core = (ROOT / "bindings/src/_core.cpp").read_text()
     required = sorted(set(re.findall(r'require_sym\("(\w+)"\)', core)))
     assert len(required) > 40 and set(_SIZES) | _ALWAYS_OK <= set(required)
     assert set(optional) <= set(re.findall(r'opt_sym\("(\w+)"\)', core)), "not a symbol the loader looks for"
     lines = ["static int code = 0;", "void stand_in_set_rc(int rc) { code = rc; }"]
-    if "grid_plant_step" in optional:
+    if capacity:
+        lines.append("unsigned long grid_rbd_plant_shared_bytes(const char *op, unsigned long *limit) { "
+                     "*limit = 101376; return 191952; }")
+    elif "grid_plant_step" in optional:
         lines.append("unsigned long grid_rbd_plant_shared_bytes(const char *op, unsigned long *limit) { "
                      "*limit = 101376; return __builtin_strcmp(op, \"plant_step\") == 0 ? 104732 : 0; }")
     for name in [*required, *optional]:
@@ -397,3 +400,12 @@ def test_native_transform_count_and_tool_id_follow_bodies(tmp_path, monkeypatch,
             with pytest.raises(ValueError, match="jid"):
                 handle._runner.tool_fext(q, table[0], jid, table[0, :3])
         assert handle._runner.tool_fext(q, table[0], nb-1, table[0, :3]).shape == (1, 6*nb)
+
+def test_reported_capacity_reaches_both_decoder_paths(tmp_path):
+    library = _stand_in(tmp_path, ("grid_plant_step_gradient",), capacity=True)
+    step = _failure(library, 209, lambda h: h.plant_step_gradient(X, STATE, 0.01))
+    assert "integrator_gradient(q, qd, u, dt)" in step
+    other = _failure(library, 109, lambda h: h.integrator_gradient(STATE, STATE, STATE, 0.01))
+    for message in (step, other):
+        assert "191952 bytes" in message and "allows 101376" in message
+        assert "lower the threads" not in message

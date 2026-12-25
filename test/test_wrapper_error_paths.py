@@ -67,3 +67,73 @@ def test_shared_memory_opt_ins_keep_a_pending_error():
     for adapter in ("GridFfiChecked", "GridTorchChecked"):
         body = WRAPPER[WRAPPER.index("struct " + adapter + "<Impl>"):][:600]
         assert "late = grid_rbd_thread_error()" in body
+
+
+def test_binding_preflight_precedes_work_and_opt_in_failures_stop_dispatch():
+    """An attribute opt-in alone isn't a capacity check for the plant or core paths."""
+    from test.test_launch_sites import functions
+
+    source = WRAPPER.replace(chr(92) + "\n", " ")
+    bodies = list(functions(re.sub(r"^#define .*", "", source, flags=re.M)))
+    launched = 0
+    for name, body in bodies:
+        for cfg in re.finditer(r"<<<(.*?)>>>", body, re.S):
+            launched += 1
+            before = body[:cfg.start()]
+            if re.search(r",\s*0\s*(?:,\s*(?:stream|g_streams\[0\]))?\s*$", cfg[1]):
+                continue
+            if "grid_rbd_allow_smem(" in before:
+                assert not re.search(r"^\s*grid_rbd_allow_smem\(", before, re.M), name
+                if "grid_plant::" not in before:
+                    continue  # force maps explicitly test the attribute result
+            callers = [(n, b) for n, b in bodies if n != name and re.search(rf"\b{name}\b", b)]
+            checked = callers if name.startswith(("launch_", "torch_launch_")) else [(name, body)]
+            assert checked, name
+            for caller, code in checked:
+                early = re.split(r"cudaMemcpy|cudaMalloc|plant_alloc\(|grid_torch_plant_init\(|"
+                                 r"grid_torch_empty\(|grid_torch_pack\(|grid_rbd_jax_pack_qqdu\(|<<<", code)[0]
+                assert re.search(r"CHECK_SMEM\(|grid_torch_check_smem\(|_check_shared_memory<T>\(\)|"
+                                 r"grid_check_dynamic_shared_memory_bytes\(", early), (name, caller)
+                for expr in re.findall(r"grid::\w+_DYNAMIC_SHARED_MEM_BYTES<.*?>\(\)", cfg[1]):
+                    assert expr in early, (name, caller, expr)
+    assert launched == WRAPPER.count("<<<") == 135
+
+
+def test_plant_opt_in_errors_survive_dispatch(tmp_path):
+    """Exercise the same helper called by the IT dispatchers, without a driver."""
+    import subprocess
+
+    helpers = COMMON[COMMON.index("inline thread_local cudaError_t grid_rbd_held_error"):
+                     COMMON.index("// The return code of a failed C-ABI call.")]
+    source = tmp_path / "dispatch.cpp"
+    source.write_text("""
+#include <cassert>
+#include <cstddef>
+using cudaError_t = int;
+constexpr int cudaSuccess = 0, cudaFuncAttributeMaxDynamicSharedMemorySize = 8;
+int pending, attribute;
+int cudaPeekAtLastError() { return pending; }
+int cudaGetLastError() { int e = pending; pending = 0; return e; }
+int grid_consume_last_error() { return 0; }
+int cudaFuncSetAttribute(int kernel, int attr, int bytes) {
+    assert(kernel == 4 && attr == 8 && bytes == 65000);
+    pending = 0;
+    return attribute;
+}
+""" + helpers + """
+int main() {
+    for (int copy = 0; copy < 2; ++copy) {
+        for (int failed = 0; failed < 2; ++failed) {
+            pending = copy;
+            attribute = failed * 9;
+            const bool submitted = grid_rbd_prepare_plant(4, 65000);
+            assert(submitted == (!copy && !failed));
+            assert(grid_rbd_thread_error() == (copy ? copy : attribute));
+            assert(grid_rbd_thread_error() == cudaSuccess);
+        }
+    }
+}
+""")
+    exe = tmp_path / "dispatch"
+    subprocess.run(["g++", "-std=c++17", source, "-o", exe], check=True)
+    subprocess.run([exe], check=True)

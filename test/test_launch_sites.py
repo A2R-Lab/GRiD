@@ -16,7 +16,7 @@ from grid_assets import robot_urdf
 from grid_codegen import GRiDCodeGenerator
 
 GRID_RBD = Path(__file__).resolve().parents[1] / "bindings/grid_rbd"
-CHECK = re.compile(r"gpuErrchkKernel\(\)|cudaGetLastError\(\)|cudaPeekAtLastError\(\)|CHECK_LAUNCH\(|grid_torch_check_launch\(")
+CHECK = re.compile(r"grid_rbd_thread_error\(\)|gpuErrchkKernel\(\)|cudaGetLastError\(\)|cudaPeekAtLastError\(\)|CHECK_LAUNCH\(|grid_torch_check_launch\(")
 WINDOW = 1500    # characters after the launch or the call; a check further away is not trusted
 
 

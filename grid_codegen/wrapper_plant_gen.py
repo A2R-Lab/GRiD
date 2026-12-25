@@ -168,7 +168,7 @@ def _jax_step_block(key: str) -> list[str]:
         *op["launcher_decls"],
         "    dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);",
         f"    const size_t smem = {_smem_expr(op)};",
-        f"    grid_rbd_allow_smem(grid_plant::{kern}<T, IT, MUJOCO>, smem);",
+        f"    if (!grid_rbd_prepare_plant(grid_plant::{kern}<T, IT, MUJOCO>, smem)) return;",
         f"    dim3 thr = grid_clamp_threads_for(grid_plant::{kern}<T, IT, MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));",
         f"    grid_plant::{kern}<T, IT, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_dim, thr,",
         "        smem, stream>>>(",
@@ -185,13 +185,13 @@ def _jax_step_block(key: str) -> list[str]:
         "    T dt, int64_t it, T gravity, int64_t ctx_id)",
         "{",
         "    GRID_RBD_CTX_OR_FFI(ctx_id);",
-        '    if (plant_alloc(g_ctx)) return ffi::Error::Internal("plant_alloc failed");',
         "    const int nx = grid::NUM_POS + grid::NUM_VEL;",
         "    const int nv = grid::NUM_VEL;",
     ]
     if op["out_size"] == "dab":
         L.append("    const int dab = 2 * nv * 3 * nv;")
     L.append(_refusal(op, jax=True))
+    L.append('    if (plant_alloc(g_ctx)) return ffi::Error::Internal("plant_alloc failed");')
     L += [
         "    auto dims = x.dimensions();",
         "    if (dims.size() != 2 || (int)dims[1] != nx)",
@@ -274,10 +274,12 @@ def _jax_cost_block(key: str) -> list[str]:
         "    ffi::ResultBuffer<GRID_FFI_T> hess, int64_t ctx_id)",
         "{",
         "    GRID_RBD_CTX_OR_FFI(ctx_id);",
-        '    if (plant_alloc(g_ctx)) return ffi::Error::Internal("plant_alloc failed");',
     ]
     if "refuse" in op:
         L.append(_refusal(op, jax=True))
+    else:
+        L.append(f'    GRID_RBD_FFI_CHECK_SMEM("{key}", {_smem_expr(op)});')
+    L.append('    if (plant_alloc(g_ctx)) return ffi::Error::Internal("plant_alloc failed");')
     if four_in:
         L += [
             "    const int nq = grid::NUM_POS;",
@@ -315,7 +317,8 @@ def _jax_cost_block(key: str) -> list[str]:
     L.append(f"    const size_t smem = {_smem_expr(op)};")
     L.append("    dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);")
     if op.get("setattr_smem"):
-        L.append(f"    grid_rbd_allow_smem(grid_plant::{op['clamp_sym']}, smem);")
+        message = f'grid_rbd_launch_refusal("{key}", err, smem)'
+        L.append(f"    if (cudaError_t err = grid_rbd_allow_smem(grid_plant::{op['clamp_sym']}, smem); err != cudaSuccess) return ffi::Error::Internal({message});")
     if "clamp_comment" in op:
         L.append(op["clamp_comment"])
     L.append(f"    dim3 thr = grid_clamp_threads_for(grid_plant::{op['clamp_sym']}, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));")
@@ -424,7 +427,7 @@ def _torch_step_block(key: str) -> list[str]:
     L += [
         "    dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);",
         f"    const size_t smem = {_smem_expr(op)};",
-        f"    grid_rbd_allow_smem(grid_plant::{kern}<T, IT, MUJOCO>, smem);",
+        f"    if (!grid_rbd_prepare_plant(grid_plant::{kern}<T, IT, MUJOCO>, smem)) return;",
         f"    dim3 thr = grid_clamp_threads_for(grid_plant::{kern}<T, IT, MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));",
         f"    grid_plant::{kern}<T, IT, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_dim, thr,",
         "        smem, stream>>>(",
@@ -435,12 +438,12 @@ def _torch_step_block(key: str) -> list[str]:
         "template <bool MUJOCO>",
         f"static torch::Tensor torch_{name}(torch::Tensor x, torch::Tensor u, double dt, int64_t it, double gravity, c10::optional<torch::Tensor> f_ext, int64_t ctx_id) {{",
         "    GRID_RBD_CTX_OR_THROW(ctx_id);",
-        "    grid_torch_plant_init(g_ctx);",
         "    const int nx = grid::NUM_POS + grid::NUM_VEL, nv = grid::NUM_VEL;",
     ]
     if op["out_size"] == "dab":
         L.append("    const int dab = 2 * nv * 3 * nv;")
     L.append(_refusal(op, jax=False))
+    L.append("    grid_torch_plant_init(g_ctx);")
     L += [
         f'    grid_torch_check_n(x, "{name}: x", nx);',
         f'    grid_torch_check_n(u, "{name}: u", nv);',
@@ -483,8 +486,12 @@ def _torch_cost_block(key: str) -> list[str]:
         "template <bool MUJOCO>",
         f"static std::vector<torch::Tensor> torch_{key}({args}) {{",
         "    GRID_RBD_CTX_OR_THROW(ctx_id);",
-        "    grid_torch_plant_init(g_ctx);",
     ]
+    if "refuse" in op:
+        L.append(_refusal(op, jax=False))
+    else:
+        L.append(f'    grid_torch_check_smem("{key}", {_smem_expr(op)});')
+    L.append("    grid_torch_plant_init(g_ctx);")
     if four_in:
         L.append("    const int nq = grid::NUM_POS, nv = grid::NUM_VEL, nx = nq + nv;")
     else:
@@ -512,8 +519,6 @@ def _torch_cost_block(key: str) -> list[str]:
             pad = " " * (w - len(n) + 1)
             L.append(f"    cudaMemcpyAsync(g_plant.d_in_{slot}, {n}.data_ptr<T>(),{pad}{_size_expr(d)}, cudaMemcpyDeviceToDevice, stream);")
     gd = op.get("grad_dim", "nx")
-    if "refuse" in op:
-        L.append(_refusal(op, jax=False))
     L += [
         f"    auto out  = grid_torch_empty(batch, 1, {first});",
         f"    auto grad = grid_torch_empty(batch, {gd}, {first});",
@@ -522,7 +527,8 @@ def _torch_cost_block(key: str) -> list[str]:
         "    dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);",
     ]
     if op.get("setattr_smem"):
-        L.append(f"    grid_rbd_allow_smem(grid_plant::{op['clamp_sym']}, smem);")
+        message = f'grid_rbd_launch_refusal("{key}", err, smem)'
+        L.append(f"    if (cudaError_t err = grid_rbd_allow_smem(grid_plant::{op['clamp_sym']}, smem); err != cudaSuccess) TORCH_CHECK(false, {message});")
     if "clamp_comment" in op:
         L.append(op["clamp_comment"])
     L.append(f"    dim3 thr = grid_clamp_threads_for(grid_plant::{op['clamp_sym']}, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));")

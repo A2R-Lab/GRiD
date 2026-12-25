@@ -2098,7 +2098,7 @@ public:
     // 100+e is also what a launch refused INSIDE a generated host wrapper returns: the
     // wrapper records the error (its shared-memory check, or the launch) and the sync
     // reports it. This decoder cannot tell those stages apart and has neither the
-    // shared-memory request nor the device limit, so the text names the line on stderr
+    // shared-memory request nor the device limit on older builds. Fall back to stderr
     // that does. A remedy is named only where it holds for every robot that can raise
     // the code: the driver sizes a kernel's thread stacks for every thread the GPU can
     // run, and a kernel's shared-memory request is a constant of its tier and precision,
@@ -2115,15 +2115,19 @@ public:
                               "robot class) — re-register with it in "
                               "algorithm_list and rebuild";
         std::string m = std::string(fn) + " failed: rc=" + std::to_string(rc);
-        if (rc == 209 && plant_shared_bytes_) {
+        if ((rc == 109 || rc == 209) && plant_shared_bytes_) {
             size_t limit = 0;
             size_t need = plant_shared_bytes_(fn, &limit);
-            if (need > limit)
-                return m + " (CUDA error " + cuda_err(9) + " at kernel LAUNCH: needs "
+            if (need > limit) {
+                m += " (CUDA error " + cuda_err(9) + " at kernel LAUNCH: needs "
                     + std::to_string(need) + " bytes of shared memory per block, this GPU allows "
-                    + std::to_string(limit) + ". Nothing was computed. This kernel has no resource tiers. "
-                    "set_threads_per_block(n) does not change the request. Use a device with sufficient "
-                    "shared memory or a smaller model.)";
+                    + std::to_string(limit) + ". Nothing was computed. "
+                    "set_threads_per_block(n) does not change the request. ";
+                if (std::strncmp(fn, "plant_step_gradient", 19) == 0)
+                    m += "This kernel has no resource tiers. Try integrator_gradient(q, qd, u, dt) "
+                         "for the same matrices if its tier fits. ";
+                return m + "Use a device with sufficient shared memory or a smaller model.)";
+            }
         }
         if (rc == 1)
             m += " (bad argument, or the .so's runtime arena failed to initialize)";
