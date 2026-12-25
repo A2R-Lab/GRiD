@@ -513,6 +513,16 @@ def _emit_fdsva_so_mjx_locals_lines(self, nv, nv3):
     ]
 
 
+def _fdsva_so_workspace_count(nv, nj, idgrad_temp, floating):
+    """The floating MuJoCo epilogue reuses the SO band after contraction."""
+    count = 8 * max(nv**3, 1)
+    if floating:
+        # State, value and gradient temporaries, output, then six per-block matrices.
+        out = 6 * nv**2 + nv + 18 * nj + idgrad_temp
+        count = max(count, out + 4 * nv**3 + 6 * nv**2)
+    return count
+
+
 def _emit_fdsva_so_mjx_output(self):
     """Emit the MuJoCo (mjx) output-convention epilogue for fdsva_so, transforming
     the 4 pin second-order tensors held in ``s_df2`` to the mjx convention IN PLACE.
@@ -571,8 +581,7 @@ def _emit_fdsva_so_mjx_output(self):
     BP_DDQD = BP_DDQ + nv2
     BP_DMI  = BP_DDQD + nv2
     BP_END  = BP_DMI + nv2
-    assert BP_END <= 8 * nv3, \
-        f"fdsva_so mjx scratch overflow: need {BP_END} > 8*nv^3={8*nv3} (nv={nv})"
+    assert BP_END <= _fdsva_so_workspace_count(nv, NJ, idgrad_temp, True), "fdsva_so mjx scratch overflow"
 
     self.gen_add_code_line("// === mjx output convention (floating-base fdsva_so) ===")
     self.gen_add_code_lines([

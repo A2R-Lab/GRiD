@@ -492,3 +492,26 @@ def test_runtime_transforms_fit_last_fdsva_spill(robot, tmp_path, monkeypatch):
     plan = warm_robot(robot, str(urdf), plan_only="options", runtime_transform=True,
                       dtype="float64", floating_base=False, cuda_arch=120)
     generate_grid_cuh(urdf, plan["code_options"], tmp_path / "grid.cuh")
+
+
+@pytest.mark.parametrize("joints", [1, 2, 3])
+def test_small_floating_robot_reserves_mujoco_hessian_workspace(joints, tmp_path):
+    from URDFParser import URDFParser
+    from grid_codegen import GRiDCodeGenerator
+
+    links = ''.join(f'<link name="l{i}"><inertial><mass value="1"/>'
+                    '<inertia ixx="1" iyy="1" izz="1" ixy="0" ixz="0" iyz="0"/></inertial></link>'
+                    for i in range(joints + 1))
+    chain = ''.join(f'<joint name="j{i}" type="revolute"><parent link="l{i}"/>'
+                    f'<child link="l{i+1}"/><axis xyz="0 0 1"/>'
+                    '<limit lower="-1" upper="1" effort="1" velocity="1"/></joint>'
+                    for i in range(joints))
+    urdf = tmp_path / "chain.urdf"
+    urdf.write_text(f'<robot name="chain">{links}{chain}</robot>')
+    model = URDFParser().parse(str(urdf), floating_base=True)
+    out = tmp_path / "grid.cuh"
+    GRiDCodeGenerator(model).gen_all_code(output_path=str(out), vendor_glass=False)
+    text = out.read_text()
+    count = int(re.search(r'GRID_SO_WORKSPACE_BYTES_PER_TIMESTEP\(\) \{ return sizeof\(T\) \* static_cast<size_t>\((\d+)\)', text)[1])
+    last = int(re.search(r'T \*s_d_Mi = d_mjx_scratch \+ (\d+);', text)[1])
+    assert last + model.get_num_vel() ** 2 <= count

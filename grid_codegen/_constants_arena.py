@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .helpers._gpu_err import legacy_wrapper_lines
-from .algorithms._fdsva_so import _fdsva_so_use_world_idsva
+from .algorithms._fdsva_so import _fdsva_so_use_world_idsva, _fdsva_so_workspace_count
 from .algorithms._idsva_so import _idsva_so_use_world_frame
 from .algo_registry import (arena_ctx_from_codegen, compose_arena_full,
                             compose_arena_rungs, ARENA_COMPOSED_KEYS, ARENA_RUNG_KEYS)
@@ -979,7 +979,9 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
             ("osc_inertia", self.osc_inertia_spill_tier_3way),
         )
     )
-    so_workspace_t_count = max(8*max(nv**3, 1), d2ee_workspace_t_count, end_effector_pose_gradient_workspace_t_count, idsva_so_body_frame_grav_spill_t_count, idsva_so_spill_ws_t_count, _fpg_spill_ws, _idr_spill_ws, _feg_spill_ws, _feg_dq_spill_ws, _dccrba_spill_ws, _cmm_spill_ws, _centroidal_spill_ws, _mt_spill_ws)
+    fdsva_so_workspace = _fdsva_so_workspace_count(
+        nv, NJ, inverse_dynamics_gradient_temp_count, self.robot.floating_base)
+    so_workspace_t_count = max(fdsva_so_workspace, d2ee_workspace_t_count, end_effector_pose_gradient_workspace_t_count, idsva_so_body_frame_grav_spill_t_count, idsva_so_spill_ws_t_count, _fpg_spill_ws, _idr_spill_ws, _feg_spill_ws, _feg_dq_spill_ws, _dccrba_spill_ws, _cmm_spill_ws, _centroidal_spill_ws, _mt_spill_ws)
     # Deprecated launch-count constants remain for external callers that still
     # pass COUNT*sizeof(T).  Make them conservative aliases for the byte arena
     # layouts so those callers do not under-allocate int topology helpers or
@@ -1343,7 +1345,7 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
                               "    size_t _m = 0, _t = 0; (void)_t;"]
                              + [line
                                 for term_count, term_keys in (
-                                    (8 * max(nv**3, 1), ("fdsva_so", "fdsva_so_mjx")),
+                                    (fdsva_so_workspace, ("fdsva_so", "fdsva_so_mjx")),
                                     (d2ee_workspace_t_count, ("end_effector_pose_hessian",)),
                                     (end_effector_pose_gradient_workspace_t_count, ("end_effector_pose_gradient",)),
                                     # fdsva_so runs idsva_so inside, so it needs these two as well.
