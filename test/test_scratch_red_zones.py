@@ -19,7 +19,7 @@ def instrument(header):
     header = re.sub(r"//[^\n]*", "", header)
     header = re.sub(r"/\*.*?\*/", "", header, flags=re.S)
     header, launches = re.subn(
-        r"(\w+(?:<[^;{}]*?>)?)<<<([^;]+?)>>>\(",
+        r"(\b\w+(?:<[^;{}]*?>)?)<<<([^;]+?)>>>\(",
         r"for (emu::Run block(\2); block.next();) \1(", header)
     assert launches and "<<<" not in header
     header = re.sub(r"extern __shared__ (?:__align__\(\d+\) )?([\w ]+?) (\w+)\[\];",

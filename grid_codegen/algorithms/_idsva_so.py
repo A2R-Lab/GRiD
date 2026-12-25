@@ -78,7 +78,7 @@ def _emit_idsva_so_joint_dynamics_diag(self, out_name):
 def idsva_so_body_frame_tot_span(num_bodies):
     """Floats of the body-frame backward-accumulation region (IC_tot 36*NB + BC_tot 36*NB +
     f_tot 6*NB). It replaces the legacy ancestor-pair t/p scratch (36*len(jids_a)) at the
-    same arena anchor and under the same surgical TP_IN_SMEM lever (barrier audit 2026-10-03)."""
+    same arena anchor. The totals stay with the recursion scratch."""
     return 2 * 36 * num_bodies + 6 * num_bodies
 
 
@@ -1154,24 +1154,16 @@ def gen_floating_gravity_d2tau_dq_lie_inline(self):
     self.gen_add_code_lines = _orig_gen_add_code_lines
     self.gen_add_sync()
 
-def gen_idsva_so_body_frame_inner_function_call(self, updated_var_names = None, bc_in_smem_expr = None, scratch_in_smem_expr = None, tp_in_smem_expr = None):
+def gen_idsva_so_body_frame_inner_function_call(self, updated_var_names = None, bc_in_smem_expr = None, scratch_in_smem_expr = None):
     var_names = call_arguments(
         updated_var_names, "s_idsva_so", "s_q", "s_qd", "s_qdd", "s_temp", "d_temp_spill", "d_robotModel", "gravity", d_f_ext="nullptr")
     # Template args: <T> | <T, SCRATCH_IN_SMEM> | <T, SCRATCH_IN_SMEM, BC_IN_SMEM>
-    #   | <T, SCRATCH_IN_SMEM, BC_IN_SMEM, TP_IN_SMEM>.
-    # SCRATCH_IN_SMEM defaults true; if a caller only passes bc_in_smem_expr / tp_in_smem_expr
-    # it must also pass the lower-order exprs (default "true") so positional order stays correct.
-    if scratch_in_smem_expr is None and bc_in_smem_expr is None and tp_in_smem_expr is None:
-        template_args = "<T>"
-    elif bc_in_smem_expr is None and tp_in_smem_expr is None:
-        template_args = "<T, " + scratch_in_smem_expr + ">"
-    elif tp_in_smem_expr is None:
-        scratch_expr = scratch_in_smem_expr if scratch_in_smem_expr is not None else "true"
-        template_args = "<T, " + scratch_expr + ", " + bc_in_smem_expr + ">"
+    if bc_in_smem_expr is not None:
+        template_args = f"<T, {scratch_in_smem_expr or 'true'}, {bc_in_smem_expr}>"
+    elif scratch_in_smem_expr is not None:
+        template_args = f"<T, {scratch_in_smem_expr}>"
     else:
-        scratch_expr = scratch_in_smem_expr if scratch_in_smem_expr is not None else "true"
-        bc_expr = bc_in_smem_expr if bc_in_smem_expr is not None else "true"
-        template_args = "<T, " + scratch_expr + ", " + bc_expr + ", " + tp_in_smem_expr + ">"
+        template_args = "<T>"
     id_so_code_start = "idsva_so_body_frame_inner" + template_args + "(" + ordered_arguments(var_names, "s_idsva_so", "s_q", "s_qd", "s_qdd") + ", "
     id_so_code_middle = self.gen_insert_helpers_function_call()
     # Unified signature: both fixed and floating inners take
@@ -1852,12 +1844,6 @@ def gen_idsva_so_body_frame_inner(self):
         hot buffer S (NOT on BC), so spilling BC truncates only the arena tail and leaves
         every hot buffer (incl. D3, read by the reference-order repair) in place. This is
         the de-alias that fixes the surgical-rung g1/h1_2 regression.
-      - TP_IN_SMEM (surgical): only the backward-accumulation region IC_tot/BC_tot/f_tot
-        (idsva_so_body_frame_tot_span = 78*NB floats; it replaced the legacy ancestor-pair
-        t/p scratch, barrier audit 2026-10-03) routes to d_workspace. It is anchored on
-        tp_anchor (the fixed in-smem hot-chain end); BC re-bases off tp_anchor too, so it
-        slides down to fill the vacated smem and the arena shrinks by exactly that span.
-        Mutually exclusive with BC_IN_SMEM/SCRATCH_IN_SMEM per the tier table.
     The inner loads/updates s_XImats from s_q internally, so it takes d_robotModel.
     """
     if self.robot.floating_base:
@@ -1934,11 +1920,7 @@ def gen_idsva_so_body_frame_inner(self):
     self.gen_add_func_doc("Computes the second order derivatives of inverse dynamics",func_notes,func_params,None)
     # SCRATCH_IN_SMEM: whole-arena lever (s_temp pool in smem vs routed to d_workspace).
     # BC_IN_SMEM: surgical lever (only the cold BC slab routes to d_workspace).
-    # TP_IN_SMEM: surgical lever (only the backward-accumulation region IC_tot/BC_tot/f_tot,
-    #   idsva_so_body_frame_tot_span floats, routes to d_workspace). It is read by every
-    #   consumer after the backward pass, so this rung trades smem for global reads of the
-    #   totals; it keeps the whole forward recursion in smem.
-    self.gen_add_code_line("template <typename T, bool SCRATCH_IN_SMEM = true, bool BC_IN_SMEM = true, bool TP_IN_SMEM = true>")
+    self.gen_add_code_line("template <typename T, bool SCRATCH_IN_SMEM = true, bool BC_IN_SMEM = true>")
     self.gen_add_code_line("__device__")
     self.gen_add_code_line(func_def, True)
     # Inner owns the pool placement; the repoint goes FIRST, before the offset-derived
@@ -2031,25 +2013,14 @@ def gen_idsva_so_body_frame_inner(self):
         'T *D2 = D1 + 36*NUM_BODIES;', # Temporary D2 tensor (6x6 for each joint)',
         'T *D3 = B_IC_S;', # Temporary D3 tensor - same as B(IC, S) (6x6 for each joint)',
         'T *D4 = crf_psid;', # Temporary D4 tensor (6x6 for each joint)',
-        # tp_anchor is the FIXED in-smem end of the recursion-hot chain (just past D2). The
-        # backward-accumulation region (IC_tot / BC_tot / f_tot, idsva_so_body_frame_tot_span
-        # floats) anchors here when in smem. It replaced the legacy ancestor-pair t/p scratch
-        # (barrier audit 2026-10-03: t1..t9 and p1..p6 are re-formed in registers by their
-        # consumers, and the backward IC/BC/f += child chain became ONE subtree-sum stage that
-        # writes here, after which IC/BC/f are repointed at the totals). Holding this anchor
-        # stable lets the TP_IN_SMEM=false rung relocate the region to d_workspace while BC
-        # re-bases off this same in-smem anchor.
-        f'T *tp_anchor = D2 + 36*NUM_BODIES;',
-        f'T *IC_tot = tp_anchor;', # subtree-summed IC (6x6 for each joint)
-        'if constexpr (!TP_IN_SMEM) { IC_tot = d_workspace; }',
+        # The backward totals share scratch with the forward recursion. Moving
+        # them independently would shorten the live forward scratch allocation.
+        'T *IC_tot = D2 + 36*NUM_BODIES;',
         'T *BC_tot = IC_tot + 36*NUM_BODIES;', # subtree-summed BC (6x6 for each joint)
         'T *f_tot = BC_tot + 36*NUM_BODIES;', # subtree-summed f (6x1 for each joint)
         'T *crf_S_IC = crm_psid;', # Cross product of S and IC (6x6 for each joint)',
         # Composite body-Coriolis Bias tensor (6x6 for each joint). It is the LAST 36*NB
-        # slab of the SMEM arena, anchored on tp_anchor (the in-smem hot-chain end) plus the
-        # in-smem tot span (idsva_so_body_frame_tot_span). When the tot region spills
-        # (TP_IN_SMEM=false) the in-smem span is 0, so BC slides DOWN to tp_anchor,
-        # reclaiming the vacated smem and shrinking the arena.
+        # slab of the arena, immediately after the backward totals.
         # BC is cold: written in the forward IC/BC propagation and last read by the
         # T2/T3/T4/D2 tensors, then dead before the t/p backward loops. The high arena
         # region it occupies is shared with Xup (forward-dead by the time BC is written)
@@ -2057,7 +2028,7 @@ def gen_idsva_so_body_frame_inner(self):
         # overlap. Because BC is the literal top smem slab, the surgical BC_IN_SMEM=false
         # rung shrinks the arena by exactly 36*NB and truncates only BC's tail; every hot
         # buffer below keeps its address.
-        f'T *BC = tp_anchor + (TP_IN_SMEM ? {idsva_so_body_frame_tot_span(num_bodies)} : 0);',
+        f'T *BC = IC_tot + {idsva_so_body_frame_tot_span(num_bodies)};',
 
 
         '\n\n',
@@ -2087,7 +2058,7 @@ def gen_idsva_so_body_frame_inner(self):
         # Public (reduced 4*NV^3) output destination handed in by the caller.
         self.gen_add_code_line("T *s_idsva_so_public = s_idsva_so;")
         # Internal 4*NB^3 slab anchored at the top of the (NB-grown) arena, just
-        # past BC (the legacy top slab). BC = tp_anchor + tot span when in smem.
+        # past BC (the legacy top slab).
         self.gen_add_code_line(f"T *s_idsva_so_internal = BC + 36*NUM_BODIES;")
         self.gen_add_code_line("s_idsva_so = s_idsva_so_internal;")
         # Shadow the output stride to NB for the whole assembly. This function-local
