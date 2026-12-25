@@ -40,8 +40,9 @@ The Jetson AGX Orin receipt is tied to the 0.7.0 source. It does not attest
 anything added since, including armature, the planar base and the
 single-precision changes of 0.7.2. It documents the architecture and does not
 gate CI. The Xavier ran header-only code and has no receipt. JetPack 5 ships
-CUDA 11.4 and Python 3.8; the generator and the bindings need Python 3.10. A
-header generated on another machine compiles with that toolkit.
+CUDA 11.4 and Python 3.8. The generator and bindings need Python 3.10.
+The Xavier check covered a fused iiwa14 header generated elsewhere.
+Full headers can use ``__maxnreg__``, which that toolkit cannot compile.
 
 .. list-table::
    :header-rows: 1

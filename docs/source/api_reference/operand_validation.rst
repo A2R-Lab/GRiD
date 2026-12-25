@@ -114,19 +114,24 @@ Where each surface enforces the rules
        including in traced programs. These use ``GRID_RBD_FFI_VALIDATE_2D`` on the leading
        operand, ``GRID_RBD_FFI_VALIDATE_ROWS`` on every other one,
        ``1 <= B <= max_batch``
-     - ``ValueError`` (Python), ``TypeError`` (incompatible shapes during
-       conversion), ``jax.errors.JaxRuntimeError`` (native)
+     - ``ValueError`` (Python), ``jax.errors.JaxRuntimeError`` (native)
 
 On PyTorch the methods composed on the host (``plant_step_hessian``,
 ``f_ext_gradient``, ``xfrc_gradient``, ``link_wrench_to_xfrc`` and the derivatives
 under a world-fixed load) cast inputs to the handle dtype for computation.
-Results use the **dtype and device of the first tensor**. A float32 input
-therefore gives a float32 result even with a float64 handle. Pass tensors
-in the handle dtype to retain its precision. The ``world_wrench_*`` methods
-and ``xfrc_to_link_wrench`` can also accept non-contiguous inputs.
-Host compositions require concrete inputs. Use eager JAX or PyTorch with
-gradients disabled for these methods. The differentiable value methods
-accept world-fixed loads on the device.
+Results use the **handle dtype** on the first tensor's device. The
+``world_wrench_*`` methods and ``xfrc_to_link_wrench`` can also accept
+non-contiguous inputs. Host compositions require concrete inputs. Use
+eager JAX or PyTorch with gradients disabled for these methods. The
+differentiable value methods accept world-fixed loads on the device.
+Pass ``point``, ``dt`` and ``gravity`` as constants. PyTorch raises
+``NotImplementedError`` when a call would discard their gradients.
+A shared world load does not broadcast the controls. Supply one control
+row per state.
+
+The host force derivatives ``f_ext_gradient`` and ``xfrc_gradient`` split
+unit-force evaluations into batches that fit the handle. Their input can
+exceed ``max_batch`` but must contain at least one sample.
 
 Put all JAX inputs on the GPU explicitly when using arrays committed to
 a CPU. For example, use ``jax.device_put(x, jax.devices("gpu")[0])``. A

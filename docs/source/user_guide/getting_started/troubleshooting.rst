@@ -247,8 +247,11 @@ When you launch a GRiD kernel yourself, pass
 ``<ALGO>_DYNAMIC_SHARED_MEM_BYTES<T>()`` as the third launch argument, call
 ``init_grid`` once before the first launch, and keep the block within
 ``maxThreadsPerBlock`` of ``cudaFuncGetAttributes``. Check ``cudaGetLastError()``
-after the launch: a refused launch leaves the output buffer unchanged, and a
-later ``cudaDeviceSynchronize`` still succeeds.
+immediately after launch and check synchronization separately. A successful
+synchronization does not rule out an earlier launch failure. Discard the result
+if either check fails. With ``GRID_GPUERRCHK_NO_EXIT``, call
+``grid_consume_last_error()`` on the same host thread after each
+generated wrapper call, before reading its output.
 
 Accumulation
 ------------

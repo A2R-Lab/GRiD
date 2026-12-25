@@ -252,6 +252,16 @@ them.
    * - ``runtime_joint_dynamics=True`` without ``use_joint_dynamics=True``
      - The table starts at zero and ``joint_damping`` reports zero. Values that you
        set now act on every velocity slot; before, some or all were ignored.
+   * - PyTorch operations composed on the host
+     - Results now use the handle dtype on the first tensor's device. Recheck
+       any stored results that used integer or lower-precision inputs.
+       Keep ``point``, ``dt`` and ``gravity`` constant during differentiation.
+   * - A shared world load
+     - Supply a control row for each state, even when the load is shared.
+   * - A float64 JAX handle
+     - Enable x64 before loading or registering it. For speed, use float32
+       and allow for rounding that can accumulate across steps. Float64
+       can reduce that error at a performance cost.
    * - ``target_jid=-1``
      - Pass ``None`` for the default end effector. Ids outside the robot raise
        ``ValueError``.
@@ -281,9 +291,17 @@ Recompute results that came from these calls in 0.7.7 or earlier:
   in float32; ``ee_pos_cost`` on ``h2_plus`` in float64. The kernels wrote past
   the shared memory they had reserved. The same holds in a build with
   ``runtime_transform=True`` for ``osc_inertia`` on every robot, and for
-  ``idsva_so`` and ``fdsva_so`` where the launch profile selects their smallest
-  placement, as on ``go2``. These calls now stay inside their memory or are
-  refused (:ref:`known-limits`).
+  ``idsva_so`` and ``fdsva_so`` when scratch moves into workspace,
+  including on ``h2_plus``. With this option on fixed ``go2`` in float64,
+  ``idsva_so`` also wrote past an internal buffer.
+* ``integrator_gradient`` and ``integrator_with_gradient`` when scratch was
+  in workspace and there were fewer slots than states. This includes the
+  shared tier on floating ``go2`` in float64. Low device memory or an
+  explicit slot limit can cause this condition.
+
+An out-of-bounds write could affect later calls without an error. Restart
+the process after rebuilding and recompute those results too. A device
+may refuse a corrected reservation (:ref:`known-limits`).
 
 .. _upgrading-from-0-7-6:
 

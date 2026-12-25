@@ -12,26 +12,47 @@ repository. Everything below describes the packaged A2R-Lab releases.
 
 ## Unreleased
 
-**Before running older builds.** Some generated kernels in 0.7.7 reserve
-too little shared memory. A call can corrupt a result or cause a CUDA error.
-Rebuild registered robots, prepared artifacts and standalone headers before
-using the affected calls. Restart processes that loaded the old code.
+**0.7.7 users should rebuild and recompute affected results.** Some calls
+could write outside their reserved memory. They could raise a CUDA error or
+silently affect that result or a later one in the same process. There is no
+reliable after-the-fact check. Rebuild registered robots, prepared artifacts
+and standalone headers with 0.7.8. Restart processes that loaded the old code.
 
-Examples found in regenerated 0.7.7 headers include the following floating
-robots. This list does not cover every model or build option.
+Examples from regenerated headers and CPU execution of generated writes with
+guard regions are listed below. Coverage varies by model. A device may already
+refuse a particular launch before any write occurs.
 
-| Model | Precision | Calls with undersized reservations |
-|---|---|---|
-| g1 | float64 | `plant_step` |
-| h1_2 | float64 | `plant_step`, `com_cost` |
-| h2_plus | float32 | `plant_step`, `com_cost` |
-| h2_plus | float64 | `plant_step`, `com_cost`, `ee_pos_cost` |
+| Configuration | Calls to check |
+|---|---|
+| Floating g1, float64 | `plant_step` |
+| Floating h1_2, float64 | `plant_step`, `com_cost` |
+| Floating h2_plus, float32 or float64 | `plant_step`, `com_cost`, also `ee_pos_cost` in float64 |
+| `runtime_transform=True`, including h2_plus | `osc_inertia` at every tier, plus `idsva_so` and `fdsva_so` when scratch spills to workspace. On fixed Go2 in float64, `idsva_so` also wrote 528 bytes past an internal buffer. |
+| Fewer workspace slots than states, when integration scratch uses workspace | `integrator_gradient` and `integrator_with_gradient`, even at the shared tier on floating Go2 in float64 |
 
-For builds with `runtime_transform=True`, also rebuild before using
-`osc_inertia`, `idsva_so` or `fdsva_so`. Exposure depends on the selected
-tier. Some devices already refuse a launch. With the corrected sizes,
-more calls can exceed the device limit. For example, on h2_plus in
-float64, both `plant_step` and `integrator` exceed 101,376 bytes per block.
+A smaller workspace can result from low free device memory, a
+`GRID_WORKSPACE_TIMESTEP_SLOTS` setting or a `workspace_slots` argument.
+With corrected reservations some calls exceed device limits. For example,
+on h2_plus in float64 both `plant_step` and `integrator` exceed 101,376 bytes
+per block. Fixed h1_2 in float64 conservatively requests 138,080 bytes for
+`plant_step` and is refused at that limit. Changing the batch size or thread
+count cannot shrink a per-block reservation.
+
+**Python callers.** PyTorch host compositions now return the robot's dtype
+on the first tensor's device. This prevents truncation with integer inputs
+and extra rounding with mixed precision. Pass constant `dt`, `gravity` and
+`point` values where differentiation through them is unsupported. PyTorch
+now rejects live gradients there. For float64 JAX handles, enable x64 before
+registering or reloading the robot. Keep one control row per state even
+when sharing a world load.
+
+**Generated code.** Non-exiting C++ wrappers keep errors per host thread
+and stop before copying stale results after a launch or synchronization
+failure. Read the error on the calling thread. The internal
+`idsva_so_body_frame_inner` helper no longer takes a separate fourth
+template argument for the backward totals. Its scratch must stay together.
+Small floating models now reserve space for all matrices in the MuJoCo
+forward-dynamics Hessian conversion.
 
 **Migrating force inputs.** With `output_convention="mujoco"`, `tool_fext`
 and `contact_fext` now take MuJoCo positions and return world-frame
@@ -194,10 +215,9 @@ default. An explicit `target_jid=-1` now raises an error.
   from a NumPy call names both stages, context creation and the kernel launch,
   with the stderr line that tells them apart, and says that the block size does
   not change what a launch reserves. A shared-memory request above the device
-  limit (`rc=109`) points to the stderr line with the request and the limit; on
-  JAX and PyTorch the error itself gives both numbers. `plant_step_gradient`
+  limit reports the request and device capacity when available. `plant_step_gradient`
   (`rc=209`) no longer suggests a thread count or a tier, which its kernel does
-  not have, and names `integrator_gradient`. The pose Hessian's refusal prints
+  not have, and suggests `integrator_gradient` if its tier fits. The pose Hessian's refusal prints
   the request, the header's target and the device limit on one line and no
   longer suggests a deeper fallback that does not exist.
 
@@ -263,8 +283,8 @@ default. An explicit `target_jid=-1` now raises an error.
   `forward_dynamics_armature_gradient` are affected.
 
 - Fixed memory corruption in `integrator_gradient` and
-  `integrator_with_gradient` at the lite and minimal resource tiers. When the
-  workspace held fewer slots than the batch has states, both wrote past its
+  `integrator_with_gradient` when their scratch is in workspace. When the
+  workspace held fewer slots than the batch had states, both wrote past its
   end. The outputs were usually still right, so nothing reported it. Versions
   0.5.0 to 0.7.7 are affected, including the bundled launch profiles that
   select these tiers. Regenerate standalone headers and rebuild registered
