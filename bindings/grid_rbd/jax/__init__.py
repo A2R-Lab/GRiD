@@ -688,10 +688,10 @@ class JaxRobotHandle(BaseDelegateMixin):
 
     # ─── algorithm methods ───────────────────────────────────────────────
 
-    def _concrete(self, key, *arrays):
+    def _concrete(self, key, *arrays, point=None):
         import jax
         import numpy as np
-        if any(isinstance(a, jax.core.Tracer) for a in arrays):
+        if any(isinstance(a, jax.core.Tracer) for a in (*arrays, point)):
             raise NotImplementedError(
                 f"{key} is composed on the host from several kernels under this load, as on the numpy "
                 "handle, so it runs on concrete arrays only: it is not available under jax.jit, "
@@ -702,6 +702,8 @@ class JaxRobotHandle(BaseDelegateMixin):
     def _surface_array(self, value, like):
         import jax.numpy as jnp
         return jnp.asarray(value, dtype=self._np_dt)
+
+    _host_result = _surface_array
 
     # ─── world-fixed load: this surface's operators (see BaseDelegateMixin) ──
     def _world_q(self, q):
@@ -1965,13 +1967,7 @@ def register_robot(
     Returns a :py:class:`JaxRobotHandle`.
     """
     _require_jax()  # fail early with install guidance if jax is missing
-    if dtype == "float64":
-        import jax as _jax
-        if not _jax.config.jax_enable_x64:
-            raise RuntimeError(
-                "dtype='float64' on the jax backend requires x64 mode: call "
-                "jax.config.update('jax_enable_x64', True) before register_robot "
-                "(without it jax silently downcasts float64 arrays to float32).")
+    _check_x64(dtype)
     base = _grid_rbd.register_robot(
         name=name, urdf_path=urdf_path, _profile_overlay=None,
         **_grid_rbd._registration_options(locals()),
@@ -1979,7 +1975,18 @@ def register_robot(
     return _from_base(base, output_convention)
 
 
+def _check_x64(dtype):
+    if dtype == "float64":
+        import jax as _jax
+        if not _jax.config.jax_enable_x64:
+            raise RuntimeError(
+                "dtype='float64' on the jax backend requires x64 mode: call "
+                "jax.config.update('jax_enable_x64', True) before registering or loading a robot "
+                "(without it jax silently downcasts float64 arrays to float32).")
+
+
 def _from_base(base, output_convention):
+    _check_x64(base.dtype)
     # E6 batch-switch: arm the small-batch regime from ffi_bases_by_n (no-op
     # when the config has no by-n block or the .so predates the switch).
     base.apply_batch_overlay("ffi")

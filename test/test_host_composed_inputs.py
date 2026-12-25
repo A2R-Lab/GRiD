@@ -27,6 +27,9 @@ METHODS = ["link_wrench_to_xfrc", "f_ext_gradient", "xfrc_gradient"]
 class _RecordingBase:
     """Stands in for the NumPy handle: records the shape of ``q``."""
     num_bodies = BODIES
+    num_vel = num_joints = NQ
+    dtype = "float32"
+    floating_base = False
 
     def __init__(self):
         self.seen = []
@@ -98,3 +101,70 @@ def test_point_given_as_a_device_tensor_becomes_the_same_table():
     torch = pytest.importorskip("torch", reason="torch not installed")
     assert np.array_equal(handle._point_table(torch.as_tensor(points)), expected)
     assert np.array_equal(handle._point_table(torch.as_tensor(points).requires_grad_(True)), expected)
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+@pytest.mark.parametrize("method", METHODS)
+def test_torch_result_uses_handle_precision(method, precision):
+    torch = pytest.importorskip("torch")
+    h, tensor = _framework_handle("torch")
+    h._base.dtype = precision
+    value = np.array([[1.234567890123]], dtype=precision)
+    setattr(h._base, method, lambda *args, **kwargs: value)
+    for dtype in (torch.int64, torch.float16, torch.float32, torch.float64):
+        q = torch.zeros((1, NQ), dtype=dtype)
+        result = _call(h, method, q, tensor)
+        assert result.device == q.device and result.dtype == getattr(torch, precision)
+        assert np.array_equal(result.numpy(), value)
+
+
+@pytest.mark.parametrize("key", ["point", "gravity", "dt"])
+def test_torch_constants_cannot_silently_drop_a_gradient(key):
+    torch = pytest.importorskip("torch")
+    h, _ = _framework_handle("torch")
+    q = torch.zeros((1, NQ))
+    load = torch.zeros((1, 6 * BODIES))
+    value = torch.tensor(0.01, requires_grad=True)
+    opts = {key: value.expand(BODIES, 3) if key == "point" else value}
+    for fn in (h.integrator, h.plant_step, h.plant_step_hessian):
+        args = (q, q, q) if fn == h.integrator else (torch.cat([q, q], 1), q)
+        with pytest.raises(NotImplementedError, match=key):
+            fn(*args, **{"dt": 0.01, **opts}, f_ext=load, _convention="mujoco")
+    if key == "point":
+        for fn, args in ((h.link_wrench_to_xfrc, (q, load)), (h.xfrc_gradient, (q,))):
+            with pytest.raises(NotImplementedError, match="no backward pass"):
+                fn(*args, **opts)
+            with torch.no_grad():
+                fn(*args, **opts)
+    assert len(h._base.seen) == (2 if key == "point" else 0)
+
+
+def test_jax_reload_checks_precision_before_installing_targets(monkeypatch):
+    jax = pytest.importorskip("jax")
+    from grid_rbd import jax as backend
+    monkeypatch.setattr(grid_rbd, "get_robot", lambda *a, **kw: SimpleNamespace(dtype="float64"))
+    with jax.experimental.disable_x64() if hasattr(jax.experimental, "disable_x64") else jax.enable_x64(False):
+        with pytest.raises(RuntimeError, match="jax_enable_x64"):
+            backend.get_robot("cached")
+
+
+@pytest.mark.parametrize("backend", ["torch", "jax"])
+def test_shared_force_does_not_broadcast_a_control(backend):
+    h, tensor = _framework_handle(backend)
+    q = tensor(np.zeros((3, NQ), np.float32))
+    load = tensor(np.zeros((1, 6 * BODIES), np.float32))
+    for fn, args, extra in ((h.forward_dynamics, (q, q), ()), (h.aba, (q, q), ()),
+                            (h.integrator, (q, q), (0.01,)),
+                            (h.plant_step, (tensor(np.zeros((3, 2 * NQ), np.float32)),), (0.01,))):
+        for shape in [(1, NQ), (3, 1)]:
+            with pytest.raises(ValueError, match="u must have shape"):
+                fn(*args, tensor(np.zeros(shape, np.float32)), *extra,
+                   f_ext=load, _convention="mujoco")
+    assert h._base.seen == []
+
+
+def test_empty_load_gradient_refuses_before_requesting_columns():
+    h = object.__new__(grid_rbd.RobotHandle)
+    h._runner = SimpleNamespace(num_bodies=BODIES)
+    with pytest.raises(ValueError, match="empty batch"):
+        h._unit_load_columns(np.empty((0, NQ)), pytest.fail)

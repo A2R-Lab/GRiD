@@ -153,6 +153,16 @@ def _live_gradient_input(args=(), kwargs=None):
     return None
 
 
+def _check_constants(**values):
+    """These inputs become ordinary scalars or NumPy buffers outside autograd."""
+    if not any(getattr(x, "requires_grad", False) for x in values.values()):
+        return
+    key = _live_gradient_input(kwargs=values)
+    if key is not None:
+        raise NotImplementedError(
+            f"{key} has no backward pass. Detach it or evaluate under torch.no_grad().")
+
+
 def _refuse_gradient(name, fn, args, kwargs):
     """Raise when a forward-only method is called inside a differentiated
     computation: grad mode enabled and a tensor input that requires a gradient.
@@ -843,8 +853,9 @@ class TorchRobotHandle(BaseDelegateMixin):
 
     # ─── differentiable algorithms ───────────────────────────────────────
 
-    def _concrete(self, key, *arrays):
+    def _concrete(self, key, *arrays, point=None):
         torch = _require_torch()
+        _check_constants(point=point)
         tensors = [None if a is None else torch.as_tensor(a) for a in arrays]
         if _live_gradient_input(tensors) is not None:
             raise NotImplementedError(
@@ -853,6 +864,10 @@ class TorchRobotHandle(BaseDelegateMixin):
                 "The value methods "
                 "(inverse_dynamics, forward_dynamics, aba, integrator, plant_step) are autograd-aware.")
         return [None if t is None else t.detach().cpu().numpy() for t in tensors]
+
+    def _host_result(self, value, like):
+        torch = _require_torch()
+        return torch.as_tensor(value, dtype=getattr(torch, self.dtype), device=like.device).contiguous()
 
     def _surface_array(self, value, like):
         torch = _require_torch()
@@ -1006,6 +1021,7 @@ class TorchRobotHandle(BaseDelegateMixin):
         ``tau_ext = G(q) xfrc`` (:py:meth:`world_wrench_jacobian`), so the call traces
         and differentiates to first order with the load held fixed in the world, in
         ``q``, ``qd`` and the load itself. A floating base needs the MuJoCo kernel twins."""
+        _check_constants(gravity=gravity, point=point)
         if self._world_load("inverse_dynamics", f_ext, wrench_convention, _convention, point):
             return self._world_value("inverse_dynamics", (q, qd, qdd), gravity, f_ext, point, _convention)
         f_ext = self._prep_f_ext(q, f_ext)
@@ -1025,6 +1041,7 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         ``wrench_convention``: layout of ``f_ext`` on the MuJoCo interfaces, as in
         :py:meth:`inverse_dynamics` (world-fixed ``xfrc_applied`` rows by default there)."""
+        _check_constants(gravity=gravity, point=point)
         if self._world_load("forward_dynamics", f_ext, wrench_convention, _convention, point):
             return self._world_value("forward_dynamics", (q, qd, u), gravity, f_ext, point, _convention)
         f_ext = self._prep_f_ext(q, f_ext)
@@ -1042,6 +1059,7 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         ``wrench_convention``: layout of ``f_ext`` on the MuJoCo interfaces, as in
         :py:meth:`inverse_dynamics` (world-fixed ``xfrc_applied`` rows by default there)."""
+        _check_constants(gravity=gravity, point=point)
         if self._world_load("aba", f_ext, wrench_convention, _convention, point):
             return self._world_value("aba", (q, qd, u), gravity, f_ext, point, _convention)
         f_ext = self._prep_f_ext(q, f_ext)
@@ -1066,6 +1084,7 @@ class TorchRobotHandle(BaseDelegateMixin):
         MuJoCo-convention, the value is :py:meth:`inverse_dynamics` at zero MuJoCo
         acceleration and every gradient is in MuJoCo coordinates. A load is not
         accepted there."""
+        _check_constants(gravity=gravity)
         convention = self._resolve_convention(_convention)
         self._refuse_world_wrench("inverse_dynamics_wrt_params", f_ext, wrench_convention, convention)
         params = _batch_params(params, q, self.num_bodies)
@@ -1089,6 +1108,7 @@ class TorchRobotHandle(BaseDelegateMixin):
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd``/``u`` are
         MuJoCo-convention, the value is :py:meth:`forward_dynamics` there and every
         gradient is in MuJoCo coordinates. A load is not accepted there."""
+        _check_constants(gravity=gravity)
         convention = self._resolve_convention(_convention)
         self._refuse_world_wrench("forward_dynamics_wrt_params", f_ext, wrench_convention, convention)
         params = _batch_params(params, q, self.num_bodies)
@@ -1112,6 +1132,7 @@ class TorchRobotHandle(BaseDelegateMixin):
         stage configuration, on the device, and the step is differentiable to first
         order with the load held fixed in the world (a multistage scheme on scalar
         joints only)."""
+        _check_constants(dt=dt, gravity=gravity, point=point)
         if self._world_load("integrator", f_ext, wrench_convention, _convention, point):
             return self._world_step("integrator", q, qd, u, dt, integrator_type, gravity, f_ext, point, _convention)
         self._refuse_mjx_f_ext("integrator", f_ext, _convention)
@@ -1172,6 +1193,7 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention and the returned bias matches MuJoCo's ``qfrc_bias``."""
+        _check_constants(gravity=gravity, point=point)
         if self._world_load("nonlinear_effects", f_ext, wrench_convention, _convention, point):
             if _live_gradient_input((q, qd)) is not None:
                 # The bias kernel has no backward pass and the applied force has one:
@@ -1652,6 +1674,7 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         ``wrench_convention``: layout of ``f_ext`` on the MuJoCo interfaces, as in
         :py:meth:`integrator`."""
+        _check_constants(dt=dt, gravity=gravity, point=point)
         if self._world_load("plant_step", f_ext, wrench_convention, _convention, point):
             x = self._world_q(x)
             nq = self.num_joints
@@ -1688,6 +1711,7 @@ class TorchRobotHandle(BaseDelegateMixin):
         on concrete arrays and returned as an array of this surface: it has no
         derivative rule here, and a traced or gradient-carrying call raises.
         See :py:meth:`grid_rbd.RobotHandle.plant_step_hessian`."""
+        _check_constants(dt=dt, gravity=gravity, point=point)
         return self._plant_step_hessian(x, u, dt, integrator_type, gravity, f_ext, wrench_convention, point, _convention)
 
     def ee_pos_cost(self, q, p_des, W, *, _convention=None):

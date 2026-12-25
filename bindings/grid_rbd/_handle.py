@@ -2173,6 +2173,8 @@ class RobotHandle(ConventionMixin):
         the same row indices, even when a chunk crosses a sample boundary.
         """
         batch, width = q.shape[0], 6 * self.num_bodies
+        if batch == 0:
+            raise ValueError("load gradients require at least one state (empty batch)")
         step = max(1, int(self.max_batch))
         parts = []
         for start in range(0, batch * width, step):

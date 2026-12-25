@@ -728,19 +728,19 @@ class BaseDelegateMixin(ConventionMixin):
                                        for k in range(3)))
         return _concat_last(columns)
 
-    def _world_delegate(self, key, arrays, f_ext, call):
+    def _world_delegate(self, key, arrays, f_ext, call, *, point=None):
         """A derivative method under a world-fixed load. The numpy handle composes
         these on the host from several kernels, and this surface runs that same
         composition on concrete arrays: ``_concrete`` raises, naming the method, for
         a traced or gradient-carrying input instead of returning a constant."""
-        concrete = self._concrete(key, *arrays, f_ext)
+        concrete = self._concrete(key, *arrays, f_ext, point=point)
         result = call(*concrete[:-1], concrete[-1])
         like = arrays[0]
         if isinstance(result, dict):
-            return {name: self._surface_array(value, like) for name, value in result.items()}
+            return {name: self._host_result(value, like) for name, value in result.items()}
         if isinstance(result, tuple):
-            return type(result)(*(self._surface_array(value, like) for value in result))
-        return self._surface_array(result, like)
+            return type(result)(*(self._host_result(value, like) for value in result))
+        return self._host_result(result, like)
 
     def _parameter_gradient_mujoco(self, q, qd, u, gravity, convention):
         """``d qacc / d pi`` in MuJoCo coordinates on a floating base:
@@ -818,7 +818,7 @@ class BaseDelegateMixin(ConventionMixin):
         See :py:meth:`grid_rbd.RobotHandle.link_wrench_to_xfrc`."""
         convention = self._resolve_convention(_convention)
         return self._world_delegate("link_wrench_to_xfrc", (q,), f_ext, lambda q_, f_: self._base.link_wrench_to_xfrc(
-            self._host_rows("link_wrench_to_xfrc", q_), f_, point=point, _convention=convention))
+            self._host_rows("link_wrench_to_xfrc", q_), f_, point=point, _convention=convention), point=point)
 
     def f_ext_gradient(self, q, *, _convention=None):
         """Derivatives of the dynamics with respect to the link-frame external force,
@@ -834,7 +834,7 @@ class BaseDelegateMixin(ConventionMixin):
         handle, on concrete arrays. See :py:meth:`grid_rbd.RobotHandle.xfrc_gradient`."""
         convention = self._resolve_convention(_convention)
         return self._world_delegate("xfrc_gradient", (q,), None, lambda q_, _f: self._base.xfrc_gradient(
-            self._host_rows("xfrc_gradient", q_), point=point, _convention=convention))
+            self._host_rows("xfrc_gradient", q_), point=point, _convention=convention), point=point)
 
     def _plant_step_hessian(self, x, u, dt, integrator_type, gravity, f_ext, wrench_convention, point, _convention):
         """``plant_step_hessian`` of the jax and torch handles: the numpy handle's
