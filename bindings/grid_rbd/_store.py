@@ -71,7 +71,7 @@ def entry_metadata(entry: Path, artifact: str) -> dict | None:
 
 
 @contextmanager
-def entry_lock(entry: Path, *, read_only=False):
+def entry_lock(entry: Path, *, read_only=False, shared=False):
     # Lock inode lives outside the replaceable entry and is never unlinked.
     locks = entry.parent / ".locks"
     path = locks / (entry.name + ".lock")
@@ -86,7 +86,7 @@ def entry_lock(entry: Path, *, read_only=False):
         locks.mkdir(parents=True, exist_ok=True)
         handle = path.open("a+")
     with handle as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_SH if read_only else fcntl.LOCK_EX)
+        fcntl.flock(lock.fileno(), fcntl.LOCK_SH if read_only or shared else fcntl.LOCK_EX)
         try:
             yield
         finally:

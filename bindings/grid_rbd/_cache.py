@@ -811,7 +811,8 @@ def record_request(entry_dir: Path, input_key: str) -> None:
     Call it when that was established by generation: for the entry a build published,
     found by its content key or adopted. It states what the record names, so a record that
     is not whole proves nothing."""
-    with entry_lock(entry_dir):     # a rebuild replaces the entry under this lock: the proof is of what is there
+    # Exclude replacement. Atomic sidecar writes can coexist with readers.
+    with entry_lock(entry_dir, shared=True):
         meta = read_record(entry_dir / "meta.json")
         if not isinstance(meta, dict) or not all(isinstance(meta.get(k), str) for k in ("content_key", "library_sha256")):
             return
