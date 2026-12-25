@@ -773,10 +773,11 @@ def gen_add_constants_helpers(self, include_base_inertia = False, include_homoge
     # body-frame idsva single-value override above). Conditional so every
     # robot whose pool_global fits keeps a byte-identical ladder.
     if py_arena_bytes(_fdsva_so_arenas[-1]) > self.cuda_target_shared_mem_bytes:
+        last_arena = fdsva_so_base_no_df_du + rt_xfixed_reserve
         _fdsva_so_tiers.append(
-            ("pool_global_spill_df_du", fdsva_so_base_no_df_du,
+            ("pool_global_spill_df_du", last_arena,
              True, True, False, True, False, True, False))
-        _fdsva_so_arenas = _fdsva_so_arenas + (fdsva_so_base_no_df_du,)
+        _fdsva_so_arenas = _fdsva_so_arenas + (last_arena,)
     self.fdsva_so_spill_tier_3way = select_shared_tier_3way(*_fdsva_so_arenas)
     # arena counts now come from the composer; the 9-tuple STATE FLAGS stay in-gen.
     _chosen = _fdsva_so_tiers[self.fdsva_so_spill_tier_3way[0]]

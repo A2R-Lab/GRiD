@@ -473,3 +473,22 @@ def test_force_map_launches_are_checked_in_the_finished_header(tmp_path):
         damaged = sources[:-1] + [(name, wrapper.replace(expr, "0"))]
         with pytest.raises(ReservationError, match="reserves|reservation assertion"):
             rules.check_shared_memory_reservations(None, sources=damaged, scalar="double")
+
+
+def test_unaccounted_dynamic_array_is_refused():
+    text = TIERED_KERNEL.replace("size_t s_arena_offset = 0;",
+                                 "extern __shared__ T hidden[]; hidden[60000] = 0; size_t s_arena_offset = 0;")
+    with pytest.raises(ReservationError, match="hidden"):
+        rules.check_shared_memory_reservations(program(text))
+
+
+@pytest.mark.parametrize("robot", ["go2", "h2_plus"])
+def test_runtime_transforms_fit_last_fdsva_spill(robot, tmp_path, monkeypatch):
+    from grid_rbd import warm_robot
+    from grid_rbd._compile import generate_grid_cuh
+    if robot == "go2":
+        monkeypatch.setenv("GRID_CUDA_TARGET_SHARED_MEM_BYTES", "4096")
+    urdf = ROOT / "grid_assets" / "robots" / f"{robot}.urdf"
+    plan = warm_robot(robot, str(urdf), plan_only="options", runtime_transform=True,
+                      dtype="float64", floating_base=False, cuda_arch=120)
+    generate_grid_cuh(urdf, plan["code_options"], tmp_path / "grid.cuh")

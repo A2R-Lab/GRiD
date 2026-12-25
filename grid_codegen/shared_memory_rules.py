@@ -1009,6 +1009,7 @@ class _Walker:
         self.offset = None          # the running offset of the carve in progress
         self.base = None            # None: the dynamic block; a name: a pointer of the caller
         self.peak = 0
+        self.accounted = set()
         self.arenas = set()         # names of this function's extern __shared__ arrays
         self.slots = {}             # buffer -> [offset, bytes] carved from the dynamic block
         self.open_slot = None
@@ -1092,6 +1093,7 @@ class _Walker:
         if self.offset is None:
             return
         if self.base is None:
+            self.accounted.add("s_arena")
             self.result.take(self.peak, self.function.qualified)
         else:
             previous = self.result.pointers.get(self.base, 0)
@@ -1100,6 +1102,9 @@ class _Walker:
 
     def finish(self):
         self.close_carve()
+        unseen = self.arenas - self.accounted
+        if unseen:
+            self.fail(f"dynamic shared array without a measured layout: {sorted(unseen)}")
 
     def statement(self, text, offset):
         if text.startswith("static_assert"):
@@ -1262,6 +1267,7 @@ class _Walker:
             argument = re.sub(r"^reinterpret_cast<[^>]*>\((.*)\)$", r"\1", argument).strip()
             argument = re.sub(r"^\(\s*(?:unsigned char|T|void)\s*\*\s*\)\s*", "", argument)
             if argument in self.arenas:
+                self.accounted.add(argument)
                 result.take(bytes_, callee.qualified)
             elif argument in self.function.params:
                 result.pointers[argument] = max(result.pointers.get(argument, 0), bytes_)
