@@ -18,10 +18,13 @@ def instrument(header):
     # Keep the launch geometry, byte count and kernel arguments from the actual call.
     header = re.sub(r"//[^\n]*", "", header)
     header = re.sub(r"/\*.*?\*/", "", header, flags=re.S)
-    header, launches = re.subn(
-        r"(\b\w+(?:<[^;{}]*?>)?)<<<([^;]+?)>>>\(",
-        r"for (emu::Run block(\2); block.next();) \1(", header)
-    assert launches and "<<<" not in header
+    # Some model constants span almost a megabyte. Scan only launch lines
+    # for template argument lists and fail if any call was missed.
+    launch = re.compile(r"(\w+(?:<[^;{}]*?>)?)<<<([^;]+?)>>>\(")
+    assert "<<<" in header
+    header = "".join(launch.sub(r"for (emu::Run block(\2); block.next();) \1(", line)
+                     if "<<<" in line else line for line in header.splitlines(True))
+    assert "<<<" not in header
     header = re.sub(r"extern __shared__ (?:__align__\(\d+\) )?([\w ]+?) (\w+)\[\];",
                     r"\1 *\2 = reinterpret_cast<\1 *>(emu::dyn);", header)
     header = header.replace("size_t s_arena_offset =", "emu::Off s_arena_offset =")
