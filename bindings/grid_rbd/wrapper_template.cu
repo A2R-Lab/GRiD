@@ -85,7 +85,8 @@ static int grid_ctx_create_locked(GridCtx **out, const grid::grid_device_pool_t 
     // every stage publishes only on success; a later failure rolls the earlier
     // stages back through the checked teardown.
     *out = nullptr;
-    grid_rbd_take_error();
+    grid::grid_last_smem_refusal() = {};
+    grid_rbd_thread_error();  // Leave the caller's unread wrapper error alone.
     int dev = 0; cudaGetDevice(&dev);
     int cc_major = 0, cc_minor = 0;
     cudaDeviceGetAttribute(&cc_major, cudaDevAttrComputeCapabilityMajor, dev);

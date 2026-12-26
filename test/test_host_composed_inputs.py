@@ -320,3 +320,44 @@ def test_jax_refuses_oversized_batch_and_traced_point_before_dispatch():
     with pytest.raises(NotImplementedError, match="concrete arrays"):
         jax.make_jaxpr(lambda point: h.xfrc_gradient(q, point=point))(tensor(np.zeros((BODIES, 3))))
     assert h._base.seen == []
+
+
+@pytest.mark.parametrize("method", ["inverse_dynamics", "forward_dynamics", "aba", "integrator"])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_jax_pullback_rechecks_precision_before_native_call(monkeypatch, method, dtype):
+    jax = pytest.importorskip("jax")
+    import grid_rbd.jax as gj
+    h, tensor = _framework_handle("jax")
+    h._base.dtype = np.dtype(dtype).name
+    h._base.ctx_id = 0
+    h._base.configuration_layout = grid_rbd.RobotHandle.configuration_layout.fget(
+        SimpleNamespace(_meta={}, num_joints=NQ, num_vel=NQ))
+    h._np_dt, h._cache_key, h._so_path = dtype, "test", "unused"
+    monkeypatch.setattr(gj, "_register_method_target", lambda path, key, name, symbol: name)
+    calls = []
+
+    def ffi(target, shape, **options):
+        def call(*args, **attrs):
+            calls.append(target)
+            return jax.tree.map(lambda x: jax.numpy.zeros(x.shape, x.dtype), shape)
+        return call
+
+    monkeypatch.setattr(jax.ffi, "ffi_call", ffi)
+    enable = jax.enable_x64 if hasattr(jax, "enable_x64") else jax.experimental.enable_x64
+    with enable(True):
+        q = tensor(np.ones((1, NQ), dtype))
+        fn = getattr(h, method)
+        out, pullback = jax.vjp(lambda *args: fn(*args, **({"dt": 0.01} if method == "integrator" else {})), q, q, q)
+        cotangent = jax.numpy.ones_like(out)
+        expected = pullback(cotangent)
+        before = len(calls)
+        with enable(False):
+            if dtype is np.float64:
+                with pytest.raises(RuntimeError, match="requires x64"):
+                    pullback(cotangent)
+                assert len(calls) == before
+            else:
+                assert all(a.dtype == dtype for a in pullback(cotangent))
+        for actual, ref in zip(pullback(cotangent), expected, strict=True):
+            assert actual.dtype == dtype and np.array_equal(actual, ref)
+        assert len(calls) > before

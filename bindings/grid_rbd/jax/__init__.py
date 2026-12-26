@@ -317,6 +317,8 @@ class JaxRobotHandle(BaseDelegateMixin):
         call = jax.ffi.ffi_call(target, out, vmap_method=vmap_method)
         cid = np.int64(self._base.ctx_id)
         def _bound(*args, **attrs):
+            # A cached pullback can outlive the x64 scope of its forward pass.
+            _check_x64(self._np_dt)
             return call(*args, ctx_id=cid, **attrs)
         return _bound
 
