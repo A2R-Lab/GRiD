@@ -621,13 +621,15 @@ Known limits
 
   An unloaded floating robot is the bad case: the terms cancel, and the error
   does not shrink with them. The first-order results were inside the bound on the
-  test states. Build with ``dtype="float64"`` for this operation on such robots;
-  that build is itself an alpha feature (first item). Other robots were not
-  measured.
+  test states. The step Hessian (``plant_step_hessian``) uses these same
+  second derivatives and can inherit their error. The table measures
+  ``fdsva_so`` only. For a slower accuracy check, float64 can reduce rounding
+  error where the device supports it. Float64 support is still experimental.
 * ``osc_inertia`` in single precision degrades near a singular pose, such as a
   straight elbow. On ``iiwa14``, poses within about 0.03 rad of one can exceed the
-  bound, and within 0.003 rad the error can be larger than the result. Regularise the task matrix
-  there, or use ``dtype="float64"``.
+  bound, and within 0.003 rad the error can be larger than the result.
+  Regularise the task matrix before inversion. More precision can reduce
+  rounding error but cannot make a singular matrix invertible.
 * ``plant_step_hessian`` allocates its output buffer on its first call, and a
   workspace on robots that need one. Both are
   sized by ``max_batch_size``, not by the batch of the call. On ``g1`` in float32

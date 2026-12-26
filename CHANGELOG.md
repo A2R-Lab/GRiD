@@ -43,8 +43,13 @@ on the first tensor's device. This prevents truncation with integer inputs
 and extra rounding with mixed precision. Pass constant `dt`, `gravity` and
 `point` values where differentiation through them is unsupported. PyTorch
 now rejects live gradients there. For float64 JAX handles, enable x64 before
-registering or reloading the robot. Keep one control row per state even
-when sharing a world load.
+registering or reloading the robot and keep it enabled during use.
+Keep one control row per state even when sharing a world load.
+
+**Known float32 limits.** Rounding can affect `fdsva_so` and the step
+Hessian at low torque. Near singular poses, `osc_inertia` can lose all
+useful digits. See the [measured limits](docs/source/api_reference/cuda_support_status.rst#known-limits)
+before relying on these quantities.
 
 **Generated code.** Non-exiting C++ wrappers keep errors per host thread
 and stop before copying stale results after a launch or synchronization

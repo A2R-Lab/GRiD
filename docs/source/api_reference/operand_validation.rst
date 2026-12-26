@@ -126,6 +126,9 @@ eager JAX or PyTorch with gradients disabled for these methods. The
 differentiable value methods accept world-fixed loads on the device.
 Pass ``point``, ``dt`` and ``gravity`` as constants. PyTorch raises
 ``NotImplementedError`` when a call would discard their gradients.
+Forward-mode tangents remain active under ``torch.no_grad()``. Pass the primal
+values alone. In JAX, tracing these constants can raise a tracer conversion
+error. Keep x64 enabled throughout the use of a float64 handle.
 A shared world load does not broadcast the controls. Supply one control
 row per state.
 

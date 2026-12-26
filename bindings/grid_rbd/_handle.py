@@ -2854,6 +2854,9 @@ class RobotHandle(ConventionMixin):
         :meth:`idsva_so` (a ``(B, 4*NV**3)`` caller-owned buffer, e.g. from
         :meth:`pinned_empty`).
 
+        In float32, cancellation can reduce accuracy at low torque.
+        See :ref:`known-limits` for measured errors on iiwa14 and G1.
+
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd``/``u`` are
         MuJoCo-convention and all four 2nd-order tensors are returned in the mjx frame
         (explicit-analytic SO transform, contravector output-map, baked in-kernel).
@@ -3171,6 +3174,8 @@ class RobotHandle(ConventionMixin):
 
         JAX and PyTorch delegate to this method on concrete arrays.
         Multi-stage integrators do not provide a step Hessian.
+        The step uses second-order forward dynamics and can inherit its
+        float32 rounding errors (see :ref:`known-limits`).
 
         On the MuJoCo interfaces ``f_ext`` follows ``wrench_convention`` (see
         :py:meth:`inverse_dynamics`). Under the default ``"mujoco_world_com"`` the
@@ -3519,6 +3524,9 @@ class RobotHandle(ConventionMixin):
         """Operational-space (task) inertia Lambda = (J·M⁻¹·Jᵀ)⁻¹ (6 x 6) for
         the leaf-EE frame (LWA). Returns ``(B, 6, 6)``. Matches
         ``RBDReference.osc_inertia(q)``.
+
+        Near a singular pose the inverse can be inaccurate in float32.
+        See :ref:`known-limits` before using it in a controller.
 
         Lambda is frame-INVARIANT, but with ``output_convention="mujoco"`` the
         MuJoCo ``q`` (wxyz quaternion) must be reordered before the kinematics

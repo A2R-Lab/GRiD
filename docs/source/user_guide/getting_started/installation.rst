@@ -256,11 +256,14 @@ them.
    * - PyTorch operations composed on the host
      - Results now use the handle dtype on the first tensor's device. Recheck
        any stored results that used integer or lower-precision inputs.
-       Keep ``point``, ``dt`` and ``gravity`` constant during differentiation.
+       Recheck gradients if ``point``, ``dt`` or ``gravity`` required a gradient.
+       Earlier calls could silently omit their contribution. Pass these
+       inputs as constants.
    * - A shared world load
      - Supply a control row for each state, even when the load is shared.
    * - A float64 JAX handle
-     - Enable x64 before loading or registering it. For speed, use float32
+     - Keep x64 enabled from registration or loading through the last call.
+       For speed, use float32
        and allow for rounding that can accumulate across steps. Float64
        can reduce that error at a performance cost.
    * - ``target_jid=-1``
