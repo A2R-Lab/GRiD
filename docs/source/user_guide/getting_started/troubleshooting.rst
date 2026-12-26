@@ -31,7 +31,7 @@ Installation and the first build
      - ``nvidia-smi`` is missing or reports no GPU. To build for another
        machine, pass its architecture, for example ``cuda_arch=120`` for
        sm_120.
-   * - ``rc=13`` with ``sm_0``
+   * - ``GPU architecture mismatch`` with ``sm_0`` (rc=13)
      - CUDA could not identify a GPU. Check ``CUDA_VISIBLE_DEVICES`` and
        ``nvidia-smi`` in the same environment before rebuilding. For a real
        architecture mismatch, build for the device named in the message.
