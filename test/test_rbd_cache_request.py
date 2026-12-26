@@ -11,6 +11,7 @@ the compile, and a named lookup in the same store returns this robot afterwards.
 These go through `warm_robot`, which calls `_cache.source_reasons` (test_rbd_cache_sources.py
 tests that function alone).
 """
+import fcntl
 import json
 import shutil
 from pathlib import Path
@@ -370,13 +371,15 @@ def test_something_else_where_an_entry_belongs_is_replaced_by_registration(cache
     _something_else_where_an_entry_belongs(cache, shape)
 
 
-def test_planning_never_creates_store_locks(robots):
+def test_planning_never_creates_store_locks(robots, monkeypatch):
     _, so, _ = robots.warm("iiwa14")
     store = so.parent.parent
     shutil.rmtree(store / ".locks")
     store.chmod(0o555)
     try:
         assert robots.warm("iiwa14", plan_only=True)["cached"]
+        assert not (store / ".locks").exists()
+        assert _get(robots.cache_dir, monkeypatch, "iiwa14").so_path == str(so)
         assert not (store / ".locks").exists()
     finally:
         store.chmod(0o755)
@@ -388,21 +391,76 @@ def test_lookup_waits_for_replacement(robots, named, monkeypatch):
     import threading
 
     _, so, _ = robots.warm("iiwa14")
-    entered = threading.Event()
-    acquire = _cache.entry_lock
+    blocked = threading.Event()
+    flock = fcntl.flock
 
-    def observed(path, *args, **kwargs):
-        if path == so.parent:
-            entered.set()
-        return acquire(path, *args, **kwargs)
+    def observed(fd, mode):
+        # Observe actual contention, not the instant before the reader tries.
+        if mode in (fcntl.LOCK_SH, fcntl.LOCK_EX):
+            try:
+                return flock(fd, mode | fcntl.LOCK_NB)
+            except BlockingIOError:
+                blocked.set()
+        return flock(fd, mode)
 
-    monkeypatch.setattr(_cache, "entry_lock", observed)
+    new = so.parent.with_name("staged")
+    shutil.copytree(so.parent, new)
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        with acquire(so.parent):
+        with _cache.entry_lock(so.parent):
+            so.parent.rename(so.parent.with_name("old"))
+            monkeypatch.setattr(fcntl, "flock", observed)
             if named:
                 result = pool.submit(_get, robots.cache_dir, monkeypatch, "iiwa14")
             else:
                 result = pool.submit(robots.warm, "iiwa14")
-            assert entered.wait(timeout=5)
-            assert not result.done()
+            assert blocked.wait(timeout=5)
+            new.rename(so.parent)
         assert result.result(timeout=10)
+    assert _calls(robots) == (1, 1)
+
+
+def _assert_locked(entry, *, shared):
+    # A second independent descriptor sees the lock the OS actually holds.
+    with (entry.parent / ".locks" / (entry.name + ".lock")).open() as probe:
+        with pytest.raises(BlockingIOError):
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if shared:
+            fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+
+
+def test_named_reader_keeps_shared_lock_through_load(robots, monkeypatch):
+    _, so, _ = robots.warm("iiwa14")
+
+    def load(name, path, entry):
+        _assert_locked(Path(path).parent, shared=True)
+        return _HandleStub(name, path, entry)
+
+    monkeypatch.setattr(grid_rbd, "RobotHandle", load)
+    monkeypatch.setattr(grid_rbd, "detect_cuda_arch", lambda: ARCH)
+    assert grid_rbd.get_robot("iiwa14", cache_dir=robots.cache_dir).so_path == str(so)
+
+
+def test_content_lookup_and_proof_exclude_replacement(robots, monkeypatch):
+    _, so, _ = robots.warm("iiwa14")
+    shutil.rmtree(robots.cache_dir / "bykey")
+    _before_proofs(so.parent)
+    checked = []
+    metadata, write = grid_rbd.entry_metadata, _cache.atomic_write_text
+
+    def inspect(entry, artifact):
+        if entry == so.parent:
+            _assert_locked(entry, shared=False)
+            checked.append("lookup")
+        return metadata(entry, artifact)
+
+    def publish(path, text):
+        if path.parent == so.parent / _cache.REQUESTS_DIR:
+            _assert_locked(so.parent, shared=True)
+            checked.append("proof")
+        return write(path, text)
+
+    monkeypatch.setattr(grid_rbd, "entry_metadata", inspect)
+    monkeypatch.setattr(_cache, "atomic_write_text", publish)
+    assert robots.warm("iiwa14")[1] == so
+    assert _calls(robots) == (2, 1)
+    assert checked == ["lookup", "proof"]
