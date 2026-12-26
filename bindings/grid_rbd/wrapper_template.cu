@@ -101,6 +101,8 @@ static int grid_ctx_create_locked(GridCtx **out, const grid::grid_device_pool_t 
                 GRID_RBD_STRINGIFY(GRID_RBD_ARCHS),
 #endif
                 device_cc);
+        if (device_cc == 0)
+            fprintf(stderr, "grid_rbd: sm_0 means CUDA could not identify a GPU. Check CUDA_VISIBLE_DEVICES and nvidia-smi before rebuilding.\n");
         return 13;
     }
     GridCtx *c = new GridCtx();

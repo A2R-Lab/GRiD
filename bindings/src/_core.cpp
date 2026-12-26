@@ -2149,7 +2149,8 @@ public:
         else if (rc == 12)
             m += " (context is closing)";
         else if (rc == 13)
-            m += " (this robot artifact was compiled for another GPU architecture)";
+            m += " (GPU architecture mismatch. If stderr shows sm_0, CUDA could not identify a GPU. "
+                 "Check CUDA_VISIBLE_DEVICES and nvidia-smi before rebuilding.)";
         else if (rc == 15)
             m += " (model mutated between forward and backward; recompute the forward)";
         else if (rc == 16)

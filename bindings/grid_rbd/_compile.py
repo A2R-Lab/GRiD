@@ -853,6 +853,18 @@ def _unit_object_key(unit: Path, source_dir: Path, compile_cmd: list[str], *, ho
     return h.hexdigest()
 
 
+def _build_hint(log: str) -> str:
+    if "No space left on device" in log:
+        return "Free space in the cache and temporary directory, then retry to reuse completed objects."
+    if "Unsupported gpu architecture" in log:
+        return "Use a CUDA toolkit that supports the requested GPU architecture."
+    if "unsupported GNU version" in log:
+        return "Select a host compiler supported by this CUDA toolkit."
+    if "out of memory" in log.lower() or "Killed" in log or "internal compiler error" in log.lower():
+        return "Try fewer parallel units (GRID_RBD_BUILD_JOBS=1) or a smaller algorithm_list."
+    return "Check the build log below."
+
+
 def _build_units(cmd: list[str], source_dir: Path, out_so: Path, arch: str,
                  core_flags: list[str] | None = None,
                  object_cache_dir: Path | None = None,
@@ -957,8 +969,7 @@ def _build_units(cmd: list[str], source_dir: Path, out_so: Path, arch: str,
     if failed:
         obj, rc, out = failed[0]
         raise RuntimeError(f"The CUDA compiler failed (nvcc exit {rc}) while building the {obj.stem} part of this robot's library. "
-                f"Its output follows; an internal compiler error or out-of-memory usually means the build needs fewer "
-                f"parallel units (GRID_RBD_BUILD_JOBS=1) or a smaller algorithm_list.\n{out}")
+                           f"{_build_hint(out)}\n{out}")
     objs = [str(obj) for obj, _, _, _ in results]
     link = [nvcc, "--shared", "-o", str(out_so)] + objs + link_flags
     t0 = time.monotonic()
@@ -968,8 +979,9 @@ def _build_units(cmd: list[str], source_dir: Path, out_so: Path, arch: str,
         r = subprocess.run(link, stdout=log, stderr=subprocess.STDOUT)
         log.write(f"[link] rc={r.returncode} {time.monotonic() - t0:.1f}s\n")
     if r.returncode != 0:
-        raise RuntimeError(f"The CUDA linker failed (nvcc exit {r.returncode}) while producing this robot's library. The build log "
-            f"follows; retry with force_rebuild=True to recompile every unit.\n" + log_path.read_text())
+        log = log_path.read_text()
+        raise RuntimeError(f"The CUDA linker failed (nvcc exit {r.returncode}) while producing this robot's library. "
+                           f"{_build_hint(log)}\n{log}")
     for obj in objs:   # uncached objects: keep the store entry lean
         if object_cache_dir is None or Path(obj).parent != object_cache_dir:
             Path(obj).unlink(missing_ok=True)

@@ -154,6 +154,21 @@ def test_a_failed_allocation_names_context_creation(library, call, name):
     assert "kernel sync" not in message and "launch or sync" not in message
 
 
+def test_context_without_a_visible_gpu_explains_sm_zero(library):
+    message = _failure(library, 13, lambda h: h.context())
+    assert "sm_0" in message and "CUDA_VISIBLE_DEVICES" in message
+
+
+@pytest.mark.parametrize("log, hint", [
+    ("fatal: Unsupported gpu architecture 'compute_120'", "toolkit"),
+    ("#error unsupported GNU version!", "host compiler"),
+    ("ld: No space left on device", "Free space"),
+    ("Killed", "GRID_RBD_BUILD_JOBS=1"),
+])
+def test_build_remedy_matches_diagnostic(log, hint):
+    assert hint in _compile._build_hint(log)
+
+
 def test_other_errors_of_that_range_list_context_creation_as_a_stage(library):
     message = _failure(library, 101, lambda h: h.inverse_dynamics(STATE, STATE, STATE))
     assert message.endswith("(CUDA error 1 = cudaErrorInvalidValue at context creation, kernel launch or sync)")

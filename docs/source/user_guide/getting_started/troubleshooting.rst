@@ -31,14 +31,24 @@ Installation and the first build
      - ``nvidia-smi`` is missing or reports no GPU. To build for another
        machine, pass its architecture, for example ``cuda_arch=120`` for
        sm_120.
+   * - ``rc=13`` with ``sm_0``
+     - CUDA could not identify a GPU. Check ``CUDA_VISIBLE_DEVICES`` and
+       ``nvidia-smi`` in the same environment before rebuilding. For a real
+       architecture mismatch, build for the device named in the message.
+   * - ``Unsupported gpu architecture`` or ``unsupported GNU version``
+     - Choose a CUDA toolkit that supports the GPU and a host compiler in
+       the range supported by that toolkit (:doc:`installation`).
+   * - ``No space left on device`` or ``PermissionError`` in a build cache
+     - Check free space and permissions in the temporary directory and
+       cache. Set ``GRID_RBD_CACHE_DIR`` to a writable directory if needed.
+       After freeing space, retry normally to reuse cached object files.
    * - ``The CUDA compiler failed (nvcc exit N) while building the ... part``
      - The compiler output follows in the same exception. If a compiler process
        was killed, the machine ran out of memory: set
        ``GRID_RBD_BUILD_JOBS=1``, or request fewer algorithms with
        ``algorithm_list=``. If the error names a C++ standard or the host
        compiler, see the requirements on :doc:`installation`. A failed build
-       stores nothing: the ``robot.build.log`` that the build notice names is
-       removed with it.
+       removes its temporary ``robot.build.log``. Keep the exception text.
    * - ``no FFI-autotuned thread config for ...``
      - A warning, not an error. There is no tuned thread count for this robot,
        so GRiD uses a default. The results are the same

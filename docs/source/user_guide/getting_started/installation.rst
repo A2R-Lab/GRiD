@@ -78,8 +78,9 @@ the ``[torch]`` extra the per-robot library is compiled with the standard that
 the installed torch's ATen headers demand, which is C++20 from torch 2.14 on.
 That build needs an ``nvcc`` and a host compiler that accept C++20 (CUDA 12 or
 later, ``g++ >= 10``). ``GRID_RBD_CXX_STD`` forces the standard. These are the
-language requirements. We have tested g++ 13.3 only; every other version of
-g++, and every ``clang++``, is untested.
+language requirements. Each CUDA toolkit also sets an upper limit on the
+host compiler version. Check that range when selecting g++. We have tested
+g++ 13.3 only. Other g++ versions and all clang++ versions are untested.
 
 Header-only use
 ~~~~~~~~~~~~~~~
