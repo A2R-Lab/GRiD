@@ -84,8 +84,6 @@ def test_binding_preflight_precedes_work_and_opt_in_failures_stop_dispatch():
                 continue
             if "grid_rbd_allow_smem(" in before:
                 assert not re.search(r"^\s*grid_rbd_allow_smem\(", before, re.M), name
-                if "grid_plant::" not in before:
-                    continue  # force maps explicitly test the attribute result
             callers = [(n, b) for n, b in bodies if n != name and re.search(rf"\b{name}\b", b)]
             checked = callers if name.startswith(("launch_", "torch_launch_")) else [(name, body)]
             assert checked, name

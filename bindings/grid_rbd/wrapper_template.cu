@@ -1412,6 +1412,12 @@ extern "C" int grid_rbd_tool_fext(long long ctx_id, const T* q, const T* wrench,
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
     if (jid < 0 || jid >= grid::NUM_BODIES) return 16;
+    // Sized by the contact family's OWN arena constant (emitted next to
+    // GRID_HAS_CONTACT_RUNTIME). It used max(F_EXT_GRADIENT, EE_POSE)+4096 —
+    // constants of families a dynamics-only subset does not build.
+    const size_t smem = grid::F_EXT_CONTACT_RUNTIME_DYNAMIC_SHARED_MEM_BYTES<T>();
+    static_assert(smem >= grid::shared_memory_need::f_ext_body_runtime_device<T>(), "tool_fext shared memory is too small");
+    if (cudaError_t err = grid::grid_check_dynamic_shared_memory_bytes("tool_fext", smem); err != cudaSuccess) return grid_rbd_rc(err);
     const int nj = grid::NUM_JOINTS;
     pack_q_qd_u(g_ctx, q, q, nullptr, batch, nj, grid::NUM_VEL);   // q at offset 0, stride 3*nj (qd slot: dummy)
     const int stride_q = 3 * nj;
@@ -1422,11 +1428,6 @@ extern "C" int grid_rbd_tool_fext(long long ctx_id, const T* q, const T* wrench,
     if (cudaMalloc(&d_rc, 3 * sizeof(T)) != cudaSuccess) { cudaFree(d_wrench); return grid_rbd_fail(6); }
     cudaError_t status = cudaMemcpy(d_wrench, wrench, (size_t)6 * batch * sizeof(T), cudaMemcpyHostToDevice);
     if (status == cudaSuccess) status = cudaMemcpy(d_rc, rc, 3 * sizeof(T), cudaMemcpyHostToDevice);
-    // Sized by the contact family's OWN arena constant (emitted next to
-    // GRID_HAS_CONTACT_RUNTIME). It used max(F_EXT_GRADIENT, EE_POSE)+4096 —
-    // constants of families a dynamics-only subset does not build.
-    const size_t smem = grid::F_EXT_CONTACT_RUNTIME_DYNAMIC_SHARED_MEM_BYTES<T>();
-    static_assert(smem >= grid::shared_memory_need::f_ext_body_runtime_device<T>(), "tool_fext shared memory is too small");
     if (status == cudaSuccess) status = grid_rbd_allow_smem(grid_rbd_tool_fext_kernel, smem);
     if (status != cudaSuccess) { cudaFree(d_wrench); cudaFree(d_rc); return grid_rbd_rc(status); }
     GridForceOutput force_output(g_data->d_f_ext, batch);
@@ -1501,6 +1502,11 @@ extern "C" int grid_rbd_contact_fext(long long ctx_id, const T* q, const T* f_c,
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
+    // Sized by the contact family's OWN arena constant (emitted next to
+    // NUM_CONTACT_FRAMES) — see the note on grid_rbd_tool_fext above.
+    const size_t smem = grid::F_EXT_CONTACT_DYNAMIC_SHARED_MEM_BYTES<T>();
+    static_assert(smem >= grid::shared_memory_need::f_ext_body_device<T>(), "contact_fext shared memory is too small");
+    if (cudaError_t err = grid::grid_check_dynamic_shared_memory_bytes("contact_fext", smem); err != cudaSuccess) return grid_rbd_rc(err);
     const int nj = grid::NUM_JOINTS;
     const int fc_stride = 6 * grid::NUM_CONTACT_FRAMES;
     pack_q_qd_u(g_ctx, q, q, nullptr, batch, nj, grid::NUM_VEL);   // q at offset 0, stride 3*nj (qd slot: dummy)
@@ -1510,10 +1516,6 @@ extern "C" int grid_rbd_contact_fext(long long ctx_id, const T* q, const T* f_c,
     T *d_fc = nullptr;
     if (cudaMalloc(&d_fc, (size_t)fc_stride * batch * sizeof(T)) != cudaSuccess) return grid_rbd_fail(6);
     cudaError_t status = cudaMemcpy(d_fc, f_c, (size_t)fc_stride * batch * sizeof(T), cudaMemcpyHostToDevice);
-    // Sized by the contact family's OWN arena constant (emitted next to
-    // NUM_CONTACT_FRAMES) — see the note on grid_rbd_tool_fext above.
-    const size_t smem = grid::F_EXT_CONTACT_DYNAMIC_SHARED_MEM_BYTES<T>();
-    static_assert(smem >= grid::shared_memory_need::f_ext_body_device<T>(), "contact_fext shared memory is too small");
     if (status == cudaSuccess) status = grid_rbd_allow_smem(grid_rbd_contact_fext_kernel, smem);
     if (status != cudaSuccess) { cudaFree(d_fc); return grid_rbd_rc(status); }
     GridForceOutput force_output(g_data->d_f_ext, batch);
@@ -1552,6 +1554,8 @@ extern "C" int grid_rbd_xfrc_to_link_wrench(long long ctx_id, const T* q, const 
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
+    const size_t smem = grid::XFRC_TO_LINK_WRENCH_DYNAMIC_SHARED_MEM_BYTES<T>();
+    if (cudaError_t err = grid::grid_check_dynamic_shared_memory_bytes("xfrc_to_link_wrench", smem); err != cudaSuccess) return grid_rbd_rc(err);
     if (!xfrc) return 4;
     pack_q_qd_u(g_ctx, q, /*qd=*/q, /*u=*/nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);
     const int stride_q = 3 * grid::NUM_JOINTS;
@@ -1560,7 +1564,6 @@ extern "C" int grid_rbd_xfrc_to_link_wrench(long long ctx_id, const T* q, const 
     // the world rows are staged into the force buffer and converted there, in place
     if (int rc = apply_f_ext(g_ctx, xfrc, batch)) return rc;
     auto kernel = static_cast<void (*)(T *, const T *, const int, const grid::robotModel<T> *, const int)>(&grid::xfrc_to_link_wrench_kernel<T>);
-    const size_t smem = grid::XFRC_TO_LINK_WRENCH_DYNAMIC_SHARED_MEM_BYTES<T>();
     cudaError_t e = grid_rbd_allow_smem(kernel, smem);
     if (e == cudaSuccess) {
         static_assert(smem >= grid::shared_memory_need::xfrc_to_link_wrench_kernel<T>(), "xfrc_to_link_wrench_kernel: the launch reserves less shared memory than the kernel lays out");
@@ -1587,6 +1590,8 @@ extern "C" int grid_rbd_world_wrench_gradient(long long ctx_id, const T* q, cons
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
+    const size_t smem = grid::WORLD_WRENCH_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>();
+    if (cudaError_t err = grid::grid_check_dynamic_shared_memory_bytes("world_wrench_gradient", smem); err != cudaSuccess) return grid_rbd_rc(err);
     if (!xfrc) return 4;
     pack_q_qd_u(g_ctx, q, /*qd=*/q, /*u=*/nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);
     const int stride_q = 3 * grid::NUM_JOINTS;
@@ -1598,7 +1603,6 @@ extern "C" int grid_rbd_world_wrench_gradient(long long ctx_id, const T* q, cons
     // the world rows ride the force buffer as a read-only input
     if (int rc = apply_f_ext(g_ctx, xfrc, batch)) { cudaFree(d_C); return rc; }
     auto kernel = static_cast<void (*)(T *, const T *, const int, const T *, const grid::robotModel<T> *, const int)>(&grid::world_wrench_gradient_kernel<T>);
-    const size_t smem = grid::WORLD_WRENCH_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>();
     cudaError_t e = grid_rbd_allow_smem(kernel, smem);
     if (e == cudaSuccess) {
         static_assert(smem >= grid::shared_memory_need::world_wrench_gradient_kernel<T>(), "world_wrench_gradient_kernel: the launch reserves less shared memory than the kernel lays out");
@@ -1625,6 +1629,8 @@ extern "C" int grid_rbd_world_wrench_hessian(long long ctx_id, const T* q, const
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
+    const size_t smem = grid::WORLD_WRENCH_HESSIAN_DYNAMIC_SHARED_MEM_BYTES<T>();
+    if (cudaError_t err = grid::grid_check_dynamic_shared_memory_bytes("world_wrench_hessian", smem); err != cudaSuccess) return grid_rbd_rc(err);
     if (!xfrc) return 4;
     pack_q_qd_u(g_ctx, q, /*qd=*/q, /*u=*/nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);
     const int stride_q = 3 * grid::NUM_JOINTS;
@@ -1636,7 +1642,6 @@ extern "C" int grid_rbd_world_wrench_hessian(long long ctx_id, const T* q, const
     // the world rows ride the force buffer as a read-only input
     if (int rc = apply_f_ext(g_ctx, xfrc, batch)) { cudaFree(d_H); return rc; }
     auto kernel = static_cast<void (*)(T *, const T *, const int, const T *, const grid::robotModel<T> *, const int)>(&grid::world_wrench_hessian_kernel<T>);
-    const size_t smem = grid::WORLD_WRENCH_HESSIAN_DYNAMIC_SHARED_MEM_BYTES<T>();
     cudaError_t e = grid_rbd_allow_smem(kernel, smem);
     if (e == cudaSuccess) {
         static_assert(smem >= grid::shared_memory_need::world_wrench_hessian_kernel<T>(), "world_wrench_hessian_kernel: the launch reserves less shared memory than the kernel lays out");
@@ -1679,6 +1684,8 @@ extern "C" int grid_rbd_integrator_world_wrench(long long ctx_id, const T* q, co
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
+    const size_t smem = grid::INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR>::TIER>();
+    if (cudaError_t err = grid::grid_check_dynamic_shared_memory_bytes("integrator_world_wrench", smem); err != cudaSuccess) return grid_rbd_rc(err);
     if (!xfrc) return 4;
     if (it < 0 || it > 5) return 3;
     pack_q_qd_u(g_ctx, q, qd, u, batch, grid::NUM_JOINTS, grid::NUM_VEL);
@@ -1714,6 +1721,8 @@ extern "C" int grid_rbd_world_wrench_jacobian(long long ctx_id, const T* q, cons
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
+    const size_t smem = grid::WORLD_WRENCH_JACOBIAN_DYNAMIC_SHARED_MEM_BYTES<T>();
+    if (cudaError_t err = grid::grid_check_dynamic_shared_memory_bytes("world_wrench_jacobian", smem); err != cudaSuccess) return grid_rbd_rc(err);
     pack_q_qd_u(g_ctx, q, /*qd=*/q, /*u=*/nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);
     const int stride_q = 3 * grid::NUM_JOINTS;
     const size_t out_bytes = (size_t)batch * grid::NUM_VEL * 6 * grid::NUM_BODIES * sizeof(T);
@@ -1726,7 +1735,6 @@ extern "C" int grid_rbd_world_wrench_jacobian(long long ctx_id, const T* q, cons
     const size_t point_bytes = (size_t)batch * 3 * grid::NUM_BODIES * sizeof(T);
     if (point && cudaMalloc(&d_point, point_bytes) != cudaSuccess) { cudaFree(d_G); return grid_rbd_fail(6); }
     auto kernel = static_cast<void (*)(T *, const T *, const int, const T *, const grid::robotModel<T> *, const int)>(&grid::world_wrench_jacobian_kernel<T>);
-    const size_t smem = grid::WORLD_WRENCH_JACOBIAN_DYNAMIC_SHARED_MEM_BYTES<T>();
     cudaError_t e = grid_rbd_allow_smem(kernel, smem);
     if (e == cudaSuccess && point) e = cudaMemcpy(d_point, point, point_bytes, cudaMemcpyHostToDevice);
     if (e == cudaSuccess) {
@@ -1753,6 +1761,8 @@ extern "C" int grid_rbd_world_wrench_gradient_point(long long ctx_id, const T* q
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
+    const size_t smem = grid::WORLD_WRENCH_GRADIENT_POINT_DYNAMIC_SHARED_MEM_BYTES<T>();
+    if (cudaError_t err = grid::grid_check_dynamic_shared_memory_bytes("world_wrench_gradient_point", smem); err != cudaSuccess) return grid_rbd_rc(err);
     if (!xfrc) return 4;
     pack_q_qd_u(g_ctx, q, /*qd=*/q, /*u=*/nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);
     const int stride_q = 3 * grid::NUM_JOINTS;
@@ -1768,7 +1778,6 @@ extern "C" int grid_rbd_world_wrench_gradient_point(long long ctx_id, const T* q
     // the world rows ride the force buffer as a read-only input
     if (int rc = apply_f_ext(g_ctx, xfrc, batch)) { cudaFree(d_C); cudaFree(d_point); return rc; }
     auto kernel = static_cast<void (*)(T *, const T *, const int, const T *, const T *, const grid::robotModel<T> *, const int)>(&grid::world_wrench_gradient_point_kernel<T>);
-    const size_t smem = grid::WORLD_WRENCH_GRADIENT_POINT_DYNAMIC_SHARED_MEM_BYTES<T>();
     cudaError_t e = grid_rbd_allow_smem(kernel, smem);
     if (e == cudaSuccess && point) e = cudaMemcpy(d_point, point, point_bytes, cudaMemcpyHostToDevice);
     if (e == cudaSuccess) {
@@ -1796,6 +1805,8 @@ extern "C" int grid_rbd_world_wrench_hessian_point(long long ctx_id, const T* q,
     GRID_RBD_CTX_OR_RETURN(ctx_id);
     if (batch < 1) return 1;
     if (batch > kMaxBatch) return 2;
+    const size_t smem = grid::WORLD_WRENCH_HESSIAN_POINT_DYNAMIC_SHARED_MEM_BYTES<T>();
+    if (cudaError_t err = grid::grid_check_dynamic_shared_memory_bytes("world_wrench_hessian_point", smem); err != cudaSuccess) return grid_rbd_rc(err);
     if (!xfrc) return 4;
     pack_q_qd_u(g_ctx, q, /*qd=*/q, /*u=*/nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);
     const int stride_q = 3 * grid::NUM_JOINTS;
@@ -1811,7 +1822,6 @@ extern "C" int grid_rbd_world_wrench_hessian_point(long long ctx_id, const T* q,
     // the world rows ride the force buffer as a read-only input
     if (int rc = apply_f_ext(g_ctx, xfrc, batch)) { cudaFree(d_H); cudaFree(d_point); return rc; }
     auto kernel = static_cast<void (*)(T *, const T *, const int, const T *, const T *, const grid::robotModel<T> *, const int)>(&grid::world_wrench_hessian_point_kernel<T>);
-    const size_t smem = grid::WORLD_WRENCH_HESSIAN_POINT_DYNAMIC_SHARED_MEM_BYTES<T>();
     cudaError_t e = grid_rbd_allow_smem(kernel, smem);
     if (e == cudaSuccess && point) e = cudaMemcpy(d_point, point, point_bytes, cudaMemcpyHostToDevice);
     if (e == cudaSuccess) {
@@ -7722,6 +7732,7 @@ static ffi::Error grid_rbd_jax_xfrc_to_link_wrench_body(
     GRID_RBD_FFI_VALIDATE_ROWS(xfrc, "xfrc_to_link_wrench: xfrc", 6 * grid::NUM_BODIES, batch);
     auto kernel = static_cast<void (*)(T *, const T *, const int, const grid::robotModel<T> *, const int)>(&grid::xfrc_to_link_wrench_kernel<T>);
     const size_t smem = grid::XFRC_TO_LINK_WRENCH_DYNAMIC_SHARED_MEM_BYTES<T>();
+    GRID_RBD_FFI_CHECK_SMEM("xfrc_to_link_wrench", smem);
     if (cudaError_t err = grid_rbd_allow_smem(kernel, smem); err != cudaSuccess)
         return ffi::Error::Internal(grid_rbd_launch_refusal("xfrc_to_link_wrench", err, smem));
     cudaMemcpyAsync(out->typed_data(), xfrc.typed_data(), (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T),
@@ -7783,6 +7794,7 @@ static ffi::Error grid_rbd_jax_world_wrench_jacobian_body(
     GRID_RBD_FFI_VALIDATE_ROWS(point, "world_wrench_jacobian: point", 3 * grid::NUM_BODIES, batch);
     auto kernel = static_cast<void (*)(T *, const T *, const int, const T *, const grid::robotModel<T> *, const int)>(&grid::world_wrench_jacobian_kernel<T>);
     const size_t smem = grid::WORLD_WRENCH_JACOBIAN_DYNAMIC_SHARED_MEM_BYTES<T>();
+    GRID_RBD_FFI_CHECK_SMEM("world_wrench_jacobian", smem);
     if (cudaError_t err = grid_rbd_allow_smem(kernel, smem); err != cudaSuccess)
         return ffi::Error::Internal(grid_rbd_launch_refusal("world_wrench_jacobian", err, smem));
     static_assert(smem >= grid::shared_memory_need::world_wrench_jacobian_kernel<T>(), "world_wrench_jacobian_kernel: the launch reserves less shared memory than the kernel lays out");
@@ -7865,6 +7877,7 @@ static ffi::Error grid_rbd_jax_world_wrench_gradient_body(
     GRID_RBD_FFI_VALIDATE_ROWS(point, "world_wrench_gradient: point", 3 * grid::NUM_BODIES, batch);
     auto kernel = static_cast<void (*)(T *, const T *, const int, const T *, const T *, const grid::robotModel<T> *, const int)>(&grid::world_wrench_gradient_point_kernel<T>);
     const size_t smem = grid::WORLD_WRENCH_GRADIENT_POINT_DYNAMIC_SHARED_MEM_BYTES<T>();
+    GRID_RBD_FFI_CHECK_SMEM("world_wrench_gradient", smem);
     if (cudaError_t err = grid_rbd_allow_smem(kernel, smem); err != cudaSuccess)
         return ffi::Error::Internal(grid_rbd_launch_refusal("world_wrench_gradient", err, smem));
     static_assert(smem >= grid::shared_memory_need::world_wrench_gradient_point_kernel<T>(), "world_wrench_gradient_point_kernel: the launch reserves less shared memory than the kernel lays out");
@@ -7931,6 +7944,7 @@ static ffi::Error grid_rbd_jax_world_wrench_hessian_impl(
     GRID_RBD_FFI_VALIDATE_ROWS(point, "world_wrench_hessian: point", 3 * grid::NUM_BODIES, batch);
     auto kernel = static_cast<void (*)(T *, const T *, const int, const T *, const T *, const grid::robotModel<T> *, const int)>(&grid::world_wrench_hessian_point_kernel<T>);
     const size_t smem = grid::WORLD_WRENCH_HESSIAN_POINT_DYNAMIC_SHARED_MEM_BYTES<T>();
+    GRID_RBD_FFI_CHECK_SMEM("world_wrench_hessian", smem);
     if (cudaError_t err = grid_rbd_allow_smem(kernel, smem); err != cudaSuccess)
         return ffi::Error::Internal(grid_rbd_launch_refusal("world_wrench_hessian", err, smem));
     static_assert(smem >= grid::shared_memory_need::world_wrench_hessian_point_kernel<T>(), "world_wrench_hessian_point_kernel: the launch reserves less shared memory than the kernel lays out");
@@ -7966,6 +7980,8 @@ static ffi::Error grid_rbd_jax_integrator_world_wrench_body(
     if (batch < 1) return ffi::Error::InvalidArgument("integrator_world_wrench: batch must be >= 1");
     if (batch > kMaxBatch) return ffi::Error::InvalidArgument("integrator_world_wrench: batch > max_batch");
     GRID_RBD_FFI_VALIDATE_ROWS(xfrc, "integrator_world_wrench: xfrc", 6 * grid::NUM_BODIES, batch);
+    const size_t smem = grid::INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR>::TIER>();
+    GRID_RBD_FFI_CHECK_SMEM("integrator_world_wrench", smem);
     { ffi::Error _pe = grid_rbd_jax_pack_qqdu(g_ctx, stream, batch, grid::NUM_JOINTS, q, qd, u); if (_pe.failure()) return _pe; }
     const T *d_xfrc = xfrc.typed_data();
     cudaError_t attribute = cudaSuccess;
@@ -7978,7 +7994,7 @@ static ffi::Error grid_rbd_jax_integrator_world_wrench_body(
         case 5: launch_integrator_world_wrench<grid::IntegratorType::CONSTANT_ACCELERATION>(g_ctx, stream, batch, d_xfrc, (T)gravity, (T)dt, &attribute); break;
         default: return ffi::Error::InvalidArgument("integrator_world_wrench: bad it code");
     }
-    if (attribute != cudaSuccess) return ffi::Error::Internal(grid_rbd_launch_refusal("integrator_world_wrench", err, smem));
+    if (attribute != cudaSuccess) return ffi::Error::Internal(grid_rbd_launch_refusal("integrator_world_wrench", attribute, smem));
     GRID_RBD_FFI_CHECK_LAUNCH("integrator_world_wrench_kernel");
     cudaMemcpyAsync(x_kp1_out->typed_data(), g_data->d_x_kp1,
                     (size_t)batch * (grid::NUM_POS + grid::NUM_VEL) * sizeof(T), cudaMemcpyDeviceToDevice, stream);
@@ -9609,9 +9625,10 @@ static torch::Tensor torch_xfrc_to_link_wrench(torch::Tensor q, torch::Tensor xf
     grid_torch_check_rows(xfrc, batch, "xfrc");
     cudaStream_t stream = at::cuda::getCurrentCUDAStream();
     grid_torch_stamp_check(g_ctx, stream, stamp_expect);
+    const size_t smem = grid::XFRC_TO_LINK_WRENCH_DYNAMIC_SHARED_MEM_BYTES<T>();
+    grid_torch_check_smem("xfrc_to_link_wrench", smem);
     auto out = grid_torch_empty(batch, 6 * nb, q);
     auto kernel = static_cast<void (*)(T *, const T *, const int, const grid::robotModel<T> *, const int)>(&grid::xfrc_to_link_wrench_kernel<T>);
-    const size_t smem = grid::XFRC_TO_LINK_WRENCH_DYNAMIC_SHARED_MEM_BYTES<T>();
     cudaError_t attribute = grid_rbd_allow_smem(kernel, smem);
     TORCH_CHECK(attribute == cudaSuccess, grid_rbd_launch_refusal("xfrc_to_link_wrench", attribute, smem));
     cudaMemcpyAsync(out.data_ptr<T>(), xfrc.data_ptr<T>(), (size_t)batch * 6 * nb * sizeof(T), cudaMemcpyDeviceToDevice, stream);
@@ -9639,9 +9656,10 @@ static torch::Tensor torch_world_wrench_jacobian(torch::Tensor q, c10::optional<
     }
     cudaStream_t stream = at::cuda::getCurrentCUDAStream();
     grid_torch_stamp_check(g_ctx, stream, stamp_expect);
+    const size_t smem = grid::WORLD_WRENCH_JACOBIAN_DYNAMIC_SHARED_MEM_BYTES<T>();
+    grid_torch_check_smem("world_wrench_jacobian", smem);
     auto out = grid_torch_empty(batch, nv * 6 * nb, q);
     auto kernel = static_cast<void (*)(T *, const T *, const int, const T *, const grid::robotModel<T> *, const int)>(&grid::world_wrench_jacobian_kernel<T>);
-    const size_t smem = grid::WORLD_WRENCH_JACOBIAN_DYNAMIC_SHARED_MEM_BYTES<T>();
     cudaError_t attribute = grid_rbd_allow_smem(kernel, smem);
     TORCH_CHECK(attribute == cudaSuccess, grid_rbd_launch_refusal("world_wrench_jacobian", attribute, smem));
     static_assert(smem >= grid::shared_memory_need::world_wrench_jacobian_kernel<T>(), "world_wrench_jacobian_kernel: the launch reserves less shared memory than the kernel lays out");
@@ -9671,9 +9689,10 @@ static torch::Tensor torch_world_wrench_gradient(torch::Tensor q, torch::Tensor 
     }
     cudaStream_t stream = at::cuda::getCurrentCUDAStream();
     grid_torch_stamp_check(g_ctx, stream, stamp_expect);
+    const size_t smem = grid::WORLD_WRENCH_GRADIENT_POINT_DYNAMIC_SHARED_MEM_BYTES<T>();
+    grid_torch_check_smem("world_wrench_gradient", smem);
     auto out = grid_torch_empty(batch, nv * nv, q);
     auto kernel = static_cast<void (*)(T *, const T *, const int, const T *, const T *, const grid::robotModel<T> *, const int)>(&grid::world_wrench_gradient_point_kernel<T>);
-    const size_t smem = grid::WORLD_WRENCH_GRADIENT_POINT_DYNAMIC_SHARED_MEM_BYTES<T>();
     cudaError_t attribute = grid_rbd_allow_smem(kernel, smem);
     TORCH_CHECK(attribute == cudaSuccess, grid_rbd_launch_refusal("world_wrench_gradient", attribute, smem));
     static_assert(smem >= grid::shared_memory_need::world_wrench_gradient_point_kernel<T>(), "world_wrench_gradient_point_kernel: the launch reserves less shared memory than the kernel lays out");
@@ -9701,9 +9720,10 @@ static torch::Tensor torch_world_wrench_hessian(torch::Tensor q, torch::Tensor x
         d_point = point->data_ptr<T>();
     }
     cudaStream_t stream = at::cuda::getCurrentCUDAStream();
+    const size_t smem = grid::WORLD_WRENCH_HESSIAN_POINT_DYNAMIC_SHARED_MEM_BYTES<T>();
+    grid_torch_check_smem("world_wrench_hessian", smem);
     auto out = grid_torch_empty(batch, nv * nv * nv, q);
     auto kernel = static_cast<void (*)(T *, const T *, const int, const T *, const T *, const grid::robotModel<T> *, const int)>(&grid::world_wrench_hessian_point_kernel<T>);
-    const size_t smem = grid::WORLD_WRENCH_HESSIAN_POINT_DYNAMIC_SHARED_MEM_BYTES<T>();
     cudaError_t attribute = grid_rbd_allow_smem(kernel, smem);
     TORCH_CHECK(attribute == cudaSuccess, grid_rbd_launch_refusal("world_wrench_hessian", attribute, smem));
     static_assert(smem >= grid::shared_memory_need::world_wrench_hessian_point_kernel<T>(), "world_wrench_hessian_point_kernel: the launch reserves less shared memory than the kernel lays out");
@@ -9726,6 +9746,8 @@ static torch::Tensor torch_integrator_world_wrench(torch::Tensor q, torch::Tenso
     grid_torch_check(xfrc, "integrator_world_wrench: xfrc", 6 * nb);
     grid_torch_check_rows(xfrc, batch, "xfrc");
     cudaStream_t stream = at::cuda::getCurrentCUDAStream();
+    const size_t smem = grid::INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR>::TIER>();
+    grid_torch_check_smem("integrator_world_wrench", smem);
     grid_torch_pack(g_ctx, stream, batch, nj, nv, &q, &qd, &u);
     auto out = grid_torch_empty(batch, grid::NUM_POS + grid::NUM_VEL, q);
     const T *d_xfrc = xfrc.data_ptr<T>();
