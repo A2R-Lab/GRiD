@@ -634,8 +634,10 @@ Known limits
        - Up to 132 times, and 659 times in the MuJoCo convention, which is 3.9 %
          of the largest entry.
 
-  An unloaded floating robot is the bad case: the terms cancel, and the error
-  does not shrink with them. The first-order results were inside the bound on the
+  These measurements cover only the states and robots listed above.
+  Other robots, including ``h1_2`` and ``h2_plus``, were not measured.
+  Errors also occur on ordinary arm states. On an unloaded floating
+  robot the terms can cancel without a corresponding decrease in error. The first-order results were inside the bound on the
   test states. The step Hessian (``plant_step_hessian``) uses these same
   second derivatives and can inherit their error. The table measures
   ``fdsva_so`` only. For a slower accuracy check, float64 can reduce rounding

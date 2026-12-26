@@ -45,11 +45,13 @@ on the first tensor's device. This prevents truncation with integer inputs
 and extra rounding with mixed precision. Pass constant `dt`, `gravity` and
 `point` values where differentiation through them is unsupported. PyTorch
 now rejects live gradients there. Under a world load, pass velocities,
-controls and loads as tensors. Use `torch.stack` to combine tensors before
+controls and loads as tensors. Passing a list or tuple of tensors that
+carry gradients raises `NotImplementedError`. Use `torch.stack` to combine tensors before
 the call. Recheck gradients from earlier versions if those inputs depended
 on a variable you differentiated. For float64 JAX
 handles, enable x64 before registering or reloading the robot and keep it
-enabled during use, including for `armature_regressor`.
+enabled during use, including for `armature_regressor` and pullbacks.
+Calling a float64 handle with x64 disabled raises `RuntimeError`.
 A batch of states requires one control row per state. Calls that silently
 broadcast a single control row or a single joint value under a shared
 world load now raise an error.
@@ -66,7 +68,9 @@ world load now raise an error.
   apply to every velocity slot, including ones that started at zero.
 - If a previously accepted URDF now raises `URDFParseError`, repair the
   model and check for joints missing from the earlier build. On mimic
-  models, joint IDs include mimic joints.
+  models, joint IDs include mimic joints. Earlier bounds checks could
+  reject valid IDs and accept invalid ones. Check IDs against the rebuilt
+  model before reusing saved calls.
 - `set_transform_params` validates six entries per body, even when the
   configuration has a different width. Updates affect dynamics. End-effector
   kinematics still use the original geometry.
@@ -74,13 +78,13 @@ world load now raise an error.
   give the wrong derivative. See the [differentiation guide](docs/source/user_guide/python/differentiation.rst).
 
 **Known float32 limits.** Rounding can affect `fdsva_so` and the step
-Hessian at low torque. Near singular poses, `osc_inertia` can lose all
+Hessian even on ordinary states. Low torque can amplify the error. Near singular poses, `osc_inertia` can lose all
 useful digits. See the [measured limits](docs/source/api_reference/cuda_support_status.rst#known-limits)
 before relying on these quantities.
 
 **Generated code.** Non-exiting C++ wrappers keep errors per host thread
-and stop before copying stale results after a launch or synchronization
-failure. An unread error no longer suppresses a later successful result.
+and stop before copying results back after a failed input transfer,
+launch or kernel synchronization.
 Call `grid_consume_last_error()` on the calling thread after each wrapper
 call to check the first error since the last read. The internal
 `idsva_so_body_frame_inner` helper no longer takes a separate fourth
@@ -190,7 +194,9 @@ default. An explicit `target_jid=-1` now raises an error.
   `ArtifactIncompatibleError` and `get_robot` raises `StaleRobotError` before
   anything is loaded. Call `register_robot` again, or rebuild the artifact from
   its original inputs, then restart every process that loaded the old build.
-  Nothing in the store is deleted.
+  Nothing in the store is deleted. Private 0.7.8 builds made before
+  `workspace-slots-5` also need a rebuild. Those builds may copy stale
+  results or suppress a later successful call after an unread error.
 
   - Without a compiler, build the store with 0.7.8 on another machine for the
     same GPU architecture, copy the whole directory over, then upgrade.
