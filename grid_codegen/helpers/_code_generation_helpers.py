@@ -229,7 +229,7 @@ def gen_add_code_line(self, new_code_line, add_indent_after = False):
     # In generated void wrappers a failed launch or sync must stop before
     # copy-back. Keep the public macro usable in callers with other return types.
     if new_code_line == "gpuErrchkKernel();":
-        new_code_line += " if (grid_last_error() != cudaSuccess) { return; }"
+        new_code_line += " if (grid_error_count() != _errors_before) { return; }"
     self._append_code(self.indent_level * "    " + new_code_line + "\n")
     if add_indent_after:
         self.indent_level += 1
@@ -781,6 +781,7 @@ def gen_host_wrapper_head(self, name, func_def_start, func_def_end, kind_rule="d
     # GRID_GPUERRCHK_NO_EXIT, where gpuErrchk records the error and returns.
     host_name = func_def_start.split("(")[0].split()[-1]
     check = "grid_check_single_block" if host_name.endswith("_single_timing") else "grid_check_launch_shape"
+    self.gen_add_code_line("[[maybe_unused]] const unsigned _errors_before = grid_error_count();")
     self.gen_add_code_line(f'{{ const cudaError_t _shape = {check}("{host_name}", block_dimms); '
                            'if (_shape != cudaSuccess) { gpuErrchk(_shape); return; } }')
     return mjx_host

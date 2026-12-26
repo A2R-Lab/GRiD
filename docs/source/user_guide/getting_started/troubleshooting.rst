@@ -261,7 +261,10 @@ immediately after launch and check synchronization separately. A successful
 synchronization does not rule out an earlier launch failure. Discard the result
 if either check fails. With ``GRID_GPUERRCHK_NO_EXIT``, call
 ``grid_consume_last_error()`` on the same host thread after each
-generated wrapper call, before reading its output.
+generated wrapper call, before reading its output. The first unread error
+stays recorded, even if a later call succeeds. A successful call still
+writes its result. A new launch or synchronization failure stops that
+call before it copies results back to the host.
 
 Accumulation
 ------------

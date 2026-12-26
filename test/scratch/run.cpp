@@ -46,6 +46,19 @@ void check_errors(gridData<T> *d, robotModel<T> *model, cudaStream_t *streams) {
         forward_dynamics_parameter_gradient<T, false, GRID_DATA_ALL, false, TIER_LITE>(
             d, model, nullptr, -9.81, batch, dim3(batch), dim3(1), streams);
     };
+    // Leave the first launch error unread. It must neither suppress a healthy
+    // call nor hide a second failure of the same kind from the copy-back guard.
+    for (bool fail : {true, false, true}) {
+        d->h_dqdd_dpi[0] = -123;
+        d->d_dqdd_dpi[0] = 456;
+        emu::inject_launch = fail;
+        invoke();
+        assert(grid_last_error() == cudaErrorInvalidConfiguration);
+        assert((d->h_dqdd_dpi[0] == -123) == fail);
+    }
+    emu::inject_launch = false;
+    assert(grid_consume_last_error() == cudaErrorInvalidConfiguration);
+
     bool preserved = true;
     for (bool launch : {true, false}) {
         const auto before = emu::launches;

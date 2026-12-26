@@ -53,7 +53,9 @@ before relying on these quantities.
 
 **Generated code.** Non-exiting C++ wrappers keep errors per host thread
 and stop before copying stale results after a launch or synchronization
-failure. Read the error on the calling thread. The internal
+failure. An unread error no longer suppresses a later successful result.
+Call `grid_consume_last_error()` on the calling thread after each wrapper
+call to check the first error since the last read. The internal
 `idsva_so_body_frame_inner` helper no longer takes a separate fourth
 template argument for the backward totals. Its scratch must stay together.
 Small floating models now reserve space for all matrices in the MuJoCo

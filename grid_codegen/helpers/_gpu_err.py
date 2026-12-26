@@ -13,6 +13,9 @@ def gen_add_gpu_err(self):
     # gpuAssert exits first. `inline` + function-local static = one per-thread
     # copy across the per-algo TU split (ODR), same reason gpuAssert is inline.
     self.gen_add_code_line("__host__ inline cudaError_t* grid_last_error_slot(){ static thread_local cudaError_t e = cudaSuccess; return &e; }")
+    # The slot retains the first unread error. A wrapper must also notice a
+    # fresh failure when that slot is already occupied, even by the same code.
+    self.gen_add_code_line("__host__ inline unsigned &grid_error_count(){ static thread_local unsigned n = 0; return n; }")
     self.gen_add_code_line("__host__ inline cudaError_t grid_last_error(){ return *grid_last_error_slot(); }")
     self.gen_add_code_line("__host__ inline cudaError_t grid_consume_last_error(){ cudaError_t e = *grid_last_error_slot(); *grid_last_error_slot() = cudaSuccess; return e; }")
     # Default mode is FAIL-FAST (exit) — every direct consumer (bench runners,
@@ -30,6 +33,7 @@ def gen_add_gpu_err(self):
     # note that below we need to escape the \n and "" to get it to print to a string or file correctly
     self.gen_add_code_line("fprintf(stderr,\"GPUassert: %s %s %d\\n\", cudaGetErrorString(code), file, line);")
     self.gen_add_code_line("#ifdef GRID_GPUERRCHK_NO_EXIT")
+    self.gen_add_code_line("if (abort) { ++grid_error_count(); }")
     self.gen_add_code_line("if (abort && *grid_last_error_slot() == cudaSuccess){ *grid_last_error_slot() = code; }")
     # The runtime also keeps `code` until it is read, and the next launch check would report
     # it again on a healthy call. Only this error is cleared: another one is not ours.
