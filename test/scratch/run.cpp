@@ -57,12 +57,14 @@ void check_errors(gridData<T> *d, robotModel<T> *model, cudaStream_t *streams) {
     // Force a second caller to consume its own error between our record and read.
     gpuErrchk(cudaErrorInvalidConfiguration);
     cudaError_t other = cudaSuccess;
+    const auto count = grid_error_count();
     std::thread worker([&] {
         assert(grid_last_smem_refusal().need == 0);
         gpuErrchk(cudaErrorInvalidValue);
         other = grid_consume_last_error();
     });
     worker.join();
+    assert(grid_error_count() == count);
     const bool isolated = other == cudaErrorInvalidValue &&
                           grid_consume_last_error() == cudaErrorInvalidConfiguration;
     if (!isolated) fprintf(stderr, "caller error lost\n");
@@ -82,6 +84,11 @@ void check_errors(gridData<T> *d, robotModel<T> *model, cudaStream_t *streams) {
         assert((d->h_dqdd_dpi[0] == -123) == fail);
     }
     emu::inject_launch = false;
+    emu::inject_sync = true;
+    invoke();
+    assert(d->h_dqdd_dpi[0] == -123);
+    emu::inject_sync = false;
+    emu::sync_error = cudaSuccess;
     assert(grid_consume_last_error() == cudaErrorInvalidConfiguration);
 
     bool preserved = true;
@@ -107,6 +114,28 @@ void check_errors(gridData<T> *d, robotModel<T> *model, cudaStream_t *streams) {
     assert(isolated && preserved);
 }
 
+unsigned failures;
+// Drive the generated inventory, including timing and device-only forms.
+template<class Call>
+void exercise(const char *name, bool transfers, Call call) {
+    for (auto error : {cudaErrorInvalidValue, cudaErrorInvalidConfiguration, cudaErrorLaunchFailure, cudaSuccess}) {
+        if (!transfers && error == cudaErrorInvalidValue) continue;
+        emu::inject_input = error == cudaErrorInvalidValue;
+        emu::inject_launch = error == cudaErrorInvalidConfiguration;
+        emu::inject_sync = error == cudaErrorLaunchFailure;
+        const auto launches = emu::launches, outputs = emu::outputs;
+        call();
+        auto got = grid_consume_last_error();
+        emu::sync_error = cudaSuccess;
+        if (got != error || emu::launches != launches + !emu::inject_input ||
+            (emu::outputs != outputs) != (transfers && error == cudaSuccess)) {
+            fprintf(stderr, "bad wrapper %s error=%d got=%d launches=%zu copies=%zu\n",
+                    name, error, got, emu::launches-launches, emu::outputs-outputs);
+            ++failures;
+        }
+    }
+}
+
 int main() {
     auto *streams = init_grid_streams<T>();
     auto *model = init_robotModel<T>();
@@ -120,6 +149,8 @@ int main() {
     assert(emu::stride * emu::slots == emu::allocations.at(emu::workspace));
     for (int i = 0; i < batch * 3 * NUM_JOINTS; ++i) d->h_q_qd_u[i] = T(0.1 + i * 0.001);
     check_errors(d, model, streams);
+#include "inventory.inc"
+    assert(!failures);
     for (size_t gap : {emu::pad, size_t(0)}) {
         emu::gap = gap;
         tiers = 0;

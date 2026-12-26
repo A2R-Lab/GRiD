@@ -23,7 +23,7 @@ WINDOW = 1500    # characters after the launch or the call; a check further away
 def functions(text):
     """(name, body) of every top-level or namespace-level function, comments removed."""
     text = re.sub(r"/\*.*?\*/", "", re.sub(r"//[^\n]*", "", text), flags=re.S)
-    for match in re.finditer(r"\b(\w+)\s*\([^;{}]*\)\s*(?:const\s*)?\{", text):
+    for match in re.finditer(r"\b(\w+)\s*\([^;{}()]*\)\s*(?:const\s*)?\{", text):
         if match.group(1) in ("if", "constexpr", "for", "while", "switch", "catch"):
             continue
         depth, end = 1, match.end()
@@ -42,7 +42,15 @@ def problems(text):
             local = [w for w in re.findall(r"\b\w+\b", width) if re.search(rf"\b{w}\b\s*=\s*[^;]*clamp_threads", body)]
             if not ("clamp_threads" in width or local or re.fullmatch(r"\s*1\s*,\s*1\s*,\s*0\s*,\s*stream\s*", width)):
                 found.append(f"{name}: width is not clamped: {' '.join(width.split())[:80]}")
-            if CHECK.search(body[launch.end():][:WINDOW]):
+            before, after = body[:launch.start()], body[launch.end():]
+            if "_errors_before =" in body:
+                stop = "if (grid_error_count() != _errors_before) { return; }"
+                if "cudaMemcpyHostToDevice" in before and stop not in before.rsplit("cudaMemcpyHostToDevice", 1)[1]:
+                    found.append(f"{name}: unchecked input transfer")
+                if "gpuErrchkKernel(); " + stop not in after.split("cudaMemcpyDeviceToHost", 1)[0]:
+                    found.append(f"{name}: unchecked launch before copy or return")
+                continue
+            if CHECK.search(after[:WINDOW]):
                 continue
             # a helper that only launches: each caller checks
             callers = [(n, b[m.end():][:WINDOW]) for n, b in bodies if n != name for m in re.finditer(rf"\b{name}\b", b)]
@@ -59,6 +67,9 @@ def test_generated_host_launches(robot, tmp_path):
     # Every generated host launch must stop before copy-back on a new error.
     guards = [line for line in header.splitlines() if "gpuErrchkKernel();" in line]
     assert guards and all("if (grid_error_count() != _errors_before) { return; }" in line for line in guards)
+    names = [name for name, body in functions(header) if "_errors_before =" in body]
+    labels = re.findall(r'grid_check_(?:launch_shape|single_block)\("(\w+)"', header)
+    assert len(set(names)) == len(names) >= 93 and names == labels
     # The bindings rely on these four generated helpers for preflight.
     helpers = {name: body for name, body in functions(header) if name.endswith("_check_shared_memory")}
     assert len(helpers) == 4
@@ -80,3 +91,9 @@ def test_the_scan_sees_the_defects():
     assert problems(good) == (1, [])
     assert len(problems(good.replace("gpuErrchkKernel();", "cudaDeviceSynchronize();"))[1]) == 1
     assert len(problems(good.replace("grid_clamp_threads_for(k, w)", "w"))[1]) == 1
+
+def test_check_after_copy_is_too_late():
+    late = ("template <int N = sizeof(int)> void op(){ const unsigned _errors_before = grid_error_count(); "
+            "k<<<1, grid_clamp_threads_for(k, w)>>>(a); cudaMemcpy(h,d,n,cudaMemcpyDeviceToHost); "
+            "gpuErrchkKernel(); if (grid_error_count() != _errors_before) { return; } }")
+    assert problems(late) == (1, ["op: unchecked launch before copy or return"])

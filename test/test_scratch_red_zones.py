@@ -37,7 +37,32 @@ def instrument(header):
     return header
 
 
-def run_header(header, tmp_path, dtype):
+def inventory(header):
+    """Use the actual signatures. An unknown parameter or missed wrapper fails the test."""
+    pattern = (r"\n\s*template <([^\n]*)>\n\s*__host__\s+(?:inline )?void (\w+)"
+               r"\(([^)]*)\)\s*\{[^{}]*_errors_before =")
+    wrappers = re.findall(pattern, header)
+    assert len(wrappers) == header.count("_errors_before =") >= 120
+    types = dict(T="T", KIND="GRID_DATA_ALL", IT="IntegratorType::RK4", RESOURCE_TIER="1",
+                 USE_QDD_FLAG="false", USE_COMPRESSED_MEM="false", USE_QDD_MINV_FLAG="false",
+                 MUJOCO_OUTPUT="false")
+    for template, name, args in wrappers:
+        timing = name.endswith("_single_timing")
+        values = dict(hd_data="d", d_robotModel="model", d_f_ext="nullptr", gravity="T(-9.81)",
+                      dt="T(0.01)", num_timesteps="2", block_dimms="dim3(1)" if timing else "dim3(2)",
+                      thread_dimms="dim3(1)", streams="streams")
+
+        def render(parameters, mapping, optional=False):
+            return ", ".join(mapping[p.split("=")[0].split()[-1].lstrip("*")]
+                             for p in re.split(r",(?![^<>]*>)", parameters) if not optional or "=" not in p)
+
+        call = f"{name}<{render(template, types)}>({render(args, values, True)})"
+        transfers = "false" if name.endswith("_compute_only") else "true"
+        yield f'exercise("{name}", {transfers}, [&] {{ {call}; }});\n'
+
+
+def run_header(header, tmp_path, dtype, exhaustive=True):
+    (tmp_path / "inventory.inc").write_text("".join(inventory(header)) if exhaustive else "")
     (tmp_path / "grid.cuh").write_text(instrument(header))
     scalar = "double" if dtype == "float64" else "float"
     exe = tmp_path / "run"
@@ -58,13 +83,14 @@ def run_header(header, tmp_path, dtype):
 ])
 def test_generated_writes(robot, dtype, options, tmp_path, monkeypatch):
     options = options.copy()
+    exhaustive = robot == "iiwa14" or options == {"floating_base": True}
     if "target" in options:
         monkeypatch.setenv("GRID_CUDA_TARGET_SHARED_MEM_BYTES", str(options.pop("target")))
     urdf = robot_urdf(robot)
     plan = warm_robot(robot, str(urdf), plan_only="options", dtype=dtype, cuda_arch=120, **options)
     path = tmp_path / "grid.cuh"
     generate_grid_cuh(urdf, plan["code_options"], path)
-    run_header(path.read_text(), tmp_path, dtype)
+    run_header(path.read_text(), tmp_path, dtype, exhaustive)
 
 
 def test_detector_rejects_one_byte_writes(tmp_path):

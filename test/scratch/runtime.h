@@ -33,7 +33,8 @@ unsigned char *workspace;
 size_t stride, slots, bands[3], reserved, gap, launches, copies;
 std::map<void *, size_t> allocations;
 cudaError_t launch_error, sync_error, query_error;
-bool inject_launch, inject_sync;
+bool inject_launch, inject_sync, inject_input;
+size_t outputs;
 const unsigned char *base;
 std::vector<size_t> gaps;
 
@@ -130,8 +131,16 @@ cudaError_t cudaMalloc(void **p, size_t n) { return emu::alloc(p, n); }
 cudaError_t cudaMallocHost(void **p, size_t n) { return emu::alloc(p, n); }
 cudaError_t cudaFree(void *p) { if (p) { emu::allocations.erase(p); free(p); } return cudaSuccess; }
 cudaError_t cudaFreeHost(void *p) { return cudaFree(p); }
-cudaError_t cudaMemcpy(void *d, const void *s, size_t n, cudaMemcpyKind) { ++emu::copies; if (n) memmove(d, s, n); return cudaSuccess; }
-cudaError_t cudaMemcpyAsync(void *d, const void *s, size_t n, cudaMemcpyKind, cudaStream_t) { ++emu::copies; if (n) memmove(d, s, n); return cudaSuccess; }
+cudaError_t cudaMemcpy(void *d, const void *s, size_t n, cudaMemcpyKind kind) {
+    ++emu::copies;
+    if (kind == cudaMemcpyHostToDevice && emu::inject_input) return cudaErrorInvalidValue;
+    if (kind == cudaMemcpyDeviceToHost) ++emu::outputs;
+    if (n) memmove(d, s, n);
+    return cudaSuccess;
+}
+cudaError_t cudaMemcpyAsync(void *d, const void *s, size_t n, cudaMemcpyKind kind, cudaStream_t) {
+    return cudaMemcpy(d, s, n, kind);
+}
 cudaError_t cudaMemset(void *d, int v, size_t n) { memset(d, v, n); return cudaSuccess; }
 cudaError_t cudaMemsetAsync(void *d, int v, size_t n, cudaStream_t) { memset(d, v, n); return cudaSuccess; }
 cudaError_t cudaGetLastError(void) { auto e = emu::launch_error; emu::launch_error = cudaSuccess; return e; }
