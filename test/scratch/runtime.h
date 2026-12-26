@@ -58,7 +58,11 @@ struct Off {
         logical += n;
         if (base == dyn) {
             assert(logical <= reserved && physical + gap <= sizeof dyn);
-            if (gap) gaps.push_back(physical);
+            if (gap) {
+                // A second layout may reuse storage written by the first.
+                memset(dyn + physical, poison, gap);
+                gaps.push_back(physical);
+            }
             physical += gap;
         }
         return *this;

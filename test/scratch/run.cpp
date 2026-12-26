@@ -5,11 +5,22 @@ using namespace grid;
 using T = SCALAR;
 constexpr int batch = 5;
 
+unsigned tiers;
+
 template<int tier>
 void run(gridData<T> *d, robotModel<T> *model, cudaStream_t *streams) {
     // Five states, three slots. All three tiers exercise the same wrapper API.
     const dim3 grid(batch), threads(1);
+    tiers |= 1u << tier;
     const auto before = emu::launches;
+    aba<T, GRID_DATA_ALL, false, tier>(
+        d, model, nullptr, -9.81, batch, grid, threads, streams);
+#if GRID_RBD_WITH_MUJOCO
+    fdsva_so<T, GRID_DATA_ALL, true, tier>(
+        d, model, nullptr, -9.81, batch, grid, threads, streams);
+#endif
+    frame_acceleration<T, false, GRID_DATA_ALL, false, tier>(
+        d, model, batch, grid, threads, streams);
     inverse_dynamics<T, false, false, GRID_DATA_ALL, false, tier>(
         d, model, nullptr, -9.81, batch, grid, threads, streams);
     idsva_so<T, GRID_DATA_ALL, false, tier>(
@@ -18,7 +29,7 @@ void run(gridData<T> *d, robotModel<T> *model, cudaStream_t *streams) {
         d, model, nullptr, -9.81, batch, grid, threads, streams);
     integrator_gradient<T, IntegratorType::RK4, GRID_DATA_ALL, false, tier>(
         d, model, nullptr, -9.81, 0.01, batch, grid, threads, streams);
-    assert(grid_consume_last_error() == cudaSuccess && emu::launches >= before + 4);
+    assert(grid_consume_last_error() == cudaSuccess && emu::launches >= before + 6);
 }
 
 void check_errors(gridData<T> *d, robotModel<T> *model, cudaStream_t *streams) {
@@ -26,6 +37,8 @@ void check_errors(gridData<T> *d, robotModel<T> *model, cudaStream_t *streams) {
         const auto error = grid_check_dynamic_shared_memory_bytes("boundary", size);
         assert(error == (size <= 101376 ? cudaSuccess : cudaErrorInvalidConfiguration));
     }
+    const auto refusal = grid_last_smem_refusal();
+    assert(refusal.need == 101377 && refusal.limit == 101376);
     emu::query_error = cudaErrorInvalidDevice;
     assert(grid_check_dynamic_shared_memory_bytes("query", 1) == cudaErrorInvalidDevice);
     emu::query_error = cudaSuccess;
@@ -34,6 +47,7 @@ void check_errors(gridData<T> *d, robotModel<T> *model, cudaStream_t *streams) {
     gpuErrchk(cudaErrorInvalidConfiguration);
     cudaError_t other = cudaSuccess;
     std::thread worker([&] {
+        assert(grid_last_smem_refusal().need == 0);
         gpuErrchk(cudaErrorInvalidValue);
         other = grid_consume_last_error();
     });
@@ -97,8 +111,10 @@ int main() {
     check_errors(d, model, streams);
     for (size_t gap : {emu::pad, size_t(0)}) {
         emu::gap = gap;
+        tiers = 0;
         run<0>(d, model, streams);
         run<1>(d, model, streams);
         run<2>(d, model, streams);
+        assert(tiers == 7);
     }
 }

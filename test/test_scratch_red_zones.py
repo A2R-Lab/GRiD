@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 
 import pytest
@@ -52,11 +53,26 @@ def run_header(header, tmp_path, dtype):
     ("go2", "float64", {}),  # fixed base selects the body-frame cold-block spill
     ("go2", "float64", {"runtime_transform": True}),
     ("go2", "float64", {"floating_base": True}),
+    ("go2", "float64", {"floating_base": True, "target": 35232}),  # world-frame cold spill
     ("fr3", "float64", {"enable_tool": True}),
 ])
-def test_generated_writes(robot, dtype, options, tmp_path):
+def test_generated_writes(robot, dtype, options, tmp_path, monkeypatch):
+    options = options.copy()
+    if "target" in options:
+        monkeypatch.setenv("GRID_CUDA_TARGET_SHARED_MEM_BYTES", str(options.pop("target")))
     urdf = robot_urdf(robot)
     plan = warm_robot(robot, str(urdf), plan_only="options", dtype=dtype, cuda_arch=120, **options)
     path = tmp_path / "grid.cuh"
     generate_grid_cuh(urdf, plan["code_options"], path)
     run_header(path.read_text(), tmp_path, dtype)
+
+
+def test_detector_rejects_one_byte_writes(tmp_path):
+    """Use real block setup and teardown, including first and last workspace pads."""
+    exe = tmp_path / "corrupt"
+    subprocess.run(["g++", "-std=c++17", "-I", STUB, STUB / "corrupt.cpp", "-o", exe], check=True)
+    for i, region in enumerate(["scratch gap", "dynamic reservation", "allocation tail",
+                                "foreign workspace slot", *["workspace band"] * 3]):
+        result = subprocess.run([exe, str(i)], cwd=tmp_path, capture_output=True, text=True, timeout=10)
+        assert result.returncode == -signal.SIGABRT, (region, result)
+        assert result.stderr.strip() == f"launch 1 wrote 1 bytes into {region}"
