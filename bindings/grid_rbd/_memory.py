@@ -116,10 +116,19 @@ def wrapper_allocations(template, scope, macros, max_batch):
         target = target.lstrip("&")
         after = text[site.start():text.index("\n}", site.start())]
         local = scope.child(kMaxBatch=max_batch, batch=max_batch)
-        for m in re.finditer(r"const (?:int|size_t) \w+ = [^;]+;", body):
-            local.declare(m[0])
         # Pointer tests ask whether the buffer exists already. The others decide if it ever does.
         tests = [t.strip() for cond in _open_conditions(body) for t in cond.split("&&")]
+        # Trace dependencies backwards, then evaluate in declaration order. Launch-only
+        # constants can refer to CUDA helpers outside the allocation evaluator's scope.
+        needed = set(re.findall(r"\w+", " ".join([size, *tests])))
+        declarations = []
+        for m in reversed(list(re.finditer(r"const (?:int|size_t) (\w+) = ([^;]+);", body))):
+            if m[1] in needed:
+                declarations.append(m[0])
+                needed.remove(m[1])
+                needed.update(re.findall(r"\w+", m[2]))
+        for declaration in reversed(declarations):
+            local.declare(declaration)
         if not all(local.truth(t) for t in tests if "nullptr" not in t and not t.startswith("!d_")):
             continue
         published = re.search(r"g_plant\.(\w+) = " + re.escape(target) + ";", after)

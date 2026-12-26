@@ -603,6 +603,27 @@ def test_recorder_lines_keep_only_what_is_still_held():
     assert released == [("pageable", 4), ("device", 8)]
 
 
+def test_wrapper_only_evaluates_constants_needed_by_allocations():
+    template = """void call() {
+    const size_t smem = launch_only<T>();
+    const int n = 3;
+    const size_t bytes = n * sizeof(T);
+    const int active = 1;
+    if (active) {
+        cudaMalloc(&buf, bytes);
+        cudaFree(buf);
+    }
+}"""
+    scope = memory_plan.Scope(4)
+    assert _memory.wrapper_allocations(template, scope, {}, 1)[0]["bytes"] == 12
+    # Unknown expressions must still fail when an allocation depends on them.
+    for changed in ("bytes = smem", "active = smem"):
+        name = changed.split()[0]
+        broken = re.sub(name + r" = [^;]+", changed, template)
+        with pytest.raises(KeyError, match="launch_only"):
+            _memory.wrapper_allocations(broken, scope, {}, 1)
+
+
 def test_every_wrapper_allocation_is_found():
     """With every feature on, each cudaMalloc of the template is one reported site."""
     template = (REPO / "bindings/grid_rbd/wrapper_template.cu").read_text()
