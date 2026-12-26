@@ -126,6 +126,10 @@ def test_torch_constants_cannot_silently_drop_a_gradient(key):
     h, _ = _framework_handle("torch")
     q = torch.zeros((1, NQ))
     load = torch.zeros((1, 6 * BODIES))
+    def unexpected(*args, **kwargs):
+        pytest.fail(f"dispatched with live {key}")
+
+    h._world_force_pin = h._fns_for = unexpected
     value = torch.tensor(0.01, requires_grad=True)
     opts = {key: value.expand(BODIES, 3) if key == "point" else value}
     if key != "dt":
@@ -240,3 +244,58 @@ def test_jax_runtime_transform_preserves_double_translation():
         for fn in (h.end_effector_pose_runtime, h.end_effector_pose_gradient_runtime):
             fn(tensor(np.zeros((1, NQ))), ee_offsets=[[translation, 0, 0]])
     assert seen == [translation, translation]
+
+
+def test_torch_host_inputs_preserve_double_values():
+    torch = pytest.importorskip("torch")
+    h, _ = _framework_handle("torch")
+    h._base.dtype = "float64"
+    h._base.f_ext_gradient = lambda q, **kw: q
+    q = torch.full((1, NQ), 1 + 2.0**-32, dtype=torch.float64)
+    assert torch.equal(h.f_ext_gradient(q), q)
+
+
+def test_world_control_and_shared_load_keep_values_and_gradients():
+    torch = pytest.importorskip("torch")
+    h, _ = _framework_handle("torch")
+    h._base.dtype = "float64"
+    # Identity dynamics and a known wrench map isolate the composition.
+    h.forward_dynamics = lambda q, v, u, **kw: u
+    h._world_force_pin = lambda q, rows, points: rows[..., :NQ]
+    u = torch.full((2, NQ), 1 + 2.0**-32, dtype=torch.float64, requires_grad=True)
+    load = torch.ones((1, 6 * BODIES), dtype=u.dtype, requires_grad=True)
+    q = torch.zeros_like(u)
+    result = h._world_value("forward_dynamics", (q, q, u), -9.81, load, None, "mujoco")
+    assert torch.equal(result, u + 1)
+    result.sum().backward()
+    assert u.grad is not None and torch.equal(u.grad, torch.ones_like(u))
+    assert torch.equal(load.grad[:, :NQ], torch.full_like(load[:, :NQ], 2))
+    assert not load.grad[:, NQ:].any()
+
+
+def test_mujoco_root_force_rotates_from_body_to_world():
+    torch = pytest.importorskip("torch")
+    h, _ = _framework_handle("torch")
+    h._base.floating_base = True
+    h._base._runner = SimpleNamespace(has_inverse_dynamics_mujoco=True)
+    h._world_force_pin = lambda q, rows, points: rows[..., :6]
+    # A positive quarter turn about z maps body +y to world -x.
+    q = torch.tensor([[0., 0., 0., 1., 0., 0., 1.]], dtype=torch.float64)
+    load = torch.zeros((1, 6 * BODIES), dtype=q.dtype)
+    load[0, 1] = 1
+    force = h._world_force(q, load, None, "mujoco")
+    np.testing.assert_allclose(force.numpy(), [[-1, 0, 0, 0, 0, 0]], atol=1e-15, rtol=0)
+
+
+def test_jax_refuses_oversized_batch_and_traced_point_before_dispatch():
+    jax = pytest.importorskip("jax")
+    h, tensor = _framework_handle("jax")
+    q = tensor(np.zeros((h.max_batch + 1, NQ), np.float32))
+    h._differentiable = lambda *_: pytest.fail("dispatched above max_batch")
+    with pytest.raises(ValueError, match="max_batch"):
+        h.forward_dynamics(q, q, q)
+    # Slice outside the trace so only point can trigger the check.
+    q = q[:1]
+    with pytest.raises(NotImplementedError, match="concrete arrays"):
+        jax.make_jaxpr(lambda point: h.xfrc_gradient(q, point=point))(tensor(np.zeros((BODIES, 3))))
+    assert h._base.seen == []
