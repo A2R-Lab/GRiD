@@ -164,9 +164,18 @@ def test_context_without_a_visible_gpu_explains_sm_zero(library):
     ("#error unsupported GNU version!", "host compiler"),
     ("ld: No space left on device", "Free space"),
     ("Killed", "GRID_RBD_BUILD_JOBS=1"),
+    ("nvcc error: 'cicc' died due to signal 9 (Kill signal)", "GRID_RBD_BUILD_JOBS=1"),
 ])
 def test_build_remedy_matches_diagnostic(log, hint):
     assert hint in _compile._build_hint(log)
+
+
+def test_compiler_exit_and_link_remedies():
+    assert "GRID_RBD_BUILD_JOBS=1" in _compile._build_hint("", rc=137)
+    assert "GRID_RBD_BUILD_JOBS=1" in _compile._build_hint("", rc=-9)
+    assert "force_rebuild=True" in _compile._build_hint("ld: wrapper.o: file truncated", linking=True)
+    assert "Free space" in _compile._build_hint("ld: No space left on device", linking=True)
+    assert "GRID_RBD_BUILD_JOBS" not in _compile._build_hint("signal 11")
 
 
 def test_other_errors_of_that_range_list_context_creation_as_a_stage(library):

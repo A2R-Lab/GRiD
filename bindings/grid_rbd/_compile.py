@@ -853,15 +853,18 @@ def _unit_object_key(unit: Path, source_dir: Path, compile_cmd: list[str], *, ho
     return h.hexdigest()
 
 
-def _build_hint(log: str) -> str:
+def _build_hint(log: str, *, rc: int = 0, linking: bool = False) -> str:
     if "No space left on device" in log:
         return "Free space in the cache and temporary directory, then retry to reuse completed objects."
     if "Unsupported gpu architecture" in log:
         return "Use a CUDA toolkit that supports the requested GPU architecture."
     if "unsupported GNU version" in log:
         return "Select a host compiler supported by this CUDA toolkit."
-    if "out of memory" in log.lower() or "Killed" in log or "internal compiler error" in log.lower():
+    if (rc in (-9, 137) or re.search(r"\bsignal 9\b", log) or "Killed" in log
+            or "out of memory" in log.lower() or "internal compiler error" in log.lower()):
         return "Try fewer parallel units (GRID_RBD_BUILD_JOBS=1) or a smaller algorithm_list."
+    if linking:
+        return "Check the linker log below. For a damaged cached object, retry with force_rebuild=True."
     return "Check the build log below."
 
 
@@ -969,7 +972,7 @@ def _build_units(cmd: list[str], source_dir: Path, out_so: Path, arch: str,
     if failed:
         obj, rc, out = failed[0]
         raise RuntimeError(f"The CUDA compiler failed (nvcc exit {rc}) while building the {obj.stem} part of this robot's library. "
-                           f"{_build_hint(out)}\n{out}")
+                           f"{_build_hint(out, rc=rc)}\n{out}")
     objs = [str(obj) for obj, _, _, _ in results]
     link = [nvcc, "--shared", "-o", str(out_so)] + objs + link_flags
     t0 = time.monotonic()
@@ -981,7 +984,7 @@ def _build_units(cmd: list[str], source_dir: Path, out_so: Path, arch: str,
     if r.returncode != 0:
         log = log_path.read_text()
         raise RuntimeError(f"The CUDA linker failed (nvcc exit {r.returncode}) while producing this robot's library. "
-                           f"{_build_hint(log)}\n{log}")
+                           f"{_build_hint(log, rc=r.returncode, linking=True)}\n{log}")
     for obj in objs:   # uncached objects: keep the store entry lean
         if object_cache_dir is None or Path(obj).parent != object_cache_dir:
             Path(obj).unlink(missing_ok=True)
