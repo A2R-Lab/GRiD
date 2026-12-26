@@ -55,7 +55,17 @@ def problems(text):
 def test_generated_host_launches(robot, tmp_path):
     with contextlib.redirect_stdout(io.StringIO()):
         GRiDCodeGenerator(URDFParser().parse(str(robot_urdf(robot)))).gen_all_code(output_path=str(tmp_path / "grid.cuh"))
-    launches, found = problems((tmp_path / "grid.cuh").read_text())
+    header = (tmp_path / "grid.cuh").read_text()
+    # Every generated host launch must stop before copy-back on a new error.
+    guards = [line for line in header.splitlines() if "gpuErrchkKernel();" in line]
+    assert guards and all("if (grid_error_count() != _errors_before) { return; }" in line for line in guards)
+    # The bindings rely on these four generated helpers for preflight.
+    helpers = {name: body for name, body in functions(header) if name.endswith("_check_shared_memory")}
+    assert len(helpers) == 4
+    for name, body in helpers.items():
+        op = name.removesuffix("_check_shared_memory")
+        assert f'return grid::grid_check_dynamic_shared_memory_bytes("{op} (full shared)", {op.upper()}_DYNAMIC_SHARED_MEM_BYTES<T>());' in body
+    launches, found = problems(header)
     assert launches > 100 and found == []
 
 
