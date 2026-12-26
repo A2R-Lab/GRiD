@@ -49,6 +49,7 @@ def run_header(header, tmp_path, dtype):
 
 @pytest.mark.parametrize("robot,dtype,options", [
     ("iiwa14", "float32", {}),
+    ("go2", "float64", {}),  # fixed base selects the body-frame cold-block spill
     ("go2", "float64", {"runtime_transform": True}),
     ("go2", "float64", {"floating_base": True}),
     ("fr3", "float64", {"enable_tool": True}),
