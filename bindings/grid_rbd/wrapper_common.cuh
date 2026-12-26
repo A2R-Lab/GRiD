@@ -108,8 +108,6 @@ static inline int grid_rbd_rc(cudaError_t e) {
 #include <string>
 static inline std::string grid_rbd_launch_refusal(const char *ksym, cudaError_t e, size_t smem) {
     std::string m = std::string(ksym) + " launch failed: " + cudaGetErrorName(e);
-    if (std::string(ksym) == "plant_step_gradient" && e == cudaErrorInvalidConfiguration)
-        m += ". Try integrator_gradient if its tier fits this GPU";
     size_t limit = 0;
     if (smem > 0 && grid::grid_get_max_dynamic_shared_memory_bytes(&limit) == cudaSuccess && smem > limit)
         m += ": the kernel needs " + std::to_string(smem) + " bytes of shared memory per block and this GPU allows "
@@ -120,6 +118,8 @@ static inline std::string grid_rbd_launch_refusal(const char *ksym, cudaError_t 
         m += ": the driver could not reserve memory for the launch, usually the kernel's thread stacks, which it "
              "sizes for every thread the GPU can run and not for the block, so set_threads_per_block(n) does not "
              "help. Free device memory and call again";
+    if (std::string(ksym) == "plant_step_gradient" && e == cudaErrorInvalidConfiguration)
+        m += ". Try integrator_gradient if its tier fits this GPU";
     return m;
 }
 static inline size_t grid_rbd_smem_asked() { return 0; }

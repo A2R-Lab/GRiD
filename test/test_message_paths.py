@@ -430,6 +430,9 @@ def test_reported_capacity_reaches_both_decoder_paths(tmp_path):
     step = _failure(library, 209, lambda h: h.plant_step_gradient(X, STATE, 0.01))
     assert "integrator_gradient(q, qd, u, dt)" in step
     other = _failure(library, 109, lambda h: h.integrator_gradient(STATE, STATE, STATE, 0.01))
+    assert "resource tier" in other
+    assert "no resource tiers" in step
     for message in (step, other):
         assert "191952 bytes" in message and "allows 101376" in message
+        assert "float32" in message and "precision" in message
         assert "lower the threads" not in message

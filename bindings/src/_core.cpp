@@ -2126,7 +2126,10 @@ public:
                 if (std::strncmp(fn, "plant_step_gradient", 19) == 0)
                     m += "This kernel has no resource tiers. Try integrator_gradient(q, qd, u, dt) "
                          "for the same matrices if its tier fits. ";
-                return m + "Use a device with sufficient shared memory or a smaller model.)";
+                else
+                    m += "Where supported, rebuild with a resource tier that fits. ";
+                return m + "For a double-precision build, float32 may fit if its precision is adequate. "
+                           "Otherwise use a device with sufficient shared memory or a smaller model.)";
             }
         }
         if (rc == 1)
