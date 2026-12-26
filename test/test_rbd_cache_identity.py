@@ -354,6 +354,22 @@ def test_build_plan_is_read_only_and_tracks_the_cache(stubs):
     assert (stubs.generate_calls, stubs.compile_calls) == (1, 1)
 
 
+def test_deployed_store_without_file_lock_support(stubs, monkeypatch):
+    import errno
+    import fcntl
+
+    _, so, _ = _warm(stubs)
+
+    def unavailable(fd, operation):
+        raise OSError(errno.ENOLCK, "locks unavailable")
+
+    monkeypatch.setattr(fcntl, "flock", unavailable)
+    assert _warm(stubs, plan_only=True)["cached"]
+    assert _get(stubs, monkeypatch).so_path == str(so)
+    with pytest.raises(OSError, match="locks unavailable"):
+        _warm(stubs)
+
+
 def test_precompile_numpy_builds_without_a_handle(stubs, monkeypatch):
     def _no_handle(*a, **k):
         raise AssertionError("precompile(backends=['numpy']) must not construct a RobotHandle")

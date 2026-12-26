@@ -75,18 +75,26 @@ def entry_lock(entry: Path, *, read_only=False, shared=False):
     # Lock inode lives outside the replaceable entry and is never unlinked.
     locks = entry.parent / ".locks"
     path = locks / (entry.name + ".lock")
-    if read_only:
+    # Deployed snapshots can omit lock files or live on a filesystem without
+    # flock. Never fall back for writers, contention, or errors in the body.
+    unsupported = (errno.ENOLCK, errno.ENOSYS, errno.EOPNOTSUPP)
+    if not read_only:
+        locks.mkdir(parents=True, exist_ok=True)
+    try:
+        handle = path.open("r" if read_only else "a+")
+    except OSError as exc:
+        if not read_only or exc.errno not in (errno.ENOENT, *unsupported):
+            raise
+        yield
+        return
+    with handle as lock:
         try:
-            handle = path.open("r")
-        except FileNotFoundError:
-            # A deployed snapshot may omit the lock directory altogether.
+            fcntl.flock(lock.fileno(), fcntl.LOCK_SH if read_only or shared else fcntl.LOCK_EX)
+        except OSError as exc:
+            if not read_only or exc.errno not in unsupported:
+                raise
             yield
             return
-    else:
-        locks.mkdir(parents=True, exist_ok=True)
-        handle = path.open("a+")
-    with handle as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_SH if read_only or shared else fcntl.LOCK_EX)
         try:
             yield
         finally:

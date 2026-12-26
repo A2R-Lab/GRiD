@@ -88,6 +88,13 @@ On a runtime-only machine, deploy the rebuilt cache from the build host.
 While an older GRiD release still uses a store, keep a separate one for the new
 release, or a copy: a rebuild points the name at a build the older release refuses.
 
+A read-only deployment can use a snapshot without lock files or on a file
+system without file locking. Never update a deployed snapshot in place.
+Build a separate store and switch to it when the build is complete. Even on
+a file system with locks, a named load during a rebuild can report a stale
+registration. Retry after the rebuild finishes. Run cache cleanup only when
+no builds are in progress.
+
 .. _compile-on-first-use:
 
 A first build prints one ``WARNING`` on the ``grid_rbd`` logger with the robot,
