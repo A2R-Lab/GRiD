@@ -282,6 +282,17 @@ def test_world_control_and_shared_load_keep_values_and_gradients():
     assert torch.equal(load.grad[:, :NQ], torch.full_like(load[:, :NQ], 2))
     assert not load.grad[:, NQ:].any()
 
+    # torch.as_tensor on a sequence of live scalars silently strips autograd.
+    # Keep ordinary arrays and tensors usable, including a broadcast load.
+    for convert, tensor in ((h._world_rows, load), (lambda q, v: h._surface_array(v, q), u)):
+        with pytest.raises(NotImplementedError, match="stack"):
+            convert(q, [list(row) for row in tensor])
+        with torch.no_grad(), torch.autograd.forward_ad.dual_level():
+            dual = torch.autograd.forward_ad.make_dual(tensor, torch.ones_like(tensor))
+            with pytest.raises(NotImplementedError, match="Forward-mode"):
+                convert(q, [tuple(row) for row in dual])
+            assert torch.equal(convert(q, tensor.tolist()), convert(q, tensor))
+
 
 def test_mujoco_root_force_rotates_from_body_to_world():
     torch = pytest.importorskip("torch")

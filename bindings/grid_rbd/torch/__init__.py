@@ -879,6 +879,9 @@ class TorchRobotHandle(BaseDelegateMixin):
 
     def _surface_array(self, value, like):
         torch = _require_torch()
+        if isinstance(value, (list, tuple)) and _live_gradient_input((value,)) is not None:
+            raise NotImplementedError(
+                "A sequence of tensors would lose gradients. Use torch.stack to pass one tensor.")
         return torch.as_tensor(value, dtype=like.dtype, device=like.device).contiguous()
 
     # ─── world-fixed load: this surface's operators (see BaseDelegateMixin) ──
@@ -889,8 +892,7 @@ class TorchRobotHandle(BaseDelegateMixin):
         return q.contiguous()
 
     def _world_rows(self, q, xfrc):
-        torch = _require_torch()
-        return self._prep_f_ext(q, torch.as_tensor(xfrc, dtype=q.dtype, device=q.device))
+        return self._prep_f_ext(q, self._surface_array(xfrc, q))
 
     def _world_points(self, q, point):
         torch = _require_torch()
