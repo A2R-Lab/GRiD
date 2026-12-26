@@ -234,3 +234,37 @@ def test_repair_holds_lock_while_displacing_damage(tmp_path, monkeypatch):
     first = _cache.publish_entry(_stage(tmp_path, "first"), entry, "robot.so")
     second = _cache.publish_entry(_stage(tmp_path, "second"), entry, "robot.so")
     assert checked == [entry] and first == second == {"value": "first"}
+
+
+@pytest.mark.parametrize("code", [errno.ENOLCK, errno.ENOSYS, errno.EOPNOTSUPP, errno.EIO, errno.EAGAIN])
+@pytest.mark.parametrize("mode", [{}, {"shared": True}, {"read_only": True}], ids=["exclusive", "shared", "reader"])
+def test_only_immutable_readers_can_tolerate_missing_flock(tmp_path, monkeypatch, code, mode):
+    import fcntl
+    entry = tmp_path / "entry"
+    with _store.entry_lock(entry):
+        pass
+
+    def fail(fd, op):
+        assert op == (fcntl.LOCK_SH if mode else fcntl.LOCK_EX)
+        raise OSError(code, "flock")
+
+    monkeypatch.setattr(fcntl, "flock", fail)
+    if mode.get("read_only") and code in (errno.ENOLCK, errno.ENOSYS, errno.EOPNOTSUPP):
+        with _store.entry_lock(entry, **mode):
+            return
+    with pytest.raises(OSError, match="flock"):
+        with _store.entry_lock(entry, **mode):
+            pytest.fail("entered without lock")
+
+
+@pytest.mark.parametrize("code", [errno.ENOSYS, errno.EACCES, errno.EIO, errno.ENOTDIR])
+def test_reader_open_failure_and_body_errors(tmp_path, monkeypatch, code):
+    entry = tmp_path / "entry"
+
+    def fail(*args):
+        raise OSError(code, "open lock")
+
+    monkeypatch.setattr(type(entry), "open", fail)
+    with pytest.raises(OSError, match="body" if code == errno.ENOSYS else "open lock"):
+        with _store.entry_lock(entry, read_only=True):
+            raise OSError(errno.ENOSYS, "body")

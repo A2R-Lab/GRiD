@@ -119,6 +119,7 @@ unsigned failures;
 template<class Call>
 void exercise(const char *name, bool transfers, Call call) {
     for (auto error : {cudaErrorInvalidValue, cudaErrorInvalidConfiguration, cudaErrorLaunchFailure, cudaSuccess}) {
+        if (emu::gap && error != cudaSuccess) continue;
         if (!transfers && error == cudaErrorInvalidValue) continue;
         emu::inject_input = error == cudaErrorInvalidValue;
         emu::inject_launch = error == cudaErrorInvalidConfiguration;
@@ -149,10 +150,23 @@ int main() {
     assert(emu::stride * emu::slots == emu::allocations.at(emu::workspace));
     for (int i = 0; i < batch * 3 * NUM_JOINTS; ++i) d->h_q_qd_u[i] = T(0.1 + i * 0.001);
     check_errors(d, model, streams);
-#include "inventory.inc"
-    assert(!failures);
+
     for (size_t gap : {emu::pad, size_t(0)}) {
         emu::gap = gap;
+#include "inventory.inc"
+        assert(!failures);
+#ifdef GRID_HAS_CONTACT_FRAMES
+        // Use the binding kernel and its actual reservation, with more states than slots.
+        const T contacts[batch * 6 * NUM_CONTACT_FRAMES]{};
+        for (emu::Run block(3, 1, F_EXT_CONTACT_DYNAMIC_SHARED_MEM_BYTES<T>()); block.next();)
+            grid_rbd_contact_fext_kernel(d->d_q_qd_u, 3 * NUM_JOINTS, contacts, model, d->d_workspace, d->d_f_ext, batch);
+        constexpr int nx = NUM_JOINTS + NUM_VEL;
+        T *next = nullptr;
+        assert(cudaMalloc((void **)&next, batch * nx * sizeof(T)) == cudaSuccess);
+        for (emu::Run block(3, 1, grid_plant::PLANT_STEP_DYNAMIC_SHARED_MEM_BYTES<T>()); block.next();)
+            grid_plant::plant_step_kernel<T>(next, d->d_q_qd_u, d->d_q, nx, NUM_VEL, model, nullptr, T(-9.81), T(0.01), batch);
+        cudaFree(next);
+#endif
         tiers = 0;
         run<0>(d, model, streams);
         run<1>(d, model, streams);

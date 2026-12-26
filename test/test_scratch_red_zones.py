@@ -63,6 +63,11 @@ def inventory(header):
 
 def run_header(header, tmp_path, dtype, exhaustive=True):
     (tmp_path / "inventory.inc").write_text("".join(inventory(header)) if exhaustive else "")
+    if "#define GRID_HAS_CONTACT_FRAMES" in header:
+        wrapper = (ROOT / "bindings/grid_rbd/wrapper_template.cu").read_text()
+        start = wrapper.index("__device__ __noinline__ void grid_rbd_contact_fext_state")
+        end = wrapper.index('extern "C" int grid_rbd_contact_fext(', start)
+        header += "\nusing T = SCALAR;\n" + wrapper[start:end]
     (tmp_path / "grid.cuh").write_text(instrument(header))
     scalar = "double" if dtype == "float64" else "float"
     exe = tmp_path / "run"
@@ -80,10 +85,11 @@ def run_header(header, tmp_path, dtype, exhaustive=True):
     ("go2", "float64", {"floating_base": True}),
     ("go2", "float64", {"floating_base": True, "target": 35232}),  # world-frame cold spill
     ("fr3", "float64", {"enable_tool": True}),
+    ("iiwa14", "float32", {"contact_frames": ["iiwa_joint_ee"]}),
 ])
 def test_generated_writes(robot, dtype, options, tmp_path, monkeypatch):
     options = options.copy()
-    exhaustive = robot == "iiwa14" or options == {"floating_base": True}
+    exhaustive = robot == "iiwa14" and not options or options == {"floating_base": True}
     if "target" in options:
         monkeypatch.setenv("GRID_CUDA_TARGET_SHARED_MEM_BYTES", str(options.pop("target")))
     urdf = robot_urdf(robot)

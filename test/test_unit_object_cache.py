@@ -315,3 +315,20 @@ def test_build_reports_actual_units_after_link_in_callers_context(env):
         _build(src, objects, reuse=False)
     assert outer == [(3, 0), (1, 2), (3, 0)]
     assert inner == [(0, 3)]
+
+
+@pytest.mark.parametrize("link,rc", [(False, 1), (False, -9), (True, 1)])
+def test_build_advice_at_failure_site(env, monkeypatch, link, rc):
+    from types import SimpleNamespace
+    fake, src, objects = env
+
+    def fail(cmd, **kwargs):
+        if ("-c" not in cmd) == link:
+            return SimpleNamespace(returncode=rc)
+        return fake(cmd, **kwargs)
+
+    monkeypatch.setattr(_compile.subprocess, "run", fail)
+    with pytest.raises(RuntimeError, match="linker failed" if link else "compiler failed") as raised:
+        _build(src, objects)
+    assert ("force_rebuild=True" in str(raised.value)) == link
+    assert ("GRID_RBD_BUILD_JOBS=1" in str(raised.value)) == (rc == -9)

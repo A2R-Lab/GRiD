@@ -287,6 +287,8 @@ def test_world_control_and_shared_load_keep_values_and_gradients():
     for convert, tensor in ((h._world_rows, load), (lambda q, v: h._surface_array(v, q), u)):
         with pytest.raises(NotImplementedError, match="stack"):
             convert(q, [list(row) for row in tensor])
+        with pytest.raises(NotImplementedError, match="stack"):
+            convert(q, tuple(tuple(row) for row in tensor))
         with torch.no_grad(), torch.autograd.forward_ad.dual_level():
             dual = torch.autograd.forward_ad.make_dual(tensor, torch.ones_like(tensor))
             with pytest.raises(NotImplementedError, match="Forward-mode"):
@@ -361,3 +363,32 @@ def test_jax_pullback_rechecks_precision_before_native_call(monkeypatch, method,
         for actual, ref in zip(pullback(cotangent), expected, strict=True):
             assert actual.dtype == dtype and np.array_equal(actual, ref)
         assert len(calls) > before
+
+
+@pytest.mark.parametrize("backend", ["torch", "jax"])
+def test_host_configuration_width_differs_from_velocity_width(backend):
+    h, tensor = _framework_handle(backend)
+    h._base.num_vel = NQ - 1
+    h._base.floating_base = True
+    _call(h, "f_ext_gradient", tensor(np.zeros((1, NQ), np.float32)), tensor)
+    with pytest.raises(ValueError, match="shape"):
+        _call(h, "f_ext_gradient", tensor(np.zeros((1, NQ - 1), np.float32)), tensor)
+    assert h._base.seen == [(1, NQ)]
+
+
+def test_loaded_step_validates_velocity_and_applies_force_once():
+    torch = pytest.importorskip("torch")
+    h, _ = _framework_handle("torch")
+    h._world_force_pin = lambda q, rows, points: rows[..., :NQ]
+    h.integrator = lambda q, v, u, dt, **kwargs: v + dt * u
+    q = torch.zeros((2, NQ))
+    v = torch.full_like(q, 3., requires_grad=True)
+    u = torch.full_like(q, 4.)
+    load = torch.full((1, 6 * BODIES), 2.)
+
+    def step(velocity):
+        return h._world_step("integrator", q, velocity, u, 0.5, "euler", -9.81, load, None, "mujoco")
+
+    with pytest.raises(NotImplementedError, match="stack"):
+        step(tuple(tuple(row) for row in v))
+    assert torch.equal(step(v), v + 3)

@@ -61,6 +61,8 @@ class _Recorder:
 
 
 def _handle(backend, meta, recorder):
+    if backend == "torch":
+        pytest.importorskip("torch")
     sizes = {key: meta[key] for key in ("num_joints", "num_vel", "num_ees", "num_bodies")}
     base = object.__new__(grid_rbd.RobotHandle)
     base._meta, base._dt, base._output_convention = meta, np.float32, "pinocchio"
