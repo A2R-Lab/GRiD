@@ -559,6 +559,21 @@ Known limits
   On ``h2_plus`` in float64, even ``forward_dynamics`` and ``minv``
   exceed it.
 
+  With ``runtime_transform=True``, fixed and floating ``h2_plus`` builds
+  can exceed 101,376 bytes at every tier. GRiD refuses those calls before
+  launch. These examples come from generated reservations and CPU checks
+  with that limit.
+
+  * In float32, the limit rules out ``forward_dynamics_parameter_gradient``,
+    ``integrator_gradient``, ``integrator_with_gradient``, ``plant_step``,
+    its gradient and Hessian, and ``com_cost``. On the floating model it
+    also rules out ``end_effector_pose_hessian``.
+  * In float64, additional refusals include ``minv``, ``forward_dynamics``,
+    ``inverse_dynamics_gradient``, ``inverse_dynamics_regressor_gradient``,
+    ``f_ext_gradient``, ``integrator``, ``osc_inertia``, ``fdsva_so`` and
+    ``end_effector_pose_hessian`` on both models. For example, ``fdsva_so``
+    requests 114,608 bytes fixed and 123,376 bytes floating.
+
   .. list-table::
      :header-rows: 1
      :widths: 30 14 56

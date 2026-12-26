@@ -18,15 +18,16 @@ silently affect that result or a later one in the same process. There is no
 reliable after-the-fact check. Rebuild registered robots, prepared artifacts
 and standalone headers with 0.7.8. Restart processes that loaded the old code.
 
-Examples from regenerated headers and CPU execution of generated writes with
-guard regions are listed below. Coverage varies by model. A device may already
-refuse a particular launch before any write occurs.
+The first three rows come from comparing the reservations in generated
+headers with the space the kernels lay out. For the last two rows, CPU
+tests with guard regions also reproduced overwrites on smaller models.
+A device may refuse a launch before any write occurs.
 
 | Configuration | Calls to check |
 |---|---|
 | Floating g1, float64 | `plant_step` |
-| Floating h1_2, float64 | `plant_step`, `com_cost` |
-| Floating h2_plus, float32 or float64 | `plant_step`, `com_cost`, also `ee_pos_cost` in float64 |
+| Fixed or floating h1_2, float64 | `plant_step`, `com_cost` |
+| Fixed or floating h2_plus, float32 or float64 | `plant_step`, `com_cost`, also `ee_pos_cost` in float64 |
 | `runtime_transform=True`, including h2_plus | `osc_inertia` at every tier, plus `idsva_so` and `fdsva_so` when scratch spills to workspace. On fixed Go2 in float64, `idsva_so` also wrote 528 bytes past an internal buffer. |
 | Fewer workspace slots than states, when integration scratch uses workspace | `integrator_gradient` and `integrator_with_gradient`, even at the shared tier on floating Go2 in float64 |
 
@@ -35,8 +36,9 @@ A smaller workspace can result from low free device memory, a
 With corrected reservations some calls exceed device limits. For example,
 on h2_plus in float64 both `plant_step` and `integrator` exceed 101,376 bytes
 per block. Fixed h1_2 in float64 conservatively requests 138,080 bytes for
-`plant_step` and is refused at that limit. Changing the batch size or thread
-count cannot shrink a per-block reservation.
+`plant_step` and is refused at that limit. Use `integrator` for that
+state update. Changing the batch size or thread count cannot shrink a
+per-block reservation.
 
 **Python callers.** PyTorch host compositions now return the robot's dtype
 on the first tensor's device. This prevents truncation with integer inputs
@@ -44,7 +46,28 @@ and extra rounding with mixed precision. Pass constant `dt`, `gravity` and
 `point` values where differentiation through them is unsupported. PyTorch
 now rejects live gradients there. For float64 JAX handles, enable x64 before
 registering or reloading the robot and keep it enabled during use.
-Keep one control row per state even when sharing a world load.
+A batch of states requires one control row per state. Calls that silently
+broadcast a single control row or a single joint value under a shared
+world load now raise an error.
+
+**Other results to recheck on upgrade**
+
+- Recompute `joint_velocity_barrier` values from 0.5.0 through 0.7.7.
+  They used the wrong entries. Its gradient and Hessian were unaffected.
+- On floating MuJoCo handles, `fk_batched`,
+  `forward_dynamics_parameter_gradient`, `inverse_dynamics_wrt_params`
+  and `forward_dynamics_wrt_params` now honor the convention. Pass MuJoCo
+  coordinates and remove any manual conversion.
+- With `runtime_joint_dynamics=True`, damping and friction updates now
+  apply to every velocity slot, including ones that started at zero.
+- If a previously accepted URDF now raises `URDFParseError`, repair the
+  model and check for joints missing from the earlier build. On mimic
+  models, joint IDs include mimic joints.
+- `set_transform_params` validates six entries per body, even when the
+  configuration has a different width. Updates affect dynamics. End-effector
+  kinematics still use the original geometry.
+- PyTorch and JAX reject second differentiation where it would silently
+  give the wrong derivative. See the [differentiation guide](docs/source/user_guide/python/differentiation.rst).
 
 **Known float32 limits.** Rounding can affect `fdsva_so` and the step
 Hessian at low torque. Near singular poses, `osc_inertia` can lose all

@@ -42,6 +42,16 @@ Installation and the first build
      - Check free space and permissions in the temporary directory and
        cache. Set ``GRID_RBD_CACHE_DIR`` to a writable directory if needed.
        After freeing space, retry normally to reuse cached object files.
+       For a read-only deployment, load a registered robot with
+       ``get_robot`` and keep its files readable by the user running it.
+   * - A damaged robot cache list (``manifest.json``)
+     - Restore the list from a backup. If none is available, set the
+       damaged file aside and register the robots again. Registration can
+       reuse compatible compiled entries still in the store.
+   * - A PyTorch kernel received a CPU tensor
+     - Move all tensor operands to the robot's CUDA device. Use the
+       robot's dtype for floating-point inputs. Moving only the first
+       tensor can leave other inputs on the CPU.
    * - ``The CUDA compiler failed (nvcc exit N) while building the ... part``
      - The compiler output follows in the same exception. If a compiler process
        was killed, the machine ran out of memory: set
