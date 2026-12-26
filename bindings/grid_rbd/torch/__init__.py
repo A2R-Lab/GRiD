@@ -144,21 +144,28 @@ def _live_gradient_input(args=(), kwargs=None):
     even inside that context and must not be lost in a scalar or host copy."""
     import torch
     reverse = torch.is_grad_enabled()
-    for position, value in (*enumerate(args), *(kwargs or {}).items()):
+
+    def live(value, position):
+        # Lists of scalar tensors lose their tangents when converted to arrays.
+        if isinstance(value, (list, tuple)):
+            return any(live(item, position) for item in value)
         if not torch.is_tensor(value):
-            continue
+            return False
         if torch.autograd.forward_ad.unpack_dual(value).tangent is not None:
             raise NotImplementedError(
                 f"Forward-mode differentiation through input {position!r} is unsupported. "
                 "Pass the primal tensor without its tangent.")
-        if reverse and value.requires_grad:
+        return reverse and value.requires_grad
+
+    for position, value in (*enumerate(args), *(kwargs or {}).items()):
+        if live(value, position):
             return position
     return None
 
 
 def _check_constants(**values):
     """These inputs become ordinary scalars or NumPy buffers outside autograd."""
-    if not any(hasattr(x, "requires_grad") for x in values.values()):
+    if not any(isinstance(x, (list, tuple)) or hasattr(x, "requires_grad") for x in values.values()):
         return
     key = _live_gradient_input(kwargs=values)
     if key is not None:
@@ -168,9 +175,8 @@ def _check_constants(**values):
 
 def _refuse_gradient(name, fn, args, kwargs):
     """Raise when a forward-only method is called inside a differentiated
-    computation: grad mode enabled and a tensor input that requires a gradient.
-    ``args`` are the arguments after ``self``. Nothing is refused under
-    ``torch.no_grad()`` or on detached inputs."""
+    computation. Reverse mode respects ``torch.no_grad()``, but live forward
+    tangents still require a refusal. ``args`` excludes ``self``."""
     position = _live_gradient_input(args, kwargs)
     if position is None:
         return
@@ -859,14 +865,13 @@ class TorchRobotHandle(BaseDelegateMixin):
     def _concrete(self, key, *arrays, point=None):
         torch = _require_torch()
         _check_constants(point=point)
-        tensors = [None if a is None else torch.as_tensor(a) for a in arrays]
-        if _live_gradient_input(tensors) is not None:
+        if _live_gradient_input(arrays) is not None:
             raise NotImplementedError(
                 f"{key} is composed on the host from several kernels under this load, as on the numpy "
                 "handle, so it has no backward pass: detach the inputs or call it under torch.no_grad(). "
                 "The value methods "
                 "(inverse_dynamics, forward_dynamics, aba, integrator, plant_step) are autograd-aware.")
-        return [None if t is None else t.detach().cpu().numpy() for t in tensors]
+        return [None if t is None else torch.as_tensor(t).detach().cpu().numpy() for t in arrays]
 
     def _host_result(self, value, like):
         torch = _require_torch()

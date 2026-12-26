@@ -66,10 +66,11 @@ def _call(handle, method, q, to_array):
 @pytest.mark.parametrize("backend", ["jax", "torch"])
 def test_extra_leading_axis_on_q_is_refused(backend, method):
     handle, to_array = _framework_handle(backend)
-    with pytest.raises(ValueError) as refusal:
-        _call(handle, method, to_array(np.zeros((2, 3, NQ), dtype=np.float32)), to_array)
-    message = str(refusal.value)
-    assert method in message and f"(B, {NQ})" in message and "(2, 3, 7)" in message
+    for shape in ((2, 3, NQ), (), (1, 0), (NQ + 1,), (2, NQ - 1)):
+        with pytest.raises(ValueError) as refusal:
+            _call(handle, method, to_array(np.zeros(shape, dtype=np.float32)), to_array)
+        message = str(refusal.value)
+        assert method in message and f"(B, {NQ})" in message and str(shape) in message
     assert handle._base.seen == []
     # A batch and one sample reach the NumPy handle as rows, as before.
     _call(handle, method, to_array(np.zeros((3, NQ), dtype=np.float32)), to_array)
@@ -175,9 +176,12 @@ def test_torch_point_tangent_is_not_silently_discarded():
     point = torch.zeros((BODIES, 3))
     with ad.dual_level(), torch.no_grad():
         dual = ad.make_dual(point, torch.ones_like(point))
-        with pytest.raises(NotImplementedError, match="point"):
-            h.xfrc_gradient(torch.zeros((1, NQ)), point=dual)
+        for value in (dual, [list(row) for row in dual]):
+            with pytest.raises(NotImplementedError, match="point"):
+                h.xfrc_gradient(torch.zeros((1, NQ)), point=value)
     assert h._base.seen == []
+    h.xfrc_gradient(torch.zeros((1, NQ)), point=point.tolist())
+    assert h._base.seen == [(1, NQ)]
 
 
 def test_jax_host_call_rechecks_precision_when_x64_scope_ends():
@@ -186,10 +190,16 @@ def test_jax_host_call_rechecks_precision_when_x64_scope_ends():
         h, tensor = _framework_handle("jax")
         h._base.dtype, h._np_dt = "float64", np.float64
         q = tensor(np.zeros((1, NQ)))
+        h._base.armature_slots = [0]
     with jax.experimental.disable_x64() if hasattr(jax.experimental, "disable_x64") else jax.enable_x64(False):
-        with pytest.raises(RuntimeError, match="jax_enable_x64"):
-            h.f_ext_gradient(q)
+        for call in (lambda: h.f_ext_gradient(q), lambda: h.armature_regressor(q),
+                     lambda: h._prep_2d("fd", q), lambda: h._prep_plant("cost", q=q),
+                     lambda: h._world_q(q)):
+            with pytest.raises(RuntimeError, match="jax_enable_x64"):
+                call()
     assert h._base.seen == []
+    with jax.experimental.enable_x64() if hasattr(jax.experimental, "enable_x64") else jax.enable_x64(True):
+        assert h.armature_regressor(q).dtype == np.float64
 
 
 def test_jax_reload_checks_precision_before_installing_targets(monkeypatch):

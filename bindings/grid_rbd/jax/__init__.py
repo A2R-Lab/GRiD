@@ -357,8 +357,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         carry ``vmap_method="broadcast_all"`` which re-adds the mapped axis and
         dispatches a single native batched kernel.
         """
-        import jax.numpy as jnp
-        cast = [jnp.asarray(a, dtype=self._np_dt) for a in arrays]
+        cast = [self._surface_array(a) for a in arrays]
         nq, nv = self.num_joints, self.num_vel
         for i, a in enumerate(cast):
             want = nq if i == 0 else nv
@@ -700,16 +699,16 @@ class JaxRobotHandle(BaseDelegateMixin):
                 "forward_dynamics, aba, integrator, plant_step) trace and differentiate.")
         return [None if a is None else np.asarray(a, dtype=self._np_dt) for a in arrays]
 
-    def _surface_array(self, value, like):
+    def _surface_array(self, value, like=None):
         import jax.numpy as jnp
+        _check_x64(self._np_dt)
         return jnp.asarray(value, dtype=self._np_dt)
 
     _host_result = _surface_array
 
     # ─── world-fixed load: this surface's operators (see BaseDelegateMixin) ──
     def _world_q(self, q):
-        import jax.numpy as jnp
-        return jnp.asarray(q, dtype=self._np_dt)
+        return self._surface_array(q)
 
     def _world_rows(self, q, xfrc):
         return self._f_ext_or_zeros(q, xfrc)
@@ -724,7 +723,7 @@ class JaxRobotHandle(BaseDelegateMixin):
             table = table[0]
         elif lead != (table.shape[0],):
             raise ValueError(f"point has {table.shape[0]} tables for a batch of shape {lead}")
-        return jnp.broadcast_to(jnp.asarray(table, dtype=self._np_dt), (*lead, table.shape[-1]))
+        return jnp.broadcast_to(self._surface_array(table), (*lead, table.shape[-1]))
 
     def _world_ops(self):
         """The world-form operators of this handle, built once: FFI calls on the
@@ -888,7 +887,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         import jax.numpy as jnp
         if f_ext is None:
             return jnp.zeros((*like.shape[:-1], 6 * self.num_bodies), dtype=like.dtype)
-        return _external_force_rows(jnp.asarray(f_ext, dtype=self._np_dt), self.num_bodies, like.shape, jnp.broadcast_to)
+        return _external_force_rows(self._surface_array(f_ext), self.num_bodies, like.shape, jnp.broadcast_to)
 
     def inverse_dynamics(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None,
                          _convention=None):
@@ -1012,8 +1011,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         self._refuse_world_wrench("inverse_dynamics_wrt_params", f_ext, wrench_convention, convention)
         self._refuse_mjx_f_ext("inverse_dynamics", f_ext, convention)
         (q, qd) = self._prep_2d("inverse_dynamics_wrt_params", q, qd)
-        import jax.numpy as jnp
-        params = jnp.asarray(params, dtype=self._np_dt)
+        params = self._surface_array(params)
         _check_params_shape("inverse_dynamics_wrt_params", q.shape, params.shape, self.num_bodies)
         return self._differentiable(convention)["inverse_dynamics_wrt_params"](
             gravity, q, qd, self._f_ext_or_zeros(q, f_ext), params)
@@ -1041,8 +1039,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         self._refuse_world_wrench("forward_dynamics_wrt_params", f_ext, wrench_convention, convention)
         self._refuse_mjx_f_ext("forward_dynamics", f_ext, convention)
         (q, qd, u) = self._prep_2d("forward_dynamics_wrt_params", q, qd, u)
-        import jax.numpy as jnp
-        params = jnp.asarray(params, dtype=self._np_dt)
+        params = self._surface_array(params)
         _check_params_shape("forward_dynamics_wrt_params", q.shape, params.shape, self.num_bodies)
         return self._differentiable(convention)["forward_dynamics_wrt_params"](
             gravity, q, qd, u, self._f_ext_or_zeros(q, f_ext), params)
@@ -1061,7 +1058,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         target = self._mt(_convention,
             "inverse_dynamics_regressor", "grid_rbd_jax_inverse_dynamics_regressor")
         if qdd is None:
-            qdd = jnp.zeros_like(jnp.asarray(qd, dtype=self._np_dt))
+            qdd = jnp.zeros_like(self._surface_array(qd))
         (q, qd, qdd) = self._prep_2d("inverse_dynamics_regressor", q, qd, qdd)
         nv, npar = self.num_vel, 10 * self.num_bodies
         flat = self._ffi(target, self._out(q, nv * npar), vmap_method="broadcast_all")(
@@ -1096,7 +1093,7 @@ class JaxRobotHandle(BaseDelegateMixin):
     def armature_regressor(self, qdd):
         """Compact diag(qdd) S; JIT-compatible and differentiable in qdd."""
         import jax.numpy as jnp
-        qdd = jnp.asarray(qdd, dtype=self._np_dt)
+        qdd = self._surface_array(qdd)
         if qdd.ndim < 1 or qdd.shape[-1] != self.num_vel:
             raise ValueError("qdd must have final dimension num_vel")
         return qdd[..., :, None] * jnp.eye(self.num_vel, dtype=qdd.dtype)[:, jnp.asarray(self.armature_slots, dtype=jnp.int32)]
@@ -1570,7 +1567,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         self._refuse_mjx_f_ext("idsva_so", f_ext, _convention)
         target = self._mt(_convention, "idsva_so", "grid_rbd_jax_idsva_so")
         if qdd is None:
-            qdd = jnp.zeros_like(jnp.asarray(qd, dtype=self._np_dt))
+            qdd = jnp.zeros_like(self._surface_array(qd))
         (q, qd, qdd) = self._prep_2d("idsva_so", q, qd, qdd)
         nv = self.num_vel
         out_type = self._out(q, 4 * nv ** 3)
@@ -1685,8 +1682,7 @@ class JaxRobotHandle(BaseDelegateMixin):
         """Cast to the handle dtype, enforce 2D + same batch + max_batch.
         Unlike _prep_2d this allows arbitrary last dims (the plant inputs are
         not all (B, NJ))."""
-        import jax.numpy as jnp
-        cast = {k: jnp.asarray(v, dtype=self._np_dt) for k, v in arrays.items()}
+        cast = {k: self._surface_array(v) for k, v in arrays.items()}
         first = next(iter(cast.values()))
         if first.ndim != 2:
             raise ValueError(f"{name}: inputs must be 2D (B, N)")
@@ -1977,7 +1973,7 @@ def register_robot(
 
 
 def _check_x64(dtype):
-    if dtype == "float64":
+    if dtype is np.float64 or dtype == "float64":
         import jax as _jax
         if not _jax.config.jax_enable_x64:
             raise RuntimeError(

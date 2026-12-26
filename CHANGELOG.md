@@ -44,8 +44,10 @@ per-block reservation.
 on the first tensor's device. This prevents truncation with integer inputs
 and extra rounding with mixed precision. Pass constant `dt`, `gravity` and
 `point` values where differentiation through them is unsupported. PyTorch
-now rejects live gradients there. For float64 JAX handles, enable x64 before
-registering or reloading the robot and keep it enabled during use.
+now rejects live gradients there. Recheck gradients from earlier versions
+if those inputs depended on a variable you differentiated. For float64 JAX
+handles, enable x64 before registering or reloading the robot and keep it
+enabled during use, including for `armature_regressor`.
 A batch of states requires one control row per state. Calls that silently
 broadcast a single control row or a single joint value under a shared
 world load now raise an error.

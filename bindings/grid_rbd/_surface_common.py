@@ -754,15 +754,14 @@ class BaseDelegateMixin(ConventionMixin):
         minv = self.minv(q, _convention=convention)
         return -(minv[..., :, :, None] * regressor[..., None, :, :]).sum(-2)
 
-    @staticmethod
-    def _host_rows(key, q):
+    def _host_rows(self, key, q):
         """``q`` of a method composed on the host, as rows for the numpy handle: one
         batch ``(B, nq)``, or one sample ``(nq,)``. Any further leading axis would
         be folded into the batch and come back in a result of another shape."""
-        if q.ndim not in (1, 2):
-            raise ValueError(
-                f"{key}: q must have shape (B, {q.shape[-1]}) or ({q.shape[-1]},), got {tuple(q.shape)}")
-        return q.reshape(-1, q.shape[-1])
+        nq = self.num_joints
+        if q.ndim not in (1, 2) or q.shape[-1] != nq:
+            raise ValueError(f"{key}: q must have shape (B, {nq}) or ({nq},), got {q.shape}")
+        return q[None, :] if q.ndim == 1 else q
 
     def _point_arm(self, points):
         """``point - baked point`` per body, for the conversion's exact correction."""
