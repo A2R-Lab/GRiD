@@ -3033,19 +3033,14 @@ def gen_idsva_so_body_frame_host(self, mode = 0):
     else:
         # workspace-slot seam (modes 0/2): grid clamped to the arena slot count.
         self.gen_add_workspace_clamped_launch(func_call_code)
+    if not single_call_timing:
+        self.gen_add_code_line("gpuErrchkKernel();")
     if not compute_only:
         # then transfer memory back
         # sizeof(T) leads: SECOND_ORDER_TENSOR_SIZE*num_timesteps overflows int on big robots
         self.gen_add_code_lines(["// finally transfer the result back", \
                                  "gpuErrchk(cudaMemcpy(hd_data->h_idsva_so,hd_data->d_idsva_so,sizeof(T)*SECOND_ORDER_TENSOR_SIZE" + \
-                                    ("*num_timesteps" if not single_call_timing else "") + ",cudaMemcpyDeviceToHost));",
-                                 "gpuErrchkKernel();"])
-    else:
-        # compute_only path needs an explicit sync after the kernel launch
-        # so the caller's batch-timing loop captures actual kernel completion
-        # time (otherwise the async launch returns ~immediately and we
-        # measure ~launch-overhead per call regardless of N).
-        self.gen_add_code_line("gpuErrchkKernel();")
+                                    ("*num_timesteps" if not single_call_timing else "") + ",cudaMemcpyDeviceToHost));"])
 
     # finally report out timing if requested. Label format matches the
     # bench's `parse_grid_output` parser, which keys on "single call idsva_so_body_frame"
@@ -4929,15 +4924,14 @@ def gen_idsva_so_world_frame_host(self, mode = 0):
     else:
         # workspace-slot seam (modes 0/2) — see gen_idsva_so_body_frame_host.
         self.gen_add_workspace_clamped_launch(func_call_code)
+    if not single_call_timing:
+        self.gen_add_code_line("gpuErrchkKernel();")
     if not compute_only:
         # sizeof(T) leads: SECOND_ORDER_TENSOR_SIZE*num_timesteps overflows int on big robots
         self.gen_add_code_lines([
             "// finally transfer the result back",
             "gpuErrchk(cudaMemcpy(hd_data->h_idsva_so,hd_data->d_idsva_so,sizeof(T)*SECOND_ORDER_TENSOR_SIZE" + ("*num_timesteps" if not single_call_timing else "") + ",cudaMemcpyDeviceToHost));",
-            "gpuErrchkKernel();",
         ])
-    else:
-        self.gen_add_code_line("gpuErrchkKernel();")
     # Label kept distinct from the original IDSVA_SO so a future bench
     # that times both can keep them separate. The parser doesn't know
     # this label today; if/when the bench wires it up, add a

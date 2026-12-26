@@ -539,15 +539,14 @@ def gen_inverse_dynamics_regressor_gradient_host(self, mode=0):
     else:
         self.gen_add_workspace_clamped_launch(func_call_code, emit_count=False)
     self.gen_add_code_line("if (GRID_INVERSE_DYNAMICS_REGRESSOR_GRADIENT_USES_WORKSPACE_ANY_TIER) {gpuErrchk(grid_end_l2_persisting(0));}")
+    if not single_call_timing:
+        self.gen_add_code_line("gpuErrchkKernel();")
     if not compute_only:
         self.gen_add_code_lines([
             "// finally transfer the result back (hd_data->d_dY_dx -> hd_data->h_dY_dx)",
             "gpuErrchk(cudaMemcpy(hd_data->h_dY_dx,hd_data->d_dY_dx," +
             ("size_t(num_timesteps)*" if not single_call_timing else "") + str(out_size) + "*sizeof(T),cudaMemcpyDeviceToHost));",
-            "gpuErrchkKernel();",
         ])
-    else:
-        self.gen_add_code_line("gpuErrchkKernel();")
     if single_call_timing:
         from ..algo_registry import single_call_printf_line
         self.gen_add_code_line(single_call_printf_line("inverse_dynamics_regressor_gradient"))

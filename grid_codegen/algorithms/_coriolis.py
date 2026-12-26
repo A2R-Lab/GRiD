@@ -775,15 +775,14 @@ def gen_coriolis_matrix_host(self, mode=0):
         self.gen_add_code_lines(func_call_code)
     else:
         self.gen_add_workspace_clamped_launch(func_call_code)
+    if not single_call_timing:
+        self.gen_add_code_line("gpuErrchkKernel();")
     if not compute_only:
         self.gen_add_code_lines([
             "// finally transfer the result back into the gridData host buffer (hd_data->d_coriolis -> hd_data->h_coriolis)",
             "gpuErrchk(cudaMemcpy(hd_data->h_coriolis,hd_data->d_coriolis," +
             ("size_t(num_timesteps)*" if not single_call_timing else "") + str(out_size) + "*sizeof(T),cudaMemcpyDeviceToHost));",
-            "gpuErrchkKernel();",
         ])
-    else:
-        self.gen_add_code_line("gpuErrchkKernel();")
     if single_call_timing:
         from ..algo_registry import single_call_printf_line
         self.gen_add_code_line(single_call_printf_line("coriolis_matrix"))

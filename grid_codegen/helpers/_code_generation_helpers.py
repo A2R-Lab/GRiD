@@ -625,7 +625,8 @@ def host_q_qd_input_transfer_lines(single_call_timing):
             nt + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));}",
             "else {stride_q_qd = 3*NUM_JOINTS; " +
             "gpuErrchk(cudaMemcpyAsync(hd_data->d_q_qd_u,hd_data->h_q_qd_u,stride_q_qd*" +
-            nt + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));}"]
+            nt + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));}",
+            "if (grid_error_count() != _errors_before) { return; }"]
 
 
 def host_q_input_transfer_lines(single_call_timing):
@@ -633,7 +634,8 @@ def host_q_input_transfer_lines(single_call_timing):
     decl + async memcpy). q-only mirror of host_q_qd_input_transfer_lines."""
     return ["// start code with memory transfer", "int stride_q = NUM_JOINTS;",
             "gpuErrchk(cudaMemcpyAsync(hd_data->d_q,hd_data->h_q,stride_q*" +
-            ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));"]
+            ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));",
+            "if (grid_error_count() != _errors_before) { return; }"]
 
 
 def gen_emit_host_result_transfer(self, h_buf, d_buf, size_expr, single_call_timing):
