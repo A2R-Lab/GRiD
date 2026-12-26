@@ -38,11 +38,10 @@ def instrument(header):
 
 def run_header(header, tmp_path, dtype):
     (tmp_path / "grid.cuh").write_text(instrument(header))
-    cuda = Path(os.environ.get("CUDA_HOME", "/usr/local/cuda")) / "include"
     scalar = "double" if dtype == "float64" else "float"
     exe = tmp_path / "run"
     subprocess.run(["g++", "-std=c++17", "-pthread", "-DGRID_GPUERRCHK_NO_EXIT",
-                    "-DSCALAR=" + scalar, "-I", cuda, "-I", tmp_path, "-I", ROOT / "external/GLASS",
+                    "-DSCALAR=" + scalar, "-I", STUB, "-I", tmp_path, "-I", ROOT / "external/GLASS",
                     "-I", ROOT / "external/GLASS/src", STUB / "run.cpp", "-o", exe], check=True)
     subprocess.run([exe], cwd=tmp_path, check=True, timeout=90,
                    env=dict(os.environ, GRID_WORKSPACE_TIMESTEP_SLOTS="3"))
