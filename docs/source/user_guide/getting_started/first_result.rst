@@ -37,7 +37,7 @@ If ``nvcc`` is not found after you installed the toolkit, add it to the path:
 
    python3 -m venv .venv
    . .venv/bin/activate
-   python -m pip install 'grid-rbd==0.7.7'
+   python -m pip install 'grid-rbd==0.7.8'
 
 If ``python3 -m venv`` fails on Ubuntu, run ``sudo apt install python3-venv``
 first. The command above installs the published wheel. To test a development

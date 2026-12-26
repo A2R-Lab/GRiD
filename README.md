@@ -18,7 +18,7 @@ need an NVIDIA GPU with its driver, the [CUDA Toolkit](https://developer.nvidia.
 
 ```sh
 python3 -m venv .venv && . .venv/bin/activate
-python -m pip install 'grid-rbd==0.7.7'
+python -m pip install 'grid-rbd==0.7.8'
 ```
 
 For the optional JAX gradient example, install `"jax[cuda12]"` before the first GPU build to avoid recompiling.
