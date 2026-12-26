@@ -691,6 +691,7 @@ class JaxRobotHandle(BaseDelegateMixin):
     def _concrete(self, key, *arrays, point=None):
         import jax
         import numpy as np
+        _check_x64(self.dtype)  # A handle can outlive the x64 scope that created it.
         if any(isinstance(a, jax.core.Tracer) for a in (*arrays, point)):
             raise NotImplementedError(
                 f"{key} is composed on the host from several kernels under this load, as on the numpy "
@@ -1981,7 +1982,7 @@ def _check_x64(dtype):
         if not _jax.config.jax_enable_x64:
             raise RuntimeError(
                 "dtype='float64' on the jax backend requires x64 mode: call "
-                "jax.config.update('jax_enable_x64', True) before registering or loading a robot "
+                "jax.config.update('jax_enable_x64', True) before registering or loading a robot and keep it enabled during use "
                 "(without it jax silently downcasts float64 arrays to float32).")
 
 

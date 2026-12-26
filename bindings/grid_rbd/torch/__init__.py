@@ -140,22 +140,25 @@ def _live_gradient_input(args=(), kwargs=None):
     """The position (an index into ``args`` or a key of ``kwargs``) of the first
     tensor input that is part of a differentiated computation, or None.
 
-    An input counts only when grad mode is enabled and it requires a gradient.
-    Under ``torch.no_grad()`` nothing is recorded, so nothing counts: that is
-    the documented way to take a value alone. Every refusal of a path with no
-    backward pass asks this one question."""
+    Reverse mode respects no_grad. Forward-mode tangents remain live
+    even inside that context and must not be lost in a scalar or host copy."""
     import torch
-    if not torch.is_grad_enabled():
-        return None
+    reverse = torch.is_grad_enabled()
     for position, value in (*enumerate(args), *(kwargs or {}).items()):
-        if torch.is_tensor(value) and value.requires_grad:
+        if not torch.is_tensor(value):
+            continue
+        if torch.autograd.forward_ad.unpack_dual(value).tangent is not None:
+            raise NotImplementedError(
+                f"Forward-mode differentiation through input {position!r} is unsupported. "
+                "Pass the primal tensor without its tangent.")
+        if reverse and value.requires_grad:
             return position
     return None
 
 
 def _check_constants(**values):
     """These inputs become ordinary scalars or NumPy buffers outside autograd."""
-    if not any(getattr(x, "requires_grad", False) for x in values.values()):
+    if not any(hasattr(x, "requires_grad") for x in values.values()):
         return
     key = _live_gradient_input(kwargs=values)
     if key is not None:

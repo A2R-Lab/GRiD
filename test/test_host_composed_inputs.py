@@ -128,6 +128,16 @@ def test_torch_constants_cannot_silently_drop_a_gradient(key):
     load = torch.zeros((1, 6 * BODIES))
     value = torch.tensor(0.01, requires_grad=True)
     opts = {key: value.expand(BODIES, 3) if key == "point" else value}
+    if key != "dt":
+        for fn in (h.inverse_dynamics, h.forward_dynamics, h.aba, h.nonlinear_effects):
+            args = (q, q) if fn == h.nonlinear_effects else (q, q, q)
+            with pytest.raises(NotImplementedError, match=key):
+                fn(*args, **opts, f_ext=load, _convention="mujoco")
+    if key == "gravity":
+        params = torch.zeros((1, 10 * BODIES))
+        for fn, args in ((h.inverse_dynamics_wrt_params, (q, q)), (h.forward_dynamics_wrt_params, (q, q, q))):
+            with pytest.raises(NotImplementedError, match=key):
+                fn(*args, params, **opts)
     for fn in (h.integrator, h.plant_step, h.plant_step_hessian):
         args = (q, q, q) if fn == h.integrator else (torch.cat([q, q], 1), q)
         with pytest.raises(NotImplementedError, match=key):
@@ -139,6 +149,43 @@ def test_torch_constants_cannot_silently_drop_a_gradient(key):
             with torch.no_grad():
                 fn(*args, **opts)
     assert len(h._base.seen) == (2 if key == "point" else 0)
+
+
+def test_torch_host_tuple_preserves_values_and_handle_precision():
+    torch = pytest.importorskip("torch")
+    h, _ = _framework_handle("torch")
+    h._base.dtype = "float64"
+    blocks = [np.full((1, NQ, NQ, NQ), i + 2.0**-32) for i in range(1, 5)]
+    h._base.fdsva_so = lambda *a, **kw: grid_rbd.SecondOrderFD(*blocks)
+    q = torch.zeros((1, NQ), dtype=torch.int64)
+    result = h.fdsva_so(q, q, q, f_ext=torch.zeros((1, 6 * BODIES)), _convention="mujoco")
+    assert isinstance(result, grid_rbd.SecondOrderFD)
+    for got, want in zip(result, blocks, strict=True):
+        assert got.dtype == torch.float64 and np.array_equal(got.numpy(), want)
+
+
+def test_torch_point_tangent_is_not_silently_discarded():
+    torch = pytest.importorskip("torch")
+    h, _ = _framework_handle("torch")
+    ad = torch.autograd.forward_ad
+    point = torch.zeros((BODIES, 3))
+    with ad.dual_level(), torch.no_grad():
+        dual = ad.make_dual(point, torch.ones_like(point))
+        with pytest.raises(NotImplementedError, match="point"):
+            h.xfrc_gradient(torch.zeros((1, NQ)), point=dual)
+    assert h._base.seen == []
+
+
+def test_jax_host_call_rechecks_precision_when_x64_scope_ends():
+    jax = pytest.importorskip("jax")
+    with jax.experimental.enable_x64() if hasattr(jax.experimental, "enable_x64") else jax.enable_x64(True):
+        h, tensor = _framework_handle("jax")
+        h._base.dtype, h._np_dt = "float64", np.float64
+        q = tensor(np.zeros((1, NQ)))
+    with jax.experimental.disable_x64() if hasattr(jax.experimental, "disable_x64") else jax.enable_x64(False):
+        with pytest.raises(RuntimeError, match="jax_enable_x64"):
+            h.f_ext_gradient(q)
+    assert h._base.seen == []
 
 
 def test_jax_reload_checks_precision_before_installing_targets(monkeypatch):
