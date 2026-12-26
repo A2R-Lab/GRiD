@@ -732,7 +732,7 @@ def test_registration_uses_one_sdk_snapshot_and_named_load_needs_none(stubs, mon
     assert _get(stubs, monkeypatch).so_path == str(so)
 
 
-@pytest.mark.parametrize("value", [None, "older", True, "lie-series-1", "workspace-slots-1", "workspace-slots-2", "workspace-slots-3"])
+@pytest.mark.parametrize("value", [None, "older", True, "lie-series-1", "workspace-slots-1", "workspace-slots-2", "workspace-slots-3", "workspace-slots-4"])
 def test_stale_numerics_refused_before_loading_and_repaired(stubs, monkeypatch, value):
     key, so, _ = _warm(stubs)
     sidecar = so.parent / _cache.BUILD_INPUTS_FILE

@@ -116,7 +116,7 @@ _KEY_SCHEMA = 2
 # workspace-slots-3 (0.7.8): unreleased 0.7.8 builds already wrote -2 before the
 # MuJoCo gradient fixes.
 # Wave 4 corrects shared allocations, barrier precision and transform table bounds.
-_NUMERICS = "workspace-slots-4"
+_NUMERICS = "workspace-slots-5"
 # Build-key epoch only. Registered libraries retain their load ABI. Earlier
 # object and build keys could be populated while implicit includes were active.
 _WRAPPER_BUILD_KEY_EPOCH = b"wrapper-implicit-includes-v1"
