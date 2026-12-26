@@ -12,6 +12,17 @@ void run(gridData<T> *d, robotModel<T> *model, cudaStream_t *streams) {
     // Five states, three slots. All three tiers exercise the same wrapper API.
     const dim3 grid(batch), threads(1);
     tiers |= 1u << tier;
+    // Exercise the repeated-state kernel directly, without the host timer.
+    for (emu::Run block(1, 1, INVERSE_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T>()); block.next();)
+        inverse_dynamics_kernel_single_timing<T, tier>(
+            d->d_c, d->d_q_qd_u, 3 * NUM_JOINTS, model, nullptr, T(-9.81), 2);
+#ifdef GRID_HAS_CONTACT_RUNTIME
+    // The Python tool binding calls this device function, not a generated host wrapper.
+    const T wrench[6]{}, offset[3]{};
+    for (emu::Run block(1, 1, F_EXT_CONTACT_RUNTIME_DYNAMIC_SHARED_MEM_BYTES<T>()); block.next();)
+        f_ext_body_runtime_device<T>(d->d_f_ext, wrench, 0, offset, d->d_q_qd_u, model,
+                                     reinterpret_cast<T *>(d->d_workspace));
+#endif
     const auto before = emu::launches;
     aba<T, GRID_DATA_ALL, false, tier>(
         d, model, nullptr, -9.81, batch, grid, threads, streams);
