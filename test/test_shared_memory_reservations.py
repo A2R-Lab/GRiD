@@ -90,6 +90,7 @@ def test_a_kernel_is_read_per_tier_and_precision():
     assert set(rows) == {(s, t) for s in ("float", "double") for t in ("shared", "lite", "minimal")}
     for (scalar, tier), row in rows.items():
         assert row["needed"] == bytes_(scalar, 100 if tier == "shared" else 40)
+        assert not row["opts_in"]  # A bare launch does not raise the default shared-memory limit.
         assert row["reserved"] >= row["needed"] and row["reserved"] - row["needed"] < 16 and row["short"] == 0
 
 
@@ -116,6 +117,19 @@ DEVICE_OWNS_THE_ARENA = """
         step_kernel<T><<<1, 32, smem>>>(d_out);
     }
 """
+
+
+def test_overloaded_kernel_reserves_the_largest_layout():
+    text = program("""
+    template <typename T>
+    __global__
+    void k_kernel(T *a) { %s }
+    template <typename T>
+    __global__
+    void k_kernel(T *a, T *b) { %s }
+    """ % (carve(40), carve(100)))
+    needs = rules.kernel_needs(rules.Header(text))["k_kernel"][2]
+    assert needs == {(t,): bytes_(t, 100) for t in ("float", "double")}
 
 
 def test_the_arena_of_a_called_device_function_is_charged_to_the_kernel():
@@ -514,4 +528,10 @@ def test_small_floating_robot_reserves_mujoco_hessian_workspace(joints, tmp_path
     text = out.read_text()
     count = int(re.search(r'GRID_SO_WORKSPACE_BYTES_PER_TIMESTEP\(\) \{ return sizeof\(T\) \* static_cast<size_t>\((\d+)\)', text)[1])
     last = int(re.search(r'T \*s_d_Mi = d_mjx_scratch \+ (\d+);', text)[1])
-    assert last + model.get_num_vel() ** 2 <= count
+    need = last + model.get_num_vel() ** 2
+    assert need <= count
+    # A single-operation build must reserve the conversion even when other algorithms are disabled.
+    GRiDCodeGenerator(model).gen_all_code(output_path=str(out), emit_alloc_gating=True)
+    union = out.read_text().split("size_t GRID_SO_WORKSPACE_BYTES_PER_TIMESTEP() {", 1)[1].split("return _m;", 1)[0]
+    terms = re.findall(r"#if ([^\n]+)\n\s+_t = sizeof\(T\) \* static_cast<size_t>\((\d+)\);", union)
+    assert max(int(n) for cond, n in terms if "GRID_ALLOC_FDSVA_SO_MJX" in cond.split(" || ")) >= need
