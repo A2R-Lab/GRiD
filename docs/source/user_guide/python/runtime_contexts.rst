@@ -93,7 +93,9 @@ Compute calls hold their context's admission lock shared. Every model mutation
 (``set_threads_per_block``, ``apply_batch_overlay``, …) holds it exclusive.
 Each native call uses a single model. Some NumPy methods, including
 ``forward_dynamics_gradient`` and ``fdsva_so`` with a world-fixed load,
-combine multiple calls. If the model changes during the calculation,
+combine multiple calls. The force columns in ``xfrc_gradient`` and
+``f_ext_gradient`` can also span multiple batches. If the model changes
+during one of these calculations,
 GRiD raises ``RuntimeError`` and leaves any supplied ``out`` unchanged.
 Retry after the update finishes.
 

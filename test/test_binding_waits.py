@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from grid_rbd import _core
-from grid_rbd._handle import RobotHandle, SecondOrderFD, SecondOrderID, _consistent_world_load
+from grid_rbd._handle import RobotHandle, SecondOrderFD, SecondOrderID, _consistent_load
 
 # Make a wait observable without risking an unbounded deadlock. A competing
 # native operation gets a chance to enter while the first has dropped the GIL.
@@ -131,7 +131,7 @@ def test_changed_model_does_not_publish_partial_output(key):
         return self._grad_out(key, out, out)
 
     compose.__name__ = key
-    call = _consistent_world_load(compose)
+    call = _consistent_load(compose)
     args = dict(f_ext=np.ones((2, 12)), out=out)
     with pytest.raises(RuntimeError, match="model changed"):
         call(handle, np.ones((2, 2)), **args, mutate=True)
