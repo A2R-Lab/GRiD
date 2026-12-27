@@ -10,6 +10,14 @@ class _RevoluteZ:
     num_joints = num_vel = num_ees = num_bodies = 1
     has_xfrc_to_link_wrench = has_world_wrench_gradient = has_world_wrench_jacobian = True
 
+    # The world-load guard queries the same immutable model on every call.
+    def ctx_id(self):
+        return 1
+
+    def ctx_version(self, ctx):
+        assert ctx == self.ctx_id()
+        return 0
+
     def xfrc_to_link_wrench(self, q, rows):
         return np.column_stack((rows[:, 3:], rows[:, :3]))
 
