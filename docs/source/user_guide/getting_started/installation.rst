@@ -278,8 +278,25 @@ them.
    * - ``except AttributeError`` around a call on a closed handle
      - Catch ``RuntimeError``.
 
+Stack PyTorch tensors carrying gradients with ``torch.stack`` before
+passing a world load. Passing a list of such tensors now raises
+``NotImplementedError``. For float64 JAX handles, enable x64 and keep
+it enabled. The handle raises if x64 is off.
+
 Recompute results that came from these calls in 0.7.7 or earlier:
 
+* Floating ``g1`` and ``h2_plus`` MuJoCo inverse dynamics gradients,
+  including automatic differentiation of inverse dynamics. The problem
+  can also affect other robots that place this scratch in workspace.
+* MuJoCo ``frame_velocity_gradient`` and ``frame_acceleration_gradient``
+  on floating bases in 0.7.1 through 0.7.7.
+* ``contact_fext`` and ``tool_fext`` when there were fewer workspace slots
+  than states. Later states could retain old forces.
+* On ``g1``, the plant step Hessian from 2,783 states, regressor gradient
+  from 2,922, force gradient from 9,741 and second derivatives from 12,523.
+  An address calculation could overflow.
+* ``fk_batched`` after an invalid launch, including requests above 1,024
+  threads. It could return the previous poses.
 * The value of ``joint_velocity_barrier``, on every robot and handle. It was
   computed from the wrong entries. Its gradient and Hessian, the other barriers
   and the composed tracking costs were right.

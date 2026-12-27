@@ -19,7 +19,7 @@ reliable after-the-fact check. Rebuild registered robots, prepared artifacts
 and standalone headers with 0.7.8. Restart processes that loaded the old code.
 
 The first three rows come from comparing the reservations in generated
-headers with the space the kernels lay out. For the last two rows, CPU
+headers with the space the kernels lay out. For the next two rows, CPU
 tests with guard regions also reproduced overwrites on smaller models.
 A device may refuse a launch before any write occurs.
 
@@ -30,6 +30,27 @@ A device may refuse a launch before any write occurs.
 | Fixed or floating h2_plus, float32 or float64 | `plant_step`, `com_cost`, also `ee_pos_cost` in float64 |
 | `runtime_transform=True`, including h2_plus | `osc_inertia` at every tier, plus `idsva_so` and `fdsva_so` when scratch spills to workspace. On fixed Go2 in float64, `idsva_so` also wrote 528 bytes past an internal buffer. |
 | Fewer workspace slots than states, when integration scratch uses workspace | `integrator_gradient` and `integrator_with_gradient`, even at the shared tier on floating Go2 in float64 |
+| Large g1 batches | Address overflow can start at 2,783 states for the plant step Hessian, 2,922 for the regressor gradient, 9,741 for the force gradient and 12,523 for second derivatives. |
+
+**Other silent errors to recheck after upgrading**
+
+* Floating `g1` and `h2_plus` MuJoCo inverse dynamics gradients,
+  including automatic differentiation of inverse dynamics. The problem
+  can also affect other robots that place this scratch in workspace.
+* MuJoCo `frame_velocity_gradient` and `frame_acceleration_gradient`
+  on floating bases in 0.7.1 through 0.7.7.
+* `contact_fext` and `tool_fext` when there were fewer workspace slots
+  than states. Later states could retain old forces.
+* On `g1`, the plant step Hessian from 2,783 states, regressor gradient
+  from 2,922, force gradient from 9,741 and second derivatives from 12,523.
+  An address calculation could overflow.
+* `fk_batched` after an invalid launch, including requests above 1,024
+  threads. It could return the previous poses.
+
+**Concurrent NumPy calls.** Fixed overlapping armature-gradient calls
+that could return another thread's result. Native waits now release the
+interpreter lock. World-load compositions reject a model change before
+publishing a result. Pause submissions while updating parameters.
 
 A smaller workspace can result from low free device memory, a
 `GRID_WORKSPACE_TIMESTEP_SLOTS` setting or a `workspace_slots` argument.
@@ -195,8 +216,9 @@ default. An explicit `target_jid=-1` now raises an error.
   anything is loaded. Call `register_robot` again, or rebuild the artifact from
   its original inputs, then restart every process that loaded the old build.
   Nothing in the store is deleted. Private 0.7.8 builds made before
-  `workspace-slots-5` also need a rebuild. Those builds may copy stale
-  results or suppress a later successful call after an unread error.
+  `workspace-slots-5` also need a rebuild. Non-exiting C++ builds of 0.7.7 and
+  earlier private candidates could copy stale results after a failed launch.
+  Some private builds also suppressed a later successful call after an unread error.
 
   - Without a compiler, build the store with 0.7.8 on another machine for the
     same GPU architecture, copy the whole directory over, then upgrade.

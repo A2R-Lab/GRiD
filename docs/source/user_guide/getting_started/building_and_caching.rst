@@ -90,7 +90,10 @@ release, or a copy: a rebuild points the name at a build the older release refus
 
 A read-only deployment can use a snapshot without lock files or on a file
 system without file locking. Never update a deployed snapshot in place.
-Build a separate store and switch to it when the build is complete. Even on
+Build a separate store, stop readers, switch the whole directory and restart
+the readers. Use stable paths for consumer source files and include directories
+on the build host. Moving these inputs can trigger a rebuild even when the
+prepared store loads successfully at its new location. Even on
 a file system with locks, a named load during a rebuild can report a stale
 registration. Retry after the rebuild finishes. Run cache cleanup only when
 no builds are in progress.
@@ -162,7 +165,7 @@ content-key inputs are unchanged, the build reuses the library. See
   to ``grid.cuh`` recompiles every unit.
 * To use a shipped library without rebuilding, call ``get_robot(name)``.
   Registering from source checks the local build environment again.
-* Ship or move a cache as a whole directory, to any path: ``meta.json``
+* For loading, ship or move the complete cache to any path. ``meta.json``
   names the content key of its entry, and ``manifest.json`` the digest of the
   library registered under each name. Files copied from one entry into
   another are refused, even when they agree with each other. So is an entry

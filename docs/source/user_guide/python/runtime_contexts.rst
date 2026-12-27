@@ -90,10 +90,19 @@ Mutation, model versions and autograd
 Compute calls hold their context's admission lock shared. Every model mutation
 (``set_inertia_params``, ``set_transform_params``, ``set_joint_dynamics``,
 ``attach_tool``, ``detach_tool``) and every launch override
-(``set_threads_per_block``, ``apply_batch_overlay``, …) holds it exclusive. A
-mutation is therefore ordered after every admitted call and before every later
-one: a thread calling ``forward_dynamics`` while another swaps the inertia
-table sees the old or the new model, never a torn table.
+(``set_threads_per_block``, ``apply_batch_overlay``, …) holds it exclusive.
+Each native call uses a single model. Some NumPy methods, including
+``forward_dynamics_gradient`` and ``fdsva_so`` with a world-fixed load,
+combine multiple calls. If the model changes during the calculation,
+GRiD raises ``RuntimeError`` and leaves any supplied ``out`` unchanged.
+Retry after the update finishes.
+
+Use one submitting thread per context and pause readers before updating
+the model. Continuous reads can delay a setter indefinitely. NumPy calls
+release the Python interpreter lock during native waits and serialize
+access to host staging buffers across handles. Keep input and output
+arrays unchanged until the call returns. Join workers before closing a
+handle or exiting Python. Use separate contexts for independent pipelines.
 
 Each model mutation gives its context a strictly larger
 ``handle.model_version``. Versions are drawn from one counter per library,

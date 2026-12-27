@@ -48,7 +48,7 @@ RUN python3 -m venv /opt/venv && pip install --upgrade pip
 RUN pip install torch --index-url "${TORCH_INDEX_URL}" \
     && pip install "grid-rbd[jax,torch]==${GRID_RBD_VERSION}" "jax[cuda12]"
 
-# The sample robot and its generated header. The wheel ships no URDF; this one
+# The sample robot and its generated header. This copy
 # comes from the build context (grid_assets/robots/iiwa14.urdf).
 COPY grid_assets/robots/iiwa14.urdf /opt/grid/robots/iiwa14.urdf
 RUN mkdir -p /opt/grid/iiwa14 \

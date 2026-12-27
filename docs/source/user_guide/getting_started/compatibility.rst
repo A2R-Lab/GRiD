@@ -198,15 +198,23 @@ Native interface stability
   functions. Host code reads the same placements through the constexpr
   ``joint`` and ``frame`` record accessors.
 
-Sanitizer diagnostics with JAX
-------------------------------
+.. _sanitizer-diagnostics-with-jax:
 
-A process that initializes the JAX CUDA backend under NVIDIA Compute Sanitizer
-reports one CUDA API warning during JAX's device-allocator query
-(``cuDeviceGetAttribute``: fabric handle support requires IMEX channels) and,
-for a standalone JAX reduction, a selective device-code recompilation notice.
-Both come from JAX 0.11 with the CUDA 13 toolchain and reproduce in a process
-that imports no GRiD. The numerical results are correct, and the NumPy and
-PyTorch handles pass the same sanitizer with zero errors. The sanitizer exit
-code of a JAX-initialized process is therefore nonzero; we record this as an
-accepted limitation.
+Sanitizer diagnostics with JAX and PyTorch
+------------------------------------------
+
+NVIDIA Compute Sanitizer can report a CUDA API warning about selective
+device-code recompilation when JAX or PyTorch first uses the GPU. Some
+JAX installations also report a fabric-handle warning about IMEX channels.
+We reproduced these warnings without GRiD using a JAX reduction or a
+PyTorch tensor allocation.
+
+In small float32 checks on an RTX 5090 with CUDA 13.2, NumPy passed
+padded memory checking on iiwa14 and Go2. The JAX and PyTorch calls met
+their numerical checks, but the sanitizer returned a nonzero status in
+both processes. This check covered seven value operations with JAX
+0.10.0 and PyTorch 2.12.0.dev20260408+cu128. It did not cover gradients.
+
+Keep the full report and check the same operation without GRiD in the
+same environment. A nonzero result leaves the memory check unresolved.
+Investigate any invalid access or additional diagnostic separately.

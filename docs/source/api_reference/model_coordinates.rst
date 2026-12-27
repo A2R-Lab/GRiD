@@ -116,6 +116,20 @@ not zero. A continuous joint has no position interval, and no box is
 invented for a quaternion. Ownership and effort bounds do not define a
 control dimension, a transmission or an underactuation policy.
 
+Comparing imported models
+-------------------------
+
+For MuJoCo 3.9.0 URDF comparisons, set ``fusestatic="false"`` on the
+MuJoCo compiler element to retain fixed links. With default fusion, some
+rotated inertias produced different link offsets in our comparisons,
+including on ``fr3`` and ``g1``. Check masses, centres of mass and frames
+before comparing accelerations.
+
+The bundled URDF parser rounds spatial inertia entries within ``1e-10``
+of zero to zero before code generation. This affects ten small finger
+inertias on ``h2_plus`` even in a float64 build. Check the parsed model
+against the original description when these terms matter.
+
 Transforms and frames
 ---------------------
 
@@ -242,7 +256,9 @@ checks, not authentication against an attacker replacing all files and hashes.
 request, compile options, compiler and devices, and its files have the recorded
 digests. An entry is found by the content of the headers GRiD ships, so another
 installation of the same GRiD version reuses it, wherever it is installed.
-``force_rebuild=True`` replaces any entry.
+Consumer source and include paths are build inputs. Keep those paths stable
+when rebuilding. For deployment, stop readers, replace the complete store
+and restart readers. ``force_rebuild=True`` replaces an entry.
 
 * The checks find stale, damaged and copied files. They do not find an artifact
   that was replaced and whose digest was rewritten in the record to match.
