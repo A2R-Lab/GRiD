@@ -37,7 +37,7 @@ def instrument(header):
     return header
 
 
-def inventory(header):
+def inventory(header, floating=False):
     """Use the actual signatures. An unknown parameter or missed wrapper fails the test."""
     pattern = (r"\n\s*template <([^\n]*)>\n\s*__host__\s+(?:inline )?void (\w+)"
                r"\(([^)]*)\)\s*\{[^{}]*_errors_before =")
@@ -56,13 +56,24 @@ def inventory(header):
             return ", ".join(mapping[p.split("=")[0].split()[-1].lstrip("*")]
                              for p in re.split(r",(?![^<>]*>)", parameters) if not optional or "=" not in p)
 
-        call = f"{name}<{render(template, types)}>({render(args, values, True)})"
         transfers = "false" if name.endswith("_compute_only") else "true"
-        yield f'exercise("{name}", {transfers}, [&] {{ {call}; }});\n'
+        tiers = "012" if "RESOURCE_TIER" in template else "1"
+        # These three families explicitly reject MUJOCO_OUTPUT at compile time.
+        unsupported = {"f_ext_gradient", "f_ext_gradient_dq", "inverse_dynamics_regressor_gradient"}
+        both = (floating and "MUJOCO_OUTPUT" in template and not timing
+                and name.removesuffix("_compute_only") not in unsupported)
+        for tier in tiers:
+            for mj in (("false", "true") if both else ("false",)):
+                params = dict(types, RESOURCE_TIER=tier, MUJOCO_OUTPUT=mj)
+                if mj == "true":
+                    params.update(IT="IntegratorType::EULER", USE_QDD_FLAG="true")
+                call = f"{name}<{render(template, params)}>({render(args, values, True)})"
+                yield f'exercise("{name}/{tier}/{mj}", {transfers}, [&] {{ {call}; }});\n'
 
 
-def run_header(header, tmp_path, dtype, exhaustive=True):
-    (tmp_path / "inventory.inc").write_text("".join(inventory(header)) if exhaustive else "")
+
+def run_header(header, tmp_path, dtype, exhaustive=True, floating=False):
+    (tmp_path / "inventory.inc").write_text("".join(inventory(header, floating)) if exhaustive else "")
     if "#define GRID_HAS_CONTACT_FRAMES" in header:
         wrapper = (ROOT / "bindings/grid_rbd/wrapper_template.cu").read_text()
         start = wrapper.index("__device__ __noinline__ void grid_rbd_contact_fext_state")
@@ -96,7 +107,7 @@ def test_generated_writes(robot, dtype, options, tmp_path, monkeypatch):
     plan = warm_robot(robot, str(urdf), plan_only="options", dtype=dtype, cuda_arch=120, **options)
     path = tmp_path / "grid.cuh"
     generate_grid_cuh(urdf, plan["code_options"], path)
-    run_header(path.read_text(), tmp_path, dtype, exhaustive)
+    run_header(path.read_text(), tmp_path, dtype, exhaustive, options.get("floating_base", False))
 
 
 def test_detector_rejects_one_byte_writes(tmp_path):

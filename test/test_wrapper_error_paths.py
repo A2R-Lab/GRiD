@@ -192,3 +192,37 @@ int main() {
     exe = tmp_path / "dispatch"
     subprocess.run(["g++", "-std=c++17", source, "-o", exe], check=True)
     subprocess.run([exe], check=True)
+
+
+def test_context_init_resets_diagnostics_and_preserves_unread_error(tmp_path):
+    """Compile the actual initialization prefix with distinct pending errors."""
+    import subprocess
+
+    start = WRAPPER.index("bool make_default) {") + len("bool make_default) {")
+    prefix = WRAPPER[start:WRAPPER.index("    int dev = 0;", start)]
+    helpers = COMMON[COMMON.index("inline thread_local cudaError_t grid_rbd_held_error"):
+                     COMMON.index("// Opt a kernel in")]
+    source = """
+using cudaError_t = int;
+constexpr int cudaSuccess = 0;
+int pending = 5, unread = 7;
+int cudaGetLastError() { int e = pending; pending = 0; return e; }
+int grid_consume_last_error() { int e = unread; unread = 0; return e; }
+namespace grid {
+struct Failure { int need, limit; };
+Failure &grid_last_smem_refusal() { static Failure n{90210,49152}; return n; }
+}
+""" + helpers + """
+int main() {
+    void *c = nullptr;
+    auto out = &c;
+    grid_rbd_held_error = 3;
+""" + prefix + """
+    auto failure = grid::grid_last_smem_refusal();
+    return failure.need || failure.limit || pending || grid_rbd_held_error || unread != 7;
+}
+"""
+    exe = tmp_path / "probe"
+    subprocess.run(["g++", "-std=c++17", "-x", "c++", "-", "-o", exe],
+                   input=source, text=True, check=True)
+    subprocess.run([exe], check=True)

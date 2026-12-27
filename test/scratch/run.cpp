@@ -111,6 +111,15 @@ void check_errors(gridData<T> *d, robotModel<T> *model, cudaStream_t *streams) {
         invoke();
         assert(grid_consume_last_error() == cudaSuccess && d->h_dqdd_dpi[0] != -123);
     }
+    // A failed output transfer is reported by this call. Only a failure
+    // before transfer guarantees that no bytes of the destination changed.
+    emu::inject_output = true;
+    d->h_dqdd_dpi[0] = -123;
+    invoke();
+    assert(grid_consume_last_error() == cudaErrorInvalidValue && d->h_dqdd_dpi[0] == -123);
+    emu::inject_output = false;
+    invoke();
+    assert(grid_consume_last_error() == cudaSuccess && d->h_dqdd_dpi[0] != -123);
     assert(isolated && preserved);
 }
 
@@ -166,6 +175,11 @@ int main() {
         for (emu::Run block(3, 1, grid_plant::PLANT_STEP_DYNAMIC_SHARED_MEM_BYTES<T>()); block.next();)
             grid_plant::plant_step_kernel<T>(next, d->d_q_qd_u, d->d_q, nx, NUM_VEL, model, nullptr, T(-9.81), T(0.01), batch);
         cudaFree(next);
+        T *grad = nullptr;
+        assert(cudaMalloc((void **)&grad, batch * 6 * NUM_VEL * NUM_VEL * sizeof(T)) == cudaSuccess);
+        for (emu::Run block(3, 1, grid_plant::PLANT_STEP_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>()); block.next();)
+            grid_plant::plant_step_gradient_kernel<T>(grad, d->d_q_qd_u, d->d_q, nx, NUM_VEL, model, nullptr, T(-9.81), T(0.01), batch);
+        cudaFree(grad);
 #endif
         tiers = 0;
         run<0>(d, model, streams);

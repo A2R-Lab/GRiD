@@ -20,10 +20,14 @@ CHECK = re.compile(r"grid_rbd_thread_error\(\)|gpuErrchkKernel\(\)|cudaGetLastEr
 WINDOW = 1500    # characters after the launch or the call; a check further away is not trusted
 
 
+def without_comments(text):
+    return re.sub(r"/\*.*?\*/", "", re.sub(r"//[^\n]*", "", text), flags=re.S)
+
+
 def functions(text):
     """(name, body) of every top-level or namespace-level function, comments removed."""
-    text = re.sub(r"/\*.*?\*/", "", re.sub(r"//[^\n]*", "", text), flags=re.S)
-    for match in re.finditer(r"\b(\w+)\s*\([^;{}()]*\)\s*(?:const\s*)?\{", text):
+    text = without_comments(text)
+    for match in re.finditer(r"\b(\w+)\s*\((?:[^;{}()]|\([^;{}()]*\))*\)\s*(?:const\s*)?\{", text):
         if match.group(1) in ("if", "constexpr", "for", "while", "switch", "catch"):
             continue
         depth, end = 1, match.end()
@@ -77,7 +81,7 @@ def test_generated_host_launches(robot, tmp_path):
         op = name.removesuffix("_check_shared_memory")
         assert f'return grid::grid_check_dynamic_shared_memory_bytes("{op} (full shared)", {op.upper()}_DYNAMIC_SHARED_MEM_BYTES<T>());' in body
     launches, found = problems(header)
-    assert launches > 100 and found == []
+    assert launches == without_comments(header).count("<<<") > 100 and found == []
 
 
 @pytest.mark.parametrize("name, least", [("wrapper_template.cu", 100), ("wrapper_common.cuh", 1)])

@@ -33,7 +33,7 @@ unsigned char *workspace;
 size_t stride, slots, bands[3], reserved, gap, launches, copies;
 std::map<void *, size_t> allocations;
 cudaError_t launch_error, sync_error, query_error;
-bool inject_launch, inject_sync, inject_input;
+bool inject_launch, inject_sync, inject_input, inject_output;
 size_t outputs;
 const unsigned char *base;
 std::vector<size_t> gaps;
@@ -134,7 +134,10 @@ cudaError_t cudaFreeHost(void *p) { return cudaFree(p); }
 cudaError_t cudaMemcpy(void *d, const void *s, size_t n, cudaMemcpyKind kind) {
     ++emu::copies;
     if (kind == cudaMemcpyHostToDevice && emu::inject_input) return cudaErrorInvalidValue;
-    if (kind == cudaMemcpyDeviceToHost) ++emu::outputs;
+    if (kind == cudaMemcpyDeviceToHost) {
+        ++emu::outputs;
+        if (emu::inject_output) return cudaErrorInvalidValue;
+    }
     if (n) memmove(d, s, n);
     return cudaSuccess;
 }
