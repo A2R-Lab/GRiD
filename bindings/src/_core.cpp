@@ -88,6 +88,19 @@ struct GridNoGil {
 };
 
 
+// Every host method on a context shares staging buffers, including calls via
+// another Runner. Preserve the previous serialization of NumPy calls without
+// holding the GIL. A local static inside the template would split the lock by
+// signature. Device-native backends and context admission keep their own locks.
+static std::mutex grid_staging_mutex;
+
+template <class Fn, class... Args>
+static int grid_staged_call(Fn fn, Args... args) {
+    GridNoGil nogil;
+    std::lock_guard<std::mutex> lock(grid_staging_mutex);
+    return fn(args...);  // release staging before reacquiring the GIL
+}
+
 // ─── C ABI function signatures (must match wrapper_template.cu) ──────────────
 //
 // fp64 (Phase 8): the per-robot .so's `extern "C"` symbols take `const CT*` /
@@ -418,6 +431,7 @@ public:
         // Algorithm calls and parameter setters initialize through the C ABI.
         so_key_ = canonical_path(so_path);
         {
+            GridNoGil nogil;
             std::lock_guard<std::mutex> lk(owners_mutex());
             ++owners()[so_key_].count;
         }
@@ -455,6 +469,7 @@ public:
         PyObject *pool_raw = nullptr;
         bool last = false;
         {
+            GridNoGil nogil;
             std::lock_guard<std::mutex> lk(owners_mutex());
             auto it = owners().find(so_key_);
             if (it != owners().end() && --(it->second.count) <= 0) {
@@ -486,7 +501,7 @@ public:
     // (cudaFuncGetAttributes maxThreadsPerBlock). -1 if the key is
     // unknown/not-built; the FFI autotune treats -1 as "infer".
     int kernel_max_threads(const std::string& algo) const {
-        return fn_kernel_max_threads_(algo.c_str());
+        GridNoGil nogil; return fn_kernel_max_threads_(algo.c_str());
     }
     // E6 per-algo threads overlay: force `n` threads for the GridAlgo at index `algo`
     // (n==0 clears it back to the baked launch_cfg<ALGO>::THREADS). The global
@@ -505,7 +520,7 @@ public:
     }
     py::tuple get_batch_switch(int algo) const {
         int threshold = 0, n_small = -1;
-        int rc = fn_get_batch_switch_(ctx_id_, algo, &threshold, &n_small);
+        int rc; { GridNoGil nogil; rc = fn_get_batch_switch_(ctx_id_, algo, &threshold, &n_small); }
         if (rc != 0) throw std::runtime_error(rc_message(rc, "get_batch_switch", nullptr));
         return py::make_tuple(threshold, n_small);
     }
@@ -513,19 +528,21 @@ public:
     // framework-allocator buffer instead of cudaMalloc (see wrapper docs).
     long long device_pool_bytes(int ws_slots) const { return fn_device_pool_bytes_(ws_slots); }
     void set_device_pool(unsigned long long base_ptr, unsigned long long bytes, int ws_slots) {
-        int rc = fn_set_device_pool_(
-            reinterpret_cast<void *>(static_cast<uintptr_t>(base_ptr)), bytes, ws_slots);
+        int rc; {
+            GridNoGil nogil;
+            rc = fn_set_device_pool_(reinterpret_cast<void *>(static_cast<uintptr_t>(base_ptr)), bytes, ws_slots);
+        }
         if (rc != 0) throw std::runtime_error(
             "set_device_pool: arena already initialized — install the device pool "
             "before the first kernel call (or close() first; the slab must outlive the arena)");
     }
-    long long device_pool_used() const { return fn_device_pool_used_(); }
+    long long device_pool_used() const { GridNoGil nogil; return fn_device_pool_used_(); }
     // ── W04-B B1 runtime contexts ────────────────────────────────────────
     long long ctx_id() const { return ctx_id_; }
     void bind_context(long long id) { ctx_id_ = id; }
     long long ctx_create(unsigned long long base_ptr, unsigned long long bytes, int ws_slots) {
         long long id = 0;
-        int rc = fn_ctx_create_(reinterpret_cast<void *>(static_cast<uintptr_t>(base_ptr)), bytes, ws_slots, &id);
+        int rc; { GridNoGil nogil; rc = fn_ctx_create_(reinterpret_cast<void *>(static_cast<uintptr_t>(base_ptr)), bytes, ws_slots, &id); }
         if (rc != 0) throw std::runtime_error(rc_message(rc, "ctx_create", nullptr));
         return id;
     }
@@ -535,13 +552,13 @@ public:
     }
     long long ctx_default_id() {
         long long id = 0;
-        int rc = fn_ctx_default_id_(&id);
+        int rc; { GridNoGil nogil; rc = fn_ctx_default_id_(&id); }
         if (rc != 0) throw std::runtime_error(rc_message(rc, "ctx_default_id", nullptr));
         return id;
     }
     unsigned long long ctx_version(long long id) {
         unsigned long long v = 0;
-        int rc = fn_ctx_version_(id, &v);
+        int rc; { GridNoGil nogil; rc = fn_ctx_version_(id, &v); }
         if (rc != 0) throw std::runtime_error(rc_message(rc, "ctx_version", nullptr));
         return v;
     }
@@ -558,10 +575,10 @@ public:
         int rc; { GridNoGil nogil; rc = fn_graph_end_(token); }
         if (rc != 0) throw std::runtime_error(rc_message(rc, "graph_end", nullptr));
     }
-    int ctx_count() const { return fn_ctx_count_(); }
+    int ctx_count() const { GridNoGil nogil; return fn_ctx_count_(); }
     py::dict ctx_profile(long long id) {
         struct P { int device_cc, artifact_cc; long long total_bytes, free_bytes, arena_bytes; int workspace_slots, max_batch; long long smem_optin_bytes; int slab_installed; } prof{};
-        int rc = fn_ctx_profile_(id, &prof);
+        int rc; { GridNoGil nogil; rc = fn_ctx_profile_(id, &prof); }
         if (rc != 0) throw std::runtime_error(rc_message(rc, "ctx_profile", nullptr));
         py::dict d;
         d["device_cc"] = prof.device_cc; d["artifact_cc"] = prof.artifact_cc; d["total_bytes"] = prof.total_bytes;
@@ -570,23 +587,28 @@ public:
         return d;
     }
     bool has_owned_device_pool() const {
+        GridNoGil nogil;
         std::lock_guard<std::mutex> lk(owners_mutex());
         const auto it = owners().find(so_key_);
         return it != owners().end() && static_cast<bool>(it->second.pool);
     }
     bool install_owned_device_pool(unsigned long long ptr, unsigned long long bytes,
                                    int slots, py::object pool) {
-        std::lock_guard<std::mutex> lk(owners_mutex());
-        auto &owner = owners().at(so_key_);
-        if (owner.pool) return false;  // an uninitialized slab is already owned too
         if (pool.is_none() || ptr == 0 || bytes == 0)
             throw std::invalid_argument("device pool requires a nonempty buffer and owner");
-        const int rc = fn_set_device_pool_(
-            reinterpret_cast<void *>(static_cast<uintptr_t>(ptr)), bytes, slots);
-        // A live cudaMalloc arena cannot be migrated implicitly: it may contain
-        // parameter updates / attached tools belonging to another backend.
-        if (rc != 0) return false;
-        owner.pool = pool.release().ptr();
+        // Keep the pool alive while waiting. Drop it under the GIL on
+        // failure, after releasing the ownership lock.
+        PyObject *raw = pool.ptr();
+        {
+            GridNoGil nogil;
+            std::lock_guard<std::mutex> lk(owners_mutex());
+            auto &owner = owners().at(so_key_);
+            if (owner.pool) return false;
+            if (fn_set_device_pool_(reinterpret_cast<void *>(static_cast<uintptr_t>(ptr)), bytes, slots))
+                return false;  // cannot migrate a live arena
+            owner.pool = raw;
+        }
+        pool.release();
         return true;
     }
     void close_arena() {
@@ -594,6 +616,7 @@ public:
         // parameter tables reset with it); the next call re-inits lazily.
         // Explicit resets retain any owned slab, but cannot reset a sibling's state.
         {
+            GridNoGil nogil;
             std::lock_guard<std::mutex> lk(owners_mutex());
             if (owners().at(so_key_).count > 1)
                 throw std::runtime_error("cannot reset an arena shared by multiple handles");
@@ -601,7 +624,7 @@ public:
         GridNoGil nogil;   // the drain waits for admitted work, incl. replay tokens
         if (fn_close_) fn_close_();
     }
-    int threads_per_block() const { return fn_threads_per_block_(ctx_id_); }
+    int threads_per_block() const { GridNoGil nogil; return fn_threads_per_block_(ctx_id_); }
     void set_threads_per_block(int n) {
         // Override the per-block thread count for all subsequent kernel
         // launches. Default is the per-algo autotuned launch_cfg<ALGO>::THREADS;
@@ -673,20 +696,24 @@ public:
             if (s < 0) throw std::invalid_argument("pinned_empty: negative dimension");
             n *= (size_t)s;
         }
-        void* p = fn_pinned_alloc_(n * sizeof(CT) + (n == 0 ? 1 : 0));
+        void* p;
+        { GridNoGil nogil; p = fn_pinned_alloc_(n * sizeof(CT) + (n == 0 ? 1 : 0)); }
         if (!p) throw std::runtime_error("pinned_empty: cudaMallocHost failed (page-locked pool exhausted?) — "
                                          "use numpy.empty for this buffer");
         struct Block { void* p; fn_pinned_free_t free; py::object keepalive; };
         auto* blk = new Block{p, fn_pinned_free_, py::cast(this)};
         py::capsule owner(blk, [](void* raw) {
             auto* b = static_cast<Block*>(raw);
-            b->free(b->p);
+            { GridNoGil nogil; b->free(b->p); }
             delete b;  // drops the Runner reference last
         });
         return py::array_t<CT>(shape, static_cast<CT*>(p), owner);
     }
     bool is_pinned(py::array arr) const {
-        return fn_is_pinned_ != nullptr && arr.size() > 0 && fn_is_pinned_(arr.data()) == 1;
+        if (!fn_is_pinned_ || arr.size() == 0) return false;
+        const auto* data = arr.data();
+        GridNoGil nogil;
+        return fn_is_pinned_(data) == 1;
     }
 
     // ── BEGIN GENERATED PYBIND METHOD BODIES (grid_codegen/core_body_gen.py — do not hand-edit) ──
@@ -704,7 +731,7 @@ public:
     {
         int batch = check_q(q, "crba");
         py::array_t<CT> out({batch, num_vel_, num_vel_});
-        int rc = fn_crba_(ctx_id_, q.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_crba_, ctx_id_, q.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "crba",
             "crba not built into this robot .so — add 'crba' to algorithm_list "
             "in register_robot() and rebuild"));
@@ -720,7 +747,7 @@ public:
             "floating-base robots export grid_rbd_crba_mujoco)");
         int batch = check_q(q, "crba_mujoco");
         py::array_t<CT> out({batch, num_vel_, num_vel_});
-        int rc = fn_crba_mujoco_(ctx_id_, q.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_crba_mujoco_, ctx_id_, q.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "crba_mujoco",
             nullptr));
         return out;
@@ -739,7 +766,7 @@ public:
         arr_t fe_hold;
         const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out({batch, num_vel_});
-        int rc = fn_inverse_dynamics_(ctx_id_, q.data(), qd.data(), qdd_ptr, out.mutable_data(), batch, gravity, fe_ptr);
+        int rc = grid_staged_call(fn_inverse_dynamics_, ctx_id_, q.data(), qd.data(), qdd_ptr, out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "inverse_dynamics",
             "inverse_dynamics not built into this robot .so — add "
             "'inverse_dynamics' to algorithm_list in register_robot() and "
@@ -760,7 +787,7 @@ public:
         arr_t fe_hold;
         const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out({batch, num_vel_});
-        int rc = fn_inverse_dynamics_mujoco_(ctx_id_, q.data(), qd.data(), qdd.data(), out.mutable_data(), batch, gravity, fe_ptr);
+        int rc = grid_staged_call(fn_inverse_dynamics_mujoco_, ctx_id_, q.data(), qd.data(), qdd.data(), out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "inverse_dynamics_mujoco",
             nullptr));
         return out;
@@ -774,7 +801,7 @@ public:
         arr_t fe_hold;
         const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out({batch, num_joints_ + num_vel_});
-        int rc = fn_integrator_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, fe_ptr, gravity, dt, it);
+        int rc = grid_staged_call(fn_integrator_, ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, fe_ptr, gravity, dt, it);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "integrator",
             "integrator not built into this robot .so — add 'integrator' to "
             "algorithm_list in register_robot() and rebuild"));
@@ -792,7 +819,7 @@ public:
         arr_t fe_hold;
         const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out({batch, num_joints_ + num_vel_});
-        int rc = fn_integrator_mujoco_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, fe_ptr, gravity, dt, it);
+        int rc = grid_staged_call(fn_integrator_mujoco_, ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, fe_ptr, gravity, dt, it);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "integrator_mujoco",
             "integrator_mujoco: unsupported integrator_type for this build"));
         return out;
@@ -803,7 +830,7 @@ public:
     {
         int batch = check_q(q, "minv");
         py::array_t<CT> out({batch, num_vel_, num_vel_});
-        int rc = fn_minv_(ctx_id_, q.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_minv_, ctx_id_, q.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "minv",
             "minv not built into this robot .so — add 'minv' to algorithm_list "
             "in register_robot() and rebuild"));
@@ -819,7 +846,7 @@ public:
             "floating-base robots export grid_rbd_minv_mujoco)");
         int batch = check_q(q, "minv_mujoco");
         py::array_t<CT> out({batch, num_vel_, num_vel_});
-        int rc = fn_minv_mujoco_(ctx_id_, q.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_minv_mujoco_, ctx_id_, q.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "minv_mujoco",
             nullptr));
         return out;
@@ -833,7 +860,7 @@ public:
         arr_t fe_hold;
         const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out({batch, num_vel_});
-        int rc = fn_fd_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, fe_ptr);
+        int rc = grid_staged_call(fn_fd_, ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "forward_dynamics",
             "forward_dynamics not built into this robot .so — add "
             "'forward_dynamics' to algorithm_list in register_robot() and "
@@ -852,7 +879,7 @@ public:
         arr_t fe_hold;
         const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out({batch, num_vel_});
-        int rc = fn_fd_mujoco_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, fe_ptr);
+        int rc = grid_staged_call(fn_fd_mujoco_, ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "forward_dynamics_mujoco",
             nullptr));
         return out;
@@ -869,10 +896,7 @@ public:
         arr_t fe_hold;
         const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out({batch, num_vel_, num_armature_params_});
-        const CT *q_ptr = q.data(), *qd_ptr = qd.data(), *u_ptr = u.data();
-        CT *out_ptr = out.mutable_data();
-        int rc;
-        { GridNoGil nogil; rc = fn_fd_armature_(ctx_id_, q_ptr, qd_ptr, u_ptr, out_ptr, batch, gravity, fe_ptr); }
+        int rc = grid_staged_call(fn_fd_armature_, ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "forward_dynamics_armature_gradient",
             "forward_dynamics_armature_gradient requires its algorithm_list entry"));
         return out;
@@ -886,7 +910,7 @@ public:
         arr_t fe_hold;
         const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out({batch, num_vel_});
-        int rc = fn_aba_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, fe_ptr);
+        int rc = grid_staged_call(fn_aba_, ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "aba",
             "aba not built into this robot .so — add 'aba' to algorithm_list in "
             "register_robot() and rebuild"));
@@ -904,7 +928,7 @@ public:
         arr_t fe_hold;
         const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out({batch, num_vel_});
-        int rc = fn_aba_mujoco_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, fe_ptr);
+        int rc = grid_staged_call(fn_aba_mujoco_, ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "aba_mujoco",
             nullptr));
         return out;
@@ -923,7 +947,7 @@ public:
         arr_t fe_hold;
         const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out = grid_py_out<CT>(out_opt, batch, num_vel_, 2 * num_vel_, "inverse_dynamics_gradient");
-        int rc = fn_inverse_dynamics_gradient_(ctx_id_, q.data(), qd.data(), qdd_ptr, out.mutable_data(), batch, gravity, fe_ptr);
+        int rc = grid_staged_call(fn_inverse_dynamics_gradient_, ctx_id_, q.data(), qd.data(), qdd_ptr, out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "inverse_dynamics_gradient",
             "inverse_dynamics_gradient not built into this robot .so — add "
             "'inverse_dynamics_gradient' to algorithm_list in register_robot() "
@@ -942,7 +966,7 @@ public:
         arr_t fe_hold;
         const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out = grid_py_out<CT>(out_opt, batch, num_vel_, 2 * num_vel_, "inverse_dynamics_gradient_mujoco");
-        int rc = fn_inverse_dynamics_gradient_mujoco_(ctx_id_, q.data(), qd.data(), qdd.data(), out.mutable_data(), batch, gravity, fe_ptr);
+        int rc = grid_staged_call(fn_inverse_dynamics_gradient_mujoco_, ctx_id_, q.data(), qd.data(), qdd.data(), out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "inverse_dynamics_gradient_mujoco",
             nullptr));
         return out;
@@ -956,7 +980,7 @@ public:
         arr_t fe_hold;
         const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out = grid_py_out<CT>(out_opt, batch, num_vel_, 2 * num_vel_, "forward_dynamics_gradient");
-        int rc = fn_fd_grad_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, fe_ptr);
+        int rc = grid_staged_call(fn_fd_grad_, ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "forward_dynamics_gradient",
             "forward_dynamics_gradient not built into this robot .so — add "
             "'forward_dynamics_gradient' to algorithm_list in register_robot() "
@@ -975,7 +999,7 @@ public:
         arr_t fe_hold;
         const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out = grid_py_out<CT>(out_opt, batch, num_vel_, 2 * num_vel_, "forward_dynamics_gradient_mujoco");
-        int rc = fn_fd_grad_mujoco_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, fe_ptr);
+        int rc = grid_staged_call(fn_fd_grad_mujoco_, ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "forward_dynamics_gradient_mujoco",
             nullptr));
         return out;
@@ -994,7 +1018,7 @@ public:
         arr_t fe_hold;
         const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out = grid_py_out<CT>(out_opt, batch, second_order_tensor_size, "idsva_so");
-        int rc = fn_idsva_so_(ctx_id_, q.data(), qd.data(), qdd_ptr, out.mutable_data(), batch, gravity, fe_ptr);
+        int rc = grid_staged_call(fn_idsva_so_, ctx_id_, q.data(), qd.data(), qdd_ptr, out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "idsva_so",
             "idsva_so not built into this robot .so — add 'idsva_so_body_frame' "
             "to algorithm_list in register_robot() and rebuild"));
@@ -1017,7 +1041,7 @@ public:
         arr_t fe_hold;
         const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out = grid_py_out<CT>(out_opt, batch, second_order_tensor_size, "idsva_so_mujoco");
-        int rc = fn_idsva_so_mujoco_(ctx_id_, q.data(), qd.data(), qdd_ptr, out.mutable_data(), batch, gravity, fe_ptr);
+        int rc = grid_staged_call(fn_idsva_so_mujoco_, ctx_id_, q.data(), qd.data(), qdd_ptr, out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "idsva_so_mujoco",
             nullptr));
         return out;
@@ -1031,7 +1055,7 @@ public:
         arr_t fe_hold;
         const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out = grid_py_out<CT>(out_opt, batch, second_order_tensor_size, "fdsva_so");
-        int rc = fn_fdsva_so_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, fe_ptr);
+        int rc = grid_staged_call(fn_fdsva_so_, ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "fdsva_so",
             "fdsva_so not built into this robot .so — add 'fdsva_so' to "
             "algorithm_list in register_robot() and rebuild"));
@@ -1049,7 +1073,7 @@ public:
         arr_t fe_hold;
         const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out = grid_py_out<CT>(out_opt, batch, second_order_tensor_size, "fdsva_so_mujoco");
-        int rc = fn_fdsva_so_mujoco_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, fe_ptr);
+        int rc = grid_staged_call(fn_fdsva_so_mujoco_, ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "fdsva_so_mujoco",
             nullptr));
         return out;
@@ -1066,7 +1090,7 @@ public:
             qdd_ptr = qdd.data();
         }
         py::array_t<CT> out({batch, num_vel_ * 10 * num_bodies_});
-        int rc = fn_id_regressor_(ctx_id_, q.data(), qd.data(), qdd_ptr, out.mutable_data(), batch, gravity);
+        int rc = grid_staged_call(fn_id_regressor_, ctx_id_, q.data(), qd.data(), qdd_ptr, out.mutable_data(), batch, gravity);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "inverse_dynamics_regressor",
             "inverse_dynamics_regressor not built into this robot .so — add "
             "'inverse_dynamics_regressor' to algorithm_list in register_robot() "
@@ -1088,7 +1112,7 @@ public:
             qdd_ptr = qdd.data();
         }
         py::array_t<CT> out({batch, num_vel_ * 10 * num_bodies_});
-        int rc = fn_id_regressor_mujoco_(ctx_id_, q.data(), qd.data(), qdd_ptr, out.mutable_data(), batch, gravity);
+        int rc = grid_staged_call(fn_id_regressor_mujoco_, ctx_id_, q.data(), qd.data(), qdd_ptr, out.mutable_data(), batch, gravity);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "inverse_dynamics_regressor_mujoco",
             nullptr));
         return out;
@@ -1102,7 +1126,7 @@ public:
         arr_t fe_hold;
         const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out({batch, 2 * num_vel_ * 3 * num_vel_});
-        int rc = fn_integrator_grad_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, fe_ptr, gravity, dt, it);
+        int rc = grid_staged_call(fn_integrator_grad_, ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, fe_ptr, gravity, dt, it);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "integrator_gradient",
             "integrator_gradient not built into this robot .so — add "
             "'integrator_gradient' to algorithm_list in register_robot() and "
@@ -1121,7 +1145,7 @@ public:
         arr_t fe_hold;
         const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out({batch, 2 * num_vel_ * 3 * num_vel_});
-        int rc = fn_integrator_grad_mujoco_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, fe_ptr, gravity, dt, it);
+        int rc = grid_staged_call(fn_integrator_grad_mujoco_, ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch, fe_ptr, gravity, dt, it);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "integrator_gradient_mujoco",
             "integrator_gradient_mujoco: only EULER/SI-EULER supported"));
         return out;
@@ -1132,7 +1156,7 @@ public:
     {
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         py::array_t<CT> out({batch, 10 * num_bodies_});
-        int rc = fn_kinetic_energy_regressor_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_kinetic_energy_regressor_, ctx_id_, q.data(), qd.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "kinetic_energy_regressor",
             nullptr));
         return out;
@@ -1147,7 +1171,7 @@ public:
             "only (re-register with force_rebuild=True)");
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         py::array_t<CT> out({batch, 10 * num_bodies_});
-        int rc = fn_kinetic_energy_regressor_mujoco_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_kinetic_energy_regressor_mujoco_, ctx_id_, q.data(), qd.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "kinetic_energy_regressor_mujoco",
             nullptr));
         return out;
@@ -1158,7 +1182,7 @@ public:
     {
         int batch = check_q(q, "potential_energy_regressor");
         py::array_t<CT> out({batch, 10 * num_bodies_});
-        int rc = fn_potential_energy_regressor_(ctx_id_, q.data(), out.mutable_data(), batch, gravity);
+        int rc = grid_staged_call(fn_potential_energy_regressor_, ctx_id_, q.data(), out.mutable_data(), batch, gravity);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "potential_energy_regressor",
             nullptr));
         return out;
@@ -1173,7 +1197,7 @@ public:
             "only (re-register with force_rebuild=True)");
         int batch = check_q(q, "potential_energy_regressor_mujoco");
         py::array_t<CT> out({batch, 10 * num_bodies_});
-        int rc = fn_potential_energy_regressor_mujoco_(ctx_id_, q.data(), out.mutable_data(), batch, gravity);
+        int rc = grid_staged_call(fn_potential_energy_regressor_mujoco_, ctx_id_, q.data(), out.mutable_data(), batch, gravity);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "potential_energy_regressor_mujoco",
             nullptr));
         return out;
@@ -1184,7 +1208,7 @@ public:
     {
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         py::array_t<CT> out({batch, 3});
-        int rc = fn_energy_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, gravity);
+        int rc = grid_staged_call(fn_energy_, ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, gravity);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "energy",
             "energy not available for this robot: it is not generated for mimic "
             "robots (the per-body Jacobian fold is not yet mimic-reduced)"));
@@ -1200,7 +1224,7 @@ public:
             "(re-register with force_rebuild=True)");
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         py::array_t<CT> out({batch, 3});
-        int rc = fn_energy_mujoco_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, gravity);
+        int rc = grid_staged_call(fn_energy_mujoco_, ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, gravity);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "energy_mujoco",
             nullptr));
         return out;
@@ -1211,7 +1235,7 @@ public:
     {
         int batch = check_q(q, "end_effector_pose");
         py::array_t<CT> out({batch, 6 * num_ees_});
-        int rc = fn_ee_pose_(ctx_id_, q.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_ee_pose_, ctx_id_, q.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "end_effector_pose",
             "end_effector_pose not built into this robot .so — add "
             "'end_effector_pose' to algorithm_list in register_robot() and "
@@ -1227,7 +1251,7 @@ public:
             "end_effector_pose_mujoco unavailable: floating-base .so only");
         int batch = check_q(q, "end_effector_pose_mujoco");
         py::array_t<CT> out({batch, 6 * num_ees_});
-        int rc = fn_ee_pose_mujoco_(ctx_id_, q.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_ee_pose_mujoco_, ctx_id_, q.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "end_effector_pose_mujoco",
             nullptr));
         return out;
@@ -1238,7 +1262,7 @@ public:
     {
         int batch = check_q(q, "end_effector_pose_gradient");
         py::array_t<CT> out({batch, 6 * num_ees_, num_vel_});
-        int rc = fn_ee_pose_grad_(ctx_id_, q.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_ee_pose_grad_, ctx_id_, q.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "end_effector_pose_gradient",
             "end_effector_pose_gradient not built into this robot .so — add "
             "'end_effector_pose_gradient' to algorithm_list in register_robot() "
@@ -1254,7 +1278,7 @@ public:
             "end_effector_pose_gradient_mujoco unavailable: floating-base .so only");
         int batch = check_q(q, "end_effector_pose_gradient_mujoco");
         py::array_t<CT> out({batch, 6 * num_ees_, num_vel_});
-        int rc = fn_ee_pose_grad_mujoco_(ctx_id_, q.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_ee_pose_grad_mujoco_, ctx_id_, q.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "end_effector_pose_gradient_mujoco",
             nullptr));
         return out;
@@ -1265,7 +1289,7 @@ public:
     {
         int batch = check_q(q, "end_effector_pose_hessian");
         py::array_t<CT> out({batch, 6 * num_ees_, num_vel_, num_vel_});
-        int rc = fn_ee_pose_hessian_(ctx_id_, q.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_ee_pose_hessian_, ctx_id_, q.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "end_effector_pose_hessian",
             "end_effector_pose_hessian not built into this robot .so — add "
             "'end_effector_pose_hessian' to algorithm_list in register_robot() "
@@ -1281,7 +1305,7 @@ public:
             "end_effector_pose_hessian_mujoco unavailable: floating-base .so only");
         int batch = check_q(q, "end_effector_pose_hessian_mujoco");
         py::array_t<CT> out({batch, 6 * num_ees_, num_vel_, num_vel_});
-        int rc = fn_ee_pose_hessian_mujoco_(ctx_id_, q.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_ee_pose_hessian_mujoco_, ctx_id_, q.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "end_effector_pose_hessian_mujoco",
             nullptr));
         return out;
@@ -1292,7 +1316,7 @@ public:
     {
         int batch = check_q(q, "fk_batched");
         py::array_t<CT> out({batch, 7});
-        int rc = fn_fk_batched_(ctx_id_, q.data(), out.mutable_data(), batch, use_warp ? 1 : 0);
+        int rc = grid_staged_call(fn_fk_batched_, ctx_id_, q.data(), out.mutable_data(), batch, use_warp ? 1 : 0);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "fk_batched",
             "fk_batched: not supported for this robot (floating-base / mimic)"));
         return out;
@@ -1303,7 +1327,7 @@ public:
     {
         int batch = check_q(q, "frame_jacobian");
         py::array_t<CT> out({batch, 6 * num_vel_});
-        int rc = fn_frame_jacobian_(ctx_id_, q.data(), out.mutable_data(), batch, target_jid, reference_frame);
+        int rc = grid_staged_call(fn_frame_jacobian_, ctx_id_, q.data(), out.mutable_data(), batch, target_jid, reference_frame);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "frame_jacobian",
             "frame_jacobian not built into this robot .so — add "
             "'frame_jacobian' to algorithm_list in register_robot() and rebuild"));
@@ -1319,7 +1343,7 @@ public:
             "frame_jacobian only");
         int batch = check_q(q, "frame_jacobian_mujoco");
         py::array_t<CT> out({batch, 6 * num_vel_});
-        int rc = fn_frame_jacobian_mujoco_(ctx_id_, q.data(), out.mutable_data(), batch, target_jid, reference_frame);
+        int rc = grid_staged_call(fn_frame_jacobian_mujoco_, ctx_id_, q.data(), out.mutable_data(), batch, target_jid, reference_frame);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "frame_jacobian_mujoco",
             nullptr));
         return out;
@@ -1330,7 +1354,7 @@ public:
     {
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         py::array_t<CT> out({batch, 6 * num_vel_});
-        int rc = fn_frame_jacobian_dot_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, target_jid, reference_frame);
+        int rc = grid_staged_call(fn_frame_jacobian_dot_, ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, target_jid, reference_frame);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "frame_jacobian_dot",
             "frame_jacobian_dot not built into this robot .so — add "
             "'frame_jacobian_dot' to algorithm_list in register_robot() and "
@@ -1347,7 +1371,7 @@ public:
             "frame_jacobian only");
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         py::array_t<CT> out({batch, 6 * num_vel_});
-        int rc = fn_frame_jacobian_dot_mujoco_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, target_jid, reference_frame);
+        int rc = grid_staged_call(fn_frame_jacobian_dot_mujoco_, ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, target_jid, reference_frame);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "frame_jacobian_dot_mujoco",
             nullptr));
         return out;
@@ -1358,7 +1382,7 @@ public:
     {
         int batch = check_q(q, "osc_inertia");
         py::array_t<CT> out({batch, 36});
-        int rc = fn_osc_inertia_(ctx_id_, q.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_osc_inertia_, ctx_id_, q.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "osc_inertia",
             "osc_inertia not built into this robot .so — add 'osc_inertia' to "
             "algorithm_list in register_robot() and rebuild"));
@@ -1374,7 +1398,7 @@ public:
             "frame_jacobian only");
         int batch = check_q(q, "osc_inertia_mujoco");
         py::array_t<CT> out({batch, 36});
-        int rc = fn_osc_inertia_mujoco_(ctx_id_, q.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_osc_inertia_mujoco_, ctx_id_, q.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "osc_inertia_mujoco",
             nullptr));
         return out;
@@ -1385,7 +1409,7 @@ public:
     {
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         py::array_t<CT> out({batch, 6});
-        int rc = fn_frame_velocity_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, target_jid, reference_frame);
+        int rc = grid_staged_call(fn_frame_velocity_, ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, target_jid, reference_frame);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "frame_velocity",
             "frame_velocity not built into this robot .so — add "
             "'frame_velocity' to algorithm_list in register_robot() and rebuild"));
@@ -1401,7 +1425,7 @@ public:
             "frame_jacobian only");
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         py::array_t<CT> out({batch, 6});
-        int rc = fn_frame_velocity_mujoco_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, target_jid, reference_frame);
+        int rc = grid_staged_call(fn_frame_velocity_mujoco_, ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, target_jid, reference_frame);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "frame_velocity_mujoco",
             nullptr));
         return out;
@@ -1418,7 +1442,7 @@ public:
             qdd_ptr = qdd.data();
         }
         py::array_t<CT> out({batch, 6});
-        int rc = fn_frame_acceleration_(ctx_id_, q.data(), qd.data(), qdd_ptr, out.mutable_data(), batch, target_jid, reference_frame);
+        int rc = grid_staged_call(fn_frame_acceleration_, ctx_id_, q.data(), qd.data(), qdd_ptr, out.mutable_data(), batch, target_jid, reference_frame);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "frame_acceleration",
             "frame_acceleration not built into this robot .so — add "
             "'frame_acceleration' to algorithm_list in register_robot() and "
@@ -1441,7 +1465,7 @@ public:
             qdd_ptr = qdd.data();
         }
         py::array_t<CT> out({batch, 6});
-        int rc = fn_frame_acceleration_mujoco_(ctx_id_, q.data(), qd.data(), qdd_ptr, out.mutable_data(), batch, target_jid, reference_frame);
+        int rc = grid_staged_call(fn_frame_acceleration_mujoco_, ctx_id_, q.data(), qd.data(), qdd_ptr, out.mutable_data(), batch, target_jid, reference_frame);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "frame_acceleration_mujoco",
             nullptr));
         return out;
@@ -1452,7 +1476,7 @@ public:
     {
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         py::array_t<CT> out({batch, 12 * num_vel_});
-        int rc = fn_frame_velocity_gradient_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, target_jid, reference_frame);
+        int rc = grid_staged_call(fn_frame_velocity_gradient_, ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, target_jid, reference_frame);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "frame_velocity_gradient",
             "frame_velocity_gradient not built into this robot .so — add "
             "'frame_velocity_gradient' to algorithm_list in register_robot() "
@@ -1469,7 +1493,7 @@ public:
             "frame_jacobian only");
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         py::array_t<CT> out({batch, 12 * num_vel_});
-        int rc = fn_frame_velocity_gradient_mujoco_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, target_jid, reference_frame);
+        int rc = grid_staged_call(fn_frame_velocity_gradient_mujoco_, ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, target_jid, reference_frame);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "frame_velocity_gradient_mujoco",
             nullptr));
         return out;
@@ -1486,7 +1510,7 @@ public:
             qdd_ptr = qdd.data();
         }
         py::array_t<CT> out({batch, 18 * num_vel_});
-        int rc = fn_frame_acceleration_gradient_(ctx_id_, q.data(), qd.data(), qdd_ptr, out.mutable_data(), batch, target_jid, reference_frame);
+        int rc = grid_staged_call(fn_frame_acceleration_gradient_, ctx_id_, q.data(), qd.data(), qdd_ptr, out.mutable_data(), batch, target_jid, reference_frame);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "frame_acceleration_gradient",
             "frame_acceleration_gradient not built into this robot .so — add "
             "'frame_acceleration_gradient' to algorithm_list in "
@@ -1509,7 +1533,7 @@ public:
             qdd_ptr = qdd.data();
         }
         py::array_t<CT> out({batch, 18 * num_vel_});
-        int rc = fn_frame_acceleration_gradient_mujoco_(ctx_id_, q.data(), qd.data(), qdd_ptr, out.mutable_data(), batch, target_jid, reference_frame);
+        int rc = grid_staged_call(fn_frame_acceleration_gradient_mujoco_, ctx_id_, q.data(), qd.data(), qdd_ptr, out.mutable_data(), batch, target_jid, reference_frame);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "frame_acceleration_gradient_mujoco",
             nullptr));
         return out;
@@ -1520,7 +1544,7 @@ public:
     {
         int batch = check_q(q, "generalized_gravity");
         py::array_t<CT> out({batch, num_vel_});
-        int rc = fn_generalized_gravity_(ctx_id_, q.data(), out.mutable_data(), batch, gravity);
+        int rc = grid_staged_call(fn_generalized_gravity_, ctx_id_, q.data(), out.mutable_data(), batch, gravity);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "generalized_gravity",
             nullptr));
         return out;
@@ -1534,7 +1558,7 @@ public:
             "generalized_gravity_mujoco unavailable: floating-base .so only");
         int batch = check_q(q, "generalized_gravity_mujoco");
         py::array_t<CT> out({batch, num_vel_});
-        int rc = fn_generalized_gravity_mujoco_(ctx_id_, q.data(), out.mutable_data(), batch, gravity);
+        int rc = grid_staged_call(fn_generalized_gravity_mujoco_, ctx_id_, q.data(), out.mutable_data(), batch, gravity);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "generalized_gravity_mujoco",
             nullptr));
         return out;
@@ -1547,7 +1571,7 @@ public:
         arr_t fe_hold;
         const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out({batch, num_vel_});
-        int rc = fn_nonlinear_effects_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, gravity, fe_ptr);
+        int rc = grid_staged_call(fn_nonlinear_effects_, ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "nonlinear_effects",
             nullptr));
         return out;
@@ -1563,7 +1587,7 @@ public:
         arr_t fe_hold;
         const CT* fe_ptr = f_ext_ptr(f_ext_opt, fe_hold, batch);
         py::array_t<CT> out({batch, num_vel_});
-        int rc = fn_nonlinear_effects_mujoco_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, gravity, fe_ptr);
+        int rc = grid_staged_call(fn_nonlinear_effects_mujoco_, ctx_id_, q.data(), qd.data(), out.mutable_data(), batch, gravity, fe_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "nonlinear_effects_mujoco",
             nullptr));
         return out;
@@ -1574,7 +1598,7 @@ public:
     {
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         py::array_t<CT> out({batch, num_vel_ * num_vel_});
-        int rc = fn_coriolis_matrix_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_coriolis_matrix_, ctx_id_, q.data(), qd.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "coriolis_matrix",
             nullptr));
         return out;
@@ -1588,7 +1612,7 @@ public:
             "coriolis_matrix_mujoco unavailable: floating-base .so only");
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         py::array_t<CT> out({batch, num_vel_ * num_vel_});
-        int rc = fn_coriolis_matrix_mujoco_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_coriolis_matrix_mujoco_, ctx_id_, q.data(), qd.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "coriolis_matrix_mujoco",
             nullptr));
         return out;
@@ -1599,7 +1623,7 @@ public:
     {
         int batch = check_q(q, "com");
         py::array_t<CT> out({batch, 3 + 3 * num_vel_});
-        int rc = fn_com_(ctx_id_, q.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_com_, ctx_id_, q.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "com",
             "com not available for this robot: it is not generated for mimic "
             "robots (the per-body Jacobian fold is not yet mimic-reduced)"));
@@ -1615,7 +1639,7 @@ public:
             "(re-register with force_rebuild=True)");
         int batch = check_q(q, "com_mujoco");
         py::array_t<CT> out({batch, 3 + 3 * num_vel_});
-        int rc = fn_com_mujoco_(ctx_id_, q.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_com_mujoco_, ctx_id_, q.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "com_mujoco",
             nullptr));
         return out;
@@ -1626,7 +1650,7 @@ public:
     {
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         py::array_t<CT> out({batch, 6 * num_vel_ + 6});
-        int rc = fn_ccrba_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_ccrba_, ctx_id_, q.data(), qd.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "ccrba",
             "ccrba not available for this robot: it is not generated for mimic "
             "robots (the per-body Jacobian fold is not yet mimic-reduced)"));
@@ -1642,7 +1666,7 @@ public:
             "(re-register with force_rebuild=True)");
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         py::array_t<CT> out({batch, 6 * num_vel_ + 6});
-        int rc = fn_ccrba_mujoco_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_ccrba_mujoco_, ctx_id_, q.data(), qd.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "ccrba_mujoco",
             nullptr));
         return out;
@@ -1653,7 +1677,7 @@ public:
     {
         int batch = check_q(q, "dccrba");
         py::array_t<CT> out({batch, 6 * num_vel_ * num_vel_});
-        int rc = fn_dccrba_(ctx_id_, q.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_dccrba_, ctx_id_, q.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "dccrba",
             "dccrba not generated for this robot .so (reduced codegen profile "
             "or missing centroidal family) — add 'dccrba' to algorithm_list in "
@@ -1669,7 +1693,7 @@ public:
             "dccrba_mujoco unavailable: floating-base .so only");
         int batch = check_q(q, "dccrba_mujoco");
         py::array_t<CT> out({batch, 6 * num_vel_ * num_vel_});
-        int rc = fn_dccrba_mujoco_(ctx_id_, q.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_dccrba_mujoco_, ctx_id_, q.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "dccrba_mujoco",
             nullptr));
         return out;
@@ -1680,7 +1704,7 @@ public:
     {
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         py::array_t<CT> out({batch, 6 * num_vel_});
-        int rc = fn_cmm_time_variation_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_cmm_time_variation_, ctx_id_, q.data(), qd.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "cmm_time_variation",
             "cmm_time_variation not available for this robot: it is not "
             "generated for mimic robots (the per-body Jacobian fold is not yet "
@@ -1696,7 +1720,7 @@ public:
             "cmm_time_variation_mujoco unavailable: floating-base .so only");
         int batch = check_inputs_2d(q, qd, num_joints_, num_vel_);
         py::array_t<CT> out({batch, 6 * num_vel_});
-        int rc = fn_cmm_time_variation_mujoco_(ctx_id_, q.data(), qd.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_cmm_time_variation_mujoco_, ctx_id_, q.data(), qd.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "cmm_time_variation_mujoco",
             nullptr));
         return out;
@@ -1710,7 +1734,7 @@ public:
         if (offset.size() == 16) off_ptr = offset.data();
         else if (offset.size() != 0) throw std::invalid_argument("end_effector_pose_runtime: offset must be length-16 (4x4 col-major) or empty");
         py::array_t<CT> out({batch, 6});
-        int rc = fn_ee_pose_runtime_(ctx_id_, q.data(), out.mutable_data(), batch, target_jid, off_ptr);
+        int rc = grid_staged_call(fn_ee_pose_runtime_, ctx_id_, q.data(), out.mutable_data(), batch, target_jid, off_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "end_effector_pose_runtime",
             "end_effector_pose_runtime not built into this robot .so — add "
             "'end_effector_pose_runtime' to algorithm_list in register_robot() "
@@ -1729,7 +1753,7 @@ public:
         if (offset.size() == 16) off_ptr = offset.data();
         else if (offset.size() != 0) throw std::invalid_argument("end_effector_pose_runtime_mujoco: offset must be length-16 (4x4 col-major) or empty");
         py::array_t<CT> out({batch, 6});
-        int rc = fn_ee_pose_runtime_mujoco_(ctx_id_, q.data(), out.mutable_data(), batch, target_jid, off_ptr);
+        int rc = grid_staged_call(fn_ee_pose_runtime_mujoco_, ctx_id_, q.data(), out.mutable_data(), batch, target_jid, off_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "end_effector_pose_runtime_mujoco",
             "end_effector_pose_runtime_mujoco not generated for this robot .so"));
         return out;
@@ -1743,7 +1767,7 @@ public:
         if (offset.size() == 16) off_ptr = offset.data();
         else if (offset.size() != 0) throw std::invalid_argument("end_effector_pose_gradient_runtime: offset must be length-16 (4x4 col-major) or empty");
         py::array_t<CT> out({batch, 6 * num_vel_});
-        int rc = fn_ee_pose_grad_runtime_(ctx_id_, q.data(), out.mutable_data(), batch, target_jid, off_ptr);
+        int rc = grid_staged_call(fn_ee_pose_grad_runtime_, ctx_id_, q.data(), out.mutable_data(), batch, target_jid, off_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "end_effector_pose_gradient_runtime",
             "end_effector_pose_gradient_runtime not built into this robot .so — "
             "add 'end_effector_pose_gradient_runtime' to algorithm_list in "
@@ -1763,7 +1787,7 @@ public:
         if (offset.size() == 16) off_ptr = offset.data();
         else if (offset.size() != 0) throw std::invalid_argument("end_effector_pose_gradient_runtime_mujoco: offset must be length-16 (4x4 col-major) or empty");
         py::array_t<CT> out({batch, 6 * num_vel_});
-        int rc = fn_ee_pose_grad_runtime_mujoco_(ctx_id_, q.data(), out.mutable_data(), batch, target_jid, off_ptr);
+        int rc = grid_staged_call(fn_ee_pose_grad_runtime_mujoco_, ctx_id_, q.data(), out.mutable_data(), batch, target_jid, off_ptr);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "end_effector_pose_gradient_runtime_mujoco",
             "end_effector_pose_gradient_runtime_mujoco not generated for this "
             "robot .so"));
@@ -1800,7 +1824,7 @@ public:
         py::array_t<CT> out({batch});
         py::array_t<CT> grad({batch, N});
         py::array_t<CT> hess({batch, N, N});
-        int rc = fn(ctx_id_, var.data(), des.data(), w.data(),
+        int rc = grid_staged_call(fn, ctx_id_, var.data(), des.data(), w.data(),
                     out.mutable_data(), grad.mutable_data(), hess.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, name, nullptr));
         return {out, grad, hess};
@@ -1846,7 +1870,7 @@ public:
         py::array_t<CT> out({batch});
         py::array_t<CT> grad({batch, N});
         py::array_t<CT> hess_diag({batch, N});
-        int rc = fn(ctx_id_, var.data(), lower.data(), upper.data(), mu,
+        int rc = grid_staged_call(fn, ctx_id_, var.data(), lower.data(), upper.data(), mu,
                     out.mutable_data(), grad.mutable_data(), hess_diag.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, name, nullptr));
         return {out, grad, hess_diag};
@@ -1892,7 +1916,7 @@ public:
         py::array_t<CT> out(trailing);
         arr_t fe_hold;
         const CT* force = f_ext_ptr(f_ext_opt, fe_hold, batch);
-        int rc = fn(ctx_id_, x.data(), u.data(), out.mutable_data(), batch, force, gravity, dt, it);
+        int rc = grid_staged_call(fn, ctx_id_, x.data(), u.data(), out.mutable_data(), batch, force, gravity, dt, it);
         if (rc == 3 && rc3_msg)
             throw std::runtime_error(std::string(name) + ": " + rc3_msg);
         if (rc != 0) throw std::runtime_error(rc_message(rc, name, nullptr));
@@ -1931,7 +1955,7 @@ public:
         py::array_t<CT> out({batch});
         py::array_t<CT> grad({batch, nx});
         py::array_t<CT> hess({batch, nx, nx});
-        int rc = fn(ctx_id_, q.data(), p_des.data(), W.data(),
+        int rc = grid_staged_call(fn, ctx_id_, q.data(), p_des.data(), W.data(),
                     out.mutable_data(), grad.mutable_data(), hess.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, name, nullptr));
         return {out, grad, hess};
@@ -1965,7 +1989,7 @@ public:
         py::array_t<CT> out({batch});
         py::array_t<CT> grad({batch, nt});
         py::array_t<CT> hess({batch, nt, nt});
-        int rc = fn_plant_mom_cost_(ctx_id_, q.data(), qd.data(), h_des.data(), W.data(),
+        int rc = grid_staged_call(fn_plant_mom_cost_, ctx_id_, q.data(), qd.data(), h_des.data(), W.data(),
                                     out.mutable_data(), grad.mutable_data(), hess.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "momentum_cost", nullptr));
         return {out, grad, hess};
@@ -1995,7 +2019,7 @@ public:
         check_array_2d(h_des, batch, 6, "h_des");
         check_array_2d(W, batch, 6, "W");
         py::array_t<CT> out({batch}); py::array_t<CT> grad({batch, nt}); py::array_t<CT> hess({batch, nt, nt});
-        int rc = fn_plant_mom_cost_mujoco_(ctx_id_, q.data(), qd.data(), h_des.data(), W.data(),
+        int rc = grid_staged_call(fn_plant_mom_cost_mujoco_, ctx_id_, q.data(), qd.data(), h_des.data(), W.data(),
                                            out.mutable_data(), grad.mutable_data(), hess.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "momentum_cost_mujoco", nullptr));
         return {out, grad, hess};
@@ -2231,7 +2255,7 @@ public:
         int batch = check_q(q, "xfrc_to_link_wrench");
         check_array_2d(xfrc, batch, 6 * num_bodies_, "xfrc");
         py::array_t<CT> out({batch, 6 * num_bodies_});
-        int rc = fn_xfrc_to_link_wrench_(ctx_id_, q.data(), xfrc.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_xfrc_to_link_wrench_, ctx_id_, q.data(), xfrc.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "xfrc_to_link_wrench",
             "xfrc_to_link_wrench not built into this robot .so — add 'inverse_dynamics' to algorithm_list in register_robot() and rebuild"));
         return out;
@@ -2247,7 +2271,7 @@ public:
         int batch = check_q(q, "world_wrench_gradient");
         check_array_2d(xfrc, batch, 6 * num_bodies_, "xfrc");
         py::array_t<CT> out({batch, num_vel_ * num_vel_});
-        int rc = fn_world_wrench_gradient_(ctx_id_, q.data(), xfrc.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_world_wrench_gradient_, ctx_id_, q.data(), xfrc.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "world_wrench_gradient",
             "world_wrench_gradient not built into this robot .so — add 'inverse_dynamics' to algorithm_list in register_robot() and rebuild"));
         return out;
@@ -2263,7 +2287,7 @@ public:
         int batch = check_q(q, "world_wrench_hessian");
         check_array_2d(xfrc, batch, 6 * num_bodies_, "xfrc");
         py::array_t<CT> out({batch, num_vel_ * num_vel_ * num_vel_});
-        int rc = fn_world_wrench_hessian_(ctx_id_, q.data(), xfrc.data(), out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_world_wrench_hessian_, ctx_id_, q.data(), xfrc.data(), out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "world_wrench_hessian",
             "world_wrench_hessian not built into this robot .so — add 'inverse_dynamics' to algorithm_list in register_robot() and rebuild"));
         return out;
@@ -2292,7 +2316,7 @@ public:
         py::array_t<CT> keep;
         const CT *pt = point_data(point, batch, keep);
         py::array_t<CT> out({batch, num_vel_ * 6 * num_bodies_});
-        int rc = fn_world_wrench_jacobian_(ctx_id_, q.data(), pt, out.mutable_data(), batch);
+        int rc = grid_staged_call(fn_world_wrench_jacobian_, ctx_id_, q.data(), pt, out.mutable_data(), batch);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "world_wrench_jacobian",
             "world_wrench_jacobian not built into this robot .so — add 'inverse_dynamics' to algorithm_list in register_robot() and rebuild"));
         return out;
@@ -2308,7 +2332,7 @@ public:
         py::array_t<CT> keep;
         const CT *pt = point_data(point, batch, keep);
         py::array_t<CT> out({batch, width});
-        int rc = fn(ctx_id_, q.data(), xfrc.data(), pt, out.mutable_data(), batch);
+        int rc = grid_staged_call(fn, ctx_id_, q.data(), xfrc.data(), pt, out.mutable_data(), batch);
         const std::string hint = std::string(name)
             + " not built into this robot .so — add 'inverse_dynamics' to algorithm_list in register_robot() and rebuild";
         if (rc != 0) throw std::runtime_error(rc_message(rc, name, hint.c_str()));
@@ -2340,7 +2364,7 @@ public:
         check_array_2d(u, batch, num_vel_, "u");
         check_array_2d(xfrc, batch, 6 * num_bodies_, "xfrc");
         py::array_t<CT> out({batch, num_joints_ + num_vel_});
-        int rc = fn_integrator_world_wrench_(ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch,
+        int rc = grid_staged_call(fn_integrator_world_wrench_, ctx_id_, q.data(), qd.data(), u.data(), out.mutable_data(), batch,
                                              xfrc.data(), gravity, dt, it);
         if (rc != 0) throw std::runtime_error(rc_message(rc, "integrator_world_wrench",
             "integrator_world_wrench not built into this robot .so — add 'integrator' and "
@@ -2362,7 +2386,7 @@ public:
             throw std::invalid_argument("tool_fext: wrench must be (batch, 6)");
         if (rc.size() != 3) throw std::invalid_argument("tool_fext: rc must be length-3");
         py::array_t<CT> out({batch, 6 * num_bodies_});
-        int rc0 = fn_tool_fext_(ctx_id_, q.data(), wrench.data(), jid, rc.data(), out.mutable_data(), batch);
+        int rc0 = grid_staged_call(fn_tool_fext_, ctx_id_, q.data(), wrench.data(), jid, rc.data(), out.mutable_data(), batch);
         if (rc0 != 0) throw std::runtime_error(rc_message(rc0, "tool_fext",
             "tool_fext not built into this robot .so — re-register with enable_tool=True, force_rebuild=True"));
         return out;
@@ -2385,7 +2409,7 @@ public:
         if (f_c.size() != (py::ssize_t)6 * num_contact_frames_ * batch)
             throw std::invalid_argument("contact_fext: f_c must be (batch, 6*num_contact_frames)");
         py::array_t<CT> out({batch, 6 * num_bodies_});
-        int rc0 = fn_contact_fext_(ctx_id_, q.data(), f_c.data(), out.mutable_data(), batch);
+        int rc0 = grid_staged_call(fn_contact_fext_, ctx_id_, q.data(), f_c.data(), out.mutable_data(), batch);
         if (rc0 != 0) throw std::runtime_error(rc_message(rc0, "contact_fext",
             "contact_fext not built into this robot .so — re-register with contact_frames=[...], force_rebuild=True"));
         return out;

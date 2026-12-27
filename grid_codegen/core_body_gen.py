@@ -207,17 +207,8 @@ def gen_method(spec, mjx: bool) -> str:
         L.append(f'        py::array_t<CT> out = grid_py_out<CT>(out_opt, batch, {dims}, "{name}");')
     else:
         L.append(f"        py::array_t<CT> out({{batch, {dims}}});")
-    if key == "forward_dynamics_armature_gradient":
-        # Admission may wait for a concurrent Python setter. Capture Python
-        # buffers before releasing the GIL; keep their owners alive until return.
-        L.append("        const CT *q_ptr = q.data(), *qd_ptr = qd.data(), *u_ptr = u.data();")
-        L.append("        CT *out_ptr = out.mutable_data();")
-        native_call = [dict(zip(("q.data()", "qd.data()", "u.data()", "out.mutable_data()"),
-                               ("q_ptr", "qd_ptr", "u_ptr", "out_ptr"))).get(c, c) for c in call]
-        L.append("        int rc;")
-        L.append(f"        {{ GridNoGil nogil; rc = {fn}(ctx_id_, {', '.join(native_call)}); }}")
-    else:
-        L.append(f"        int rc = {fn}(ctx_id_, {', '.join(call)});")
+    # Resolve every Python buffer while the GIL is held, before entering the helper.
+    L.append(f"        int rc = grid_staged_call({fn}, ctx_id_, {', '.join(call)});")
     # A1 (2026-09-08): ONE throw per method through the rc_message decoder
     # (defined beside the shared validators in the hand region). rc==3 returns
     # the per-algo hint VERBATIM (the wrapper subset tests key on its "not

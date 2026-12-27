@@ -361,6 +361,40 @@ def _smaller_slab_slots(slots):
     return max(1, slots // 2)
 
 
+def _consistent_world_load(method):
+    """A world load may need several native calls. Publish only one model epoch."""
+    key = method.__name__
+
+    @functools.wraps(method)
+    def checked(self, *args, **kwargs):
+        if kwargs.get("f_ext") is None or self._resolve_wrench_convention(
+                kwargs.get("wrench_convention"), kwargs.get("_convention")) != "mujoco_world_com":
+            return method(self, *args, **kwargs)
+
+        # Use the real id so a close and lazy recreation cannot reset the
+        # version unnoticed. Never hold native admission across Python code.
+        runner = self._runner
+        out = kwargs.get("out")
+        if out is not None:
+            q = args[0] if args else kwargs["q"]
+            cols = 4 * self.nv ** 3 if key in ("idsva_so", "fdsva_so") else 2 * self.nv ** 2
+            self._check_out(key, out, np.shape(q)[0], cols)
+            kwargs["out"] = np.empty(out.shape, dtype=out.dtype)
+        ctx = runner.ctx_id() or runner.ctx_default_id()
+        before = runner.ctx_version(ctx)
+        result = method(self, *args, **kwargs)
+        if runner.ctx_version(ctx) != before:
+            raise RuntimeError(f"{key}: model changed during a world-load calculation, retry after updates")
+        if out is None:
+            return result
+        np.copyto(out, kwargs["out"])
+        if key in ("idsva_so", "fdsva_so"):
+            return type(result)(*self._shape_out(key, out))
+        return self._grad_out(key, out, out)
+
+    return checked
+
+
 class RobotHandle(ConventionMixin):
     """Opaque handle to a compiled per-robot GRiD library.
 
@@ -2325,6 +2359,7 @@ class RobotHandle(ConventionMixin):
         u_pin = None if u is None else _mujoco.force_mjx_to_pin(np.asarray(u, np.float64), R, True)
         return q_pin, qd_pin, qdd_pin, u_pin, R
 
+    @_consistent_world_load
     def inverse_dynamics(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None) -> np.ndarray:
         """Inverse dynamics (RNEA): τ = M(q)·qdd + h(q,qd) − g(q). ``q`` is ``(B, nq)``,
         ``qd`` and the optional ``qdd`` are ``(B, nv)``. Returns ``(B, nv)``.
@@ -2418,6 +2453,7 @@ class RobotHandle(ConventionMixin):
         # the shared out-layout module.
         return self._shape_out("minv", self._runner.minv(q))
 
+    @_consistent_world_load
     def forward_dynamics(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None) -> np.ndarray:
         """Forward dynamics qdd = M⁻¹·(τ − c). ``q`` is (B, nq), ``qd``/``u`` (B, nv). Returns (B, nv).
 
@@ -2462,6 +2498,7 @@ class RobotHandle(ConventionMixin):
             raise ValueError("qdd must have final dimension num_vel")
         return qdd[..., :, None] * np.eye(self.num_vel, dtype=self._dt)[:, self.armature_slots]
 
+    @_consistent_world_load
     def forward_dynamics_armature_gradient(self, q, qd, u, *, gravity=-9.81, f_ext=None, wrench_convention=None, point=None):
         """Explicit dqdd/dalpha at fixed q, qd, u; (B, nv, n_a).
 
@@ -2478,6 +2515,7 @@ class RobotHandle(ConventionMixin):
         return self._runner.forward_dynamics_armature_gradient(
             q, qd, u, float(gravity), self._link_wrench(q, f_ext, wrench_convention))
 
+    @_consistent_world_load
     def aba(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None) -> np.ndarray:
         """Recursive forward dynamics via Articulated Body Algorithm.
         Returns shape (B, nv). Alternative to forward_dynamics() with the
@@ -2591,6 +2629,7 @@ class RobotHandle(ConventionMixin):
         raw = self._runner.end_effector_pose_gradient(q)
         return self._shape_out("end_effector_pose_gradient", raw)
 
+    @_consistent_world_load
     def inverse_dynamics_gradient(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None, out=None, wrench_convention=None, point=None, _convention=None) -> np.ndarray:
         """∂τ/∂(q, qd). Returns shape (B, NV, 2*NV) — concatenated
         [dc_dq | dc_dqd], tangent-space (pinocchio) convention. Slice with
@@ -2663,6 +2702,7 @@ class RobotHandle(ConventionMixin):
             grad[:, :, :NV] -= self.world_wrench_gradient(q, f_ext)
         return grad
 
+    @_consistent_world_load
     def forward_dynamics_gradient(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, out=None, wrench_convention=None, point=None, _convention=None) -> np.ndarray:
         """∂qdd/∂(q, qd). Returns shape (B, NV, 2*NV), tangent-space (pinocchio)
         convention. FIXED base: NV == NJ (unchanged); FLOATING base: NV < NJ.
@@ -2761,6 +2801,7 @@ class RobotHandle(ConventionMixin):
         """True when ``arr``'s buffer is page-locked (as returned by :meth:`pinned_empty`)."""
         return bool(self._runner.is_pinned(np.asarray(arr)))
 
+    @_consistent_world_load
     def idsva_so(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None, out=None, wrench_convention=None, point=None, _convention=None) -> SecondOrderID:
         """Second-order inverse dynamics. Returns a :class:`SecondOrderID`
         NamedTuple ``(d2tau_dqdq, d2tau_dvdq, d2tau_dvdv, dM_dq)``, each tensor
@@ -2847,6 +2888,7 @@ class RobotHandle(ConventionMixin):
         B = flat.shape[0]
         return flat.reshape(B, NV, ncol)  # (B, NV, 10*NUM_BODIES)
 
+    @_consistent_world_load
     def fdsva_so(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, out=None, wrench_convention=None, point=None, _convention=None) -> SecondOrderFD:
         """Second-order forward dynamics. Returns a :class:`SecondOrderFD`
         NamedTuple of 4 tensors each shape ``(B, NV, NV, NV)`` (a plain tuple,
@@ -2906,6 +2948,7 @@ class RobotHandle(ConventionMixin):
                 self.minv(q, _convention="pinocchio"), inverse.d2tau_dqdq, inverse.dM_dq, fd_dq)
         return blocks
 
+    @_consistent_world_load
     def integrator(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None):
         """One integration step x_{k+1} = integrator(x_k, u, dt).
 
@@ -2947,6 +2990,7 @@ class RobotHandle(ConventionMixin):
             return self._world_wrench_step("integrator", q, qd, u, dt, it, gravity, f_ext)
         return self._runner.integrator(q, qd, u, float(dt), it, gravity=float(gravity), f_ext=self._prep_f_ext(q, f_ext))
 
+    @_consistent_world_load
     def integrator_gradient(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None):
         """Gradient of the integrator step. Returns shape (B, 2*NV, 3*NV) —
         column blocks [d/dq | d/dqd | d/du] in tangent space.
@@ -3075,6 +3119,7 @@ class RobotHandle(ConventionMixin):
         upper = np.ascontiguousarray(upper, dtype=self._dt)
         return getattr(self._runner, method)(var, lower, upper, float(mu))
 
+    @_consistent_world_load
     def plant_step(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None):
         """x_{k+1} = integrator(x_k, u_k, dt). Thin wrapper over grid::integrator.
 
@@ -3115,6 +3160,7 @@ class RobotHandle(ConventionMixin):
                 "plant_step(output_convention='mujoco') " + self._MJX_TWINS_ADVICE)
         return self._runner.plant_step(x, u, float(dt), it, float(gravity), self._prep_f_ext(x, f_ext))
 
+    @_consistent_world_load
     def plant_step_gradient(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None):
         """[A | B] = d x_{k+1}/d(x,u) = the integrator-gradient s_dAB surface.
 
@@ -3158,6 +3204,7 @@ class RobotHandle(ConventionMixin):
         # (2*NV x 3*NV) column-major dAB → shared out-layout (colmajor_whole).
         return self._shape_out("plant_step_gradient", raw)
 
+    @_consistent_world_load
     def plant_step_hessian(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None):
         """Differentiate the step gradient for Euler or semi-implicit Euler.
 
@@ -3323,6 +3370,7 @@ class RobotHandle(ConventionMixin):
         q = np.ascontiguousarray(q, dtype=self._dt)
         return self._runner.generalized_gravity(q, float(gravity))
 
+    @_consistent_world_load
     def nonlinear_effects(self, q, qd, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None):
         """Bias torque from inverse dynamics at zero acceleration under the supplied link wrenches.
         Returns ``(B, NV)``. Matches ``RBDReference.nonlinear_effects(q, qd,
@@ -3682,7 +3730,6 @@ class RobotHandle(ConventionMixin):
                         self._runner.ctx_close(self._runner.ctx_id())
                 finally:
                     self._owns_context = False
-            del self._runner
             self._runner = _CLOSED_RUNNER
 
     # ─── runtime contexts (W04-B B1) ──────────────────────────────────────
