@@ -116,10 +116,13 @@ once. Measured on g1 ``idsva_so`` at batch 1024, a 702 MB output
 Page-locked memory is a limited resource. Do not allocate it per call.
 
 NumPy. ``handle.pinned_empty(shape)`` returns a page-locked array in the
-compute dtype, and ``out=`` copies from the device straight into it. The
-returned blocks are views of ``out``. ``out`` may also be an ordinary
-C-contiguous array, which still avoids the extra host copy. A wrong shape,
-dtype or contiguity is refused with an error.
+compute dtype. For the unloaded calls below, the device writes directly
+into ``out``. A writable C-contiguous NumPy array of the same shape and
+dtype also works. The returned blocks are views of ``out``.
+
+With a world-fixed force, GRiD computes the derivatives in a temporary
+buffer and copies them to ``out`` only after checking that the model stayed
+unchanged. Allow space for that buffer even when ``out`` is page-locked.
 
 .. code-block:: python
 

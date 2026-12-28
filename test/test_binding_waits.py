@@ -1,6 +1,8 @@
 """Host-only lock checks against the actual extension. No device or CUDA runtime."""
 from concurrent.futures import ThreadPoolExecutor
 import ctypes
+import os
+import time
 from pathlib import Path
 import re
 import subprocess
@@ -32,6 +34,19 @@ static int staged() {
     return check();
 }
 extern "C" {
+static std::atomic<int> close_state{0}, closes{0};
+void hold_close(int state) { close_state = state; }
+int closing() { return close_state.load(); }
+int close_count() { return closes.load(); }
+int grid_rbd_close() {
+    ++closes;
+    if (close_state == 1) {
+        close_state = 2;
+        for (int i = 0; i < 3000 && close_state == 2; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return 0;
+}
 int errors() { return held.exchange(0) + overlaps.exchange(0); }
 int count() { return entries.exchange(0); }
 int grid_rbd_forward_dynamics(long long, const float*, const float*, const float*,
@@ -139,3 +154,37 @@ def test_changed_model_does_not_publish_partial_output(key):
     result = call(handle, np.ones((2, 2)), **args, mutate=False)
     assert np.all(out == 3)
     assert np.shares_memory(result[0], out)
+
+
+def test_hard_link_shares_native_owner(robot, tmp_path):
+    path, lib = robot
+    alias = tmp_path / "alias.so"
+    os.link(path, alias)
+    a = _core.Runner(path)
+    b = _core.Runner(str(alias))
+    before = lib.close_count()
+    del b
+    after_alias = lib.close_count()
+    del a
+    assert after_alias == before
+    assert lib.close_count() == before + 1
+
+
+def test_cannot_reopen_during_last_close(robot):
+    path, lib = robot
+    owners = [_core.Runner(path)]
+    with ThreadPoolExecutor(1) as pool:
+        lib.hold_close(1)
+        future = pool.submit(owners.clear)
+        try:
+            deadline = time.monotonic() + 2
+            while lib.closing() != 2 and time.monotonic() < deadline:
+                time.sleep(0.001)
+            assert lib.closing() == 2
+            with pytest.raises(RuntimeError, match="closing"):
+                owners.append(_core.Runner(path))
+            assert not future.done()
+        finally:
+            lib.hold_close(0)
+            future.result(timeout=5)
+    _core.Runner(path)

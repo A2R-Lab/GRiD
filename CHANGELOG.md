@@ -51,6 +51,9 @@ A device may refuse a launch before any write occurs.
 that could return another thread's result. Native waits now release the
 interpreter lock. World-load compositions reject a model change before
 publishing a result. Pause submissions while updating parameters.
+Closing a handle through another name for the same loaded library now
+preserves its siblings' model state. If opening a handle reports that
+the runtime is closing, retry after the last owner finishes closing.
 
 A smaller workspace can result from low free device memory, a
 `GRID_WORKSPACE_TIMESTEP_SLOTS` setting or a `workspace_slots` argument.

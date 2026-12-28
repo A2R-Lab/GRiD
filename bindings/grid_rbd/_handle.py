@@ -2652,10 +2652,10 @@ class RobotHandle(ConventionMixin):
 
         ``out`` (optional): a caller-owned ``(B, 2*NV*NV)`` array in the compute
         dtype, C-contiguous and writeable — ideally from :meth:`pinned_empty` —
-        that the device result is downloaded into directly. The returned
-        ``(B, NV, 2*NV)`` array is then a VIEW of ``out`` (column-major per item,
-        so not C-contiguous; ``np.ascontiguousarray`` it if a consumer needs that).
-        Allocate once, reuse every call: no per-call allocation or host re-layout.
+        that receives the result. The returned ``(B, NV, 2*NV)`` array is a
+        column-major view per item. For a world-fixed load, GRiD first uses
+        temporary storage and copies the result to ``out`` after checking
+        the model version. Other calls write directly into ``out``.
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd``/``qdd`` are
         MuJoCo-convention and the returned gradient is in the mjx frame (the full
@@ -2791,10 +2791,9 @@ class RobotHandle(ConventionMixin):
     def pinned_empty(self, shape, dtype=None) -> np.ndarray:
         """A page-locked (``cudaMallocHost``) numpy array of ``shape`` in this
         robot's compute dtype, to be reused as ``out=`` by the gradient methods, :meth:`idsva_so` /
-        :meth:`fdsva_so`. Allocate ONCE, reuse every call: the device->host copy
-        then runs at the PCIe rate and no host-side copy follows (g1 idsva_so at
-        batch 1024, 702 MB: ~40 ms vs 120 ms through a fresh pageable array,
-        measured 2026-10-01). The array owns its memory and keeps the robot
+        :meth:`fdsva_so`. Unloaded calls write directly into the array.
+        World-fixed loads use a temporary buffer until the model version
+        check succeeds. The array owns its memory and keeps the robot
         library loaded until it is collected. Page-locked memory is a limited
         resource: do not allocate per call."""
         if dtype is not None and np.dtype(dtype) != np.dtype(self._dt):
@@ -2818,7 +2817,9 @@ class RobotHandle(ConventionMixin):
 
         ``out`` (optional): a caller-owned ``(B, 4*NV**3)`` array in the compute
         dtype, C-contiguous and writeable — ideally from :meth:`pinned_empty` —
-        that receives the result directly; the returned tensors are views of it.
+        that receives the result. For a world-fixed load, GRiD copies the
+        result from temporary storage after checking the model version.
+        The returned tensors are views of ``out``.
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd``/``qdd`` are
         MuJoCo-convention and all four 2nd-order tensors are returned in the mjx frame

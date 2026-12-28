@@ -73,6 +73,12 @@ Context ids are 64-bit and salted per loaded library.
 A call that was admitted always runs against a live context, even if another
 thread closes the context concurrently.
 
+Handles that open the same loaded robot library share its default context.
+Closing one handle leaves its siblings and their model updates intact. If
+you open a new handle while the last owner is closing, GRiD can raise
+``RuntimeError`` with ``robot runtime is closing``. Wait for the close to
+finish before retrying.
+
 Device profile
 --------------
 

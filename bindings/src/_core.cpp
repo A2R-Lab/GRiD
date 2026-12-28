@@ -18,11 +18,8 @@
 // (e.g. an old build before a method was added) raise a clear error
 // at call time.
 //
-// Single-process / single-robot assumption: the wrapper.cu holds device
-// buffers as file-scope statics keyed by NUM_JOINTS / NUM_VEL, so each
-// .so manages one robot. If two Runners are constructed against the same
-// .so in the same process, they share state — fine for now, future-v2
-// concern.
+// Multiple runners can share a loaded robot image and its default context.
+// Use the dlopen handle as the identity, including for hard-linked paths.
 
 #include <pybind11/pybind11.h>
 #include <pybind11/numpy.h>
@@ -429,17 +426,25 @@ public:
         // Runtime allocation is lazy: framework views must be able to install
         // their slab BEFORE init, without closing/resetting a live shared model.
         // Algorithm calls and parameter setters initialize through the C ABI.
-        so_key_ = canonical_path(so_path);
+        bool closing;
         {
             GridNoGil nogil;
             std::lock_guard<std::mutex> lk(owners_mutex());
-            ++owners()[so_key_].count;
+            auto &owner = owners()[handle_];
+            closing = owner.closing;
+            if (!closing) ++owner.count;
+        }
+        // Never wait for a drain here. The thread opening the image may be
+        // needed to complete work that the old owner is waiting for.
+        if (closing) {
+            dlclose(handle_);
+            throw std::runtime_error("robot runtime is closing; retry after close completes");
         }
     }
 
     // ── shared-runtime ownership (audit W04 increment A, 2026-09-19) ──────
     // The .so owns ONE runtime (g_data / g_robot / streams / runtime parameter
-    // tables) and dlopen() of the same path hands every Runner the SAME image.
+    // tables) and dlopen() of the same image shares its runtime.
     // Each destructor used to call grid_rbd_close() unconditionally, so closing
     // handle B freed the runtime handle A was still using (A's next call
     // re-initialized with baked defaults — live inertia updates lost). The
@@ -448,18 +453,14 @@ public:
     static std::mutex& owners_mutex() { static std::mutex m; return m; }
     struct RuntimeOwner {
         int count = 0;
+        bool closing = false;
         // Own one Python reference until the last Runner closes. A framework can
         // retain a Runner through interpreter shutdown. In that case the static
         // map must not decref its pool after CPython has finalized.
         PyObject *pool = nullptr;
     };
-    static std::unordered_map<std::string, RuntimeOwner>& owners() {
-        static std::unordered_map<std::string, RuntimeOwner> m; return m;
-    }
-    static std::string canonical_path(const std::string& p) {
-        char buf[PATH_MAX];
-        const char* r = ::realpath(p.c_str(), buf);
-        return r ? std::string(r) : p;
+    static std::unordered_map<void*, RuntimeOwner>& owners() {
+        static std::unordered_map<void*, RuntimeOwner> m; return m;
     }
     void release() {
         if (!handle_) return;
@@ -471,11 +472,13 @@ public:
         {
             GridNoGil nogil;
             std::lock_guard<std::mutex> lk(owners_mutex());
-            auto it = owners().find(so_key_);
+            auto it = owners().find(handle_);
             if (it != owners().end() && --(it->second.count) <= 0) {
                 last = true;
                 pool_raw = it->second.pool;
-                owners().erase(it);
+                // Keep the image reserved until both close and pool removal
+                // finish. A new default context could otherwise reuse the slab.
+                it->second.closing = true;
             }
         }
         if (last) {
@@ -484,6 +487,8 @@ public:
             // The library may stay loaded through Torch/JAX registrations.
             // Never leave its pool pointing at a released framework tensor.
             if (fn_set_device_pool_) fn_set_device_pool_(nullptr, 0, 0);
+            std::lock_guard<std::mutex> lk(owners_mutex());
+            owners().erase(handle_);
         }
         py::object pool = py::reinterpret_steal<py::object>(pool_raw);   // dropped under the GIL
         dlclose(handle_);
@@ -589,7 +594,7 @@ public:
     bool has_owned_device_pool() const {
         GridNoGil nogil;
         std::lock_guard<std::mutex> lk(owners_mutex());
-        const auto it = owners().find(so_key_);
+        const auto it = owners().find(handle_);
         return it != owners().end() && static_cast<bool>(it->second.pool);
     }
     bool install_owned_device_pool(unsigned long long ptr, unsigned long long bytes,
@@ -602,7 +607,7 @@ public:
         {
             GridNoGil nogil;
             std::lock_guard<std::mutex> lk(owners_mutex());
-            auto &owner = owners().at(so_key_);
+            auto &owner = owners().at(handle_);
             if (owner.pool) return false;
             if (fn_set_device_pool_(reinterpret_cast<void *>(static_cast<uintptr_t>(ptr)), bytes, slots))
                 return false;  // cannot migrate a live arena
@@ -618,7 +623,7 @@ public:
         {
             GridNoGil nogil;
             std::lock_guard<std::mutex> lk(owners_mutex());
-            if (owners().at(so_key_).count > 1)
+            if (owners().at(handle_).count > 1)
                 throw std::runtime_error("cannot reset an arena shared by multiple handles");
         }
         GridNoGil nogil;   // the drain waits for admitted work, incl. replay tokens
@@ -2631,7 +2636,6 @@ private:
 
     size_t (*plant_shared_bytes_)(const char*, size_t*) = nullptr;
     void* handle_ = nullptr;
-    std::string so_key_;   // canonical .so path = the shared-runtime ownership key
 
     fn_int_v_t fn_num_joints_ = nullptr;
     fn_int_v_t fn_num_vel_    = nullptr;
