@@ -47,8 +47,15 @@ A device may refuse a launch before any write occurs.
 * `fk_batched` after an invalid launch, including requests above 1,024
   threads. It could return the previous poses.
 
-**Concurrent NumPy calls.** Fixed overlapping armature-gradient calls
-that could return another thread's result. Native waits now release the
+**Framework contexts.** Compiled JAX calls now refuse a closed context.
+Recompute calls made after the last owner closed, which could silently use
+the original model. JAX and PyTorch dispatch to a concrete context and
+retain framework storage until the runtime releases it.
+
+**Concurrent NumPy calls.** In 0.7.1 through 0.7.7, calls overlapping
+`forward_dynamics_armature_gradient` could return another thread's result.
+Recompute both calls, including ordinary `forward_dynamics`, and world-load
+gradients taken during a model update. Native waits now release the
 interpreter lock. World-load compositions reject a model change before
 publishing a result. Pause submissions while updating parameters.
 Closing a handle through another name for the same loaded library now
@@ -102,7 +109,7 @@ world load now raise an error.
   give the wrong derivative. See the [differentiation guide](docs/source/user_guide/python/differentiation.rst).
 
 **Known float32 limits.** Rounding can affect `fdsva_so` and the step
-Hessian even on ordinary states. Low torque can amplify the error. Near singular poses, `osc_inertia` can lose all
+Hessian even on ordinary states. At low torque even first-order `forward_dynamics_gradient` can exceed the bound on floating robots. Near singular poses, `osc_inertia` can lose all
 useful digits. See the [measured limits](docs/source/api_reference/cuda_support_status.rst#known-limits)
 before relying on these quantities.
 

@@ -8,6 +8,13 @@ changes under the MuJoCo convention and what a world-fixed load means there.
 The derivation of every transform is in
 ``external/RBDReference/equivalents/mujoco_convention.md``.
 
+When comparing with MuJoCo 3.9.0, keep links joined by fixed joints
+separate during URDF import. Fusing them can change the placement of
+their combined mass and hence the accelerations. Set
+``<mujoco><compiler fusestatic="false"/></mujoco>`` under the URDF robot
+element or set ``spec.compiler.fusestatic = False`` before compilation.
+Compare the same base, joint order and loads in both models.
+
 Requesting the convention
 -------------------------
 

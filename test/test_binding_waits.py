@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import ctypes
 import os
 import time
+import weakref
 from pathlib import Path
 import re
 import subprocess
@@ -55,10 +56,14 @@ int grid_rbd_forward_dynamics_armature_gradient(long long, const float*, const f
                               const float*, float*, int, float, const float*) { return staged(); }
 int grid_rbd_minv(long long, const float*, float*, int) { return staged(); }
 int grid_rbd_ctx_version(long long, unsigned long long*) { return check(); }
-int grid_rbd_ctx_default_id(long long*) { return check(); }
+int grid_rbd_ctx_default_id(long long *id) { *id = 47; return check(); }
 int grid_rbd_ctx_profile(long long, void*) { return check(); }
 int grid_rbd_threads_per_block(long long) { return check(); }
-int grid_rbd_set_device_pool(void*, unsigned long long, int) { return 0; }
+static std::atomic<int> refuse{0};
+void refuse_removal() { refuse = 1; }
+int grid_rbd_set_device_pool(void* p, unsigned long long, int) {
+    return p ? 0 : refuse.exchange(0);
+}
 """
 
 
@@ -188,3 +193,95 @@ def test_cannot_reopen_during_last_close(robot):
             lib.hold_close(0)
             future.result(timeout=5)
     _core.Runner(path)
+
+
+def test_refused_pool_removal_keeps_owner_until_successful_retry(robot):
+    path, lib = robot
+    a, b = _core.Runner(path), _core.Runner(path)
+    data = np.empty(256, np.uint8)
+    ref = weakref.ref(data)
+    assert a.install_owned_device_pool(data.ctypes.data, data.nbytes, 1, data)
+    del data, a
+    assert b.has_owned_device_pool() and ref() is not None
+    for _ in range(2):
+        lib.refuse_removal()
+        before = lib.close_count()
+        del b
+        assert lib.close_count() == before + 1
+        assert ref() is not None
+        b = _core.Runner(path)
+        assert b.has_owned_device_pool()
+    del b
+    assert ref() is None
+
+
+@pytest.mark.parametrize("ctx", [0, 23])
+def test_jax_captures_concrete_context(robot, monkeypatch, ctx):
+    jax = pytest.importorskip("jax")
+    from grid_rbd.jax import JaxRobotHandle
+
+    base = RobotHandle.__new__(RobotHandle)
+    base._runner = _core.Runner(robot[0])
+    base._runner.bind_context(ctx)
+    base._owns_context = False
+    view = JaxRobotHandle.__new__(JaxRobotHandle)
+    view._base, view._np_dt = base, np.float32
+    monkeypatch.setattr(jax.ffi, "ffi_call", lambda *a, **k: lambda **attrs: attrs["ctx_id"])
+    call = view._ffi("test", None)
+    assert base.ctx_id == ctx
+    base.close()
+    assert call() == (ctx or 47)
+    robot[1].count()
+
+
+def test_concurrent_close_keeps_explicit_runner():
+    h = RobotHandle.__new__(RobotHandle)
+    closed = []
+
+    class Runner:
+        def ctx_id(self):
+            return 41
+
+        def ctx_close(self, ctx):
+            closed.append(ctx)
+
+    class Finalizer:
+        detached = False
+
+        def detach(self):
+            if self.detached:
+                return None
+            self.detached = True
+            h.close()  # second closer after the first claimed the finalizer
+            return self
+
+    h._runner, h._ctx_finalizer, h._owns_context = Runner(), Finalizer(), True
+    h.close()
+    assert closed == [41]
+
+
+@pytest.mark.parametrize("name", [
+    "inverse_dynamics", "forward_dynamics", "forward_dynamics_armature_gradient",
+    "aba", "inverse_dynamics_gradient", "forward_dynamics_gradient", "idsva_so",
+    "fdsva_so", "integrator", "integrator_gradient", "plant_step",
+    "plant_step_gradient", "plant_step_hessian", "nonlinear_effects",
+])
+def test_world_load_checks_model_before_computing(name):
+    class Checked(Exception):
+        pass
+
+    class Runner:
+        num_joints = num_vel = 1
+
+        def ctx_id(self):
+            return 42
+
+        def ctx_version(self, ctx):
+            assert ctx == 42
+            raise Checked
+
+    h = RobotHandle.__new__(RobotHandle)
+    h._meta = {"floating_base": False}
+    h._runner, h._output_convention = Runner(), "mujoco"
+    with pytest.raises(Checked):
+        getattr(h, name)(f_ext=np.ones((1, 6)))

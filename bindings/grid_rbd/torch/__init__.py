@@ -660,7 +660,7 @@ class GraphCallable:
         # serialized per graph (one lock covers copy-in + replay).
         self._handle = handle
         self._runner = handle._base._runner if handle is not None else None
-        self._ctx_id = int(handle.ctx_id) if handle is not None else 0
+        self._ctx_id = handle._base._dispatch_id() if handle is not None else 0
         self._lock = threading.Lock()
         v0 = int(handle.model_version) if handle is not None else 0
         # 1. WARMUP off-graph: forces grid_rbd_init (>48KB smem opt-in) + first
@@ -765,7 +765,7 @@ class TorchRobotHandle(BaseDelegateMixin):
         self._so_path = Path(so_path)
         self._ns = _load_ops(self._so_path, cache_key)
         import torch
-        self._ops = _CtxOps(getattr(torch.ops, self._ns), lambda: self._base.ctx_id)
+        self._ops = _CtxOps(getattr(torch.ops, self._ns), self._base._dispatch_id)
         # Per-convention registry of autograd Functions, built lazily. mjx mode
         # binds every op to its _mujoco variant (floating-base only).
         self._fns_cache: dict[str, dict] = {}
@@ -810,7 +810,7 @@ class TorchRobotHandle(BaseDelegateMixin):
             cache[conv] = _make_autograd(self._ns, self._base.num_vel,
                                          mujoco=self._mjx_active(conv), nee=self._base.num_ees,
                                          configuration_layout=self._base.configuration_layout,
-                                         ctx_id_fn=lambda: self._base.ctx_id,
+                                         ctx_id_fn=self._base._dispatch_id,
                                          load_jacobian=self._link_force_jacobian)
         return cache[conv]
 
@@ -1503,7 +1503,11 @@ class TorchRobotHandle(BaseDelegateMixin):
         mjx-convention Jacobian.
 
         ``wrench_convention``: layout of ``f_ext`` on the MuJoCo interfaces, as in
-        :py:meth:`inverse_dynamics_gradient`."""
+        :py:meth:`inverse_dynamics_gradient`.
+
+        On lightly loaded floating robots, float32 rounding can exceed
+        the gradient error bound. See the CUDA support page's known limits.
+        """
         if self._world_load("forward_dynamics_gradient", f_ext, wrench_convention, _convention, point):
             return self._world_delegate(
                 "forward_dynamics_gradient", (q, qd, u), f_ext,

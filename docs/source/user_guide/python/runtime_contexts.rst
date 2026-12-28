@@ -17,7 +17,15 @@ library's default context (``handle.ctx_id == 0``). It is created on the first
 call, shared by every handle over the same library that did not ask for its
 own, closed by the last owner or by the runner's ``close_arena()``, and
 created again on the next call. Each creation has a new model epoch, so work
-captured against an earlier one is refused.
+captured against an earlier one is refused. An arena reset keeps the
+framework's reserved buffer installed for reuse.
+
+JAX tracing can create the default context. A compiled call stores its
+concrete ID, which is valid only in this process for the life of that
+context. Closing one ordinary handle leaves the compiled call usable
+while another owner keeps that context alive. After the last owner closes
+or the arena resets, the old executable raises a context error, even if
+you reopen the same robot. Compile a new function with the new handle.
 
 Explicit contexts
 -----------------
@@ -101,8 +109,8 @@ Each native call uses a single model. Some NumPy methods, including
 ``forward_dynamics_gradient`` and ``fdsva_so`` with a world-fixed load,
 combine multiple calls. The force columns in ``xfrc_gradient`` and
 ``f_ext_gradient`` can also span multiple batches. If the model changes
-during one of these calculations,
-GRiD raises ``RuntimeError`` and leaves any supplied ``out`` unchanged.
+during one of these calculations, in ``link_wrench_to_xfrc``, or in
+``tool_fext`` and ``contact_fext`` with MuJoCo output, GRiD raises ``RuntimeError`` and leaves any supplied ``out`` unchanged.
 Retry after the update finishes.
 
 Use one submitting thread per context and pause readers before updating
@@ -111,6 +119,16 @@ release the Python interpreter lock during native waits and serialize
 access to host staging buffers across handles. Keep input and output
 arrays unchanged until the call returns. Join workers before closing a
 handle or exiting Python. Use separate contexts for independent pipelines.
+Start fresh worker processes with ``spawn`` instead of forking a process
+with active native threads.
+
+For JAX and PyTorch, wait for submitted work to finish before changing
+parameters, including through a sibling handle. A multistage step with a
+world-fixed load and the floating-base MuJoCo
+``forward_dynamics_parameter_gradient`` each span multiple native calls.
+Concurrent updates are unsupported and can mix model versions silently.
+Use JAX ``block_until_ready()`` or PyTorch ``torch.cuda.synchronize()``
+after stopping submissions.
 
 Each model mutation gives its context a strictly larger
 ``handle.model_version``. Versions are drawn from one counter per library,
@@ -152,9 +170,10 @@ A captured graph holds device addresses and the model epoch of its capture,
 which is frozen: a graph never observes a later model.
 
 * A replay after a model mutation raises ``RuntimeError``; capture again.
-* A replay after the context was closed raises. A ``GraphCallable`` holds its
-  handle, so the context is not collected under a live graph, but an explicit
-  ``close()`` still wins.
+* A replay after the context was closed raises. Closing an explicit
+  context invalidates replay. A live ``GraphCallable`` retains the runner
+  for a default context even after you close the ordinary handle. Release
+  the graph too when finished.
 * Replays of one graph are serialized.
 * ``static_out`` is an owned tensor that the next replay overwrites. Clone it
   to keep a value, and order a reader on another stream (``wait_stream``)

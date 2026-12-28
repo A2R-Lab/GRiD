@@ -315,7 +315,7 @@ class JaxRobotHandle(BaseDelegateMixin):
     def _ffi(self, target, out, *, vmap_method=None):
         import jax
         call = jax.ffi.ffi_call(target, out, vmap_method=vmap_method)
-        cid = np.int64(self._base.ctx_id)
+        cid = np.int64(self._base._dispatch_id())
         def _bound(*args, **attrs):
             # A cached pullback can outlive the x64 scope of its forward pass.
             _check_x64(self._np_dt)
@@ -1527,7 +1527,11 @@ class JaxRobotHandle(BaseDelegateMixin):
         mjx-convention Jacobian.
 
         ``wrench_convention``: layout of ``f_ext`` on the MuJoCo interfaces, as in
-        :py:meth:`inverse_dynamics_gradient`."""
+        :py:meth:`inverse_dynamics_gradient`.
+
+        On lightly loaded floating robots, float32 rounding can exceed
+        the gradient error bound. See the CUDA support page's known limits.
+        """
         if self._world_load("forward_dynamics_gradient", f_ext, wrench_convention, _convention, point):
             return self._world_delegate(
                 "forward_dynamics_gradient", (q, qd, u), f_ext,

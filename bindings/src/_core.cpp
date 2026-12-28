@@ -426,14 +426,17 @@ public:
         // Runtime allocation is lazy: framework views must be able to install
         // their slab BEFORE init, without closing/resetting a live shared model.
         // Algorithm calls and parameter setters initialize through the C ABI.
-        bool closing;
+        bool closing, retained;
         {
             GridNoGil nogil;
             std::lock_guard<std::mutex> lk(owners_mutex());
             auto &owner = owners()[handle_];
             closing = owner.closing;
+            // A refused uninstall kept one dlopen reference until this reopen.
+            retained = !closing && owner.count == 0 && owner.pool;
             if (!closing) ++owner.count;
         }
+        if (retained) dlclose(handle_);  // this Runner owns its own reference
         // Never wait for a drain here. The thread opening the image may be
         // needed to complete work that the old owner is waiting for.
         if (closing) {
@@ -486,8 +489,15 @@ public:
             if (fn_close_) fn_close_();      // last owner: free the runtime
             // The library may stay loaded through Torch/JAX registrations.
             // Never leave its pool pointing at a released framework tensor.
-            if (fn_set_device_pool_) fn_set_device_pool_(nullptr, 0, 0);
+            const bool removed = !fn_set_device_pool_ || fn_set_device_pool_(nullptr, 0, 0) == 0;
             std::lock_guard<std::mutex> lk(owners_mutex());
+            if (!removed && pool_raw) {
+                // A live context still uses the slab. Retain both its Python
+                // owner and the image until the next last close can retry.
+                owners().at(handle_).closing = false;
+                handle_ = nullptr;
+                return;
+            }
             owners().erase(handle_);
         }
         py::object pool = py::reinterpret_steal<py::object>(pool_raw);   // dropped under the GIL

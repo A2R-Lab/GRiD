@@ -285,6 +285,14 @@ it enabled. The handle raises if x64 is off.
 
 Recompute results that came from these calls in 0.7.7 or earlier:
 
+* Both sides of any overlapping NumPy calls involving
+  ``forward_dynamics_armature_gradient`` on a shared robot in 0.7.1
+  through 0.7.7. Even ordinary ``forward_dynamics`` could return a
+  different thread's result. Also recompute world-load gradients taken
+  during a model update.
+* Compiled JAX calls after the last handle closed. These could silently
+  use the original model instead of your updated parameters.
+
 * Floating ``g1`` and ``h2_plus`` MuJoCo inverse dynamics gradients,
   including automatic differentiation of inverse dynamics. The problem
   can also affect other robots that place this scratch in workspace.

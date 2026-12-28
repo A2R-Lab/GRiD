@@ -212,8 +212,11 @@ PyTorch tensor allocation.
 In small float32 checks on an RTX 5090 with CUDA 13.2, NumPy passed
 padded memory checking on iiwa14 and Go2. The JAX and PyTorch calls met
 their numerical checks, but the sanitizer returned a nonzero status in
-both processes. This check covered seven value operations with JAX
-0.10.0 and PyTorch 2.12.0.dev20260408+cu128. It did not cover gradients.
+both processes (exit 86). The checks included seven value operations
+on two robots and backward passes for inverse dynamics, forward dynamics
+and ABA with JAX 0.10.0 and PyTorch 2.12.0.dev20260408+cu128. Reproducing
+a warning without GRiD does not establish that the checker instrumented
+GRiD's kernels. These results provide numerical evidence only.
 
 Keep the full report and check the same operation without GRiD in the
 same environment. A nonzero result leaves the memory check unresolved.

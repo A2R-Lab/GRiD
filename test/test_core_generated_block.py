@@ -18,7 +18,8 @@ def test_host_calls_capture_buffers_before_releasing_gil():
     assert "grid_staged_call(fn_fd_armature_, ctx_id_, q.data()" in generated
     assert generated.count("grid_staged_call(") == generated.count("int rc =") > 60
     # Cover the handwritten plant and wrench dispatchers too, including fn().
-    assert not re.search(r"int rc0? = fn\w*\(ctx_id_,", text)
+    assert not re.search(r"\bfn\w*\s*\(\s*ctx_id_\s*,[^;]*\.data\(", text)
+    assert not re.search(r"\bfn\s*\(\s*ctx_id_", text)
     helper = text.split("static int grid_staged_call(", 1)[1].split("\n}", 1)[0]
     assert helper.index("GridNoGil nogil") < helper.index("lock(grid_staging_mutex)") < helper.index("fn(args...)")
     assert ".data()" not in helper and "mutable_data()" not in helper

@@ -331,7 +331,7 @@ def test_jax_pullback_rechecks_precision_before_native_call(monkeypatch, method,
     import grid_rbd.jax as gj
     h, tensor = _framework_handle("jax")
     h._base.dtype = np.dtype(dtype).name
-    h._base.ctx_id = 0
+    h._base._dispatch_id = lambda: 47
     h._base.configuration_layout = grid_rbd.RobotHandle.configuration_layout.fget(
         SimpleNamespace(_meta={}, num_joints=NQ, num_vel=NQ))
     h._np_dt, h._cache_key, h._so_path = dtype, "test", "unused"

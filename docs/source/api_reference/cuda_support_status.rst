@@ -634,24 +634,26 @@ Known limits
        - Up to 132 times, and 659 times in the MuJoCo convention, which is 3.9 %
          of the largest entry.
 
-  These measurements cover only the states and robots listed above.
-  Other robots, including ``h1_2`` and ``h2_plus``, were not measured.
-  Errors also occur on ordinary arm states. On an unloaded floating
-  robot the terms can cancel without a corresponding decrease in error. First-order gradients also need checking at low torque.
-  In CPU runs of the generated code on unloaded floating ``g1``, the
-  configuration block of ``forward_dynamics_gradient`` differed by up to
-  0.15% of the largest entry and up to 2.3% with the MuJoCo convention
-  at quarter speed. These are host observations. The step Hessian (``plant_step_hessian``) uses these same
-  second derivatives and can inherit their error. The table measures
-  ``fdsva_so`` only. For a slower accuracy check, float64 can reduce rounding
-  error where the device supports it. Float64 support is still experimental.
+  With ordinary torques on floating ``g1``, ``fdsva_so`` also exceeded the
+  bound in 12 of 24 states (8 of 24 in MuJoCo coordinates), by up to
+  2.4 times. The step Hessian can inherit this error. These measurements
+  do not cover ``h1_2`` or ``h2_plus``.
+
+  At zero torque even the first-order configuration block of
+  ``forward_dynamics_gradient`` exceeded the bound in 94 of 96 checks
+  on floating ``g1`` on an RTX 5090. Peak errors relative to the largest
+  entry were 0.0903% in Pinocchio coordinates and 0.1272% in MuJoCo
+  coordinates. At quarter speed they were 0.1095% and 2.1993% respectively.
+  Cancellation can amplify rounding at low loads. Float32 remains the
+  default for speed. Where supported, experimental float64 can recover
+  accuracy at a performance cost.
 * ``osc_inertia`` in single precision degrades near a singular pose, such as a
   straight elbow. On ``iiwa14``, poses within about 0.03 rad of one can exceed the
   bound, and within 0.003 rad the error can be larger than the result.
   The result can lose positive definiteness without an error. Near such
   poses, form the task matrix from ``frame_jacobian`` and ``minv`` and
-  regularise it before inversion. More precision can reduce rounding
-  error but cannot make a singular matrix invertible.
+  regularise it before inversion. Float64 was accurate to about 1e-8
+  at the tested near-singular poses. An exactly singular matrix has no inverse.
 * ``plant_step_hessian`` allocates its output buffer on its first call, and a
   workspace on robots that need one. Both are
   sized by ``max_batch_size``, not by the batch of the call. On ``g1`` in float32

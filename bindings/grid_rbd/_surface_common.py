@@ -148,7 +148,11 @@ class MujocoDerivativeViewMixin:
         return self._h.inverse_dynamics_gradient(qpos, qvel, qacc, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, point=point, _convention="mujoco")
 
     def forward_dynamics_gradient(self, qpos, qvel, qfrc, *, gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com", point=None):
-        """∂qacc/∂(q,qd) in the mjx convention."""
+        """∂qacc/∂(q,qd) in the mjx convention.
+
+        On lightly loaded floating robots, float32 rounding can exceed
+        the gradient error bound. See the CUDA support page's known limits.
+        """
         return self._h.forward_dynamics_gradient(qpos, qvel, qfrc, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, point=point, _convention="mujoco")
 
     def idsva_so(self, qpos, qvel, qacc=None, *, gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com", point=None):

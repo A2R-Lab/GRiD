@@ -364,11 +364,15 @@ def _smaller_slab_slots(slots):
 def _consistent_load(method):
     """Composed loads and force columns must all use one model version."""
     key = method.__name__
-    columns = key in ("f_ext_gradient", "xfrc_gradient")
+    always = key in ("f_ext_gradient", "xfrc_gradient", "link_wrench_to_xfrc")
+    rows = key in ("tool_fext", "contact_fext")
 
     @functools.wraps(method)
     def checked(self, *args, **kwargs):
-        if not columns and (
+        if rows:
+            if self._resolve_convention(kwargs.get("_convention")) != "mujoco":
+                return method(self, *args, **kwargs)
+        elif not always and (
             kwargs.get("f_ext") is None or self._resolve_wrench_convention(
                 kwargs.get("wrench_convention"), kwargs.get("_convention")) != "mujoco_world_com"
         ):
@@ -914,6 +918,7 @@ class RobotHandle(ConventionMixin):
         """The currently attached tool dict ``{joint, row, Xtool}`` or ``None``."""
         return getattr(self, "_tool", None)
 
+    @_consistent_load
     def tool_fext(self, q, wrench, *, joint=None, offset=None, _convention=None):
         """Map a world-aligned tool-tip wrench to ``f_ext`` rows in this handle's convention.
 
@@ -988,6 +993,7 @@ class RobotHandle(ConventionMixin):
         order == the ``contact_fext`` ``f_c`` column order) or ``None``."""
         return self._meta.get("contact_frames")
 
+    @_consistent_load
     def contact_fext(self, q, f_c, *, _convention=None):
         """Map per-contact-frame world-aligned wrenches to ``f_ext`` rows in this handle's convention.
 
@@ -2116,6 +2122,7 @@ class RobotHandle(ConventionMixin):
                 "register_robot(..., force_rebuild=True).")
         return self._convert_rows(q, rows).reshape(q.shape[0], self.num_bodies, 6)
 
+    @_consistent_load
     def link_wrench_to_xfrc(self, q, f_ext, *, point=None, _convention=None):
         """Inverse of :py:meth:`xfrc_to_link_wrench` at configuration ``q``: standard
         link-frame wrenches ``(B, num_bodies, 6)`` (``[angular; linear]`` at each link
@@ -3728,12 +3735,13 @@ class RobotHandle(ConventionMixin):
         """Release the underlying .so handle (and, for a handle made by
         :py:meth:`context`, close its runtime context first: no new admissions,
         drain, free). After close(), method calls will fail. Idempotent."""
-        if self._runner is not None and self._runner is not _CLOSED_RUNNER:
+        runner = self._runner
+        if runner is not None and runner is not _CLOSED_RUNNER:
             if self._owns_context:
                 fin = getattr(self, "_ctx_finalizer", None)
                 try:
                     if fin is not None and fin.detach() is not None:
-                        self._runner.ctx_close(self._runner.ctx_id())
+                        runner.ctx_close(runner.ctx_id())
                 finally:
                     self._owns_context = False
             self._runner = _CLOSED_RUNNER
@@ -3746,6 +3754,11 @@ class RobotHandle(ConventionMixin):
         handle over this .so that did not ask for its own); a handle made by
         :py:meth:`context` carries its own salted id."""
         return int(self._runner.ctx_id())
+
+    def _dispatch_id(self) -> int:
+        """Bind framework calls to this context, never the reusable zero alias."""
+        runner = self._runner  # keep the image alive across both native queries
+        return runner.ctx_id() or runner.ctx_default_id()
 
     def context(self, *, workspace_slots: int = 0) -> "RobotHandle":
         """A NEW runtime context on the same compiled artifact: its own arena

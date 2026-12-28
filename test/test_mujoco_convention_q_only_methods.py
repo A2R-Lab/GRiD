@@ -59,6 +59,7 @@ def _numpy_handle(meta, dtype, convention="pinocchio"):
     handle._meta, handle._dt, handle._output_convention = meta, dtype, convention
     handle._runner = SimpleNamespace(
         **{key: meta[key] for key in ("num_joints", "num_vel", "num_ees", "num_bodies")},
+        ctx_id=lambda: 1, ctx_version=lambda ctx: 0,
         fk_batched=native, tool_fext=native, contact_fext=native, has_tool_fext=True, has_contact_fext=True,
         has_inverse_dynamics_mujoco=True, has_xfrc_to_link_wrench=True, xfrc_to_link_wrench=to_link)
     return handle, seen
@@ -214,3 +215,34 @@ def test_the_documentation_states_the_layout_for_both_conventions_and_the_limit_
     from grid_rbd.torch import TorchRobotHandle
     for method in ("tool_fext", "contact_fext"):                     # one delegate, so one text
         assert getattr(JaxRobotHandle, method).__doc__ == getattr(TorchRobotHandle, method).__doc__
+
+
+@pytest.mark.parametrize("method", ["link_wrench_to_xfrc", "tool_fext", "contact_fext"])
+def test_model_change_during_wrench_conversion(metadata, method):
+    meta = metadata["iiwa14"]
+    h, _ = _numpy_handle(meta, np.float32, "mujoco")
+    q = np.zeros((1, meta["num_joints"]), np.float32)
+    runner = h._runner
+    version = calls = 0
+    runner.ctx_version = lambda ctx: version
+
+    def instrument(fn):
+        def call(*args):
+            nonlocal calls, version
+            result = fn(*args)
+            calls += 1
+            if calls == change_at:
+                version += 1
+            return result
+        return call
+
+    for name in ("xfrc_to_link_wrench", "contact_fext", "tool_fext"):
+        setattr(runner, name, instrument(getattr(runner, name)))
+    direct = method == "link_wrench_to_xfrc"
+    for change_at in range(1, 4 if direct else 5):
+        calls = 0
+        with pytest.raises(RuntimeError, match="model changed"):
+            if direct:
+                h.link_wrench_to_xfrc(q, np.ones((1, 6 * h.num_bodies)))
+            else:
+                _call(h, method, q, meta)
