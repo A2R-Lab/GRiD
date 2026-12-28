@@ -78,12 +78,16 @@ is recorded.
    g = h.capture("forward_dynamics", q, qd, u)   # warmup + capture
    qdd = g(q_new, qd_new, u_new)                 # copy_ + replay
 
+Each input to ``g(...)`` must match the corresponding example's shape, dtype
+and device. A mismatch raises ``ValueError`` before any input is copied.
 ``static_out`` is overwritten by the next replay, so clone it to keep a value.
 Use ordinary calls for methods that copy data from the CPU during capture.
 On iiwa14 and go2 we observed capture refusals for the runtime end-effector
 pose and its gradient, ``armature_regressor``, and calls to ``xfrc_to_link_wrench``
-or ``world_wrench_*`` with a host-side ``point`` argument. See
-:doc:`runtime_contexts` for replay restrictions.
+or ``world_wrench_*`` with an explicit ``point`` table. These methods prepare the
+table on the CPU even when you pass a CUDA tensor. Use an ordinary call when
+you need a point other than the default. See :doc:`runtime_contexts` for
+replay restrictions.
 
 .. _host-round-trips-numpy-allocate-once-reuse:
 

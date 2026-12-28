@@ -3737,14 +3737,13 @@ class RobotHandle(ConventionMixin):
         drain, free). After close(), method calls will fail. Idempotent."""
         runner = self._runner
         if runner is not None and runner is not _CLOSED_RUNNER:
-            if self._owns_context:
-                fin = getattr(self, "_ctx_finalizer", None)
-                try:
-                    if fin is not None and fin.detach() is not None:
-                        runner.ctx_close(runner.ctx_id())
-                finally:
-                    self._owns_context = False
+            # The native context is removed before teardown can report an error.
             self._runner = _CLOSED_RUNNER
+            if self._owns_context:
+                self._owns_context = False
+                fin = getattr(self, "_ctx_finalizer", None)
+                if fin is not None and fin.detach() is not None:
+                    runner.ctx_close(runner.ctx_id())
 
     # ─── runtime contexts (W04-B B1) ──────────────────────────────────────
     @property
@@ -3769,7 +3768,8 @@ class RobotHandle(ConventionMixin):
         (0 = the auto-fit). Contexts are the unit of isolation for concurrent
         pipelines on the single GPU; they are NOT a multi-GPU mechanism."""
         import weakref
-        from . import _core  # noqa: F401
+        if self._runner is _CLOSED_RUNNER or self._runner is None:
+            raise RuntimeError(_CLOSED_HANDLE)
         new = RobotHandle(self._name, self._so_path, self._meta)
         cid = new._runner.ctx_create(0, 0, int(workspace_slots))
         # codex R3 (2026-09-24): the handle is the ONE owner of its context. A

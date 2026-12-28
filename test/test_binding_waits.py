@@ -234,6 +234,27 @@ def test_jax_captures_concrete_context(robot, monkeypatch, ctx):
     robot[1].count()
 
 
+def test_failed_context_teardown_still_closes_handle():
+    # Native teardown can report a CUDA error after removing the context.
+    import weakref
+
+    class Runner:
+        def ctx_id(self):
+            return 41
+
+        def ctx_close(self, ctx):
+            raise RuntimeError("teardown failed")
+
+    h = RobotHandle.__new__(RobotHandle)
+    h._runner, h._owns_context = Runner(), True
+    h._ctx_finalizer = weakref.finalize(h, lambda: None)
+    with pytest.raises(RuntimeError, match="teardown failed"):
+        h.close()
+    with pytest.raises(RuntimeError, match="closed robot handle"):
+        _ = h.ctx_id
+    h.close()
+
+
 def test_concurrent_close_keeps_explicit_runner():
     h = RobotHandle.__new__(RobotHandle)
     closed = []

@@ -166,8 +166,9 @@ def test_ball_joint_quaternion_is_reordered_on_a_fixed_base_too(tmp_path, method
     """Under the MuJoCo convention the quaternion of a ball joint is ``wxyz`` on any
     base. The three methods are under the boundary that reorders it only because
     they take ``_convention``: left out of it they would read ``wxyz`` as ``xyzw``."""
-    import URDFParser
-    urdf = Path(URDFParser.__file__).resolve().parent / "tests" / "fixtures" / "mixed_spherical_arm.urdf"
+    # The installed parser does not ship its test data.
+    parser = Path(__file__).resolve().parents[1] / "external" / "URDFParser"
+    urdf = parser / "tests" / "fixtures" / "mixed_spherical_arm.urdf"
     meta = generate_grid_cuh(urdf, {"floating_base": floating, "cuda_arch": 120, "algorithm_list": ["inverse_dynamics"]},
                              tmp_path / "grid.cuh")
     moving = [name for name in meta["joint_names"] if name and "floating" not in name]

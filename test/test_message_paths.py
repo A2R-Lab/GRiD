@@ -98,7 +98,7 @@ def test_a_closed_handle_says_that_it_is_closed(library):
     handle = _handle(library)
     assert handle.inverse_dynamics(STATE, STATE, STATE).shape == (4, 2)
     handle.close()
-    uses = {"a call": lambda: handle.inverse_dynamics(STATE, STATE, STATE), "num_joints": lambda: handle.num_joints,
+    uses = {"context": handle.context, "a call": lambda: handle.inverse_dynamics(STATE, STATE, STATE), "num_joints": lambda: handle.num_joints,
             "nq": lambda: handle.nq, "ctx_id": lambda: handle.ctx_id, "model_version": lambda: handle.model_version,
             "set_threads_per_block": lambda: handle.set_threads_per_block(64), "device_profile": lambda: handle.device_profile}
     messages = set()

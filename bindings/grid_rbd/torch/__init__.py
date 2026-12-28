@@ -718,6 +718,11 @@ class GraphCallable:
         if len(inputs) != len(self.static_in):
             raise ValueError(f"expected {len(self.static_in)} inputs, got {len(inputs)}")
         with self._lock:
+            # copy_ accepts broadcasts and casts. Check all inputs before changing any.
+            for i, (src, dst) in enumerate(zip(inputs, self.static_in)):
+                if (not self._torch.is_tensor(src) or src.shape != dst.shape
+                        or src.dtype != dst.dtype or src.device != dst.device):
+                    raise ValueError(f"graph input {i} must match {tuple(dst.shape)}, {dst.dtype}, {dst.device}")
             # Fused copy-in: one dispatcher hop for all inputs (falls back to a
             # per-tensor loop on torch builds without _foreach_copy_).
             foreach = getattr(self._torch, "_foreach_copy_", None)
@@ -1770,7 +1775,7 @@ class TorchRobotHandle(BaseDelegateMixin):
         dynamic-smem opt-in (grid_rbd_init) before capture.
 
         Returns a :py:class:`GraphCallable` — call it with new inputs (same
-        shapes) to ``.copy_()`` + ``.replay()``, or use ``.static_in`` /
+        shapes, dtypes and devices) to ``.copy_()`` + ``.replay()``, or use ``.static_in`` /
         ``.replay()`` directly.
         """
         op = getattr(self, method)

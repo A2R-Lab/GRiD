@@ -273,6 +273,12 @@ default. An explicit `target_jid=-1` now raises an error.
   replace a missing library from cached objects. It was false before, although
   it is documented as "nvcc ran in this call".
 
+- A closed handle can no longer create a fresh context, including after an
+  explicit context reports an error during teardown. Open a new handle first.
+- PyTorch graph calls check every input's shape, dtype and device before
+  copying. A mismatched input raises `ValueError` instead of broadcasting
+  or casting into the fixed replay buffers.
+
 - Clearer messages. A closed handle raises `RuntimeError: Cannot use a closed
   robot handle` on NumPy, JAX and PyTorch. It used to raise `AttributeError:
   'NoneType' object has no attribute ...`; code that caught `AttributeError` for
