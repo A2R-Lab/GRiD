@@ -25,7 +25,16 @@ concrete ID, which is valid only in this process for the life of that
 context. Closing one ordinary handle leaves the compiled call usable
 while another owner keeps that context alive. After the last owner closes
 or the arena resets, the old executable raises a context error, even if
-you reopen the same robot. Compile a new function with the new handle.
+you reopen the same robot. Trace a new function that captures the current handle. Reusing the
+same jitted callable after ``close_arena()`` can select the old executable.
+The process-specific ID also prevents persistent JAX compilation cache
+hits across processes for functions containing it.
+
+Pinned arrays allocated through the runner and captured PyTorch graphs
+can keep the runner and its default model alive after the handle closes.
+Release these owners too before relying on a fresh default model.
+After a teardown error, retained storage can remain until the next
+successful last close or process exit.
 
 Explicit contexts
 -----------------
@@ -123,8 +132,8 @@ Start fresh worker processes with ``spawn`` instead of forking a process
 with active native threads.
 
 For JAX and PyTorch, wait for submitted work to finish before changing
-parameters, including through a sibling handle. A multistage step with a
-world-fixed load and the floating-base MuJoCo
+parameters, including through a sibling handle. Value calls and steps (including
+single-stage steps) with a world-fixed load and the floating-base MuJoCo
 ``forward_dynamics_parameter_gradient`` each span multiple native calls.
 Concurrent updates are unsupported and can mix model versions silently.
 Use JAX ``block_until_ready()`` or PyTorch ``torch.cuda.synchronize()``

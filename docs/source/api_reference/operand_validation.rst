@@ -23,7 +23,9 @@ The rule set
        ``1 <= B <= max_batch``;
        every operand of a call carries the same ``B`` as the leading one.
        A per-sample ``(num_joints,)`` input is accepted on numpy (batch of
-       one, 1D result) and on JAX under ``vmap``
+       one, 1D result). JAX supports ``vmap`` on forward dynamics.
+       Pass the batch directly to ``plant_step``, ``plant_step_gradient``,
+       costs and barriers. Mapping over individual rows can raise ``ValueError``
      - ``q``, ``qd``, ``qdd``, ``qdd_opt``, ``u``, ``var``, ``lower``,
        ``upper``, ``u_des``
      - finite values, joint limits, unit quaternion on a floating base

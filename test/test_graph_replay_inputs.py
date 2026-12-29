@@ -15,7 +15,8 @@ def test_graph_inputs_checked_before_any_copy(monkeypatch, fallback):
     graph._torch, graph._lock = torch, threading.Lock()
     graph.static_in = [torch.zeros(4, 7), torch.zeros(4, 7)]
     calls = []
-    graph._replay_admitted = lambda: calls.append(True)
+    graph._runner, graph.static_out = None, None
+    graph.graph = type("Graph", (), {"replay": lambda self: calls.append(True)})()
     valid = torch.ones_like(graph.static_in[0])
     for bad in (valid[:1], valid[:, :5], valid.double(), valid.to("meta"), None):
         with pytest.raises(ValueError, match="input 1"):
@@ -25,3 +26,24 @@ def test_graph_inputs_checked_before_any_copy(monkeypatch, fallback):
     assert calls == [True]
     assert torch.equal(graph.static_in[0], valid)
     assert torch.equal(graph.static_in[1], valid * 2)
+    a, b = graph.static_in
+    for sources in ((b, a), (valid, a.view_as(a)), (a, a)):
+        with pytest.raises(ValueError, match="alias"):
+            graph(*sources)
+        assert torch.equal(a, valid) and torch.equal(b, valid * 2)
+    graph(a, b)
+    x = torch.randn(7, 4, requires_grad=True).T
+    graph(x, x)
+    assert torch.equal(a, x) and torch.equal(b, x)
+    assert not a.requires_grad and not b.requires_grad
+    assert len(calls) == 3
+
+    class Stale:
+        def ctx_version(self, ctx):
+            return 2
+
+    graph._runner, graph._ctx_id, graph._version = Stale(), 10, 1
+    with pytest.raises(RuntimeError, match="capture"):
+        graph(valid, valid)
+    assert torch.equal(a, x) and torch.equal(b, x)
+    assert len(calls) == 3

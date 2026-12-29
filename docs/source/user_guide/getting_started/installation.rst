@@ -259,6 +259,11 @@ them.
        Recheck gradients if ``point``, ``dt`` or ``gravity`` required a gradient.
        Earlier calls could silently omit their contribution. Pass these
        inputs as constants.
+   * - A compiled JAX function after the last owner closes or the arena resets
+     - Trace a new function over the current handle.
+   * - Captured PyTorch graphs
+     - Match the shape, dtype and device of every input. Clone views or
+       reordered capture buffers before passing them to the graph.
    * - A shared world load
      - Supply a control row for each state, even when the load is shared.
    * - A float64 JAX handle

@@ -6,6 +6,14 @@ choosing another backend does not recompile. Their outputs stay on the
 device. :doc:`differentiation` lists the methods that carry a backward
 pass; every other method is forward-only.
 
+After the last owner closes or the arena resets, trace a new JAX
+function over the current handle. Pass whole batches directly to plant
+steps, costs and barriers instead of applying ``vmap`` to individual rows.
+
+PyTorch graph replay is for inference. Copies do not retain input
+gradients. Clone views and reordered capture buffers first, or update
+the buffers in place and call ``replay()``.
+
 .. _jax-ffi-quickstart:
 
 JAX

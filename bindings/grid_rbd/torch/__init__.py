@@ -649,7 +649,7 @@ class GraphCallable:
         import threading
         import torch
         self._torch = torch
-        self.static_in = [t.clone() for t in example_inputs]
+        self.static_in = [t.detach().clone() for t in example_inputs]
         self._kwargs = kwargs
         # codex R5 (2026-09-24): a captured graph bypasses the native entry-point
         # guards, so every replay is bracketed by a replay ADMISSION on the
@@ -723,14 +723,24 @@ class GraphCallable:
                 if (not self._torch.is_tensor(src) or src.shape != dst.shape
                         or src.dtype != dst.dtype or src.device != dst.device):
                     raise ValueError(f"graph input {i} must match {tuple(dst.shape)}, {dst.dtype}, {dst.device}")
-            # Fused copy-in: one dispatcher hop for all inputs (falls back to a
-            # per-tensor loop on torch builds without _foreach_copy_).
-            foreach = getattr(self._torch, "_foreach_copy_", None)
-            if foreach is not None:
-                foreach(self.static_in, list(inputs))
-            else:
-                for dst, src in zip(self.static_in, inputs):
-                    dst.copy_(src)
+            # A permutation or view of the capture buffers can overwrite a later source.
+            buffers = {t.untyped_storage().data_ptr() for t in self.static_in}
+            for i, (src, dst) in enumerate(zip(inputs, self.static_in)):
+                if src is not dst and src.untyped_storage().data_ptr() in buffers:
+                    raise ValueError(f"graph input {i} must not alias a capture buffer, clone it first")
+            # Reject an already stale graph before copying. Admission below checks
+            # again in case of a concurrent update during the copies.
+            if self._runner is not None and self._runner.ctx_version(self._ctx_id) != self._version:
+                raise RuntimeError("model changed since capture, capture again")
+            with self._torch.no_grad():
+                # Fused copy-in: one dispatcher hop for all inputs (falls back to a
+                # per-tensor loop on torch builds without _foreach_copy_).
+                foreach = getattr(self._torch, "_foreach_copy_", None)
+                if foreach is not None:
+                    foreach(self.static_in, list(inputs))
+                else:
+                    for dst, src in zip(self.static_in, inputs):
+                        dst.copy_(src)
             return self._replay_admitted()
 
 
@@ -1380,7 +1390,11 @@ class TorchRobotHandle(BaseDelegateMixin):
         the leaf-EE frame (LWA). Returns ``(B, 6, 6)``.
 
         With ``output_convention="mujoco"`` the MuJoCo ``q`` is reordered before the
-        kinematics build (Lambda is otherwise frame-INVARIANT)."""
+        kinematics build (Lambda is otherwise frame-INVARIANT).
+
+        Near singular poses, float32 rounding can amplify inversion errors.
+        See the known limits on the CUDA support page.
+        """
         return self._direct_call(
             "osc_inertia", _convention, q, shape_output=True)
 
@@ -1607,7 +1621,11 @@ class TorchRobotHandle(BaseDelegateMixin):
         of 4 tensors each (B, NV, NV, NV) (a plain tuple, positional-compatible).
 
         With ``output_convention="mujoco"`` (floating base) all four tensors are in
-        the mjx convention."""
+        the mjx convention.
+
+        In float32, accumulated rounding can exceed the second derivative error bound.
+        See the known limits on the CUDA support page.
+        """
         if self._world_load("fdsva_so", f_ext, wrench_convention, _convention, point):
             return self._world_delegate(
                 "fdsva_so", (q, qd, u), f_ext,
@@ -1729,7 +1747,11 @@ class TorchRobotHandle(BaseDelegateMixin):
         without a load, for Euler and semi-implicit Euler. Computed by the numpy handle
         on concrete arrays and returned as an array of this surface: it has no
         derivative rule here, and a traced or gradient-carrying call raises.
-        See :py:meth:`grid_rbd.RobotHandle.plant_step_hessian`."""
+        See :py:meth:`grid_rbd.RobotHandle.plant_step_hessian`.
+
+        In float32, accumulated rounding can exceed the second derivative error bound.
+        See the known limits on the CUDA support page.
+        """
         _check_constants(dt=dt, gravity=gravity, point=point)
         return self._plant_step_hessian(x, u, dt, integrator_type, gravity, f_ext, wrench_convention, point, _convention)
 

@@ -160,7 +160,11 @@ class MujocoDerivativeViewMixin:
         return self._h.idsva_so(qpos, qvel, qacc, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, point=point, _convention="mujoco")
 
     def fdsva_so(self, qpos, qvel, qfrc, *, gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com", point=None):
-        """Second-order forward dynamics (4 tensors) in the mjx convention."""
+        """Second-order forward dynamics (4 tensors) in the mjx convention.
+
+        In float32, accumulated rounding can exceed the second derivative error bound.
+        See the known limits on the CUDA support page.
+        """
         return self._h.fdsva_so(qpos, qvel, qfrc, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, point=point, _convention="mujoco")
 
     # ── integrator / plant ────────────────────────────────────────────────
@@ -181,7 +185,11 @@ class MujocoDerivativeViewMixin:
         return self._h.plant_step_gradient(x, u, dt, integrator_type=integrator_type, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, point=point, _convention="mujoco")
 
     def plant_step_hessian(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com", point=None):
-        """Plant-step second-order sensitivity in the mjx convention."""
+        """Plant-step second-order sensitivity in the mjx convention.
+
+        In float32, accumulated rounding can exceed the second derivative error bound.
+        See the known limits on the CUDA support page.
+        """
         return self._h.plant_step_hessian(x, u, dt, integrator_type=integrator_type, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, point=point, _convention="mujoco")
 
     def nonlinear_effects(self, qpos, qvel, *, gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com", point=None):

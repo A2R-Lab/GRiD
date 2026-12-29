@@ -82,7 +82,7 @@ class StaleRobotError(RuntimeError):
     arch, or before the build-identity record existed), a library that does
     not match its recorded digest, or a library and record that were built for
     another store entry or are not the build registered under the name. The fix
-    is a rebuild through register_robot or precompile. A numerical correction
+    is a rebuild from the authoritative URDF in a fresh store. A numerical correction
     invalidates the compiled objects as well as the linked library."""
 
     def __init__(self, name: str, reasons: list[str]):
@@ -99,7 +99,9 @@ class StaleRobotError(RuntimeError):
             f"or is damaged, and cannot be loaded here: "
             f"{'; '.join(details)}. Rebuild it with "
             f"grid_rbd.register_robot(name={name!r}, urdf_path=...) or "
-            f"grid_rbd.precompile(...). {REBUILD_HELP}"
+            f"grid_rbd.precompile(...) in a fresh store. For a damaged or mismatched "
+            f"entry, use the original URDF and build options with force_rebuild=True "
+            f"when registering again. {REBUILD_HELP}"
         )
 
 

@@ -380,24 +380,28 @@ def _consistent_load(method):
 
         # Use the real id so a close and lazy recreation cannot reset the
         # version unnoticed. Never hold native admission across Python code.
+        # A retained traceback must not keep the default model alive after close.
         runner = self._runner
-        out = kwargs.get("out")
-        if out is not None:
-            q = args[0] if args else kwargs["q"]
-            cols = 4 * self.nv ** 3 if key in ("idsva_so", "fdsva_so") else 2 * self.nv ** 2
-            self._check_out(key, out, np.shape(q)[0], cols)
-            kwargs["out"] = np.empty(out.shape, dtype=out.dtype)
-        ctx = runner.ctx_id() or runner.ctx_default_id()
-        before = runner.ctx_version(ctx)
-        result = method(self, *args, **kwargs)
-        if runner.ctx_version(ctx) != before:
-            raise RuntimeError(f"{key}: model changed during a load calculation, retry after updates")
-        if out is None:
-            return result
-        np.copyto(out, kwargs["out"])
-        if key in ("idsva_so", "fdsva_so"):
-            return type(result)(*self._shape_out(key, out))
-        return self._grad_out(key, out, out)
+        try:
+            out = kwargs.get("out")
+            if out is not None:
+                q = args[0] if args else kwargs["q"]
+                cols = 4 * self.nv ** 3 if key in ("idsva_so", "fdsva_so") else 2 * self.nv ** 2
+                self._check_out(key, out, np.shape(q)[0], cols)
+                kwargs["out"] = np.empty(out.shape, dtype=out.dtype)
+            ctx = runner.ctx_id() or runner.ctx_default_id()
+            before = runner.ctx_version(ctx)
+            result = method(self, *args, **kwargs)
+            if runner.ctx_version(ctx) != before:
+                raise RuntimeError(f"{key}: model changed during a load calculation, retry after updates")
+            if out is None:
+                return result
+            np.copyto(out, kwargs["out"])
+            if key in ("idsva_so", "fdsva_so"):
+                return type(result)(*self._shape_out(key, out))
+            return self._grad_out(key, out, out)
+        finally:
+            del runner
 
     return checked
 
@@ -2738,7 +2742,11 @@ class RobotHandle(ConventionMixin):
         :py:meth:`world_wrench_gradient` (needs ``minv``, ``forward_dynamics``
         and ``inverse_dynamics_gradient`` in the build). On a floating base in MuJoCo
         coordinates the pin composition is mapped to MuJoCo coordinates on the host; a
-        link-frame load is not accepted there."""
+        link-frame load is not accepted there.
+
+        On lightly loaded floating robots, float32 rounding can exceed the gradient error bound.
+        See the known limits on the CUDA support page.
+        """
         world = (f_ext is not None and
                  self._resolve_wrench_convention(wrench_convention, _convention) == "mujoco_world_com")
         NV = self.num_vel
@@ -3738,12 +3746,15 @@ class RobotHandle(ConventionMixin):
         runner = self._runner
         if runner is not None and runner is not _CLOSED_RUNNER:
             # The native context is removed before teardown can report an error.
-            self._runner = _CLOSED_RUNNER
-            if self._owns_context:
-                self._owns_context = False
-                fin = getattr(self, "_ctx_finalizer", None)
-                if fin is not None and fin.detach() is not None:
-                    runner.ctx_close(runner.ctx_id())
+            try:
+                self._runner = _CLOSED_RUNNER
+                if self._owns_context:
+                    self._owns_context = False
+                    fin = getattr(self, "_ctx_finalizer", None)
+                    if fin is not None and fin.detach() is not None:
+                        runner.ctx_close(runner.ctx_id())
+            finally:
+                del runner
 
     # ─── runtime contexts (W04-B B1) ──────────────────────────────────────
     @property
@@ -3757,7 +3768,10 @@ class RobotHandle(ConventionMixin):
     def _dispatch_id(self) -> int:
         """Bind framework calls to this context, never the reusable zero alias."""
         runner = self._runner  # keep the image alive across both native queries
-        return runner.ctx_id() or runner.ctx_default_id()
+        try:
+            return runner.ctx_id() or runner.ctx_default_id()
+        finally:
+            del runner
 
     def context(self, *, workspace_slots: int = 0) -> "RobotHandle":
         """A NEW runtime context on the same compiled artifact: its own arena

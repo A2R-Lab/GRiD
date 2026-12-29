@@ -53,8 +53,8 @@ binary does not.
       :link-type: ref
 
       ``backend="jax"`` gives device-in, device-out FFI targets that compose
-      under ``jit``, ``vmap`` and ``scan``; ``jax.grad`` runs the analytical
-      gradient kernels rather than finite differences.
+      under ``jit`` and ``scan``. Forward dynamics also supports ``vmap``
+      and analytical gradients through ``jax.grad``.
 
    .. grid-item-card:: torch
       :link: user_guide/python/jax_and_pytorch

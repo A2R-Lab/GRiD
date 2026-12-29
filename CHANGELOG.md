@@ -47,8 +47,19 @@ A device may refuse a launch before any write occurs.
 * `fk_batched` after an invalid launch, including requests above 1,024
   threads. It could return the previous poses.
 
+**Reopening and replay.** A retained exception from a failed load calculation
+no longer keeps an updated default model alive after last close. PyTorch
+graph calls reject reordered capture buffers and views. Clone those inputs
+first. Replay copies do not retain autograd history.
+
+**Historical performance observation.** On an RTX 5090, the a8 candidate
+took 4.1% longer than 0.7.7 for Go2 FP64 contact force mapping at 1,024
+states with 256 threads forced. This observation applies only to that
+configuration and build.
+
 **Framework contexts.** Compiled JAX calls now refuse a closed context.
-Recompute calls made after the last owner closed, which could silently use
+Trace a fresh function with the current handle after last close or an
+arena reset. Recompute calls made after the last owner closed, which could silently use
 the original model. JAX and PyTorch dispatch to a concrete context and
 retain framework storage until the runtime releases it.
 

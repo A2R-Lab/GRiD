@@ -1347,7 +1347,11 @@ class JaxRobotHandle(BaseDelegateMixin):
         the leaf-EE frame (LWA). Returns ``(B, 6, 6)``.
 
         With ``output_convention="mujoco"`` the MuJoCo ``q`` is reordered before the
-        kinematics build (Lambda is otherwise frame-INVARIANT)."""
+        kinematics build (Lambda is otherwise frame-INVARIANT).
+
+        Near singular poses, float32 rounding can amplify inversion errors.
+        See the known limits on the CUDA support page.
+        """
         return self._direct_call(
             "osc_inertia", _convention, q, width=36, shape_output=True)
 
@@ -1591,6 +1595,10 @@ class JaxRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) all four tensors are in
         the mjx convention.
+
+
+        In float32, accumulated rounding can exceed the second derivative error bound.
+        See the known limits on the CUDA support page.
         """
         if self._world_load("fdsva_so", f_ext, wrench_convention, _convention, point):
             return self._world_delegate(
@@ -1833,7 +1841,11 @@ class JaxRobotHandle(BaseDelegateMixin):
         without a load, for Euler and semi-implicit Euler. Computed by the numpy handle
         on concrete arrays and returned as an array of this surface: it has no
         derivative rule here, and a traced or gradient-carrying call raises.
-        See :py:meth:`grid_rbd.RobotHandle.plant_step_hessian`."""
+        See :py:meth:`grid_rbd.RobotHandle.plant_step_hessian`.
+
+        In float32, accumulated rounding can exceed the second derivative error bound.
+        See the known limits on the CUDA support page.
+        """
         return self._plant_step_hessian(x, u, dt, integrator_type, gravity, f_ext, wrench_convention, point, _convention)
 
     def ee_pos_cost(self, q, p_des, W, *, _convention=None):

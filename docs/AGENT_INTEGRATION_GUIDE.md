@@ -268,8 +268,9 @@ g_u    = jax.grad(step, argnums=2)(q, qd, u)     # ANALYTIC gradient via GRiD's 
 batched = jax.vmap(step)(qb, qdb, ub)            # batch with no Python loop
 ```
 
-- Every method is a `jax.custom_vjp` over `jax.ffi.ffi_call`: it composes under
-  `jit`/`vmap`/`grad` and chains into the next GRiD call with no host hop.
+- Forward dynamics supports the transformations shown here. Pass whole batches
+  directly to plant steps, costs and barriers. Per-row `vmap` can fail on those
+  methods. Host compositions need concrete inputs.
 - Gradients are GRiD's analytic Jacobians (a matvec FFI call), not autodiff or
   finite-difference.
 - For a resident rollout, put a GRiD call inside `jax.lax.scan` so a whole K-step MPC/rollout

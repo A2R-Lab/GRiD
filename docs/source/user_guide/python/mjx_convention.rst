@@ -13,7 +13,9 @@ separate during URDF import. Fusing them can change the placement of
 their combined mass and hence the accelerations. Set
 ``<mujoco><compiler fusestatic="false"/></mujoco>`` under the URDF robot
 element or set ``spec.compiler.fusestatic = False`` before compilation.
-Compare the same base, joint order and loads in both models.
+Compare the same base, joint order and loads in both models. In our
+URDF comparisons, GRiD agreed with the unfused model. Fusing changed
+some accelerations by up to 48% on g1 and 200% on fr3.
 
 Requesting the convention
 -------------------------

@@ -89,7 +89,11 @@ While an older GRiD release still uses a store, keep a separate one for the new
 release, or a copy: a rebuild points the name at a build the older release refuses.
 
 A read-only deployment can use a snapshot without lock files or on a file
-system without file locking. Never update a deployed snapshot in place.
+system without file locking. Switch complete snapshots between runs. Never update a deployed snapshot
+in place, merge stores or restore only ``manifest.json``. A name resolves
+through the active manifest and can select another robot. If the mapping
+is suspect, rebuild in a fresh store from the authoritative URDF and
+original options or register with ``force_rebuild=True``.
 Build a separate store, stop readers, switch the whole directory and restart
 the readers. Use stable paths for consumer source files and include directories
 on the build host. Moving these inputs can trigger a rebuild even when the

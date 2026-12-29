@@ -953,7 +953,11 @@ def test_pair_relabelled_for_the_entry_is_still_refused_by_the_registration(stub
     with pytest.raises(grid_rbd.StaleRobotError, match="robot.so.*register_robot") as exc:
         _get(stubs, monkeypatch, "arm")
     assert exc.value.reasons == [ANOTHER_BUILD]
+    assert "force_rebuild=True" in str(exc.value)
     assert _get(stubs, monkeypatch, "other").so_path == str(other_so)
+    _warm(stubs, "arm", force_rebuild=True)
+    assert so.read_bytes() == b"\x7fELF-stub"
+    assert _get(stubs, monkeypatch, "arm").entry["NUM_JOINTS"] == 1
 
 
 @pytest.mark.parametrize("relocate", ["copy", "move"])
@@ -1075,6 +1079,7 @@ def test_registration_of_another_build_is_refused_on_named_lookup_and_bound_agai
     with pytest.raises(grid_rbd.StaleRobotError, match="robot.so.*register_robot") as exc:
         _get(stubs, monkeypatch)
     assert exc.value.reasons == [ANOTHER_BUILD]
+    assert "force_rebuild=True" in str(exc.value)
     assert _warm(stubs, plan_only=True)["cached"]
     assert _warm(stubs)[:2] == (key, so) and (stubs.generate_calls, stubs.compile_calls) == (2, 2)
     assert _get(stubs, monkeypatch).so_path == str(so) and so.read_bytes() == b"\x7fELF-stub, built elsewhere"

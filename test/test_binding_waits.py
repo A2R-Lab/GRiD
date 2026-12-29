@@ -57,6 +57,7 @@ int grid_rbd_forward_dynamics_armature_gradient(long long, const float*, const f
 int grid_rbd_minv(long long, const float*, float*, int) { return staged(); }
 int grid_rbd_ctx_version(long long, unsigned long long*) { return check(); }
 int grid_rbd_ctx_default_id(long long *id) { *id = 47; return check(); }
+int grid_rbd_set_inertia_params(long long, const float*) { return check(); }
 int grid_rbd_ctx_profile(long long, void*) { return check(); }
 int grid_rbd_threads_per_block(long long) { return check(); }
 static std::atomic<int> refuse{0};
@@ -89,7 +90,8 @@ def test_queries_release_interpreter_lock(robot):
     runner.ctx_version(0)
     runner.ctx_profile(0)
     _ = runner.threads_per_block
-    assert lib.count() == 4
+    runner.set_inertia_params(np.zeros(70, np.float32))
+    assert lib.count() == 5
     assert lib.errors() == 0
 
 
@@ -306,3 +308,41 @@ def test_world_load_checks_model_before_computing(name):
     h._runner, h._output_convention = Runner(), "mujoco"
     with pytest.raises(Checked):
         getattr(h, name)(f_ext=np.ones((1, 6)))
+
+
+@pytest.mark.parametrize("failure", ["load", "output"])
+def test_failed_load_traceback_releases_last_runner(robot, failure):
+    """An exception retained by an interactive session must not pin a mutated model."""
+    handle = RobotHandle.__new__(RobotHandle)
+    handle._runner, handle._owns_context = _core.Runner(robot[0]), False
+    ref = weakref.ref(handle._runner)
+
+    @_consistent_load
+    def xfrc_gradient(self, **kwargs):
+        raise ValueError("invalid load")
+
+    with pytest.raises((ValueError, KeyError)) as saved:
+        xfrc_gradient(handle, **({"out": np.empty(1)} if failure == "output" else {}))
+    handle.close()
+    assert saved.value.__traceback__ is not None
+    assert ref() is None
+    robot[1].count()
+
+
+def test_torch_dispatch_uses_concrete_context(robot, monkeypatch):
+    torch = pytest.importorskip("torch")
+    from grid_rbd import torch as binding
+    from types import SimpleNamespace
+
+    base = RobotHandle.__new__(RobotHandle)
+    base._runner, base._owns_context = _core.Runner(robot[0]), False
+    base._meta = {"floating_base": False}
+    monkeypatch.setattr(binding, "_load_ops", lambda *args: "test_context")
+    monkeypatch.setattr(torch.ops, "test_context", SimpleNamespace(query=lambda ctx: ctx))
+    monkeypatch.setattr(binding, "_make_autograd", lambda *a, **kw: kw["ctx_id_fn"])
+    view = binding.TorchRobotHandle(base, "test", robot[0])
+    assert view._ops.query() == view._fns() == 47
+    base.close()
+    with pytest.raises(RuntimeError, match="closed robot handle"):
+        view._ops.query()
+    robot[1].count()
