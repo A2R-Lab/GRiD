@@ -346,3 +346,15 @@ def test_torch_dispatch_uses_concrete_context(robot, monkeypatch):
     with pytest.raises(RuntimeError, match="closed robot handle"):
         view._ops.query()
     robot[1].count()
+
+
+def test_rejected_direct_call_releases_last_runner(robot):
+    handle = RobotHandle.__new__(RobotHandle)
+    handle._runner, handle._owns_context = _core.Runner(robot[0]), False
+    handle._dt, handle._output_convention = np.float32, "pinocchio"
+    ref = weakref.ref(handle._runner)
+    with pytest.raises(ValueError) as saved:
+        handle.com(np.zeros((1, 8), np.float32))
+    handle.close()
+    assert saved.value.__traceback__ is not None
+    assert ref() is None

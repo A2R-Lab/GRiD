@@ -59,3 +59,45 @@ def test_graph_inputs_checked_before_any_copy(monkeypatch, fallback):
         graph(valid, valid)
     assert torch.equal(a, valid) and torch.equal(b, backing[:4])
     assert len(calls) == 4
+
+
+def test_failed_capture_releases_runner(monkeypatch):
+    import weakref
+    from types import SimpleNamespace
+
+    torch = pytest.importorskip("torch")
+    from grid_rbd.torch import GraphCallable
+
+    class Runner:
+        pass
+
+    def unavailable():
+        raise RuntimeError("stream unavailable")
+
+    base = SimpleNamespace(_runner=Runner(), _dispatch_id=lambda: 1)
+    ref = weakref.ref(base._runner)
+    handle = SimpleNamespace(_base=base, model_version=1)
+    monkeypatch.setattr(torch.cuda, "Stream", unavailable)
+    with pytest.raises(RuntimeError, match="stream unavailable") as saved:
+        GraphCallable(None, (), {}, handle=handle)
+    base._runner = None
+    assert saved.value.__traceback__ is not None
+    assert ref() is None
+
+
+def test_rejected_input_does_not_keep_discarded_graph_alive():
+    import weakref
+
+    torch = pytest.importorskip("torch")
+    from grid_rbd.torch import GraphCallable
+
+    graph = GraphCallable.__new__(GraphCallable)
+    graph._torch, graph._lock = torch, threading.Lock()
+    graph.static_in = [torch.ones(1)]
+    ref = weakref.ref(graph)
+    with pytest.raises(ValueError, match="input 0") as saved:
+        graph(torch.zeros(2))
+    assert ref() is graph
+    del graph
+    assert saved.value.__traceback__ is not None
+    assert ref() is None

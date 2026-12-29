@@ -5,6 +5,40 @@ This page lists what each surface checks before a kernel runs. Every input
 of every algorithm belongs to one operand class, and each surface applies
 the rule of that class in one place.
 
+Input behavior in 0.7.8
+-----------------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 32 68
+
+   * - Input or operation
+     - Behavior
+   * - Batch larger than the configured maximum
+     - NumPy raises ``ValueError``. Native PyTorch operations raise
+       ``RuntimeError``.
+   * - CPU input to JAX
+     - NumPy arrays can be transferred automatically. A JAX array committed
+       to the CPU can fail at dispatch. Place it on the GPU first.
+   * - Wrong shape in JAX
+     - Python validation raises ``ValueError``. Compiled checks can raise
+       ``jax.errors.JaxRuntimeError``.
+   * - Empty batch
+     - NumPy and PyTorch refuse it. JAX can return an empty result but
+       host compositions can refuse it. Supply at least one state.
+   * - PyTorch tensors with different dtype, layout or device
+     - Native methods generally require contiguous GPU inputs in the handle
+       dtype. Host compositions can convert inputs, including for
+       ``integrator`` and ``plant_step`` with world loads. Results use the
+       handle dtype on the first tensor's device.
+   * - Wrong shape for PyTorch ``params``
+     - Expect ``ValueError``.
+   * - JAX plant steps, costs and barriers
+     - Pass a complete batch. Mapping single states with ``vmap`` is unsupported.
+   * - PyTorch CUDA graph capture
+     - Nine tested variants involving runtime poses, the armature regressor
+       or point arguments refused capture. Use eager calls for these variants.
+
 The rule set
 ------------
 

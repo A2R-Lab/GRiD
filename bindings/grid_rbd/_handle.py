@@ -464,8 +464,9 @@ class RobotHandle(ConventionMixin):
                 self._check_nv_width(array, name)
         if ABI_SPECS[key].takes_gravity:
             scalars += (float(gravity),)
-        method = getattr(self._runner, key + "_mujoco" if mujoco else key)
-        raw = method(*arrays, *scalars)
+        # A bound method in a saved traceback would keep the last runner alive.
+        name = key + "_mujoco" if mujoco else key
+        raw = getattr(self._runner, name)(*arrays, *scalars)
         return self._shape_out(key, raw) if shape_output else raw
 
     def __init__(self, name: str, so_path: str, meta: dict[str, Any]) -> None:

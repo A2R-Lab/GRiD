@@ -666,28 +666,33 @@ class GraphCallable:
         # the context cannot be finalized under a live graph. Replays are
         # serialized per graph (one lock covers copy-in + replay).
         self._handle = handle
-        self._runner = handle._base._runner if handle is not None else None
-        self._ctx_id = handle._base._dispatch_id() if handle is not None else 0
-        self._lock = threading.Lock()
-        v0 = int(handle.model_version) if handle is not None else 0
-        # 1. WARMUP off-graph: forces grid_rbd_init (>48KB smem opt-in) + first
-        #    allocs. These device-global registrations are illegal during capture.
-        s = torch.cuda.Stream()
-        s.wait_stream(torch.cuda.current_stream())
-        with torch.cuda.stream(s):
-            for _ in range(3):
-                out = op(*self.static_in, **kwargs)
-        torch.cuda.current_stream().wait_stream(s)
-        torch.cuda.synchronize()
-        # 2. CAPTURE: only the memcpy-repack + kernel launch + memcpy-out remain,
-        #    all stream-ordered / capturable.
-        self.graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(self.graph):
-            self.static_out = op(*self.static_in, **kwargs)
-        self._op = op
-        if handle is not None and int(handle.model_version) != v0:
-            raise RuntimeError("model mutated during capture; capture again")
-        self._version = v0
+        # A failed capture must not leave a partially built graph owning the
+        # default runner through the exception traceback.
+        try:
+            self._runner = handle._base._runner if handle is not None else None
+            self._ctx_id = handle._base._dispatch_id() if handle is not None else 0
+            self._lock = threading.Lock()
+            v0 = int(handle.model_version) if handle is not None else 0
+            # 1. WARMUP off-graph: forces grid_rbd_init (>48KB smem opt-in) + first
+            #    allocs. These device-global registrations are illegal during capture.
+            s = torch.cuda.Stream()
+            s.wait_stream(torch.cuda.current_stream())
+            with torch.cuda.stream(s):
+                for _ in range(3):
+                    out = op(*self.static_in, **kwargs)
+            torch.cuda.current_stream().wait_stream(s)
+            torch.cuda.synchronize()
+            # 2. CAPTURE: only the memcpy-repack + kernel launch + memcpy-out remain,
+            #    all stream-ordered / capturable.
+            self.graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(self.graph):
+                self.static_out = op(*self.static_in, **kwargs)
+            self._op = op
+            if handle is not None and int(handle.model_version) != v0:
+                raise RuntimeError("model mutated during capture; capture again")
+            self._version = v0
+        finally:
+            del self
 
     def _replay_admitted(self):
         if self._runner is None:
@@ -722,36 +727,40 @@ class GraphCallable:
             return host
 
     def __call__(self, *inputs):
-        if len(inputs) != len(self.static_in):
-            raise ValueError(f"expected {len(self.static_in)} inputs, got {len(inputs)}")
-        with self._lock:
-            # copy_ accepts broadcasts and casts. Check all inputs before changing any.
-            for i, (src, dst) in enumerate(zip(inputs, self.static_in)):
-                if (not self._torch.is_tensor(src) or src.shape != dst.shape
-                        or src.dtype != dst.dtype or src.device != dst.device):
-                    raise ValueError(f"graph input {i} must match {tuple(dst.shape)}, {dst.dtype}, {dst.device}")
-            # A permutation or view of the capture buffers can overwrite a later source.
-            buffers = [_storage_span(t) for t in self.static_in]
-            for i, (src, dst) in enumerate(zip(inputs, self.static_in)):
-                if src is dst:
-                    continue
-                start, stop = _storage_span(src)
-                if any(start < hi and lo < stop for lo, hi in buffers):
-                    raise ValueError(f"graph input {i} must not alias a capture buffer, clone it first")
-            # Reject an already stale graph before copying. Admission below checks
-            # again in case of a concurrent update during the copies.
-            if self._runner is not None and self._runner.ctx_version(self._ctx_id) != self._version:
-                raise RuntimeError("model changed since capture, capture again")
-            with self._torch.no_grad():
-                # Fused copy-in: one dispatcher hop for all inputs (falls back to a
-                # per-tensor loop on torch builds without _foreach_copy_).
-                foreach = getattr(self._torch, "_foreach_copy_", None)
-                if foreach is not None:
-                    foreach(self.static_in, list(inputs))
-                else:
-                    for dst, src in zip(self.static_in, inputs):
-                        dst.copy_(src)
-            return self._replay_admitted()
+        try:
+            if len(inputs) != len(self.static_in):
+                raise ValueError(f"expected {len(self.static_in)} inputs, got {len(inputs)}")
+            with self._lock:
+                # copy_ accepts broadcasts and casts. Check all inputs before changing any.
+                for i, (src, dst) in enumerate(zip(inputs, self.static_in)):
+                    if (not self._torch.is_tensor(src) or src.shape != dst.shape
+                            or src.dtype != dst.dtype or src.device != dst.device):
+                        raise ValueError(f"graph input {i} must match {tuple(dst.shape)}, {dst.dtype}, {dst.device}")
+                # A permutation or view of the capture buffers can overwrite a later source.
+                buffers = [_storage_span(t) for t in self.static_in]
+                for i, (src, dst) in enumerate(zip(inputs, self.static_in)):
+                    if src is dst:
+                        continue
+                    start, stop = _storage_span(src)
+                    if any(start < hi and lo < stop for lo, hi in buffers):
+                        raise ValueError(f"graph input {i} must not alias a capture buffer, clone it first")
+                # Reject an already stale graph before copying. Admission below checks
+                # again in case of a concurrent update during the copies.
+                if self._runner is not None and self._runner.ctx_version(self._ctx_id) != self._version:
+                    raise RuntimeError("model changed since capture, capture again")
+                with self._torch.no_grad():
+                    # Fused copy-in: one dispatcher hop for all inputs (falls back to a
+                    # per-tensor loop on torch builds without _foreach_copy_).
+                    foreach = getattr(self._torch, "_foreach_copy_", None)
+                    if foreach is not None:
+                        foreach(self.static_in, list(inputs))
+                    else:
+                        for dst, src in zip(self.static_in, inputs):
+                            dst.copy_(src)
+                return self._replay_admitted()
+        finally:
+            # A saved input error must not keep a discarded graph alive.
+            del self
 
 
 # ─── mjx view ────────────────────────────────────────────────────────────────

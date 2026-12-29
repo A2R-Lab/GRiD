@@ -536,6 +536,11 @@ robot's name.
 Known limits
 ------------
 
+The 0.7.8 candidate was tested on an RTX 5090 with CUDA 13.2 and Python
+3.12. Coverage is limited on the largest robots. The Orin receipt covers
+0.7.0. JAX and PyTorch results were checked numerically. Clean memory
+checker logs do not establish that every framework kernel was instrumented.
+
 * Double precision (``dtype="float64"``) is an alpha feature. Double arenas
   halve the headroom under the per-block limit, and the spill ladders are
   not complete for large robots. Example: the ``g1`` floating-base
@@ -636,7 +641,7 @@ Known limits
 
   With ordinary torques on floating ``g1``, ``fdsva_so`` also exceeded the
   bound in 12 of 24 states (8 of 24 in MuJoCo coordinates), by up to
-  2.4 times. The step Hessian can inherit this error. These measurements
+  2.74 times across the loaded checks. The step Hessian can inherit this error. These measurements
   do not cover ``h1_2`` or ``h2_plus``.
 
   At zero torque even the first-order configuration block of
@@ -647,6 +652,10 @@ Known limits
   Cancellation can amplify rounding at low loads. Float32 remains the
   default for speed. Where supported, experimental float64 can recover
   accuracy at a performance cost.
+* Floating ``h2_plus`` is experimental in float32. In a CPU replay the
+  velocity block of ``forward_dynamics_gradient`` reached 8.22e-5 against
+  a bound of 5.96e-5 in one of 16 states. We have no GPU accuracy
+  measurement for that case.
 * ``osc_inertia`` in single precision degrades near a singular pose, such as a
   straight elbow. On ``iiwa14``, poses within about 0.03 rad of one can exceed the
   bound, and within 0.003 rad the error can be larger than the result.

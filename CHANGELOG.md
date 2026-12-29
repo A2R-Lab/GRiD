@@ -10,7 +10,7 @@ Rigid Body Dynamics with Analytical Gradients*. That implementation is preserved
 in the archival [robot-acceleration/GRiD](https://github.com/robot-acceleration/GRiD)
 repository. Everything below describes the packaged A2R-Lab releases.
 
-## 0.7.8 (unreleased)
+## 0.7.8 (2026-12-29)
 
 **0.7.7 users should rebuild and recompute affected results.** Some calls
 could write outside their reserved memory. They could raise a CUDA error or
@@ -122,7 +122,22 @@ world load now raise an error.
 **Known float32 limits.** Rounding can affect `fdsva_so` and the step
 Hessian even on ordinary states. At low torque even first-order `forward_dynamics_gradient` can exceed the bound on floating robots. Near singular poses, `osc_inertia` can lose all
 useful digits. See the [measured limits](docs/source/api_reference/cuda_support_status.rst#known-limits)
-before relying on these quantities.
+before relying on these quantities. Treat floating `h2_plus` as experimental in
+float32. In a CPU replay, the velocity derivative of `forward_dynamics`
+reached 1.4 times the strict bound in one of 16 states. GPU accuracy for
+this case remains unverified.
+
+**Scope of testing.** GPU checks used an RTX 5090, CUDA 13.2 and Python
+3.12. The older Orin receipt covers 0.7.0. A clean checker report alone
+does not establish coverage of every GRiD kernel in JAX or PyTorch.
+HJCD-IK checks used freshly compiled solvers for Fetch, Panda and iiwa14.
+The bundled solver and GATO were outside that check.
+
+**Model lifetime.** A saved exception from a rejected NumPy operation,
+failed graph capture or invalid replay input could keep a modified default
+model alive after the last handle and graph were released. Those paths
+now release temporary references. Live graphs and pinned arrays still
+retain their default model.
 
 **Generated code.** Non-exiting C++ wrappers keep errors per host thread
 and stop before copying results back after a failed input transfer,

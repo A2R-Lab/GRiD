@@ -48,15 +48,20 @@ _WIDTH = 0.5   # tanh width used by the tests: the samples then sit on the curve
 
 # robot, floating base, use_joint_dynamics, friction model, dtype
 _fp64 = pytest.mark.fp64_alpha
-_CASES = [
+_SIGN32 = [
     pytest.param(("iiwa14", False, False, "sign", "float32"), id="iiwa14-runtime-float32"),
     pytest.param(("iiwa14", False, True, "sign", "float32"), id="iiwa14-urdf-runtime-float32"),
     pytest.param(("go2", True, False, "sign", "float32"), id="go2-runtime-float32"),
     pytest.param(("go2", True, True, "sign", "float32"), id="go2-urdf-runtime-float32"),
+]
+_SIGN64 = [
     pytest.param(("go2", True, False, "sign", "float64"), id="go2-runtime-float64", marks=_fp64),
+]
+_TANH64 = [
     pytest.param(("iiwa14", False, True, "tanh", "float64"), id="iiwa14-urdf-runtime-tanh-float64", marks=_fp64),
     pytest.param(("go2", True, True, "tanh", "float64"), id="go2-urdf-runtime-tanh-float64", marks=_fp64),
 ]
+_CASES = _SIGN32 + _SIGN64 + _TANH64
 # closed forms, relative to max(1, |expected|)
 _TOL = {"float32": 2e-3, "float64": 1e-9}
 # forward dynamics solves with the mass matrix before the comparison
@@ -264,9 +269,8 @@ def _central(f, qd, h=1e-6):
     return np.stack(cols, axis=-1)
 
 
+@pytest.mark.parametrize("case", _SIGN64 + _TANH64, indirect=True, scope="module")
 def test_first_order_gradients_match_finite_differences(case):
-    if case.dtype != "float64":
-        pytest.skip("finite differences are taken in double precision")
     damping, friction = case.table(71)
     h, nv = case.h, case.nv
     case.set(damping, friction)
@@ -283,9 +287,8 @@ def test_first_order_gradients_match_finite_differences(case):
     case.close(fd_grad, aba_fd, 1e-6, "d qdd/dqd against central differences of aba")
 
 
+@pytest.mark.parametrize("case", _TANH64, indirect=True, scope="module")
 def test_second_order_closed_form_and_finite_differences(case):
-    if case.model != "tanh":
-        pytest.skip("the sign model has no second derivative")
     damping, friction = case.table(81)
     h, nv = case.h, case.nv
     case.set(case.zero, case.zero)

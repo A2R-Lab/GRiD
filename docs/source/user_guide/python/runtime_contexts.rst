@@ -33,6 +33,10 @@ hits across processes for functions containing it.
 Pinned arrays allocated through the runner and captured PyTorch graphs
 can keep the runner and its default model alive after the handle closes.
 Release these owners too before relying on a fresh default model.
+Interactive sessions can retain handles, graphs or arrays through saved
+exceptions. Close handles explicitly and release any remaining owners.
+When a specific model is required, set the parameters before the first
+calculation on a reopened handle.
 After a teardown error, retained storage can remain until the next
 successful last close or process exit.
 
