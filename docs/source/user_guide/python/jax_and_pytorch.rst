@@ -11,8 +11,7 @@ function over the current handle. Pass whole batches directly to plant
 steps, costs and barriers instead of applying ``vmap`` to individual rows.
 
 PyTorch graph replay is for inference. Copies do not retain input
-gradients. Clone views and reordered capture buffers first, or update
-the buffers in place and call ``replay()``.
+gradients. You can also update the buffers in place and call ``replay()``.
 
 .. _jax-ffi-quickstart:
 
@@ -76,7 +75,7 @@ library when torch is present at registration.
 Captured CUDA graphs
 ~~~~~~~~~~~~~~~~~~~~
 
-For replay at a fixed batch with low launch overhead, as in MPC or training,
+For inference at a fixed batch with low launch overhead, as in MPC,
 ``handle.capture(method, *example_inputs, **kwargs)`` returns a
 ``GraphCallable`` backed by a CUDA graph. A warm-up call runs before the graph
 is recorded.
@@ -87,7 +86,9 @@ is recorded.
    qdd = g(q_new, qd_new, u_new)                 # copy_ + replay
 
 Each input to ``g(...)`` must match the corresponding example's shape, dtype
-and device. A mismatch raises ``ValueError`` before any input is copied.
+and device. Only the captured input itself can reuse its buffer in the
+same position. Clone overlapping inputs, including DLPack views. A mismatch
+or unsafe overlap raises ``ValueError`` before any input is copied.
 ``static_out`` is overwritten by the next replay, so clone it to keep a value.
 Use ordinary calls for methods that copy data from the CPU during capture.
 On iiwa14 and go2 we observed capture refusals for the runtime end-effector

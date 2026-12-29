@@ -27,7 +27,10 @@ def test_graph_inputs_checked_before_any_copy(monkeypatch, fallback):
     assert torch.equal(graph.static_in[0], valid)
     assert torch.equal(graph.static_in[1], valid * 2)
     a, b = graph.static_in
-    for sources in ((b, a), (valid, a.view_as(a)), (a, a)):
+    # DLPack can export an interior pointer as a separate storage base.
+    interior = torch.from_dlpack(a[-1:]).expand_as(b)
+    assert interior.untyped_storage().data_ptr() != a.untyped_storage().data_ptr()
+    for sources in ((b, a), (valid, a.view_as(a)), (a, a), (valid * 3, interior)):
         with pytest.raises(ValueError, match="alias"):
             graph(*sources)
         assert torch.equal(a, valid) and torch.equal(b, valid * 2)
@@ -38,6 +41,15 @@ def test_graph_inputs_checked_before_any_copy(monkeypatch, fallback):
     assert not a.requires_grad and not b.requires_grad
     assert len(calls) == 3
 
+    # An adjacent export is valid. An earlier one that extends into a is not.
+    backing = torch.arange(56.).reshape(8, 7)
+    a = graph.static_in[0] = torch.from_dlpack(backing[4:])
+    graph(valid, torch.from_dlpack(backing[:4]))
+    assert torch.equal(b, backing[:4])
+    with pytest.raises(ValueError, match="alias"):
+        graph(valid * 3, torch.from_dlpack(backing[1:5]))
+    assert torch.equal(a, valid) and torch.equal(b, backing[:4])
+
     class Stale:
         def ctx_version(self, ctx):
             return 2
@@ -45,5 +57,5 @@ def test_graph_inputs_checked_before_any_copy(monkeypatch, fallback):
     graph._runner, graph._ctx_id, graph._version = Stale(), 10, 1
     with pytest.raises(RuntimeError, match="capture"):
         graph(valid, valid)
-    assert torch.equal(a, x) and torch.equal(b, x)
-    assert len(calls) == 3
+    assert torch.equal(a, valid) and torch.equal(b, backing[:4])
+    assert len(calls) == 4

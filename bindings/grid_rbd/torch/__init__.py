@@ -620,6 +620,13 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
 # ─── CUDA-Graphs callable ───────────────────────────────────────────────────
 
 
+def _storage_span(tensor):
+    # A DLPack view may start inside another storage with a different base.
+    storage = tensor.untyped_storage()
+    start = storage.data_ptr()
+    return start, start + storage.nbytes()
+
+
 class GraphCallable:
     """A CUDA-Graphs-captured op for fixed-batch replay.
 
@@ -724,9 +731,12 @@ class GraphCallable:
                         or src.dtype != dst.dtype or src.device != dst.device):
                     raise ValueError(f"graph input {i} must match {tuple(dst.shape)}, {dst.dtype}, {dst.device}")
             # A permutation or view of the capture buffers can overwrite a later source.
-            buffers = {t.untyped_storage().data_ptr() for t in self.static_in}
+            buffers = [_storage_span(t) for t in self.static_in]
             for i, (src, dst) in enumerate(zip(inputs, self.static_in)):
-                if src is not dst and src.untyped_storage().data_ptr() in buffers:
+                if src is dst:
+                    continue
+                start, stop = _storage_span(src)
+                if any(start < hi and lo < stop for lo, hi in buffers):
                     raise ValueError(f"graph input {i} must not alias a capture buffer, clone it first")
             # Reject an already stale graph before copying. Admission below checks
             # again in case of a concurrent update during the copies.
