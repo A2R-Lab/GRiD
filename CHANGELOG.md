@@ -10,7 +10,7 @@ Rigid Body Dynamics with Analytical Gradients*. That implementation is preserved
 in the archival [robot-acceleration/GRiD](https://github.com/robot-acceleration/GRiD)
 repository. Everything below describes the packaged A2R-Lab releases.
 
-## [0.7.8] — Unreleased
+## [0.7.8] — 2026-12-31
 
 **0.7.7 users should rebuild and recompute affected results.** Some calls
 could write outside their reserved memory. They could raise a CUDA error or
