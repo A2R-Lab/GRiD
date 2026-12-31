@@ -188,3 +188,83 @@ def test_retry_after_process_death_releases_lock_and_preserves_objects(tmp_path,
             retry.terminate()
             retry.join(timeout=10)
         results.close()
+
+
+def test_repair_restores_damaged_entry_on_disk_full(tmp_path, monkeypatch):
+    from grid_rbd import _cache
+    entry = _stage(tmp_path, "old")
+    (entry / "meta.json").unlink()
+    (entry / "meta.json").mkdir()
+    stage = _stage(tmp_path, "new")
+    original = os.replace
+
+    def fail(src, dst):
+        if src == stage:
+            raise OSError(errno.ENOSPC, "injected disk full")
+        original(src, dst)
+
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(OSError, match="disk full"):
+        _cache.publish_entry(stage, entry, "robot.so")
+    assert (entry / "robot.so").read_text() == "old"
+    assert (entry / "meta.json").is_dir()
+    assert (stage / "robot.so").read_text() == "new"
+
+
+def test_repair_holds_lock_while_displacing_damage(tmp_path, monkeypatch):
+    """A successful writer must never be displaced by an earlier repair resuming."""
+    import fcntl
+    from grid_rbd import _cache
+    entry = _stage(tmp_path, "old")
+    (entry / "meta.json").unlink()
+    (entry / "meta.json").mkdir()
+    original = os.replace
+    checked = []
+
+    def check_lock(src, dst):
+        if src == entry:
+            # A second open file description models a competing publisher.
+            with (tmp_path / ".locks" / (entry.name + ".lock")).open("r") as competitor:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(competitor.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            checked.append(src)
+        original(src, dst)
+
+    monkeypatch.setattr(os, "replace", check_lock)
+    first = _cache.publish_entry(_stage(tmp_path, "first"), entry, "robot.so")
+    second = _cache.publish_entry(_stage(tmp_path, "second"), entry, "robot.so")
+    assert checked == [entry] and first == second == {"value": "first"}
+
+
+@pytest.mark.parametrize("code", [errno.ENOLCK, errno.ENOSYS, errno.EOPNOTSUPP, errno.EIO, errno.EAGAIN])
+@pytest.mark.parametrize("mode", [{}, {"shared": True}, {"read_only": True}], ids=["exclusive", "shared", "reader"])
+def test_only_immutable_readers_can_tolerate_missing_flock(tmp_path, monkeypatch, code, mode):
+    import fcntl
+    entry = tmp_path / "entry"
+    with _store.entry_lock(entry):
+        pass
+
+    def fail(fd, op):
+        assert op == (fcntl.LOCK_SH if mode else fcntl.LOCK_EX)
+        raise OSError(code, "flock")
+
+    monkeypatch.setattr(fcntl, "flock", fail)
+    if mode.get("read_only") and code in (errno.ENOLCK, errno.ENOSYS, errno.EOPNOTSUPP):
+        with _store.entry_lock(entry, **mode):
+            return
+    with pytest.raises(OSError, match="flock"):
+        with _store.entry_lock(entry, **mode):
+            pytest.fail("entered without lock")
+
+
+@pytest.mark.parametrize("code", [errno.ENOSYS, errno.EACCES, errno.EIO, errno.ENOTDIR])
+def test_reader_open_failure_and_body_errors(tmp_path, monkeypatch, code):
+    entry = tmp_path / "entry"
+
+    def fail(*args):
+        raise OSError(code, "open lock")
+
+    monkeypatch.setattr(type(entry), "open", fail)
+    with pytest.raises(OSError, match="body" if code == errno.ENOSYS else "open lock"):
+        with _store.entry_lock(entry, read_only=True):
+            raise OSError(errno.ENOSYS, "body")

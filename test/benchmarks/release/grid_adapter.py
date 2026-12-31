@@ -94,15 +94,6 @@ class GridAdapter:
             }[interface]
         self.build_dir = Path(build_dir)
         self.max_batch = max_batch
-        # Arena fit at this max batch: a slot count below the batch means the
-        # kernels grid-stride (correct, but fewer blocks in flight) — recorded
-        # so the report can flag such cells.
-        try:
-            profile = self.h.device_profile
-            self.metadata["workspace_slots"] = int(profile.get("workspace_slots", 0))
-            self.metadata["arena_bytes"] = int(profile.get("arena_bytes", 0))
-        except Exception as error:  # a handle without a default context yet
-            self.metadata["workspace_slots_error"] = f"{type(error).__name__}: {error}"
         self.kernel = None
         if backend == "grid_cuda":
             if operation not in KERNEL_OPS:
@@ -112,11 +103,28 @@ class GridAdapter:
             # init_grid_kernel_attr_<op>_checked, never the aggregate init_grid).
             self.kernel_ctx = self.kernel.grid_kernel_create(KERNEL_OPS[operation])
             if not self.kernel_ctx:
-                raise RuntimeError("kernel bridge could not initialise the artifact's streams, kernel attributes, gridData or robotModel")
+                reason = self.kernel.grid_kernel_init_error().decode()
+                raise RuntimeError(f"kernel bridge initialization failed: {reason}")
             if (self.kernel.grid_kernel_num_joints(), self.kernel.grid_kernel_num_vel()) != (fixture.nq, fixture.nv):
+                self.close()
                 raise RuntimeError("kernel bridge model dimensions differ from the fixture")
             self.metadata["threads_override"] = int(self.h.threads_per_block)
             self.metadata["allocation_policy"] = "generated gridData arena; outputs left in place (with_mem: pinned host buffer)"
+            # RobotHandle.device_profile creates its own full context. This path
+            # executes only on the bridge arena, so inspect that arena directly.
+            self.metadata.update(arena_source="kernel_bridge",
+                workspace_slots=self.kernel.grid_kernel_workspace_slots(self.kernel_ctx),
+                arena_bytes=self.kernel.grid_kernel_arena_bytes(self.kernel_ctx))
+        else:
+            # Arena fit at this max batch: a slot count below the batch means the
+            # kernels grid-stride (correct, but fewer blocks in flight) — recorded
+            # so the report can flag such cells.
+            try:
+                profile = self.h.device_profile
+                self.metadata["workspace_slots"] = int(profile.get("workspace_slots", 0))
+                self.metadata["arena_bytes"] = int(profile.get("arena_bytes", 0))
+            except Exception as error:  # a handle without a default context yet
+                self.metadata["workspace_slots_error"] = f"{type(error).__name__}: {error}"
 
     def prepare(self, batch):
         args = tuple(np.ascontiguousarray(a, dtype=self.dtype) for a in self.fixture.args(self.op, batch))
@@ -256,6 +264,11 @@ class GridAdapter:
         dp = ctypes.POINTER(ctypes.c_double)
         bridge.grid_kernel_create.argtypes = [ctypes.c_int]
         bridge.grid_kernel_create.restype = ctypes.c_void_p
+        bridge.grid_kernel_init_error.restype = ctypes.c_char_p
+        bridge.grid_kernel_workspace_slots.argtypes = [ctypes.c_void_p]
+        bridge.grid_kernel_workspace_slots.restype = ctypes.c_int
+        bridge.grid_kernel_arena_bytes.argtypes = [ctypes.c_void_p]
+        bridge.grid_kernel_arena_bytes.restype = ctypes.c_size_t
         bridge.grid_kernel_close.argtypes = [ctypes.c_void_p]
         bridge.grid_kernel_run.argtypes = [ctypes.c_void_p, ctypes.c_int, fp, fp, fp, ctypes.c_int, ctypes.c_int, ctypes.c_float, fp]
         bridge.grid_kernel_run.restype = ctypes.c_int

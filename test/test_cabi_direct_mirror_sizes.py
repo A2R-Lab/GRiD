@@ -58,7 +58,7 @@ def _consts(src):
 
 
 def _ev(expr, c, batch):
-    env = dict(c, num_timesteps=batch)
+    env = dict(c, num_timesteps=batch, size_t=int)
     return eval(expr.replace("grid::", "").replace("sizeof(T)", "1"), {"__builtins__": {}}, env)
 
 

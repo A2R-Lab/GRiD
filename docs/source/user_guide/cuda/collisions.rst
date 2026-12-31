@@ -379,7 +379,7 @@ directory. This example fixes the base and uses only primitive geometry.
 Step 1, inspect the model on CPU. In a fresh virtual environment on Linux x86-64
 with a supported Python wheel (see :doc:`../getting_started/installation`), run::
 
-    python -m pip install 'grid-rbd==0.7.7'
+    python -m pip install 'grid-rbd==0.7.8'
     python go2_self_clearance.py go2.urdf --preview-only
 
 Expect ``Fixed-base go2: nq=12, nv=12, 52 preview spheres``. Here ``nq`` counts
@@ -412,4 +412,4 @@ Starting with an empty cache, run the command twice to see ``Compiled CUDA consu
 on the first run and ``Reused CUDA build.`` on the second.
 
 For the mesh-based Gen3 example and inspection of the cover baked into a
-prepared artifact, see :doc:`../python/coordinate_conventions`.
+prepared artifact, see :ref:`inspecting-the-fitted-geometry`.

@@ -180,7 +180,9 @@ it:
 and ``USE_COMPRESSED_MEM`` the ``[q | qd]`` packing of ``h_q_qd`` with the
 acceleration in its own ``h_qdd`` slot. The ``gridData`` for ``B`` states
 comes from ``grid::init_gridData<T>(B)`` and is released by
-``grid::close_grid<T>``.
+``grid::close_grid<T>``. The template arguments that follow these two
+(``KIND``, ``MUJOCO_OUTPUT``, ``RESOURCE_TIER``) are on
+:ref:`host-wrapper-template-arguments`.
 
 Why fusion is faster
 --------------------
@@ -258,5 +260,5 @@ Adapting the kernel
        algorithm.
    * - Several algorithms sharing one ``XImats`` load
      - Use the ``_inner`` layer with caller-placed scratch
-       (``examples/cuda/wrapper_types.md``,
+       (``examples/cuda/README.md``, "Choose a layer",
        :doc:`../../contributing/codegen_architecture`).

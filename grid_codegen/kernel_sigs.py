@@ -181,6 +181,17 @@ _MUJOCO = {
     "inverse_dynamics_gradient": 0,
     "forward_dynamics_gradient": 1,
     "inverse_dynamics_regressor": 0,
+    "coriolis_matrix": 0,
+    "dccrba": 0,
+    "cmm_time_variation": 0,
+    "energy": 0,
+    "generalized_gravity": 0,
+    "nonlinear_effects": 0,
+    "kinetic_energy_regressor": 0,
+    "com": 0,
+    "ccrba": 0,
+    "forward_dynamics_parameter_gradient": 0,
+    "integrator_with_gradient": 0,
     "idsva_so_world_frame": 0,
     "fdsva_so": 0,
     "integrator": 0,
@@ -232,9 +243,7 @@ class HostSpec:
     trailing: str = ""
 
     def declaration(self, single_call_timing, compute_only):
-        # idsva_so dispatches to the body/world implementation selected at generation.
-        kernel = "idsva_so_body_frame" if self.key == "idsva_so" else self.key
-        roles = SIGNATURES[kernel][0].roles
+        roles = SIGNATURES[self.key][0].roles
         name = self.name or self.key
         args = ["gridData<T, KIND> *hd_data", "const robotModel<T> *d_robotModel"]
         if "FEXT" in roles:

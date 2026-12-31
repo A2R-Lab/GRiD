@@ -9,15 +9,21 @@ import sys
 from pathlib import Path
 
 
-def test_armature_sensitivity_releases_gil_after_capturing_buffers():
-    from grid_codegen.abi_specs import ABI_SPECS
-    from grid_codegen.core_body_gen import gen_method
+def test_host_calls_capture_buffers_before_releasing_gil():
+    import re
+    from grid_codegen.core_body_gen import CORE_PATH, gen_region
 
-    body = gen_method(ABI_SPECS["forward_dynamics_armature_gradient"], False)
-    assert body.index("out.mutable_data()") < body.index("GridNoGil nogil")
-    native = body.split("{ GridNoGil nogil;", 1)[1].split("}", 1)[0]
-    assert "fn_fd_armature_(ctx_id_, q_ptr, qd_ptr, u_ptr, out_ptr," in native
-    assert ".data()" not in native and ".mutable_data()" not in native
+    text = CORE_PATH.read_text()
+    generated = gen_region()
+    assert "grid_staged_call(fn_fd_armature_, ctx_id_, q.data()" in generated
+    assert generated.count("grid_staged_call(") == generated.count("int rc =") > 60
+    # Cover the handwritten plant and wrench dispatchers too, including fn().
+    assert not re.search(r"\bfn\w*\s*\(\s*ctx_id_\s*,[^;]*\.data\(", text)
+    assert not re.search(r"\bfn\s*\(\s*ctx_id_", text)
+    helper = text.split("static int grid_staged_call(", 1)[1].split("\n}", 1)[0]
+    assert helper.index("GridNoGil nogil") < helper.index("lock(grid_staging_mutex)") < helper.index("fn(args...)")
+    assert ".data()" not in helper and "mutable_data()" not in helper
+
 
 _REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_REPO))

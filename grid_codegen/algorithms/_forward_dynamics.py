@@ -239,12 +239,12 @@ def _emit_fd_kernel_body_for_flags(self, nq, nv, spill_minv_F, single_call_timin
             self.gen_add_code_line("(void)d_workspace;")
         self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
-        self.gen_anti_licm_input_reload("q_qd_u",str(input_count),feedback_from="qdd")
+        self.gen_anti_licm_input_reload("q_qd_u",str(input_count),feedback_from="qdd", feedback_count=nv)
         self.gen_load_update_XImats_helpers_function_call()
         self.gen_forward_dynamics_inner_function_call(
             updated_var_names = (dict(d_workspace_name = "fd_d_workspace") if spill_minv_F else None),
             minv_f_in_smem_expr = minv_f_expr)
-        self.gen_anti_licm_output_write("qdd")
+        self.gen_anti_licm_output_write("qdd", nv)
         self.gen_add_end_control_flow()
         # save to global
         self.gen_kernel_save_result("qdd",str(nv))
@@ -308,7 +308,7 @@ def gen_forward_dynamics_host(self, mode = 0):
         # start code with memory transfer
         self.gen_add_code_lines(["// start code with memory transfer", \
                                  "gpuErrchk(cudaMemcpyAsync(hd_data->d_q_qd_u,hd_data->h_q_qd_u,stride_q_qd_u*" + \
-                                    ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));", \
+                                    ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));", \
                                  "gpuErrchkKernel();"])
     # then compute
     self.gen_add_code_line("// then call the kernel")
@@ -317,7 +317,6 @@ def gen_forward_dynamics_host(self, mode = 0):
     # wrap function call in timing (if needed)
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"forward_dynamics\", FORWARD_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()));")
     if single_call_timing:
         self.gen_add_code_lines(func_call_code)
     else:

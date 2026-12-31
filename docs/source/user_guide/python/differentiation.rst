@@ -58,6 +58,7 @@ step and is differentiable) and differentiable under a world-fixed load
        ``q``, ``qd``, ``u`` and ``f_ext`` cotangents.
 
 Each of these is a reverse-mode VJP only.
+:doc:`jax_ik_gradient_descent` is a worked example.
 
 .. list-table::
    :header-rows: 1
@@ -69,9 +70,29 @@ Each of these is a reverse-mode VJP only.
      - Reverse mode, or the explicit ``*_gradient`` methods.
    * - Higher-order autograd (differentiating the backward again)
      - The explicit second-order methods ``idsva_so``, ``fdsva_so`` and
-       ``end_effector_pose_hessian``, which are forward-only.
+       ``end_effector_pose_hessian``, which are forward-only. A few second
+       derivatives are exact and allowed (below).
    * - ``jax.vmap`` along an axis other than the batch
      - The batch axis.
+
+A second differentiation raises where it would need the derivative of a gradient
+kernel, and never drops that term.
+
+* On PyTorch it is allowed where it is exact: in an input the operator is affine
+  in (``u``, ``qdd``, a link-frame load) while the configuration is data, and in
+  ``params`` for ``inverse_dynamics_wrt_params`` differentiated twice in
+  ``params``, or first in a link-frame load and then in ``params``. The first
+  gradient can also be differentiated in its cotangent
+  (``torch.autograd.functional.jvp``). The order matters. For example, differentiating
+  ``forward_dynamics`` in ``u`` then ``qd`` works, while reversing that order
+  raises ``NotImplementedError``. ``forward_dynamics_wrt_params`` never allows
+  ``params`` as the second input, because the inverse mass depends on it.
+* On JAX a second differentiation in ``params`` raises ``NotImplementedError``
+  where a term would be missing, and one in an array that a kernel reads raises
+  JAX's ``ValueError`` quoted above.
+
+For second derivatives in ``params``, take finite differences of the first
+gradient in the inertia table (``set_inertia_params``).
 
 A backward pass launches only the kernels of the inputs that are
 differentiated, and a build needs only those:
@@ -121,9 +142,9 @@ The gradients mean the same thing on both backends.
        direction.
    * - Floating base, MuJoCo convention
      - The twins use the MuJoCo free-joint chart (linear world, angular
-       local, ``quat_wxyz``) and expect a unit quaternion, which they do not
-       renormalize. The cotangent is the pullback on the manifold, with zero
-       radial component.
+       local, ``quat_wxyz``). The value is that of the normalized quaternion.
+       The cotangent is the pullback on the manifold, with zero radial
+       component. Pass a unit quaternion when you differentiate.
    * - Spherical joints
      - Each has its own block of four positions and three tangent entries.
        The pullback uses the model's per-joint coordinate offsets. A

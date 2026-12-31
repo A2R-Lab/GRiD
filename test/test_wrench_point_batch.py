@@ -10,6 +10,14 @@ class _RevoluteZ:
     num_joints = num_vel = num_ees = num_bodies = 1
     has_xfrc_to_link_wrench = has_world_wrench_gradient = has_world_wrench_jacobian = True
 
+    # The world-load guard queries the same immutable model on every call.
+    def ctx_id(self):
+        return 1
+
+    def ctx_version(self, ctx):
+        assert ctx == self.ctx_id()
+        return 0
+
     def xfrc_to_link_wrench(self, q, rows):
         return np.column_stack((rows[:, 3:], rows[:, :3]))
 
@@ -80,3 +88,39 @@ def test_world_fd_qq_keeps_configuration_axes_and_precision(dtype):
         expected[b, i, j, k] = -inv[b, i] @ rhs
     assert not np.array_equal(expected, expected.swapaxes(-1, -2))
     np.testing.assert_array_equal(got, expected)
+
+
+@pytest.mark.parametrize("method", ["f_ext_gradient", "xfrc_gradient"])
+def test_model_change_between_force_columns_is_rejected(method):
+    class Model(_RevoluteZ):
+        max_batch = 2
+        version = 0
+
+        def world_wrench_gradient(self, q, rows):
+            return np.zeros_like(q)
+
+        def ctx_version(self, ctx):
+            return self.version
+
+    h = object.__new__(RobotHandle)
+    h._dt = np.float64
+    h._runner = Model()
+    h._meta = {"floating_base": False}
+    h._output_convention = "mujoco" if method == "xfrc_gradient" else "pinocchio"
+    h._xfrc_points_cache = np.zeros((1, 3))
+    q = np.zeros((1, 1))
+    evaluate = getattr(h, method)
+    expected = evaluate(q)
+    columns = h._unit_load_columns
+
+    def update_between_groups(*args, **kwargs):
+        result = columns(*args, **kwargs)
+        h._runner.version += 1
+        return result
+
+    h._unit_load_columns = update_between_groups
+    with pytest.raises(RuntimeError, match="model changed"):
+        evaluate(q)
+    h._unit_load_columns = columns
+    for key, result in evaluate(q).items():
+        np.testing.assert_array_equal(result, expected[key])

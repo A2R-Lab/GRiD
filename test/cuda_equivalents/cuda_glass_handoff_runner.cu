@@ -19,6 +19,7 @@ __device__ __forceinline__ void operate(T* __restrict__ arena,
     T *a = arena + 1, *b = a + 2*NN, *scratch = b + N;
     for (int op = 0; op < 3; ++op) {
         for (int i = threadIdx.x; i < ARENA; i += blockDim.x) arena[i] = T(NAN);
+        __syncthreads(); // finish the parallel fill before thread 0 installs both guards
         if (threadIdx.x == 0) arena[0] = arena[ARENA-1] = T(1234);
         __syncthreads();
         for (int i = threadIdx.x; i < NN; i += blockDim.x) {

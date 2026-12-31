@@ -512,21 +512,33 @@ extern "C" int grid_kernel_output_size(int op) { return output_size(op); }
 
 // Streams plus the kernel attributes of the ONE operation `op` (per-algorithm
 // registration; the aggregate grid::init_grid<T>() is never called here).
+static thread_local cudaError_t init_error = cudaSuccess;
+extern "C" const char *grid_kernel_init_error() { return cudaGetErrorString(init_error); }
+
 extern "C" void *grid_kernel_create(int op) {
-    if (!op_built(op)) return nullptr;
+    if (!op_built(op)) { init_error = cudaErrorInvalidValue; return nullptr; }
+    KernelCtx *c = new KernelCtx{};
     const char *failed_op = nullptr;
-    const cudaError_t e = register_op(op, &failed_op);
-    if (e != cudaSuccess) {
-        std::fprintf(stderr, "kernel bridge: kernel attribute registration failed in %s: %s\n",
-                     failed_op ? failed_op : "?", cudaGetErrorString(e));
+    init_error = register_op(op, &failed_op);
+    if (init_error == cudaSuccess) init_error = grid::init_grid_streams_checked<T>(&c->streams, &failed_op);
+    if (init_error == cudaSuccess) init_error = grid::init_robotModel_checked<T>(&c->model, &failed_op);
+    if (init_error == cudaSuccess)
+        init_error = grid::init_gridData_checked<T, GRID_KERNEL_MAX_BATCH>(&c->data, &failed_op);
+    if (init_error != cudaSuccess) {
+        std::fprintf(stderr, "kernel bridge: %s failed: %s\n",
+                     failed_op ? failed_op : "initialization", cudaGetErrorString(init_error));
+        grid::close_grid_checked<T>(c->streams, c->model, c->data);
+        delete c;
         return nullptr;
     }
-    KernelCtx *c = new KernelCtx;
-    c->streams = grid::init_grid_streams<T>();
-    c->model = grid::init_robotModel<T>();
-    c->data = grid::init_gridData<T, GRID_KERNEL_MAX_BATCH>();
-    if (!c->streams || !c->model || !c->data) { delete c; return nullptr; }
     return c;
+}
+
+extern "C" int grid_kernel_workspace_slots(void *h) {
+    return static_cast<KernelCtx *>(h)->data->workspace_timestep_slots;
+}
+extern "C" size_t grid_kernel_arena_bytes(void *h) {
+    return grid::gridData_device_bytes<T, GRID_KERNEL_MAX_BATCH>(grid_kernel_workspace_slots(h));
 }
 
 extern "C" void grid_kernel_close(void *h) {
@@ -619,12 +631,16 @@ extern "C" int grid_kernel_time(void *h, int op, const T *q, const T *qd, const 
 // (launch and fence are the generator's). Inverse dynamics and pose keep the mirrored
 // single launch below, which has no fence of its own.
 struct GridConsumer { KernelCtx *kernel; int op, threads; const void *function=nullptr; size_t shared=0; bool host_call=false; };
-static int consumer_dense_width(int op) { return op==OP_EE_POSE ? 6 : grid::NUM_VEL; }
+static bool consumer_pose(int op) { return op==OP_EE_POSE || op==OP_EE_HESS; }
+static int consumer_dense_width(int op) {
+    if(op==OP_EE_HESS) return 6 * grid::NUM_VEL * grid::NUM_VEL;
+    return op==OP_EE_POSE ? 6 : grid::NUM_VEL;
+}
 // Select the same generated kernel/tier as the legacy host wrapper. Setup
 // checks occur once; no numerical kernel or generated header is modified.
 static int consumer_configure(GridConsumer &s) {
-    if(s.op==OP_FD) {
-        if(!op_built(OP_FD)) return -2;
+    if(s.op==OP_FD || s.op==OP_EE_HESS) {
+        if(!op_built(s.op)) return -2;
         s.host_call=true;
         return 0;
     }
@@ -682,7 +698,8 @@ static int consumer_launch_errors() {
     return 0;
 }
 extern "C" void *grid_consumer_create(void *kernel, int op, int threads) {
-    if(!kernel || (op!=OP_ID && op!=OP_EE_POSE && op!=OP_FD)) return nullptr;
+    if(!kernel || (op!=OP_ID && !consumer_pose(op) && op!=OP_FD)) return nullptr;
+    if(consumer_pose(op) && GRID_KERNEL_NUM_EES!=1) return nullptr;
     auto &c=*static_cast<KernelCtx*>(kernel);
     // Match the wrapper's zero padding once, outside samples. Calls update
     // only physical inputs; these operations never write their padding.
@@ -707,12 +724,12 @@ extern "C" int grid_consumer_stage(void *context, const float *input, int batch,
     if(!context || !input || batch<1 || batch>GRID_KERNEL_MAX_BATCH) return -1;
     auto &session=*static_cast<GridConsumer*>(context); auto &c=*session.kernel;
     const int op=session.op,nq=grid::NUM_POS,nv=grid::NUM_VEL,nj=grid::NUM_JOINTS;
-    const int width=nq+(op==OP_EE_POSE?0:2*nv);
+    const int width=nq+(consumer_pose(op)?0:2*nv);
     const auto kind=device?cudaMemcpyDeviceToDevice:cudaMemcpyHostToDevice;
     // Explicit common packed layout -> GRiD arena. These copies/packing costs
     // are inside the new contract, unlike the legacy pre-staged kernel timing.
     KB_CUDA(cudaMemcpy2D(c.data->d_q_qd_u,3*nj*sizeof(T),input,width*sizeof(T),nq*sizeof(T),batch,kind));
-    if(op!=OP_EE_POSE) {
+    if(!consumer_pose(op)) {
         KB_CUDA(cudaMemcpy2D(c.data->d_q_qd_u+nj,3*nj*sizeof(T),input+nq,width*sizeof(T),nv*sizeof(T),batch,kind));
         // third field: acceleration for inverse dynamics, torque for forward dynamics
         if(op==OP_ID) KB_CUDA(cudaMemcpy2D(c.data->d_qdd,nj*sizeof(T),input+nq+nv,width*sizeof(T),nv*sizeof(T),batch,kind));

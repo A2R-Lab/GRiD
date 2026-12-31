@@ -49,7 +49,6 @@ OTHER_FILES = {
     "examples/python/go2_self_clearance.cu": ("part", "examples/python/go2_self_clearance.py"),
 
     "examples/cuda/README.md": ("text", None),
-    "examples/cuda/wrapper_types.md": ("text", None),
     "examples/cuda/.gitignore": ("text", None),
     "examples/cuda/inverse_dynamics_kernel_example.cu": ("part", "examples/cuda/build_and_validate.sh"),
     "examples/cuda/idsva_so_host_example.cu": ("part", "examples/cuda/build_and_validate.sh"),

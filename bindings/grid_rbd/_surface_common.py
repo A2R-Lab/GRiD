@@ -1,6 +1,6 @@
 """Shared machinery for the numpy/jax/torch robot-handle surfaces (C3 fold).
 
-Three mixins, each previously hand-copied per surface:
+Four mixins, shared by the surfaces:
 
 - :class:`MujocoViewBase` — the ``handle.mujoco`` view's shared core: MuJoCo
   parameter names, the mjx output convention applied PER CALL (an explicit
@@ -10,6 +10,8 @@ Three mixins, each previously hand-copied per surface:
 - :class:`MujocoDerivativeViewMixin` — the derivative / kinematics / integrator
   / plant-cost view methods (all THREE views compose it since the A4 roster
   unification, 2026-09-09 — the numpy view used to expose only values).
+- :class:`MujocoParameterViewMixin` — the inertial-parameter operators of the
+  jax and torch views (the numpy handle has none).
 - :class:`BaseDelegateMixin` — jax/torch handle methods that pure-delegate to
   the underlying numpy :class:`~grid_rbd._handle.RobotHandle` (``self._base``):
   tool welding, runtime parameter tables, thread-count control, metadata.
@@ -146,7 +148,11 @@ class MujocoDerivativeViewMixin:
         return self._h.inverse_dynamics_gradient(qpos, qvel, qacc, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, point=point, _convention="mujoco")
 
     def forward_dynamics_gradient(self, qpos, qvel, qfrc, *, gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com", point=None):
-        """∂qacc/∂(q,qd) in the mjx convention."""
+        """∂qacc/∂(q,qd) in the mjx convention.
+
+        On lightly loaded floating robots, float32 rounding can exceed
+        the gradient error bound. See the CUDA support page's known limits.
+        """
         return self._h.forward_dynamics_gradient(qpos, qvel, qfrc, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, point=point, _convention="mujoco")
 
     def idsva_so(self, qpos, qvel, qacc=None, *, gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com", point=None):
@@ -154,7 +160,11 @@ class MujocoDerivativeViewMixin:
         return self._h.idsva_so(qpos, qvel, qacc, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, point=point, _convention="mujoco")
 
     def fdsva_so(self, qpos, qvel, qfrc, *, gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com", point=None):
-        """Second-order forward dynamics (4 tensors) in the mjx convention."""
+        """Second-order forward dynamics (4 tensors) in the mjx convention.
+
+        In float32, accumulated rounding can exceed the second derivative error bound.
+        See the known limits on the CUDA support page.
+        """
         return self._h.fdsva_so(qpos, qvel, qfrc, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, point=point, _convention="mujoco")
 
     # ── integrator / plant ────────────────────────────────────────────────
@@ -175,7 +185,11 @@ class MujocoDerivativeViewMixin:
         return self._h.plant_step_gradient(x, u, dt, integrator_type=integrator_type, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, point=point, _convention="mujoco")
 
     def plant_step_hessian(self, x, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com", point=None):
-        """Plant-step second-order sensitivity in the mjx convention."""
+        """Plant-step second-order sensitivity in the mjx convention.
+
+        In float32, accumulated rounding can exceed the second derivative error bound.
+        See the known limits on the CUDA support page.
+        """
         return self._h.plant_step_hessian(x, u, dt, integrator_type=integrator_type, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, point=point, _convention="mujoco")
 
     def nonlinear_effects(self, qpos, qvel, *, gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com", point=None):
@@ -195,6 +209,17 @@ class MujocoDerivativeViewMixin:
         """Derivatives of the dynamics with respect to ``xfrc_applied`` rows held fixed in the world."""
         return self._h.xfrc_gradient(qpos, point=point, _convention="mujoco")
 
+    # ── loads of a tool and of the registered contacts ────────────────────
+    def tool_fext(self, qpos, wrench, *, joint=None, offset=None):
+        """World-aligned tool-tip wrench to ``xfrc_applied`` rows, ready to pass as ``f_ext=``
+        to this view. For this ``qpos`` only: a gradient in ``qpos`` holds the rows fixed in the world."""
+        return self._h.tool_fext(qpos, wrench, joint=joint, offset=offset, _convention="mujoco")
+
+    def contact_fext(self, qpos, f_c):
+        """World-aligned contact wrenches to ``xfrc_applied`` rows, ready to pass as ``f_ext=``
+        to this view. For this ``qpos`` only: a gradient in ``qpos`` holds the rows fixed in the world."""
+        return self._h.contact_fext(qpos, f_c, _convention="mujoco")
+
     def quadratic_state_cost(self, x, x_des, Q):
         """Quadratic state cost (value/grad/GN-hess) in the mjx convention."""
         return self._h.quadratic_state_cost(x, x_des, Q, _convention="mujoco")
@@ -210,6 +235,25 @@ class MujocoDerivativeViewMixin:
     def momentum_cost(self, qpos, qvel, h_des, W):
         """Centroidal-momentum tracking cost in the mjx convention."""
         return self._h.momentum_cost(qpos, qvel, h_des, W, _convention="mujoco")
+
+
+class MujocoParameterViewMixin:
+    """The inertial-parameter operators of the jax and torch ``handle.mujoco``
+    views. The numpy handle does not have them, so its view does not either."""
+
+    __slots__ = ()
+
+    def forward_dynamics_parameter_gradient(self, qpos, qvel, qfrc, *, gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com"):
+        """∂qacc/∂π in the mjx convention. A load is not accepted on a floating base."""
+        return self._h.forward_dynamics_parameter_gradient(qpos, qvel, qfrc, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, _convention="mujoco")
+
+    def inverse_dynamics_wrt_params(self, qpos, qvel, params, *, gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com"):
+        """Bias at zero ``qacc``, differentiable in ``params``, ``qpos`` and ``qvel``. A load is not accepted on a floating base."""
+        return self._h.inverse_dynamics_wrt_params(qpos, qvel, params, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, _convention="mujoco")
+
+    def forward_dynamics_wrt_params(self, qpos, qvel, qfrc, params, *, gravity: float = -9.81, f_ext=None, wrench_convention: str = "mujoco_world_com"):
+        """qacc, differentiable in ``params``, ``qpos``, ``qvel`` and ``qfrc``. A load is not accepted on a floating base."""
+        return self._h.forward_dynamics_wrt_params(qpos, qvel, qfrc, params, gravity=gravity, f_ext=f_ext, wrench_convention=wrench_convention, _convention="mujoco")
 
 
 # Methods of the MuJoCo interfaces that return a state ``[q; qd]``. Every other
@@ -332,6 +376,10 @@ class ConventionMixin:
         (``(B, num_bodies, 3)``)."""
         import numpy as np
         nb = int(self.num_bodies)
+        if hasattr(point, "detach"):
+            # A PyTorch tensor: the methods composed on the host hand it over as
+            # given, and a CUDA tensor refuses np.asarray with a bare TypeError.
+            point = point.detach().cpu().numpy()
         table = np.asarray(point, dtype=np.float64)
         if table.shape == (nb, 3) or table.shape == (3 * nb,):
             return table.reshape(1, 3 * nb)
@@ -429,7 +477,35 @@ class BaseDelegateMixin(ConventionMixin):
     ``RobotHandle`` (``self._base``): tool welding, runtime parameter tables,
     thread-count control, metadata, and the shared output-convention contract."""
 
+    def _shape_out(self, key, raw, *, mjx: bool = False):
+        """Resolve ABI widths once. Allocate a backend identity only for minv."""
+        from ._out_transform import shape_out_for
+        return shape_out_for(key, raw, nq=self.nq, nv=self.nv, nee=self.num_ees, nb=int(self.nb),
+                             mjx=mjx, make_eye=lambda: self._inertia_eye(raw))
+
     # ─── metadata (delegated) ────────────────────────────────────────────
+    @property
+    def ctx_id(self) -> int:
+        return self._base.ctx_id
+
+    @property
+    def device_profile(self) -> dict:
+        return self._base.device_profile
+
+    def capabilities(self):
+        """What the build this handle holds can do: the dictionary that
+        :py:meth:`grid_rbd.RobotHandle.capabilities` returns, with the same keys
+        and values, read from the library and the runtime context this handle
+        calls.
+
+        Nothing is looked up by name, no other library is opened and no launch
+        setting is changed. The answer therefore describes this handle even
+        when it was loaded from another cache directory or its name has been
+        registered again since. A key is a native operation of the build: a few
+        have no method on this handle (``fk_batched`` is NumPy only), and
+        ``built`` says nothing about differentiability."""
+        return self._base.capabilities()
+
     @property
     def name(self) -> str:        return self._base.name
     @property
@@ -517,7 +593,6 @@ class BaseDelegateMixin(ConventionMixin):
                 "re-register with enable_mujoco_kernels=True (a robot with a mimic joint, a skew "
                 "joint axis or a ball joint never gets them). The numpy handle composes on the host "
                 "without them.")
-        q = self._world_q(q)
         rows = self._world_rows(q, xfrc)
         points = self._world_points(q, point)
         if not self._mjx_active(convention):
@@ -539,17 +614,27 @@ class BaseDelegateMixin(ConventionMixin):
         ])
         return _concat_last([linear, tau[..., 3:]])
 
+    def _world_control(self, key, q, u):
+        # Adding the generalized load would silently broadcast a single row or joint.
+        u = self._surface_array(u, q)
+        expected = (*q.shape[:-1], self.num_vel)
+        if u.shape != expected:
+            raise ValueError(f"{key}: u must have shape {expected}, got {tuple(u.shape)}")
+        return u
+
     def _world_value(self, key, args, gravity, xfrc, point, convention):
         """A value method under a world-fixed load: the unloaded operator of this
         surface and ``tau_ext``. Inverse dynamics and the bias subtract it; forward
         dynamics take it as a joint force."""
         convention = self._resolve_convention(convention)
-        force = self._world_force(args[0], xfrc, point, convention)
+        q = self._world_q(args[0])
         method = getattr(self, key)
         if key in ("inverse_dynamics", "nonlinear_effects"):
+            force = self._world_force(q, xfrc, point, convention)
             return method(*args, gravity=gravity, _convention=convention) - force
-        q, qd, u = args
-        return method(q, qd, self._surface_array(u, force) + force, gravity=gravity, _convention=convention)
+        u = self._world_control(key, q, args[2])
+        force = self._world_force(q, xfrc, point, convention)
+        return method(args[0], args[1], u + force, gravity=gravity, _convention=convention)
 
     def _world_step(self, key, q, qd, u, dt, integrator_type, gravity, xfrc, point, convention):
         """One step under a world-fixed load. A scheme that evaluates the dynamics
@@ -566,7 +651,7 @@ class BaseDelegateMixin(ConventionMixin):
                 f"{key} under the MuJoCo convention on a floating base supports integrator_type "
                 f"'euler' and 'semi_implicit_euler' only; got {name!r}.")
         q = self._world_q(q)
-        qd, u = self._surface_array(qd, q), self._surface_array(u, q)
+        qd, u = self._surface_array(qd, q), self._world_control(key, q, u)
         if name.upper() not in _INTEGRATOR_BUTCHER:
             force = self._world_force(q, xfrc, point, convention)
             return self.integrator(q, qd, u + force, dt, integrator_type=name, gravity=gravity, _convention=convention)
@@ -655,19 +740,40 @@ class BaseDelegateMixin(ConventionMixin):
                                        for k in range(3)))
         return _concat_last(columns)
 
-    def _world_delegate(self, key, arrays, f_ext, call):
+    def _world_delegate(self, key, arrays, f_ext, call, *, point=None):
         """A derivative method under a world-fixed load. The numpy handle composes
         these on the host from several kernels, and this surface runs that same
         composition on concrete arrays: ``_concrete`` raises, naming the method, for
         a traced or gradient-carrying input instead of returning a constant."""
-        concrete = self._concrete(key, *arrays, f_ext)
+        concrete = self._concrete(key, *arrays, f_ext, point=point)
         result = call(*concrete[:-1], concrete[-1])
         like = arrays[0]
         if isinstance(result, dict):
-            return {name: self._surface_array(value, like) for name, value in result.items()}
+            return {name: self._host_result(value, like) for name, value in result.items()}
         if isinstance(result, tuple):
-            return type(result)(*(self._surface_array(value, like) for value in result))
-        return self._surface_array(result, like)
+            return type(result)(*(self._host_result(value, like) for value in result))
+        return self._host_result(result, like)
+
+    def _parameter_gradient_mujoco(self, q, qd, u, gravity, convention):
+        """``d qacc / d pi`` in MuJoCo coordinates on a floating base:
+        ``-Minv Y(qpos, qvel, qacc)``, with ``qacc`` the forward dynamics of the
+        call. The parameter gradient has no MuJoCo kernel of its own; the three
+        factors are this surface's operators that already work in MuJoCo
+        coordinates, so no second conversion is written here. Multiply and sum,
+        not a matrix product (see ``_vjp_common._contract``)."""
+        qacc = self.forward_dynamics(q, qd, u, gravity=gravity, _convention=convention)
+        regressor = self.inverse_dynamics_regressor(q, qd, qacc, gravity=gravity, _convention=convention)
+        minv = self.minv(q, _convention=convention)
+        return -(minv[..., :, :, None] * regressor[..., None, :, :]).sum(-2)
+
+    def _host_rows(self, key, q):
+        """``q`` of a method composed on the host, as rows for the numpy handle: one
+        batch ``(B, nq)``, or one sample ``(nq,)``. Any further leading axis would
+        be folded into the batch and come back in a result of another shape."""
+        nq = self.num_joints
+        if q.ndim not in (1, 2) or q.shape[-1] != nq:
+            raise ValueError(f"{key}: q must have shape (B, {nq}) or ({nq},), got {q.shape}")
+        return q[None, :] if q.ndim == 1 else q
 
     def _point_arm(self, points):
         """``point - baked point`` per body, for the conversion's exact correction."""
@@ -723,7 +829,7 @@ class BaseDelegateMixin(ConventionMixin):
         See :py:meth:`grid_rbd.RobotHandle.link_wrench_to_xfrc`."""
         convention = self._resolve_convention(_convention)
         return self._world_delegate("link_wrench_to_xfrc", (q,), f_ext, lambda q_, f_: self._base.link_wrench_to_xfrc(
-            q_.reshape(-1, q_.shape[-1]), f_, point=point, _convention=convention))
+            self._host_rows("link_wrench_to_xfrc", q_), f_, point=point, _convention=convention), point=point)
 
     def f_ext_gradient(self, q, *, _convention=None):
         """Derivatives of the dynamics with respect to the link-frame external force,
@@ -731,7 +837,7 @@ class BaseDelegateMixin(ConventionMixin):
         handle, on concrete arrays. See :py:meth:`grid_rbd.RobotHandle.f_ext_gradient`."""
         convention = self._resolve_convention(_convention)
         return self._world_delegate("f_ext_gradient", (q,), None, lambda q_, _f: self._base.f_ext_gradient(
-            q_.reshape(-1, q_.shape[-1]), _convention=convention))
+            self._host_rows("f_ext_gradient", q_), _convention=convention))
 
     def xfrc_gradient(self, q, *, point=None, _convention=None):
         """Derivatives of the dynamics with respect to a world-fixed MuJoCo wrench,
@@ -739,7 +845,7 @@ class BaseDelegateMixin(ConventionMixin):
         handle, on concrete arrays. See :py:meth:`grid_rbd.RobotHandle.xfrc_gradient`."""
         convention = self._resolve_convention(_convention)
         return self._world_delegate("xfrc_gradient", (q,), None, lambda q_, _f: self._base.xfrc_gradient(
-            q_.reshape(-1, q_.shape[-1]), point=point, _convention=convention))
+            self._host_rows("xfrc_gradient", q_), point=point, _convention=convention), point=point)
 
     def _plant_step_hessian(self, x, u, dt, integrator_type, gravity, f_ext, wrench_convention, point, _convention):
         """``plant_step_hessian`` of the jax and torch handles: the numpy handle's
@@ -791,23 +897,35 @@ class BaseDelegateMixin(ConventionMixin):
         """The currently attached tool dict or ``None``."""
         return self._base.tool
 
-    def tool_fext(self, q, wrench, *, joint=None, offset=None):
-        """World-aligned tool-tip wrench -> joint-local f_ext ``(B, 6*num_bodies)``,
-        ready to pass as ``f_ext=`` to the dynamics. Delegates to the base handle
-        (returns a numpy array). See :py:meth:`grid_rbd.RobotHandle.tool_fext`."""
-        return self._base.tool_fext(q, wrench, joint=joint, offset=offset)
+    def tool_fext(self, q, wrench, *, joint=None, offset=None, _convention=None):
+        """World-aligned tool-tip wrench -> ``f_ext`` rows ``(B, 6*num_bodies)``,
+        ready to pass as ``f_ext=`` to the dynamics of this handle in its
+        convention: link-frame wrenches in the standard one, MuJoCo
+        ``xfrc_applied`` rows under ``output_convention="mujoco"``. ``q`` follows
+        this handle's convention. The rows are for this ``q`` only: a gradient in
+        ``q`` holds them fixed, in the link in the standard convention and in the
+        world in the MuJoCo one, so the two conventions agree on values and not on
+        gradients in ``q``. Delegates to the base handle (returns a numpy array).
+        See :py:meth:`grid_rbd.RobotHandle.tool_fext`."""
+        return self._base.tool_fext(q, wrench, joint=joint, offset=offset,
+                                    _convention=self._resolve_convention(_convention))
 
     @property
     def contact_frames(self):
         """The registered contact frames ``[{name, jid, offset}]`` or ``None``."""
         return self._base.contact_frames
 
-    def contact_fext(self, q, f_c):
-        """Per-registered-contact-frame world-aligned wrenches -> joint-local f_ext
-        ``(B, 6*num_bodies)``, ready to pass as ``f_ext=`` to the dynamics ops.
-        Delegates to the base handle (returns a numpy array). See
-        :py:meth:`grid_rbd.RobotHandle.contact_fext`."""
-        return self._base.contact_fext(q, f_c)
+    def contact_fext(self, q, f_c, *, _convention=None):
+        """Per-registered-contact-frame world-aligned wrenches -> ``f_ext`` rows
+        ``(B, 6*num_bodies)``, ready to pass as ``f_ext=`` to the dynamics of this
+        handle in its convention: link-frame wrenches in the standard one, MuJoCo
+        ``xfrc_applied`` rows under ``output_convention="mujoco"``. ``q`` follows
+        this handle's convention. The rows are for this ``q`` only: a gradient in
+        ``q`` holds them fixed, in the link in the standard convention and in the
+        world in the MuJoCo one, so the two conventions agree on values and not on
+        gradients in ``q``. Delegates to the base handle (returns a numpy array).
+        See :py:meth:`grid_rbd.RobotHandle.contact_fext`."""
+        return self._base.contact_fext(q, f_c, _convention=self._resolve_convention(_convention))
 
     def close(self) -> None:
         """Release the underlying .so handle (delegates to the base RobotHandle).
@@ -937,9 +1055,9 @@ class BaseDelegateMixin(ConventionMixin):
     def set_joint_dynamics(self, damping=None, friction=None, friction_width=None) -> None:
         """Update the device-resident damping/friction table at runtime (no
         recompile). ``damping``/``friction``/``friction_width`` are length-nv
-        (v-slot indexed); an omitted side keeps its baked value; ``friction_width``
-        only on a ``friction_model="tanh"`` build. Only on a
-        ``runtime_joint_dynamics`` build."""
+        (v-slot indexed). Each omitted argument resets to its build value.
+        Requires ``runtime_joint_dynamics``. Only ``friction_model="tanh"``
+        accepts ``friction_width``."""
         self._base.set_joint_dynamics(damping=damping, friction=friction,
                                       friction_width=friction_width)
 

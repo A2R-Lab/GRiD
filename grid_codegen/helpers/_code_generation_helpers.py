@@ -1,4 +1,5 @@
 import os
+import re
 from typing import NamedTuple
 
 # GRID_NO_LICM_BARRIER=1 suppresses the anti-LICM machinery (volatile input
@@ -225,6 +226,10 @@ def _id_S_desc(self, jid):
 
 
 def gen_add_code_line(self, new_code_line, add_indent_after = False):
+    # In generated void wrappers a failed launch or sync must stop before
+    # copy-back. Keep the public macro usable in callers with other return types.
+    if new_code_line == "gpuErrchkKernel();":
+        new_code_line += " if (grid_error_count() != _errors_before) { return; }"
     self._append_code(self.indent_level * "    " + new_code_line + "\n")
     if add_indent_after:
         self.indent_level += 1
@@ -612,7 +617,7 @@ def mangle_host_func_defs(func_def_start, func_def_end, single_call_timing, comp
 def host_q_qd_input_transfer_lines(single_call_timing):
     """The standard USE_COMPRESSED_MEM q_qd host->device input transfer block
     (comment + stride decl + the two async memcpy branches)."""
-    nt = "num_timesteps*" if not single_call_timing else ""
+    nt = "size_t(num_timesteps)*" if not single_call_timing else ""
     return ["// start code with memory transfer",
             "int stride_q_qd;",
             "if (USE_COMPRESSED_MEM) {stride_q_qd = 2*NUM_JOINTS; " +
@@ -620,7 +625,8 @@ def host_q_qd_input_transfer_lines(single_call_timing):
             nt + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));}",
             "else {stride_q_qd = 3*NUM_JOINTS; " +
             "gpuErrchk(cudaMemcpyAsync(hd_data->d_q_qd_u,hd_data->h_q_qd_u,stride_q_qd*" +
-            nt + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));}"]
+            nt + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));}",
+            "if (grid_error_count() != _errors_before) { return; }"]
 
 
 def host_q_input_transfer_lines(single_call_timing):
@@ -628,12 +634,13 @@ def host_q_input_transfer_lines(single_call_timing):
     decl + async memcpy). q-only mirror of host_q_qd_input_transfer_lines."""
     return ["// start code with memory transfer", "int stride_q = NUM_JOINTS;",
             "gpuErrchk(cudaMemcpyAsync(hd_data->d_q,hd_data->h_q,stride_q*" +
-            ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));"]
+            ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));",
+            "if (grid_error_count() != _errors_before) { return; }"]
 
 
 def gen_emit_host_result_transfer(self, h_buf, d_buf, size_expr, single_call_timing):
     """Emit the canonical host D2H result tail: comment + blocking
-    cudaMemcpy(hd_data->h_buf <- hd_data->d_buf, size_expr [num_timesteps*]
+    cudaMemcpy(hd_data->h_buf <- hd_data->d_buf, size_expr [size_t(num_timesteps)*]
     sizeof(T)) + gpuErrchkKernel(). ``size_expr`` is the per-timestep
     element-count C expression WITH its trailing ``*`` (e.g. "NUM_VEL*NUM_VEL*").
     Sites whose emission deliberately deviates (idsva_so's sizeof(T)-first
@@ -641,37 +648,144 @@ def gen_emit_host_result_transfer(self, h_buf, d_buf, size_expr, single_call_tim
     keep their bespoke blocks — do not force them through this helper."""
     self.gen_add_code_lines(["// finally transfer the result back",
                              "gpuErrchk(cudaMemcpy(hd_data->" + h_buf + ",hd_data->" + d_buf + "," + size_expr +
-                             ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyDeviceToHost));",
+                             ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyDeviceToHost));",
                              "gpuErrchkKernel();"])
 
 
+# Timing kernels that do not convert to the MuJoCo convention. Their wrappers refuse
+# MUJOCO_OUTPUT. A kernel leaves this list when it converts its inputs in the repetition
+# loop and its result as the batched kernel does (test/test_mujoco_flag_forwarding.py).
+_PINOCCHIO_TIMING_KERNELS = frozenset({
+    "aba", "coriolis_matrix", "crba", "dccrba", "end_effector_pose_hessian", "forward_dynamics",
+    "forward_dynamics_parameter_gradient", "frame_acceleration", "frame_acceleration_gradient",
+    "frame_jacobian", "frame_jacobian_dot", "frame_velocity", "frame_velocity_gradient",
+    "generalized_gravity", "integrator", "inverse_dynamics", "inverse_dynamics_regressor",
+    "kinetic_energy_regressor", "minv", "nonlinear_effects", "osc_inertia", "potential_energy_regressor"})
+
+
+def gen_mjx_refusals(self, name, host_name, mujoco_needs=None, served=True):
+    """Refuse at compile time each MUJOCO_OUTPUT call that no kernel serves.
+
+    ``mujoco_needs`` is ``(condition, message)``: the flag combination under which the
+    wrapper launches a converting kernel, and the supported call to name otherwise.
+    ``served`` is False for a wrapper none of whose kernels takes the flag on this robot."""
+    if self.robot.robot_has_spherical():
+        self.gen_add_code_line(f'static_assert(!MUJOCO_OUTPUT, "{host_name}: the kernels do not reorder the quaternion of a ball joint. '
+                               f'Call {host_name}<...> without MUJOCO_OUTPUT and convert its inputs and outputs.");')
+    elif not self.robot.floating_base:
+        # The two conventions differ in the free root and in ball joints only. Without either
+        # the flag changes nothing, as on the Python handles (_surface_common._mjx_active,
+        # test/python_wrappers/test_mjx_fixed_base_noop.py), and the kernels are the same.
+        return
+    elif not served:
+        self.gen_add_code_line(f'static_assert(!MUJOCO_OUTPUT, "{host_name}: no kernel of this wrapper returns the MuJoCo convention '
+                               f'on this robot. Call {host_name}<...> with MUJOCO_OUTPUT=false and convert its inputs and outputs.");')
+    elif host_name.endswith("_single_timing") and name in _PINOCCHIO_TIMING_KERNELS:
+        batched = host_name.removesuffix("_single_timing")
+        self.gen_add_code_line(f'static_assert(!MUJOCO_OUTPUT, "{host_name}: this timing kernel has no MuJoCo convention. '
+                               f'Call {batched}<...> or {batched}_compute_only<...> with MUJOCO_OUTPUT.");')
+    elif mujoco_needs is not None:
+        condition, message = mujoco_needs
+        self.gen_add_code_line(f'static_assert(!MUJOCO_OUTPUT || {condition}, "{host_name}: {message}");')
+
+
+def gen_kernel_argument_checks(self, kernel, order):
+    """First statements of a kernel that declares MUJOCO_OUTPUT, RESOURCE_TIER or both ``auto``.
+
+    The kernels of grid_plant do not share one template order: the flag follows T in most,
+    and in momentum_cost_kernel it comes before the tier. As ``bool`` and ``int`` parameters
+    each took the other without a diagnostic, so ``kernel<T, grid::TIER_LITE>`` was the
+    MuJoCo convention (TIER_LITE is 1) and ``kernel<T, IT, true>`` a tier. ``auto`` keeps the
+    type the caller wrote, as in the host wrappers (gen_host_wrapper_head), and the checks
+    name the kernel's own order. ``order`` is the list of template parameter names."""
+    spelled = f"{kernel}<{', '.join(order)}>"
+    if "MUJOCO_OUTPUT" in order:
+        self.gen_add_code_line(f'static_assert(grid::grid_template_argument_is<decltype(MUJOCO_OUTPUT), bool>::value, "{kernel}: MUJOCO_OUTPUT takes '
+                               f'true or false, and was given a value of another type. The template arguments are {spelled}.");')
+    if "RESOURCE_TIER" in order:
+        self.gen_add_code_line(f'static_assert(grid::grid_template_argument_is<decltype(RESOURCE_TIER), int>::value, "{kernel}: RESOURCE_TIER takes '
+                               f'an int (TIER_SHARED, TIER_LITE or TIER_MINIMAL), and was given a value of another type. The template arguments are {spelled}.");')
+
+
+def host_declares_mujoco(self, mujoco=None):
+    """Whether a host wrapper of this robot has the MUJOCO_OUTPUT template parameter.
+
+    ``mujoco`` is the argument of gen_host_wrapper. A wrapper that forwards its template
+    arguments to another one passes the flag exactly when this holds for the callee.
+    Every wrapper has it, on a fixed base too, so that one call is spelled the same for
+    every robot."""
+    return True
+
+
 def gen_host_wrapper(self, spec, single_call_timing, compute_only, *, kind_rule="dynamics",
-                     extra_tparams="", compressed=True, tier=True, mujoco=None):
+                     extra_tparams="", compressed=True, tier=True, mujoco=None, mujoco_needs=None,
+                     target_check=None):
     """Emit the shared declaration of a host wrapper from its kernel specification."""
+    from grid_codegen.algo_registry import descriptor_for
+    from grid_codegen.kernel_attrs import _tier_variant_bytes
+
     start, end = spec.declaration(single_call_timing, compute_only)
-    return gen_host_wrapper_head(self, spec.key, start, end, kind_rule, extra_tparams,
-                                 compressed=compressed, tier=tier, mujoco=mujoco)
+    mjx_host = gen_host_wrapper_head(self, spec.key, start, end, kind_rule, extra_tparams,
+                                     compressed=compressed, tier=tier, mujoco=mujoco, mujoco_needs=mujoco_needs)
+    if target_check:
+        self.gen_add_code_line(target_check)
+    # The idsva_so dispatcher delegates to a checked wrapper except in its timing form.
+    if spec.name != "idsva_so" or single_call_timing:
+        size = _tier_variant_bytes(descriptor_for(spec.key).bytes_macro, "RESOURCE_TIER")
+        self.gen_add_code_line(f'{{ const cudaError_t _smem = grid_check_dynamic_shared_memory_bytes("{spec.key}", {size}); '
+                               'if (_smem != cudaSuccess) { gpuErrchk(_smem); return; } }')
+    return mjx_host
 
 
 def gen_host_wrapper_head(self, name, func_def_start, func_def_end, kind_rule="dynamics",
-                          extra_tparams="", *, compressed=True, tier=True, mujoco=None):
-    """Write template parameters in ABI order and enforce the requested gridData kind."""
+                          extra_tparams="", *, compressed=True, tier=True, mujoco=None, mujoco_needs=None):
+    """Write template parameters in ABI order and enforce the requested gridData kind.
+
+    ``mujoco`` says whether the kernels of this wrapper take MUJOCO_OUTPUT, and is returned.
+    Every wrapper declares the flag, between KIND and RESOURCE_TIER, so that
+    ``wrapper<..., KIND, true>`` asks for the MuJoCo convention on each of them. On a floating
+    base one whose kernels do not take it refuses the flag: without the declaration the
+    ``true`` was read as RESOURCE_TIER 1 and the call returned the Pinocchio convention. On a
+    fixed base the flag changes nothing, unless a ball joint refuses it (gen_mjx_refusals)."""
     mjx_host = self.robot.floating_base if mujoco is None else mujoco
+    declared = host_declares_mujoco(self, mujoco)
     params = "typename T, " + extra_tparams
     if compressed:
         params += "bool USE_COMPRESSED_MEM = false, "
     params += "gridDataKind KIND = GRID_DATA_ALL"
-    if mjx_host:
-        params += ", bool MUJOCO_OUTPUT = false"
+    # `auto` keeps the type the caller wrote, so that the body can refuse an integer in the
+    # flag's place and a Boolean in the tier's: as `bool` and `int` each converts to the other
+    # without a diagnostic. The cast gives the default the type int (nvcc reads the bare
+    # constant as a reference to it).
+    if declared:
+        params += ", auto MUJOCO_OUTPUT = false"
     if tier:
-        params += ", int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER"
+        params += ", auto RESOURCE_TIER = int(GRID_DEFAULT_RESOURCE_TIER)"
     self.gen_add_code_line(f"template <{params}>")
     self.gen_add_code_line("__host__")
     self.gen_add_code_line(func_def_start)
     self.gen_add_code_line(func_def_end, True)
+    host = func_def_start.split("(")[0].split()[-1]
+    order = f'{host}<{", ".join(p.split("=")[0].split()[-1] for p in params.split(", "))}>'
+    if declared:
+        self.gen_add_code_line(f'static_assert(grid_template_argument_is<decltype(MUJOCO_OUTPUT), bool>::value, "{host}: MUJOCO_OUTPUT takes '
+                               f'true or false, and was given a value of another type. The template arguments are {order}'
+                               + ('. A tier comes after the flag: write false before it to keep the Pinocchio convention.");' if tier else '.");'))
+    if tier:
+        self.gen_add_code_line(f'static_assert(grid_template_argument_is<decltype(RESOURCE_TIER), int>::value, "{host}: RESOURCE_TIER takes '
+                               f'an int (TIER_SHARED, TIER_LITE or TIER_MINIMAL), and was given a value of another type. The template arguments are {order}.");')
     if kind_rule is not None:
         kind = {"dynamics": "GRID_DATA_DYNAMICS", "kinematics": "GRID_DATA_KINEMATICS"}[kind_rule]
         self.gen_add_code_line(f'static_assert(KIND == GRID_DATA_ALL || KIND == {kind}, "{name} requires all-data or {kind_rule} gridData");')
+    if declared:
+        gen_mjx_refusals(self, name, func_def_start.split("(")[0].split()[-1], mujoco_needs, served=mjx_host)
+    # Before any transfer or launch, so a refused call leaves the buffers alone also under
+    # GRID_GPUERRCHK_NO_EXIT, where gpuErrchk records the error and returns.
+    host_name = func_def_start.split("(")[0].split()[-1]
+    check = "grid_check_single_block" if host_name.endswith("_single_timing") else "grid_check_launch_shape"
+    self.gen_add_code_line("[[maybe_unused]] const unsigned _errors_before = grid_error_count();")
+    self.gen_add_code_line(f'{{ const cudaError_t _shape = {check}("{host_name}", block_dimms); '
+                           'if (_shape != cudaSuccess) { gpuErrchk(_shape); return; } }')
     return mjx_host
 
 
@@ -682,7 +796,7 @@ def host_q_compressed_input_transfer_lines(single_call_timing, errcheck=True):
     3*NUM_JOINTS), and the launch-error check. A thin string helper: it encodes
     today's hd_data->h_* staging only (the W04-B lease design replaces the
     staging, not this helper's shape)."""
-    nt = "num_timesteps*" if not single_call_timing else ""
+    nt = "size_t(num_timesteps)*" if not single_call_timing else ""
     lines = ["// start code with memory transfer",
              "int stride_q;",
              "if (USE_COMPRESSED_MEM) {stride_q = NUM_JOINTS; " +
@@ -1019,14 +1133,14 @@ def gen_kernel_load_inputs(self, name, amount, name2=None, amount2=1, name3=None
     """Emit a load-inputs-to-shared block for up to 3 (name, amount) pairs.
 
     Batched-k kernels pass `stride{,2,3}` to address each timestep's slot via
-    `&d_<name>[k*stride]`. Single-timing kernels omit strides; the load reads
+    `&d_<name>[size_t(k)*stride]`. Single-timing kernels omit strides; the load reads
     `d_<name>` directly.
     """
     def _emit(nm, amt, st):
         if st is None:
             src = "d_" + nm
         else:
-            self.gen_add_code_line("const T *d_" + nm + "_k = &d_" + nm + "[k*" + st + "];")
+            self.gen_add_code_line("const T *d_" + nm + "_k = &d_" + nm + "[size_t(k)*" + st + "];")
             src = "d_" + nm + "_k"
         self.gen_add_parallel_loop("ind", amt)
         self.gen_add_code_line("s_" + nm + "[ind] = " + src + "[ind];")
@@ -1041,7 +1155,7 @@ def gen_kernel_load_inputs(self, name, amount, name2=None, amount2=1, name3=None
 
 def gen_kernel_save_result(self, store_to_name, amount, load_from_name=None, stride=None, sync=True):
     """Emit a save-result-from-shared block. Batched-k kernels pass `stride`
-    to address each timestep's slot via `&d_<store_to_name>[k*stride]`;
+    to address each timestep's slot via `&d_<store_to_name>[size_t(k)*stride]`;
     single-timing kernels omit it. `sync=False` drops the trailing barrier: use it
     for the first of two back-to-back saves of DIFFERENT buffers (the copies are
     independent, so one barrier after the second covers both — barrier audit
@@ -1052,7 +1166,7 @@ def gen_kernel_save_result(self, store_to_name, amount, load_from_name=None, str
     if stride is None:
         dst = "d_" + store_to_name
     else:
-        self.gen_add_code_line("T *d_" + store_to_name + "_k = &d_" + store_to_name + "[k*" + stride + "];")
+        self.gen_add_code_line("T *d_" + store_to_name + "_k = &d_" + store_to_name + "[size_t(k)*" + stride + "];")
         dst = "d_" + store_to_name + "_k"
     self.gen_add_parallel_loop("ind", amount)
     self.gen_add_code_line(dst + "[ind] = " + load_from_name + "[ind];")
@@ -1062,16 +1176,16 @@ def gen_kernel_save_result(self, store_to_name, amount, load_from_name=None, str
 
 def gen_anti_licm_input_reload(self, name, amount, \
                                      name2 = None, amount2 = 1, name3 = None, amount3 = 1, \
-                                     feedback_from = None):
+                                     feedback_from = None, feedback_count = None):
     """Inside a `for (rep ...)` single_timing loop, reload all inputs from
     device memory via a `const volatile T *` cast, stomp one slot of each
     input with `static_cast<T>(rep)`, and (when `feedback_from` is given)
-    inject the previous rep's output back into the input. This creates a
+    add earlier reps' outputs to the first input. This creates a
     true loop-carried data dependency that no LICM pass can hoist.
 
     The feedback chain is the strongest defense: input[N] := f(d_input,
-    rep, d_output[(rep-k) & 0x3FF])  with output[N] written by the rep N
-    body. Because input N depends on output N-1, output N depends on input
+    rep, d_output[(rep-k) % count]) with that output slot written by rep N-k.
+    Because input N depends on output N-1, output N depends on input
     N, and so on, ptxas would need to symbolically execute every iteration
     to find a fixed point — far beyond any LICM pass's budget.
 
@@ -1083,12 +1197,16 @@ def gen_anti_licm_input_reload(self, name, amount, \
          prove subsets of work loop-invariant via partial value-range analysis
          (observed for end_effector_pose_gradient on sm_86 / CUDA 12.6).
 
-    Joint-position values are safe across all GRiD algos: sin/cos are
-    well-defined for any float; the algos don't assert ranges on q/qd/u.
-    `feedback_from` is the name of the output buffer
-    (matching `gen_anti_licm_output_write`'s `store_to_name`), so the read
-    is `d_<feedback_from>[(rep - k) & 0x3FF]`. The output buffer is sized
-    NUM_TIMESTEPS * output_per_step which is comfortably > 1024.
+    `feedback_from` is the name of the output buffer (matching
+    `gen_anti_licm_output_write`'s `store_to_name`) and `feedback_count` the
+    number of elements the kernel writes for ONE state. A caller may allocate
+    exactly that much, so it bounds every index. Rep r stores element
+    r % count. The first k reps have no k-th predecessor and add zero, so no
+    rep reads a slot this launch has not written.
+
+    The fed back value y enters as y/(1+|y|). Added unscaled, an acceleration
+    that is quadratic in the velocity it is fed into overflows to NaN within
+    tens of reps. The map is not constant anywhere, and a NaN stays a NaN.
     """
     if _no_licm_barrier():
         # Opt-out path: emit nothing. Inputs were loaded before the rep loop;
@@ -1153,49 +1271,39 @@ def gen_anti_licm_input_reload(self, name, amount, \
     # beyond any LICM budget. Reading 3 staggered slots ensures even
     # aggressive cycle analysis can't collapse the chain.
     if feedback_from is not None:
+        assert feedback_count is not None, "feedback needs the length of one state's output"
         self.gen_add_code_line(
-            "// anti-LICM (2/2): feedback prev rep's d_" + feedback_from
+            "// anti-LICM (2/2): feedback prev reps' d_" + feedback_from
             + " into s_" + name + " (true loop-carried dep)"
         )
         self.gen_add_code_line("if ((threadIdx.x | threadIdx.y | threadIdx.z) == 0) {")
-        self.gen_add_code_line(
-            "    T _aopt_fb1 = reinterpret_cast<const volatile T *>(d_"
-            + feedback_from + ")[(rep + 0x3FF) & 0x3FF];"
-        )
-        self.gen_add_code_line(
-            "    T _aopt_fb2 = reinterpret_cast<const volatile T *>(d_"
-            + feedback_from + ")[(rep + 0x3FE) & 0x3FF];"
-        )
-        self.gen_add_code_line(
-            "    T _aopt_fb3 = reinterpret_cast<const volatile T *>(d_"
-            + feedback_from + ")[(rep + 0x3FD) & 0x3FF];"
-        )
-        self.gen_add_code_line(
-            "    reinterpret_cast<volatile T *>(s_" + name
-            + ")[(rep + 1) % (" + str(amount) + ")] += _aopt_fb1;"
-        )
-        self.gen_add_code_line(
-            "    reinterpret_cast<volatile T *>(s_" + name
-            + ")[(rep + 2) % (" + str(amount) + ")] += _aopt_fb2;"
-        )
-        self.gen_add_code_line(
-            "    reinterpret_cast<volatile T *>(s_" + name
-            + ")[(rep + 3) % (" + str(amount) + ")] += _aopt_fb3;"
-        )
+        for back in ("1", "2", "3"):
+            self.gen_add_code_line(
+                "    T _aopt_fb" + back + " = rep < " + back + " ? static_cast<T>(0) : "
+                "reinterpret_cast<const volatile T *>(d_" + feedback_from
+                + ")[(rep - " + back + ") % (" + str(feedback_count) + ")];"
+            )
+        for back in ("1", "2", "3"):
+            fb = "_aopt_fb" + back
+            self.gen_add_code_line(
+                "    reinterpret_cast<volatile T *>(s_" + name + ")[(rep + " + back + ") % (" + str(amount) + ")] += "
+                + fb + " / (static_cast<T>(1) + (" + fb + " < static_cast<T>(0) ? -" + fb + " : " + fb + "));"
+            )
         self.gen_add_code_line("}")
     self.gen_add_sync()
 
-def gen_anti_licm_output_write(self, store_to_name, load_from_name = None):
-    """Inside a `for (rep ...)` single_timing loop, write the per-iter output's
-    first element to a varying global address. Companion to
+def gen_anti_licm_output_write(self, store_to_name, count, load_from_name = None):
+    """Inside a `for (rep ...)` single_timing loop, write one element of the
+    per-iter output to a varying global address. Companion to
     `gen_anti_licm_input_reload`: the input reload prevents LICM in the SIMT
     path, but aggressively optimized paths can still prove invariance (this
     originally bit the since-removed cuBLASDx backend) unless we also force
     a per-iter side effect that depends on the iter's work.
 
-    The destination cycles through 1024 slots of d_<store_to_name>, well
-    within the MAX_TIMESTEPS=256 × output_size_per_step allocation any
-    kernel's output buffer gets in init_gridData.
+    `count` is the number of elements both buffers hold for one state. Rep r
+    copies element r % count to its own place, so a kernel that computes
+    straight into d_<store_to_name> (`load_from_name` names it or an alias)
+    keeps its result.
     """
     if load_from_name is None:
         load_from_name = "s_" + store_to_name
@@ -1206,14 +1314,18 @@ def gen_anti_licm_output_write(self, store_to_name, load_from_name = None):
         return
     # __syncthreads() so thread 0 sees other threads' writes to s_<output>.
     # Without this, thread 0 only sees its own writes (or stale init-load values),
-    # and if the inner algo doesn't have thread 0 personally write s_<output>[rep & 7],
-    # the value is invariant across reps and LICM elides the entire algo.
+    # and if the inner algo doesn't have thread 0 personally write the element read,
+    # the value is invariant across reps and LICM elides the entire algo. The second
+    # one orders the store before any other thread's write to the same element: the
+    # next rep's in a kernel that computes in place, the final save in the others.
+    slot = ")[rep % (" + str(count) + ")]"
     self.gen_add_code_line("__syncthreads();")
     self.gen_add_code_line(
         "if ((threadIdx.x | threadIdx.y | threadIdx.z) == 0) { "
-        "reinterpret_cast<volatile T *>(d_" + store_to_name + ")[rep & 1023] = "
-        "reinterpret_cast<const volatile T *>(" + load_from_name + ")[rep & 7]; }"
+        "reinterpret_cast<volatile T *>(d_" + store_to_name + slot + " = "
+        "reinterpret_cast<const volatile T *>(" + load_from_name + slot + "; }"
     )
+    self.gen_add_code_line("__syncthreads();")
 
 
 def gen_add_shared_memory_helpers(self):
@@ -1289,16 +1401,57 @@ def gen_add_shared_memory_helpers(self):
         "    return cudaSuccess;",
         "}",
         "",
+        "struct grid_smem_refusal { size_t need, limit; };",
+        "__host__ inline grid_smem_refusal &grid_last_smem_refusal() {",
+        "    static thread_local grid_smem_refusal failure{};",
+        "    return failure;",
+        "}",
         "__host__ inline cudaError_t grid_check_dynamic_shared_memory_bytes(const char *kernel_name, size_t bytes) {",
         "    size_t max_bytes = 0;",
         "    cudaError_t err = grid_get_max_dynamic_shared_memory_bytes(&max_bytes);",
         "    if (err != cudaSuccess) { return err; }",
         "    if (bytes > max_bytes) {",
+        "        grid_last_smem_refusal() = {bytes, max_bytes};",
         "        fprintf(stderr, \"GRID shared-memory request for %s is %zu bytes, but this device supports %zu bytes per block\\n\",",
         "                kernel_name, bytes, max_bytes);",
         "        return cudaErrorInvalidConfiguration;",
         "    }",
         "    return cudaSuccess;",
+        "}",
+        "",
+        "// Whether a host wrapper's template argument has the type its parameter is for. The wrappers",
+        "// declare MUJOCO_OUTPUT and RESOURCE_TIER `auto` and check them with this, because a Boolean",
+        "// converts to a tier and a tier to a Boolean without a diagnostic.",
+        "template <typename GIVEN, typename WANTED> struct grid_template_argument_is { static constexpr bool value = false; };",
+        "template <typename WANTED> struct grid_template_argument_is<WANTED, WANTED> { static constexpr bool value = true; };",
+        "template <typename WANTED> struct grid_template_argument_is<const WANTED, WANTED> { static constexpr bool value = true; };",
+        "template <typename WANTED> struct grid_template_argument_is<const WANTED &, WANTED> { static constexpr bool value = true; };",
+        "",
+        "// Launch shapes. A kernel numbers its blocks blockIdx.x + blockIdx.y*gridDim.x and strides over the",
+        "// states by gridDim.x*gridDim.y, so x and y may be anything but every z layer repeats all states.",
+        "__host__ inline cudaError_t grid_check_launch_shape(const char *host_name, dim3 blocks) {",
+        "    if (blocks.z > 1) {",
+        "        fprintf(stderr, \"GRID %s takes a grid of blocks in x and y, got %u x %u x %u: z must be 1\\n\",",
+        "                host_name, blocks.x, blocks.y, blocks.z);",
+        "        return cudaErrorInvalidConfiguration;",
+        "    }",
+        "    return cudaSuccess;",
+        "}",
+        "// A _single_timing kernel computes state 0 in every block, with one output and one workspace slot.",
+        "__host__ inline cudaError_t grid_check_single_block(const char *host_name, dim3 blocks) {",
+        "    if (blocks.x != 1 || blocks.y != 1 || blocks.z != 1) {",
+        "        fprintf(stderr, \"GRID %s times one state in one block, got a grid of %u x %u x %u blocks\\n\",",
+        "                host_name, blocks.x, blocks.y, blocks.z);",
+        "        return cudaErrorInvalidConfiguration;",
+        "    }",
+        "    return cudaSuccess;",
+        "}",
+        "// The requested grid, or `limit` blocks in a row where it has more than that. The product is formed",
+        "// in 64 bits: 65536 x 32768 blocks is negative as an int. No states still takes one (idle) block:",
+        "// CUDA refuses an empty grid.",
+        "__host__ inline dim3 grid_fit_blocks(dim3 blocks, int limit) {",
+        "    const unsigned long long most = limit > 0 ? limit : 1;",
+        "    return static_cast<unsigned long long>(blocks.x)*blocks.y > most ? dim3(static_cast<unsigned>(most),1,1) : blocks;",
         "}",
         "",
         "__host__ inline cudaError_t grid_begin_l2_persisting(cudaStream_t stream, void *ptr, size_t bytes) {",
@@ -1371,24 +1524,36 @@ def gen_add_workspace_slot_count(self, count_var = "num_timesteps"):
         "hd_data->workspace_timestep_slots < " + count_var + ") ? "
         "hd_data->workspace_timestep_slots : " + count_var + ";")
 
+def _gen_add_fitted_launch(self, launch_lines, grid_name, limit):
+    """Emit kernel-launch line(s) on `block_dimms` capped to `limit` blocks. Each
+    `<<<block_dimms,` becomes `<<<grid_name,`; other lines (sync, timing) pass through."""
+    subbed = [line.replace("<<<block_dimms,", "<<<" + grid_name + ",") for line in launch_lines]
+    if subbed == list(launch_lines):
+        raise RuntimeError("fitted launch: no `<<<block_dimms,` launch found in launch_lines")
+    self.gen_add_code_line(f"dim3 {grid_name} = grid_fit_blocks(block_dimms, {limit});")
+    self.gen_add_code_lines(subbed)
+
 def gen_add_workspace_clamped_launch(self, launch_lines, emit_count = True, count_var = "num_timesteps"):
     """Emit batch kernel-launch line(s) with the grid clamped to the workspace
     slot count. Kernels index the workspace arena per-BLOCK (grid_workspace_slot),
     so correctness requires gridDim <= workspace_timestep_slots; the grid-stride
     loop then covers all num_timesteps with fewer concurrent blocks. In the
     memory-comfortable default (slots == num_timesteps) the clamp is a no-op and
-    the launch shape is exactly the caller's block_dimms. Every launch line's
-    `<<<block_dimms,` is rewritten to `<<<_ws_grid,`; non-launch lines (sync,
-    timing) pass through verbatim. emit_count=False when the caller already
-    emitted _grid_ws_n via gen_add_workspace_slot_count (e.g. for an L2 pin)."""
+    the launch shape is exactly the caller's block_dimms. emit_count=False when the
+    caller already emitted _grid_ws_n via gen_add_workspace_slot_count (e.g. for an
+    L2 pin)."""
     if emit_count:
         self.gen_add_workspace_slot_count(count_var)
-    subbed = [line.replace("<<<block_dimms,", "<<<_ws_grid,") for line in launch_lines]
-    if subbed == list(launch_lines):
-        raise RuntimeError("gen_add_workspace_clamped_launch: no `<<<block_dimms,` launch found in launch_lines")
-    self.gen_add_code_line("dim3 _ws_grid = block_dimms;")
-    self.gen_add_code_line("if ((int)(_ws_grid.x*_ws_grid.y*_ws_grid.z) > _grid_ws_n) { _ws_grid = dim3(_grid_ws_n,1,1); }")
-    self.gen_add_code_lines(subbed)
+    _gen_add_fitted_launch(self, launch_lines, "_ws_grid", "_grid_ws_n")
+
+def gen_add_host_launch(self, launch_lines, single_call_timing):
+    """Emit the launch line(s) of a kernel that uses no workspace. A batch launch is
+    capped to one block per timestep: further blocks have no work, and a stride above
+    INT_MAX would wrap the kernel's int timestep counter."""
+    if single_call_timing:
+        self.gen_add_code_lines(launch_lines)
+    else:
+        _gen_add_fitted_launch(self, launch_lines, "_batch_grid", "num_timesteps")
 
 class ArenaLayout(NamedTuple):
     """The FINAL resolved inputs a shared-arena emission receives.
@@ -1467,6 +1632,15 @@ def gen_declare_shared_arena(self, t_buffers, temp_mem_size, include_topology_he
     # C++ sum expression so the (debug-only) layout assert stays exact at every
     # tier. has_expr_count => the t_region_count int is incomplete; use the expr.
     has_expr_count = any(not isinstance(count, int) for _, count in t_buffers)
+    # What was carved, and where in the stream: the emitter of a launch-size constant reads this
+    # (shared_arena_counts) so that the constant is the layout, not a second computation of it.
+    if not hasattr(self, "shared_arena_log"):
+        self.shared_arena_log = []
+    # the function being emitted: its "void name(" is the last one in the stream, a few lines up
+    owner = re.findall(r"\bvoid\s+(\w+)\s*\(", self.code_str[-8000:])
+    self.shared_arena_log.append((owner[-1] if owner else None, arena_base_expr,
+                                  None if has_expr_count or tier_workspace_expr is not None else t_region_count,
+                                  topology_count, getattr(self, "shared_arena_branch", None)))
     t_region_count_expr = " + ".join(["0"] + [str(count) for _, count in t_buffers]
                                      + ([str(int(ximat_size))] if ximat_size else [])
                                      + ([str(temp_size_int)] if temp_size_int else []))
@@ -1541,6 +1715,33 @@ def gen_declare_shared_arena(self, t_buffers, temp_mem_size, include_topology_he
         self.gen_add_code_line("assert(s_arena_offset == grid_shared_arena_bytes<T>(" + str(t_region_count) + ", " + str(topology_count) + "));")
     self.gen_add_code_line("#endif")
     self.gen_add_code_line("(void)s_arena_offset;")
+
+def shared_arena_counts(self, functions, base = None, without = ()):
+    """The largest arena the named, already emitted functions carve: ``(T count, int count)``.
+
+    ``without`` names branches to leave out: an emitter sets ``self.shared_arena_branch`` while it
+    writes a carve that only some template arguments instantiate, and a kernel that never
+    passes those arguments does not reserve for it.
+
+    ``base`` None selects the carves of the kernel's own dynamic block (``extern __shared__``);
+    a name selects the carves from that caller-provided pointer. A launch-size constant built
+    from this is the layout itself. Raises when a function carved nothing, or carved an arena
+    whose size depends on the tier: such a kernel needs a per-tier constant."""
+    found = {}
+    for owner, carved_from, t_count, int_count, branch in getattr(self, "shared_arena_log", []):
+        if owner not in functions or carved_from != base or branch in without:
+            continue
+        if t_count is None:
+            raise RuntimeError(owner + ": its shared arena is sized per tier; no single launch size covers it")
+        found.setdefault(owner, []).append((t_count, int_count))
+    missing = [name for name in functions if name not in found]
+    if missing:
+        raise RuntimeError("no shared-arena layout was recorded for " + ", ".join(missing)
+                           + "; a launch size cannot be derived from it")
+    counts = [c for group in found.values() for c in group]
+    if len({int_count for _, int_count in counts}) != 1:
+        raise RuntimeError("the arenas of " + ", ".join(functions) + " hold different integer counts")
+    return max(t for t, _ in counts), counts[0][1]
 
 def gen_arena_carve_struct(self, struct_name, layout, sizer_expr,
                            expected_t_count = None,

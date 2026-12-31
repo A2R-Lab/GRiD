@@ -1,6 +1,6 @@
 from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
 from grid_codegen.kernel_sigs import HostSpec, kernel_definition
-from grid_codegen.helpers._code_generation_helpers import gen_emit_host_result_transfer, _gen_mjx_build_R_lines, gen_workspace_cast_expr, gen_workspace_repoint_line, host_mode_flags, host_std_func_params, wrap_host_single_call_timing
+from grid_codegen.helpers._code_generation_helpers import _no_licm_barrier, gen_emit_host_result_transfer, _gen_mjx_build_R_lines, gen_workspace_cast_expr, gen_workspace_repoint_line, host_mode_flags, host_std_func_params, wrap_host_single_call_timing
 
 
 def gen_forward_dynamics_gradient_inner_temp_mem_size(self, use_qdd_Minv_input = False):
@@ -411,10 +411,9 @@ def _emit_forward_dynamics_gradient_kernel_body_for_flags(self, nq, nv, use_sele
     n = nv
     # Canonical per-timestep packing (mirrors id/crba/aba/forward_dynamics): q, qd,
     # u each occupy a NUM_JOINTS(=nq)-wide slot at stride 3*nq; the qd slot starts
-    # at nq, u at 2*nq. The qdd / Minv inputs (qdd-Minv variant) are stored at the
-    # canonical nq / nq*nq per-timestep strides too (the host transfers them
-    # NUM_JOINTS-wide). The intermediate s_qdd/s_Minv smem buffers hold nv real
-    # values. For a FIXED base nq==nv so every offset below is byte-identical to
+    # at nq, u at 2*nq. The qdd input (qdd-Minv variant) has an nq stride too. Minv is
+    # nv*nv per timestep, as minv writes it and the host allocates and copies it. The
+    # intermediate s_qdd/s_Minv smem buffers hold nv real values. For a FIXED base nq==nv so every offset below is byte-identical to
     # the old nv-strided form; for a FLOATING base nq>nv this reads qd/u from the
     # right slot (was off by nq-nv) and strides batched inputs correctly. The
     # df_du OUTPUT is genuinely tangent-space (nv x 2nv, dense 2*nv*nv-strided; the
@@ -454,9 +453,13 @@ def _emit_forward_dynamics_gradient_kernel_body_for_flags(self, nq, nv, use_sele
         self.gen_add_code_line(f"T *s_q = s_q_qd_u; T *s_qd = &s_q_qd_u[{nq}]; T *s_u = &s_q_qd_u[{2*nq}];")
     if not single_call_timing:
         self.gen_add_parallel_loop("k","NUM_TIMESTEPS",block_level = True)
+        if use_output_spill:
+            # s_dc_du (2*nv*nv) + s_Minv (nv*nv) -> L2-pinned SO band, disjoint from the
+            # inner pool which lives in the GRAD section (offset 0) under use_global_temp.
+            self.gen_add_code_line(gen_workspace_repoint_line("s_dc_du", "GRID_SO_WORKSPACE_TEMP_OFFSET_BYTES<T>()", batch_indexed=True) + " s_Minv = &s_dc_du[" + str(2*nv*nv) + "];")
         self.gen_add_code_line("T *d_f_ext_k = d_f_ext ? d_f_ext + static_cast<size_t>(k) * 6 * NUM_BODIES : nullptr;")
         if use_qdd_Minv_input:
-            self.gen_kernel_load_inputs("q_qd",str(2*nq),"qdd",str(nv),"Minv",str(nv*nv),stride="stride_q_qd",stride2=str(nq),stride3=str(nq*nq))
+            self.gen_kernel_load_inputs("q_qd",str(2*nq),"qdd",str(nv),"Minv",str(nv*nv),stride="stride_q_qd",stride2=str(nq),stride3=str(nv*nv))
         else:
             self.gen_kernel_load_inputs("q_qd_u",str(3*nq),stride="stride_q_qd_u")
         # mjx input convert (before the device fn builds XImats so X[0] uses the
@@ -471,13 +474,9 @@ def _emit_forward_dynamics_gradient_kernel_body_for_flags(self, nq, nv, use_sele
         # the s_temp pool placement (the whole-pool global-temp repoint is its
         # SCRATCH_IN_SMEM=false path). Per-rung flags are passed as literals.
         if use_selective_spill or use_global_temp:
-            self.gen_add_code_line("T *d_df_du_k = &d_df_du[k*" + str(nv*2*nv) + "];")
+            self.gen_add_code_line("T *d_df_du_k = &d_df_du[size_t(k)*" + str(nv*2*nv) + "];")
         if use_selective_spill:
             self.gen_add_code_line(gen_workspace_repoint_line("d_temp_spill", batch_indexed=True))
-        if use_output_spill:
-            # s_dc_du (2*nv*nv) + s_Minv (nv*nv) -> L2-pinned SO band, disjoint from the
-            # inner pool which lives in the GRAD section (offset 0) under use_global_temp.
-            self.gen_add_code_line(gen_workspace_repoint_line("s_dc_du", "GRID_SO_WORKSPACE_TEMP_OFFSET_BYTES<T>()", batch_indexed=True) + " s_Minv = &s_dc_du[" + str(2*nv*nv) + "];")
         self.gen_add_code_line("// compute — the orchestration inner owns its s_temp pool placement")
         self.gen_forward_dynamics_gradient_device_function_call(
             use_qdd_Minv_input,
@@ -492,6 +491,9 @@ def _emit_forward_dynamics_gradient_kernel_body_for_flags(self, nq, nv, use_sele
             self.gen_kernel_save_result("df_du",str(nv*2*nv),"s_temp",stride=str(nv*2*nv))
         self.gen_add_end_control_flow()
     else:
+        if use_output_spill:
+            # s_dc_du/s_Minv -> L2-pinned SO band (single-timing: no per-k stride).
+            self.gen_add_code_line(gen_workspace_repoint_line("s_dc_du", "GRID_SO_WORKSPACE_TEMP_OFFSET_BYTES<T>()") + " s_Minv = &s_dc_du[" + str(2*nv*nv) + "];")
         if use_qdd_Minv_input:
             self.gen_kernel_load_inputs("q_qd",str(2*nq),"qdd",str(nv),"Minv",str(nv*nv))
         else:
@@ -500,19 +502,22 @@ def _emit_forward_dynamics_gradient_kernel_body_for_flags(self, nq, nv, use_sele
             self.gen_add_code_line("T *d_df_du_k = d_df_du;")
         if use_selective_spill:
             self.gen_add_code_line(gen_workspace_repoint_line("d_temp_spill"))
-        if use_output_spill:
-            # s_dc_du/s_Minv -> L2-pinned SO band (single-timing: no per-k stride).
-            self.gen_add_code_line(gen_workspace_repoint_line("s_dc_du", "GRID_SO_WORKSPACE_TEMP_OFFSET_BYTES<T>()") + " s_Minv = &s_dc_du[" + str(2*nv*nv) + "];")
+        def convert_inputs():
+            if mjx_kernel:
+                self.gen_add_code_line("if constexpr (MUJOCO_OUTPUT) {", True)
+                self.gen_mjx_input_convert(q_name="s_q", qd_name="s_qd", u_name="s_u")
+                self.gen_add_end_control_flow()
+        if _no_licm_barrier():
+            convert_inputs()  # the repetitions reload nothing, so once
         self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
         if use_qdd_Minv_input:
             self.gen_anti_licm_input_reload("q_qd", str(2*nq), "qdd", str(nv), "Minv", str(nv*nv))
         else:
             self.gen_anti_licm_input_reload("q_qd_u", str(3*nq))
+        if not _no_licm_barrier():
+            convert_inputs()  # each repetition has just reloaded the caller's inputs
         # device owns s_temp placement (whole-pool global path = SCRATCH_IN_SMEM=false).
-        # Single-timing forwards MUJOCO_OUTPUT (perf only; the input-convert is
-        # omitted here -- the anti-LICM loop reloads raw inputs each rep, so a one-
-        # shot convert would not apply; correctness is validated via the full kernel).
         self.gen_forward_dynamics_gradient_device_function_call(
             use_qdd_Minv_input,
             scratch_in_smem_expr = ("false" if use_global_temp else "true"),
@@ -521,12 +526,8 @@ def _emit_forward_dynamics_gradient_kernel_body_for_flags(self, nq, nv, use_sele
             d_workspace_pool_name = (gen_workspace_cast_expr() if use_global_temp else "nullptr"),
             d_temp_spill_name = ("d_temp_spill" if use_selective_spill else "nullptr"),
             mujoco_output_expr = ("MUJOCO_OUTPUT" if mjx_kernel else None))
-        self.gen_add_code_line(
-            "if ((threadIdx.x | threadIdx.y | threadIdx.z) == 0) { "
-            "reinterpret_cast<volatile T *>(d_df_du)[rep & 63] = "
-            + ("d_df_du_k[rep & 63];" if (use_global_temp or use_selective_spill) else "s_temp[rep & 63];")
-            + " }"
-        )
+        self.gen_anti_licm_output_write("df_du", nv*2*nv,
+            load_from_name = ("d_df_du_k" if (use_global_temp or use_selective_spill) else "s_temp"))
         self.gen_add_end_control_flow()
         if not (use_global_temp or use_selective_spill):
             self.gen_kernel_save_result("df_du",str(nv*2*nv),"s_temp")
@@ -586,12 +587,13 @@ def gen_forward_dynamics_gradient_host(self, mode = 0):
     # MUJOCO_OUTPUT (floating + non-mimic/skew) host template flag: forwarded ONLY
     # to the u-input kernel launch (the mjx-capable overload). Added LAST so
     # existing positional template args are unaffected; default false -> byte-
-    # identical. The qdd-Minv-input launch never carries it (mjx computes qdd/Minv
-    # internally from u).
+    # identical. The qdd-Minv-input launch has no conversion of either input, so the
+    # flag with USE_QDD_MINV_FLAG does not compile.
     mjx_host = (self.robot.floating_base
                 and not (self.robot_has_mimic_joints() or self.robot.robot_has_skew_axis()))
     gen_host_wrapper(self, host, single_call_timing, compute_only,
-        mujoco=mjx_host, compressed=False, extra_tparams='bool USE_QDD_MINV_FLAG = false, ')
+        mujoco=mjx_host, compressed=False, extra_tparams='bool USE_QDD_MINV_FLAG = false, ', mujoco_needs=("!USE_QDD_MINV_FLAG",
+            "MUJOCO_OUTPUT needs USE_QDD_MINV_FLAG=false, which computes the acceleration and Minv from the applied force."))
     # the u-input launch is the mjx-capable overload: name the tier positionally
     # to reach the trailing MUJOCO_OUTPUT flag.
     u_kernel_tmpl = "forward_dynamics_gradient_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "forward_dynamics_gradient_kernel<T, RESOURCE_TIER>"
@@ -607,12 +609,12 @@ def gen_forward_dynamics_gradient_host(self, mode = 0):
         # start code with memory transfer
         self.gen_add_code_lines(["// start code with memory transfer", \
                                  "gpuErrchk(cudaMemcpyAsync(hd_data->d_q_qd_u,hd_data->h_q_qd_u,stride_q_qd*" + \
-                                    ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));", \
+                                    ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));", \
                                  "if (USE_QDD_MINV_FLAG) {" ,\
                                  "    gpuErrchk(cudaMemcpyAsync(hd_data->d_qdd,hd_data->h_qdd,NUM_JOINTS*" + \
-                                        ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[1]));", \
+                                        ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[1]));", \
                                  "    gpuErrchk(cudaMemcpyAsync(hd_data->d_Minv,hd_data->h_Minv,NUM_VEL*NUM_VEL*" + \
-                                        ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[2]));", \
+                                        ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[2]));", \
                                  "}", \
                                  "gpuErrchkKernel();"])
     # then compute
@@ -623,7 +625,6 @@ def gen_forward_dynamics_gradient_host(self, mode = 0):
     # wrap function call in timing (if needed)
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"forward_dynamics_gradient\", FORWARD_DYNAMICS_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()));")
     if not single_call_timing:
         self.gen_add_workspace_slot_count()
     workspace_bytes = "GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()" if single_call_timing else "GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()*static_cast<size_t>(_grid_ws_n)"

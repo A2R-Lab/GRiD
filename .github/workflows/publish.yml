@@ -60,15 +60,11 @@ jobs:
       - name: Build sdist and wheel from that sdist, repair, check
         run: |
           python -m pip install build auditwheel patchelf twine
-          # Reproducible artifacts (2026-10-10): the wheel is byte-identical across
-          # builds under SOURCE_DATE_EPOCH (= the commit time); setuptools' sdist is
-          # not (tar entry mtimes + gzip header), so it is repacked deterministically.
           export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           python -m build
           for sd in dist/*.tar.gz; do
-            tmp=$(mktemp -d); tar xzf "$sd" -C "$tmp"
-            (cd "$tmp" && tar --sort=name --mtime=@$SOURCE_DATE_EPOCH --owner=0 --group=0 --numeric-owner --format=gnu -cf - * | gzip -n) > "$sd"
-            rm -rf "$tmp"
+            bash tools/repack_sdist.sh "$sd"
+            python tools/check_sdist_files.py "$sd"
           done
           auditwheel repair dist/*.whl --wheel-dir wheelhouse
           python -m twine check dist/*.tar.gz wheelhouse/*.whl
@@ -80,6 +76,8 @@ jobs:
           "$RUNNER_TEMP/package-test/bin/python" -m pip install --only-binary=:all: wheelhouse/*.whl
           cd "$RUNNER_TEMP"
           "$RUNNER_TEMP/package-test/bin/python" -I "$GITHUB_WORKSPACE/tools/check_installed_package.py" --work "$RUNNER_TEMP/package-smoke"
+          site=$("$RUNNER_TEMP/package-test/bin/python" -c "import sysconfig; print(sysconfig.get_path('platlib'))")
+          "$RUNNER_TEMP/package-test/bin/python" "$GITHUB_WORKSPACE/tools/check_import_origin.py" --root "$site" --sources "$GITHUB_WORKSPACE"
       - name: Keep one sdist (the 3.12 job's) and every wheel
         run: |
           mkdir -p upload

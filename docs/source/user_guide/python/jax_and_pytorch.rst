@@ -6,6 +6,13 @@ choosing another backend does not recompile. Their outputs stay on the
 device. :doc:`differentiation` lists the methods that carry a backward
 pass; every other method is forward-only.
 
+After the last owner closes or the arena resets, trace a new JAX
+function over the current handle. Pass whole batches directly to plant
+steps, costs and barriers instead of applying ``vmap`` to individual rows.
+
+PyTorch graph replay is for inference. Copies do not retain input
+gradients. You can also update the buffers in place and call ``replay()``.
+
 .. _jax-ffi-quickstart:
 
 JAX
@@ -29,7 +36,8 @@ Install the ``jax`` extra and a CUDA build of jax
 
 The methods are ``ffi_call`` targets that run on the CUDA streams JAX supplies
 and work under ``jax.jit``. Inputs may be numpy arrays or ``jax.Array``; JAX
-moves them to the device before the call. ``idsva_so`` and ``fdsva_so`` return
+moves them to the device before the call, except an array committed to another
+device (:doc:`../../api_reference/operand_validation`). ``idsva_so`` and ``fdsva_so`` return
 the same named blocks as on the NumPy handle.
 
 PyTorch
@@ -57,17 +65,17 @@ library when torch is present at registration.
 .. note::
 
    The backward pass runs torch's own CUDA kernels, so the installed torch
-   wheel must carry kernels for the GPU's compute capability. We run torch
-   2.12.0 cu128 on an RTX 5090 (sm_120) with a CUDA 13.2 ``nvcc``. A torch
-   wheel without sm_120 kernels fails in the backward with torch's "no kernel
-   image is available" error. Other torch wheels are untested. GRiD's own
-   kernels are built by ``nvcc`` for the detected architecture and are not
-   affected.
+   wheel must carry kernels for the GPU's compute capability. On an RTX 5090
+   (sm_120) we use a cu128 wheel. A torch wheel without kernels for your GPU
+   fails in the backward with torch's "no kernel image is available" error.
+   GRiD's own kernels are built by ``nvcc`` for the detected architecture and
+   are not affected. :doc:`../getting_started/compatibility` lists the wheels
+   we ran.
 
 Captured CUDA graphs
 ~~~~~~~~~~~~~~~~~~~~
 
-For replay at a fixed batch with low launch overhead, as in MPC or training,
+For inference at a fixed batch with low launch overhead, as in MPC,
 ``handle.capture(method, *example_inputs, **kwargs)`` returns a
 ``GraphCallable`` backed by a CUDA graph. A warm-up call runs before the graph
 is recorded.
@@ -77,10 +85,18 @@ is recorded.
    g = h.capture("forward_dynamics", q, qd, u)   # warmup + capture
    qdd = g(q_new, qd_new, u_new)                 # copy_ + replay
 
-A graph holds device addresses and the model epoch of its capture. A replay
-after a runtime-parameter mutation or after the context was closed raises
-``RuntimeError``; capture again. ``static_out`` is overwritten by the next
-replay, so clone it to keep a value (:doc:`runtime_contexts`).
+Each input to ``g(...)`` must match the corresponding example's shape, dtype
+and device. Only the captured input itself can reuse its buffer in the
+same position. Clone overlapping inputs, including DLPack views. A mismatch
+or unsafe overlap raises ``ValueError`` before any input is copied.
+``static_out`` is overwritten by the next replay, so clone it to keep a value.
+Use ordinary calls for methods that copy data from the CPU during capture.
+On iiwa14 and go2 we observed capture refusals for the runtime end-effector
+pose and its gradient, ``armature_regressor``, and calls to ``xfrc_to_link_wrench``
+or ``world_wrench_*`` with an explicit ``point`` table. These methods prepare the
+table on the CPU even when you pass a CUDA tensor. Use an ordinary call when
+you need a point other than the default. See :doc:`runtime_contexts` for
+replay restrictions.
 
 .. _host-round-trips-numpy-allocate-once-reuse:
 
@@ -113,10 +129,13 @@ once. Measured on g1 ``idsva_so`` at batch 1024, a 702 MB output
 Page-locked memory is a limited resource. Do not allocate it per call.
 
 NumPy. ``handle.pinned_empty(shape)`` returns a page-locked array in the
-compute dtype, and ``out=`` copies from the device straight into it. The
-returned blocks are views of ``out``. ``out`` may also be an ordinary
-C-contiguous array, which still avoids the extra host copy. A wrong shape,
-dtype or contiguity is refused with an error.
+compute dtype. For the unloaded calls below, the device writes directly
+into ``out``. A writable C-contiguous NumPy array of the same shape and
+dtype also works. The returned blocks are views of ``out``.
+
+With a world-fixed force, GRiD computes the derivatives in a temporary
+buffer and copies them to ``out`` only after checking that the model stayed
+unchanged. Allow space for that buffer even when ``out`` is page-locked.
 
 .. code-block:: python
 

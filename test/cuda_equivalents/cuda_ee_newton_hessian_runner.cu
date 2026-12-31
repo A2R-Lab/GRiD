@@ -14,6 +14,7 @@
 // above float32 cancellation. Prints "PASS"/"FAIL" and the three metrics; exit
 // code 0 on PASS. Robot-general via the grid:: dimension constants.
 #include <cstdio>
+#include <cstring>
 #include <cmath>
 #include <vector>
 
@@ -103,6 +104,16 @@ int main() {
     cudaMemcpy(Hgn.data(), d_hess_gn, NX * NX * sizeof(T), cudaMemcpyDeviceToHost);
     cudaError_t err = cudaGetLastError();
     if (err != cudaSuccess) { printf("CUDA ERROR: %s\n", cudaGetErrorString(err)); return 2; }
+
+    for (const auto *H : {&Hn, &Hgn}) {
+        for (int r = 0; r < NX; ++r) for (int c = 0; c < NX; ++c) {
+            if (!std::isfinite((*H)[r*NX+c]) ||
+                std::memcmp(&(*H)[r*NX+c], &(*H)[c*NX+r], sizeof(T))) {
+                printf("invalid %s Hessian at (%d,%d)\n", H == &Hn ? "Newton" : "GN", r, c);
+                return 3;
+            }
+        }
+    }
 
     // FD Hessian from the analytic gradient (central differences over the q dims).
     const T eps = 1e-6;

@@ -37,7 +37,7 @@ from test.cuda_equivalents.cuda_harness import (
     _parse_runner_output,
     _run_runner,
 )
-from test.cuda_equivalents.test_cuda_frame_jacobian import (
+from test.cuda_equivalents.osc_inertia_checks import (
     check_osc_inertia,
     osc_inertia_summary,
 )

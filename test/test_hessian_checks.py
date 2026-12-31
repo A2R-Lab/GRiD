@@ -41,3 +41,16 @@ def test_flagship_position_hessian_does_not_borrow_angular_budget():
     actual[0, 1] = .01
     with pytest.raises(AssertionError, match="position Hessian"):
         _assert_close("mutated", actual, expected, "go2", "end_effector_pose_hessian", n_leaves=1)
+
+
+def test_bitwise_cost_check_rejects_one_ulp_signed_zero_and_paired_nan():
+    from test.cuda_equivalents.hessian_checks import assert_bitwise_symmetric
+
+    for dtype in (np.float32, np.float64):
+        matrix = np.array([[5e3, .001], [.001, 5e3]], dtype=dtype)
+        assert_bitwise_symmetric(matrix, 'control')
+        for a, b in [(matrix[0, 1], np.nextafter(matrix[0, 1], dtype(1))),
+                     (0., -0.), (np.nan, np.nan)]:
+            matrix[0, 1], matrix[1, 0] = a, b
+            with pytest.raises(AssertionError):
+                assert_bitwise_symmetric(matrix, 'mutant')

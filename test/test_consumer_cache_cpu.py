@@ -414,7 +414,7 @@ def test_prepared_profile_follows_source_and_explicit_override(consumer, monkeyp
     assert explicit.content_key != unknown.content_key
 
 
-@pytest.mark.parametrize("value", [None, "older", True])
+@pytest.mark.parametrize("value", [None, "older", True, "lie-series-1", "workspace-slots-1", "workspace-slots-2", "workspace-slots-3", "workspace-slots-4"])
 def test_prepared_artifact_rejects_stale_numerics_and_rebuilds(consumer, value):
     first = consumer.build()
     record = first.store_dir / "build_inputs.json"
@@ -432,6 +432,31 @@ def test_prepared_artifact_rejects_stale_numerics_and_rebuilds(consumer, value):
     assert artifacts.load_artifact("cpu-probe", "robot", **opts).path == first.path
 
 
+@pytest.mark.parametrize("value", [None, "workspace-slots-1"])
+def test_older_artifact_copied_beside_a_current_identity_record_is_refused(consumer, value):
+    """The artifact, header and meta.json agree with each other; only build_inputs.json is current."""
+    first = consumer.build()
+    record = first.store_dir / "meta.json"
+    data = {**json.loads(record.read_text()), "numerics": value}
+    record.write_text(json.dumps({k: v for k, v in data.items() if v is not None}))
+    opts = dict(cache_dir=consumer.urdf.parent / "cache", cuda_arch=120)
+    with pytest.raises(artifacts.ArtifactIncompatibleError, match="numerics.*build_artifact"):
+        artifacts.load_artifact("cpu-probe", "robot", **opts)
+    assert not consumer.build(plan_only=True)["cached"]
+    assert consumer.build().compiled
+    assert artifacts.load_artifact("cpu-probe", "robot", **opts).path == first.path
+    assert not consumer.build().compiled
+
+
+def test_older_artifact_is_refused_when_only_the_content_key_finds_it(consumer, monkeypatch):
+    first = consumer.build()
+    record = first.store_dir / "meta.json"
+    record.write_text(json.dumps({**json.loads(record.read_text()), "numerics": "workspace-slots-1"}))
+    monkeypatch.setattr(artifacts, "keymap_lookup", lambda *a: None)
+    assert consumer.build().compiled
+    assert json.loads(record.read_text())["numerics"] == artifacts._cache._NUMERICS
+
+
 def test_numerics_changes_consumer_pointer_content_and_object(consumer, monkeypatch):
     def unit_key():
         return artifacts._unit_object_key(consumer.source, first.store_dir, [], ["nvcc"],
@@ -444,3 +469,169 @@ def test_numerics_changes_consumer_pointer_content_and_object(consumer, monkeypa
     second = consumer.build()
     assert first.content_key != second.content_key
     assert second.compiled and unit_key() != previous
+
+
+def test_tangent_symmetry_is_tied_to_the_generated_plant(consumer, monkeypatch):
+    from grid_assets import robot_urdf
+    from grid_rbd._compile import generate_grid_cuh
+
+    marker = "tangent_state_hessian_symmetry"
+    assert marker not in consumer.build().meta["model_association"]
+    monkeypatch.setattr(artifacts, "generate_grid_cuh", generate_grid_cuh)
+    consumer.urdf.write_text(robot_urdf("go2").read_text())
+    options = dict(floating_base=True, algorithm_list=["integrator"], enable_mujoco_kernels=False)
+    built = consumer.build(**options)
+    assert built.meta["model_association"][marker] == 1
+    assert not consumer.build(**options).compiled
+    loaded = artifacts.load_artifact("cpu-probe", "robot", cache_dir=consumer.urdf.parent/"cache",
+                                     cuda_arch=120)
+    assert loaded.meta["model_association"][marker] == 1
+    path = built.store_dir / "meta.json"
+    meta = json.loads(path.read_text())
+    del meta["model_association"][marker]
+    path.write_text(json.dumps(meta))
+    with pytest.raises(artifacts.ArtifactIncompatibleError, match="association"):
+        artifacts.load_artifact("cpu-probe", "robot", cache_dir=consumer.urdf.parent/"cache",
+                                cuda_arch=120)
+
+
+# ─── a store written by GRiD 0.6.0 (manifest schema 1) ───────────────────────
+
+def _store_060(consumer):
+    """The current build turned into what 0.6.0 left: schema 1 in the list and both records."""
+    built = consumer.build()
+    root = built.store_dir.parents[1]
+    for path in (built.store_dir / "meta.json", built.store_dir / "build_inputs.json"):
+        data = json.loads(path.read_text())
+        data["artifact_schema"] = 1
+        path.write_text(json.dumps(data))
+    manifest = root / "manifest.json"
+    data = json.loads(manifest.read_text())
+    data["artifact_schema"] = 1
+    data["artifacts"]["other"] = data["artifacts"]["robot"]
+    old_entry = built.store_dir.rename(root / "store" / ("0" * 64))
+    for entry in data["artifacts"].values():
+        entry["content_key"] = old_entry.name
+    manifest.write_text(json.dumps(data))
+    for pointer in (root / "bykey").iterdir():
+        pointer.unlink()
+    consumer.generated = consumer.compiled = 0
+    return root
+
+
+def _files(root):
+    return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def _load(root, name="robot"):
+    return artifacts.load_artifact("cpu-probe", name, cache_dir=root.parents[1], cuda_arch=120)
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_build_keeps_an_older_manifest_and_starts_a_current_one(consumer, force):
+    root = _store_060(consumer)
+    before = _files(root)
+    with pytest.raises(artifacts.ConsumerArtifactError, match="schema 1"):
+        _load(root)
+    assert _files(root) == before, "a refusal must not change the store"
+    built = consumer.build(force_rebuild=force)
+    assert built.compiled and _load(root).path == built.path
+    after = _files(root)
+    assert after.pop("manifest.schema-1.json") == before.pop("manifest.json")
+    assert {k: after[k] for k in before} == before, "old entries must stay as they were"
+    # A name that only the old list has is still refused, and the message says where it went.
+    with pytest.raises(artifacts.ArtifactNotFoundError, match="manifest.schema-1.json"):
+        _load(root, "other")
+    assert not consumer.build().compiled
+
+
+def test_a_second_old_manifest_never_replaces_the_first(consumer):
+    root = _store_060(consumer)
+    old = (root / "manifest.json").read_bytes()
+    consumer.build()
+    # The same list restored (a rollback) needs no second copy, a changed one does.
+    (root / "manifest.json").write_bytes(old)
+    consumer.build()
+    assert [p.name for p in root.glob("manifest.schema-*")] == ["manifest.schema-1.json"]
+    changed = json.loads(old)
+    changed["artifacts"]["added"] = changed["artifacts"]["robot"]
+    (root / "manifest.json").write_text(json.dumps(changed))
+    consumer.build()
+    assert (root / "manifest.schema-1.json").read_bytes() == old
+    assert json.loads((root / "manifest.schema-1.2.json").read_text()) == changed
+
+
+@pytest.mark.parametrize("text", ['{"artifact_schema": 3, "artifacts": {}}', '{"artifact_schema": true, "artifacts": {}}',
+                                  '{"artifacts": {}}', '{"artifact_schema": 2}', '[]', '{broken'])
+def test_unusable_manifest_stops_a_build_before_it_starts(consumer, text):
+    first = consumer.build()
+    root = first.store_dir.parents[1]
+    (root / "manifest.json").write_text(text)
+    before = _files(root)
+    consumer.generated = consumer.compiled = 0
+    for call in (consumer.build, lambda: consumer.build(force_rebuild=True), lambda: _load(root)):
+        with pytest.raises(artifacts.ConsumerArtifactError, match="manifest.json"):
+            call()
+    assert (consumer.generated, consumer.compiled) == (0, 0) and _files(root) == before
+
+
+def test_interrupted_manifest_change_leaves_a_list_that_a_retry_completes(consumer, monkeypatch):
+    root = _store_060(consumer)
+    old = (root / "manifest.json").read_bytes()
+    replace = Path.replace
+
+    def stop(self, target):
+        if Path(target).name == "manifest.json":
+            raise OSError("stopped before the new list was published")
+        return replace(self, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", stop)
+        with pytest.raises(OSError, match="stopped"):
+            consumer.build()
+    assert (root / "manifest.json").read_bytes() == (root / "manifest.schema-1.json").read_bytes() == old
+    built = consumer.build()
+    assert _load(root).path == built.path
+    assert len(list(root.glob("manifest.schema-*"))) == 1
+
+
+def _register_from_process(root, name, barrier):
+    barrier.wait(timeout=60)
+    artifacts._manifest_register(root, name, name * 64, {})
+
+
+def test_two_processes_replace_an_older_manifest_once(consumer):
+    import multiprocessing
+    root = _store_060(consumer)
+    old = (root / "manifest.json").read_bytes()
+    ctx = multiprocessing.get_context("spawn")
+    barrier = ctx.Barrier(2)
+    workers = [ctx.Process(target=_register_from_process, args=(root, name, barrier)) for name in ("a", "b")]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=90)
+        assert worker.exitcode == 0
+    current = json.loads((root / "manifest.json").read_text())
+    assert current["artifact_schema"] == artifacts.ARTIFACT_SCHEMA and set(current["artifacts"]) == {"a", "b"}
+    assert [p.read_bytes() for p in root.glob("manifest.schema-*")] == [old]
+
+
+@pytest.mark.parametrize("damage", ["numerics", "artifact.so", "build_inputs.json", "model_descriptor.json", "older list"])
+def test_every_refusal_names_the_ways_forward(consumer, damage):
+    """A machine without a compiler needs to know that a store can be built elsewhere."""
+    if damage == "older list":
+        root = _store_060(consumer)
+    else:
+        entry = consumer.build().store_dir
+        root = entry.parents[1]
+        if damage == "numerics":
+            record = entry / "build_inputs.json"
+            record.write_text(json.dumps(dict(json.loads(record.read_text()), numerics="older")))
+        else:
+            (entry / damage).unlink()
+    with pytest.raises(artifacts.ConsumerArtifactError) as exc:
+        _load(root)
+    text = str(exc.value)
+    assert all(word in text for word in ("nvcc", "another machine", "copied here", "Restart")), text
+    assert text.count("nvcc") == 1 and len(text) < 700

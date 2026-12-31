@@ -42,7 +42,10 @@ PLANT_STEP_OPS = {
     "plant_step": dict(
         gate="GRID_PLANT_HAS_STEP",
         kernel="plant_step_kernel",
-        smem="INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES",
+        # The arena of integrator_device, which plant_step calls: full shared at every tier.
+        # Not grid::INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES, the tier-selected arena of integrator_kernel.
+        smem="PLANT_STEP_DYNAMIC_SHARED_MEM_BYTES",
+        smem_ns="grid_plant",
         check="plant_step_kernel",
         name="plant_step",
         jax_comment=[
@@ -85,7 +88,11 @@ COST_OPS = {
     "ee_pos_cost": dict(
         gate="GRID_PLANT_HAS_EE_COST",
         kernel="ee_pos_cost_kernel",
-        smem="END_EFFECTOR_POSE_GRADIENT_DYNAMIC_SHARED_MEM_BYTES",
+        # The largest arena of the three cost functions the kernel calls: full shared at every
+        # tier. Not grid::END_EFFECTOR_POSE_GRADIENT_DYNAMIC_SHARED_MEM_BYTES, a tier-selected arena.
+        smem_expr="grid_plant::EE_POS_COST_DYNAMIC_SHARED_MEM_BYTES<T>()",
+        setattr_smem=True,
+        refuse="ee_pos_cost",
         check="ee_pos_cost",
         comment=[
             "// ee_pos_cost(q, p_des, W) → (value (B,1), grad (B,NX), hess (B,NX*NX)).",
@@ -102,7 +109,10 @@ COST_OPS = {
     "com_cost": dict(
         gate="GRID_PLANT_HAS_COM_COST",
         kernel="com_cost_kernel",
-        smem="COM_DYNAMIC_SHARED_MEM_BYTES",
+        # As ee_pos_cost: not grid::COM_DYNAMIC_SHARED_MEM_BYTES, the tier-selected arena of com_kernel.
+        smem_expr="grid_plant::COM_COST_DYNAMIC_SHARED_MEM_BYTES<T>()",
+        setattr_smem=True,
+        refuse="com_cost",
         check="com_cost",
         comment=[
             "// com_cost(q, p_des, W) → (value (B,1), grad (B,NX), hess (B,NX*NX)).",
@@ -148,7 +158,7 @@ COST_OPS = {
 
 def _jax_step_block(key: str) -> list[str]:
     op = PLANT_STEP_OPS[key]
-    name, kern, smem = op["name"], op["kernel"], op["smem"]
+    name, kern = op["name"], op["kernel"]
     L = [f"#ifdef {op['gate']}"]
     L += op["jax_comment"]
     L += [
@@ -157,8 +167,8 @@ def _jax_step_block(key: str) -> list[str]:
         "    GRID_RBD_CTX_LOCALS(ctx);",
         *op["launcher_decls"],
         "    dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);",
-        f"    const size_t smem = {op.get('smem_ns', 'grid')}::{smem}<T>();",
-        f"    cudaFuncSetAttribute(grid_plant::{kern}<T, IT, MUJOCO>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);",
+        f"    const size_t smem = {_smem_expr(op)};",
+        f"    if (!grid_rbd_prepare_plant(grid_plant::{kern}<T, IT, MUJOCO>, smem)) return;",
         f"    dim3 thr = grid_clamp_threads_for(grid_plant::{kern}<T, IT, MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));",
         f"    grid_plant::{kern}<T, IT, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_dim, thr,",
         "        smem, stream>>>(",
@@ -175,13 +185,13 @@ def _jax_step_block(key: str) -> list[str]:
         "    T dt, int64_t it, T gravity, int64_t ctx_id)",
         "{",
         "    GRID_RBD_CTX_OR_FFI(ctx_id);",
-        '    if (plant_alloc(g_ctx)) return ffi::Error::Internal("plant_alloc failed");',
         "    const int nx = grid::NUM_POS + grid::NUM_VEL;",
         "    const int nv = grid::NUM_VEL;",
     ]
     if op["out_size"] == "dab":
         L.append("    const int dab = 2 * nv * 3 * nv;")
-        L.append('    if (grid_plant::plant_step_gradient_check_shared_memory<T>() != cudaSuccess) return ffi::Error::Internal("plant_step_gradient full-shared arena exceeds device capacity; use integrator_gradient");')
+    L.append(_refusal(op, jax=True))
+    L.append('    if (plant_alloc(g_ctx)) return ffi::Error::Internal("plant_alloc failed");')
     L += [
         "    auto dims = x.dimensions();",
         "    if (dims.size() != 2 || (int)dims[1] != nx)",
@@ -221,9 +231,19 @@ def _jax_step_block(key: str) -> list[str]:
 
 
 def _smem_expr(op: dict) -> str:
-    """The dynamic shared-memory byte expression of a cost op: a full expression
-    (`smem_expr`, tiered kernels) or the default-tier `grid::<smem><T>()` form."""
-    return op["smem_expr"] if "smem_expr" in op else f"grid::{op['smem']}<T>()"
+    """Use the launcher's own byte expression for capacity errors."""
+    if "smem_expr" in op:
+        return op["smem_expr"]
+    return f"{op.get('smem_ns', 'grid')}::{op['smem']}<T>()"
+
+
+def _refusal(op: dict, *, jax: bool) -> str:
+    """A full shared arena cannot shrink at a different tier."""
+    name = op.get("name") or op["refuse"]
+    message = f'grid_rbd_launch_refusal("{name}", err, {_smem_expr(op)})'
+    reject = f"return ffi::Error::Internal({message});" if jax else f"TORCH_CHECK(false, {message});"
+    return (f"    if (cudaError_t err = grid_plant::{name}_check_shared_memory<T>(); err != cudaSuccess)\n"
+            f"        {reject}")
 
 
 def _size_expr(dim: str) -> str:
@@ -254,8 +274,12 @@ def _jax_cost_block(key: str) -> list[str]:
         "    ffi::ResultBuffer<GRID_FFI_T> hess, int64_t ctx_id)",
         "{",
         "    GRID_RBD_CTX_OR_FFI(ctx_id);",
-        '    if (plant_alloc(g_ctx)) return ffi::Error::Internal("plant_alloc failed");',
     ]
+    if "refuse" in op:
+        L.append(_refusal(op, jax=True))
+    else:
+        L.append(f'    GRID_RBD_FFI_CHECK_SMEM("{key}", {_smem_expr(op)});')
+    L.append('    if (plant_alloc(g_ctx)) return ffi::Error::Internal("plant_alloc failed");')
     if four_in:
         L += [
             "    const int nq = grid::NUM_POS;",
@@ -290,10 +314,11 @@ def _jax_cost_block(key: str) -> list[str]:
         for slot, (n, d) in zip(("a", "b", "c"), op["ins"]):
             pad = " " * (w - len(n) + 1)
             L.append(f"    cudaMemcpyAsync(g_plant.d_in_{slot}, {n}.typed_data(),{pad}{_size_expr(d)}, cudaMemcpyDeviceToDevice, stream);")
-    L.append(f"    size_t smem = {_smem_expr(op)};")
+    L.append(f"    const size_t smem = {_smem_expr(op)};")
     L.append("    dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);")
     if op.get("setattr_smem"):
-        L.append(f"    cudaFuncSetAttribute(grid_plant::{op['clamp_sym']}, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);")
+        message = f'grid_rbd_launch_refusal("{key}", err, smem)'
+        L.append(f"    if (cudaError_t err = grid_rbd_allow_smem(grid_plant::{op['clamp_sym']}, smem); err != cudaSuccess) return ffi::Error::Internal({message});")
     if "clamp_comment" in op:
         L.append(op["clamp_comment"])
     L.append(f"    dim3 thr = grid_clamp_threads_for(grid_plant::{op['clamp_sym']}, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));")
@@ -344,7 +369,7 @@ def _jax_cost_block(key: str) -> list[str]:
             L += [
                 "XLA_FFI_DEFINE_HANDLER_SYMBOL(",
                 f"    grid_rbd_jax_plant_{key}{suffix},",
-                f"    grid_rbd_jax_plant_{key}_impl<{flag}>,",
+                f"    GRID_RBD_FFI_HANDLER(grid_rbd_jax_plant_{key}_impl<{flag}>),",
                 "    ffi::Ffi::Bind()",
                 "        .Ctx<ffi::PlatformStream<cudaStream_t>>()",
                 "        .Arg<ffi::Buffer<GRID_FFI_T>>().Arg<ffi::Buffer<GRID_FFI_T>>()",
@@ -374,14 +399,20 @@ def gen_jax_plant_tail() -> str:
              + _fence("ee_pos_cost", _jax_cost_block("ee_pos_cost"), "jax") + [""]
              + _fence("com_cost", _jax_cost_block("com_cost"), "jax") + [""]
              + _fence("momentum_cost", _jax_cost_block("momentum_cost"), "jax"))
-    return "\n".join(parts) + "\n"
+    return _guard("\n".join(parts) + "\n")
+
+
+def _guard(text: str) -> str:
+    """Every launch of the tail asserts that it reserves what its kernel lays out."""
+    from .shared_memory_rules import guard_wrapper_launches
+    return guard_wrapper_launches(text)
 
 
 # ── torch surface ────────────────────────────────────────────────────────────
 
 def _torch_step_block(key: str) -> list[str]:
     op = PLANT_STEP_OPS[key]
-    name, kern, smem = op["name"], op["kernel"], op["smem"]
+    name, kern = op["name"], op["kernel"]
     L = [f"#ifdef {op['gate']}"]
     L += [
         "template <grid::IntegratorType IT, bool MUJOCO>",
@@ -395,8 +426,8 @@ def _torch_step_block(key: str) -> list[str]:
         L.append("    const int nx = grid::NUM_POS + grid::NUM_VEL, nv = grid::NUM_VEL;")
     L += [
         "    dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);",
-        f"    const size_t smem = {op.get('smem_ns', 'grid')}::{smem}<T>();",
-        f"    cudaFuncSetAttribute(grid_plant::{kern}<T, IT, MUJOCO>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);",
+        f"    const size_t smem = {_smem_expr(op)};",
+        f"    if (!grid_rbd_prepare_plant(grid_plant::{kern}<T, IT, MUJOCO>, smem)) return;",
         f"    dim3 thr = grid_clamp_threads_for(grid_plant::{kern}<T, IT, MUJOCO>, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));",
         f"    grid_plant::{kern}<T, IT, /*MUJOCO_OUTPUT=*/MUJOCO><<<grid_dim, thr,",
         "        smem, stream>>>(",
@@ -407,12 +438,12 @@ def _torch_step_block(key: str) -> list[str]:
         "template <bool MUJOCO>",
         f"static torch::Tensor torch_{name}(torch::Tensor x, torch::Tensor u, double dt, int64_t it, double gravity, c10::optional<torch::Tensor> f_ext, int64_t ctx_id) {{",
         "    GRID_RBD_CTX_OR_THROW(ctx_id);",
-        "    grid_torch_plant_init(g_ctx);",
         "    const int nx = grid::NUM_POS + grid::NUM_VEL, nv = grid::NUM_VEL;",
     ]
     if op["out_size"] == "dab":
         L.append("    const int dab = 2 * nv * 3 * nv;")
-        L.append('    TORCH_CHECK(grid_plant::plant_step_gradient_check_shared_memory<T>() == cudaSuccess, "plant_step_gradient full-shared arena exceeds device capacity; use integrator_gradient");')
+    L.append(_refusal(op, jax=False))
+    L.append("    grid_torch_plant_init(g_ctx);")
     L += [
         f'    grid_torch_check_n(x, "{name}: x", nx);',
         f'    grid_torch_check_n(u, "{name}: u", nv);',
@@ -455,8 +486,12 @@ def _torch_cost_block(key: str) -> list[str]:
         "template <bool MUJOCO>",
         f"static std::vector<torch::Tensor> torch_{key}({args}) {{",
         "    GRID_RBD_CTX_OR_THROW(ctx_id);",
-        "    grid_torch_plant_init(g_ctx);",
     ]
+    if "refuse" in op:
+        L.append(_refusal(op, jax=False))
+    else:
+        L.append(f'    grid_torch_check_smem("{key}", {_smem_expr(op)});')
+    L.append("    grid_torch_plant_init(g_ctx);")
     if four_in:
         L.append("    const int nq = grid::NUM_POS, nv = grid::NUM_VEL, nx = nq + nv;")
     else:
@@ -488,11 +523,12 @@ def _torch_cost_block(key: str) -> list[str]:
         f"    auto out  = grid_torch_empty(batch, 1, {first});",
         f"    auto grad = grid_torch_empty(batch, {gd}, {first});",
         f"    auto hess = grid_torch_empty(batch, ({gd}) * ({gd}), {first});",
-        f"    size_t smem = {_smem_expr(op)};",
+        f"    const size_t smem = {_smem_expr(op)};",
         "    dim3 grid_dim = grid_rbd_grid_for(g_ctx, batch);",
     ]
     if op.get("setattr_smem"):
-        L.append(f"    cudaFuncSetAttribute(grid_plant::{op['clamp_sym']}, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);")
+        message = f'grid_rbd_launch_refusal("{key}", err, smem)'
+        L.append(f"    if (cudaError_t err = grid_rbd_allow_smem(grid_plant::{op['clamp_sym']}, smem); err != cudaSuccess) TORCH_CHECK(false, {message});")
     if "clamp_comment" in op:
         L.append(op["clamp_comment"])
     L.append(f"    dim3 thr = grid_clamp_threads_for(grid_plant::{op['clamp_sym']}, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch));")
@@ -531,7 +567,7 @@ def gen_torch_plant_tail() -> str:
              + _fence("ee_pos_cost", _torch_cost_block("ee_pos_cost"), "torch") + [""]
              + _fence("com_cost", _torch_cost_block("com_cost"), "torch") + [""]
              + _fence("momentum_cost", _torch_cost_block("momentum_cost"), "torch"))
-    return "\n".join(parts) + "\n"
+    return _guard("\n".join(parts) + "\n")
 
 
 # ── region location + rewrite ────────────────────────────────────────────────

@@ -86,3 +86,25 @@ def test_floor_matches_helper_documented_size():
     with open(os.devnull, "w") as devnull, contextlib.redirect_stdout(devnull):
         gen = GRiDCodeGenerator(URDFParser().parse(str(urdf), floating_base=True), FILE_NAMESPACE="grid")
     assert _helpers_sincos_temp_floor(gen) == 2 * gen.robot.get_num_pos() == gen.gen_load_update_XImats_helpers_temp_mem_size()
+
+
+def test_long_chain_pose_launch_covers_transform_loader(tmp_path):
+    """With one leaf, the loader needs 64 scalars and the pose inner only 35."""
+    from URDFParser import URDFParser
+    from grid_codegen import GRiDCodeGenerator
+
+    links = ''.join(f'<link name="l{i}"/>' for i in range(34))
+    joints = ''.join(
+        f'<joint name="j{i}" type="revolute"><parent link="l{i}"/><child link="l{i+1}"/>'
+        '<axis xyz="0 0 1"/><limit lower="-1" upper="1" effort="1" velocity="1"/></joint>'
+        for i in range(32))
+    tool = '<joint name="tool" type="fixed"><parent link="l32"/><child link="l33"/></joint>'
+    path = tmp_path / "chain.urdf"
+    path.write_text(f'<robot name="chain">{links}{joints}{tool}</robot>')
+    robot = URDFParser().parse(str(path), floating_base=False)
+    gen = GRiDCodeGenerator(robot)
+    out = tmp_path / "grid.cuh"
+    gen.gen_all_code(codegen_profile="kinematics", fixed_target_name="tool",
+                     include_homogenous_transforms=True, vendor_glass=False, output_path=str(out))
+    assert _kernel_temps(out.read_text())["end_effector_pose_kernel"] >= 64
+    assert gen._arena_full_t_counts["end_effector_pose"] >= 32 + 6 + 64 + 16 * 33

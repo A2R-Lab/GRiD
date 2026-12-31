@@ -124,8 +124,7 @@ Step-by-step recipe (worked example: ``fdsva_so``)
      robots' tiers are byte-identical; the first body line is the
      ``if constexpr`` repoint.
    - Use the existing block-cooperative GLASS primitives
-     (``glass::gemv``, ``glass::gemm``, ``glass::invertMatrix_dense``,
-     ``glass::cholDecomp_InPlace``, ``glass::trsm``) rather than
+     (``glass::gemv``, ``glass::gemm``, ``glass::trsm``) rather than
      hand-written loops. The codegen helpers (``grid_linalg_gemm`` etc.) wrap
      them with a consistent signature.
 
@@ -164,10 +163,10 @@ Step-by-step recipe (worked example: ``fdsva_so``)
 
    .. code:: cuda
 
-      template <typename T, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER>
+      template <typename T, int RESOURCE_TIER = GRID_DEFAULT_RESOURCE_TIER, bool MUJOCO_OUTPUT = false>
       __global__ void fdsva_so_kernel(/*...*/) {
-          __shared__ T s_temp[fdsva_so_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>() / sizeof(T)];
-          // ... allocate s_inputs, s_outputs ...
+          extern __shared__ unsigned char s_arena[];   // FDSVA_SO_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>() bytes
+          // ... carve s_inputs, s_outputs and s_temp out of s_arena ...
           for (int k = blockIdx.x; k < NUM_TIMESTEPS; k += gridDim.x) {
               // ... load inputs ...
               fdsva_so_device<T, ...>(/* placement flags chosen per RESOURCE_TIER */);
@@ -178,6 +177,12 @@ Step-by-step recipe (worked example: ``fdsva_so``)
    The kernel never repoints ``s_temp`` itself; the device owns
    that. The kernel's only job is to size the arena, load/save IO, and
    pass the per-tier placement flags as template arguments.
+
+   A kernel that the bindings launch with ``<T, TIER, MUJOCO_OUTPUT>`` keeps
+   that template line on every robot, also on a fixed base where no MuJoCo
+   body is generated. Only the body is conditional. A robot-dependent
+   template line breaks the binding build for the robots that lack the
+   parameter.
 
 #. Register the tier picks.
 
@@ -239,7 +244,7 @@ Step-by-step recipe (worked example: ``fdsva_so``)
 #. Cross-check shape conventions.
 
    GRiD outputs are typically column-major (Fortran-order) on
-   ``s_temp`` / ``s_M`` / ``s_d2eePos`` etc. The CUDA equivalence
+   ``s_temp`` / ``s_M`` / ``s_end_effector_pose_hessian`` etc. The CUDA equivalence
    runner has shape-aware comparators in
    ``test/cuda_equivalents/test_cuda_executable_equivalence.py``; an
    algorithm with a non-standard output shape adds it there. The

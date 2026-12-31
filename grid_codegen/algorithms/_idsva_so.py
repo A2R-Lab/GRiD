@@ -10,7 +10,7 @@ _emit_idsva_so_joint_dynamics_diag adds to the finalized public slab at the end
 of both inners (fdsva_so composes the same inner, so it follows).
 """
 from grid_codegen.helpers._call_arguments import call_arguments, ordered_arguments
-from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper, host_declares_mujoco
 from grid_codegen.kernel_sigs import HostSpec, kernel_definition
 
 # Shared block-parallel emit primitives (also used by _fdsva_so). See _mjx_blockpar.
@@ -26,7 +26,8 @@ def _emit_idsva_so_joint_dynamics_diag(self, out_name):
     the dqd2 block sits at NV^3 in ``out_name`` and the triple diagonal cell is
     NV^3 + vs*NV*NV + vs*NV + vs (the same cell under either index convention).
     Runs after any mimic fold, on the reduced slab, reading the reduced s_qd. Under
-    runtime_joint_dynamics f and w come from the table rows [nv+vs] and [2nv+vs].
+    runtime_joint_dynamics f and w come from the table rows [nv+vs] and [2nv+vs],
+    on every velocity slot (_jd_runtime).
     Byte-neutral for every sign-model or friction-free build.
     """
     if not self._jd_tanh_active():
@@ -34,8 +35,9 @@ def _emit_idsva_so_joint_dynamics_diag(self, out_name):
     NV = self.robot.get_num_vel()
     HAS_MIMIC = self.robot_has_mimic_joints()
     fb = self.robot.floating_base
+    RUNTIME = self._jd_runtime()
     fdiag = {}
-    for jid in range(self.robot.get_num_joints()):
+    for jid in (range(self.robot.get_num_joints()) if self.robot.robot_has_joint_friction() else ()):
         if fb and jid == 0:
             continue
         fr = float(self.robot.get_friction_by_id(jid))
@@ -48,11 +50,11 @@ def _emit_idsva_so_joint_dynamics_diag(self, out_name):
             vs = self.robot.get_joint_index_v(jid)
             alpha = 1.0
         fdiag[vs] = fdiag.get(vs, 0.0) + abs(alpha) * fr   # |alpha| f: _jd_alpha_fold
-    if not fdiag:
+    if not (fdiag or RUNTIME):
         return
-    RUNTIME = getattr(self, "runtime_joint_dynamics", False)
     w_vslot = self.get_friction_width_baked()
-    slots = sorted(fdiag.keys())
+    # a runtime table is read on EVERY slot: the setter can write friction where the URDF has none
+    slots = list(range(NV)) if RUNTIME else sorted(fdiag.keys())
     self.gen_add_sync()
     self.gen_add_code_line("// smooth friction second derivative: d2tau_dqd2 triple diagonal += -(2f/w^2) tanh(qd/w) sech^2(qd/w)")
     self.gen_add_parallel_loop("ind", str(len(slots)))
@@ -76,7 +78,7 @@ def _emit_idsva_so_joint_dynamics_diag(self, out_name):
 def idsva_so_body_frame_tot_span(num_bodies):
     """Floats of the body-frame backward-accumulation region (IC_tot 36*NB + BC_tot 36*NB +
     f_tot 6*NB). It replaces the legacy ancestor-pair t/p scratch (36*len(jids_a)) at the
-    same arena anchor and under the same surgical TP_IN_SMEM lever (barrier audit 2026-10-03)."""
+    same arena anchor. The totals stay with the recursion scratch."""
     return 2 * 36 * num_bodies + 6 * num_bodies
 
 
@@ -1152,24 +1154,16 @@ def gen_floating_gravity_d2tau_dq_lie_inline(self):
     self.gen_add_code_lines = _orig_gen_add_code_lines
     self.gen_add_sync()
 
-def gen_idsva_so_body_frame_inner_function_call(self, updated_var_names = None, bc_in_smem_expr = None, scratch_in_smem_expr = None, tp_in_smem_expr = None):
+def gen_idsva_so_body_frame_inner_function_call(self, updated_var_names = None, bc_in_smem_expr = None, scratch_in_smem_expr = None):
     var_names = call_arguments(
         updated_var_names, "s_idsva_so", "s_q", "s_qd", "s_qdd", "s_temp", "d_temp_spill", "d_robotModel", "gravity", d_f_ext="nullptr")
     # Template args: <T> | <T, SCRATCH_IN_SMEM> | <T, SCRATCH_IN_SMEM, BC_IN_SMEM>
-    #   | <T, SCRATCH_IN_SMEM, BC_IN_SMEM, TP_IN_SMEM>.
-    # SCRATCH_IN_SMEM defaults true; if a caller only passes bc_in_smem_expr / tp_in_smem_expr
-    # it must also pass the lower-order exprs (default "true") so positional order stays correct.
-    if scratch_in_smem_expr is None and bc_in_smem_expr is None and tp_in_smem_expr is None:
-        template_args = "<T>"
-    elif bc_in_smem_expr is None and tp_in_smem_expr is None:
-        template_args = "<T, " + scratch_in_smem_expr + ">"
-    elif tp_in_smem_expr is None:
-        scratch_expr = scratch_in_smem_expr if scratch_in_smem_expr is not None else "true"
-        template_args = "<T, " + scratch_expr + ", " + bc_in_smem_expr + ">"
+    if bc_in_smem_expr is not None:
+        template_args = f"<T, {scratch_in_smem_expr or 'true'}, {bc_in_smem_expr}>"
+    elif scratch_in_smem_expr is not None:
+        template_args = f"<T, {scratch_in_smem_expr}>"
     else:
-        scratch_expr = scratch_in_smem_expr if scratch_in_smem_expr is not None else "true"
-        bc_expr = bc_in_smem_expr if bc_in_smem_expr is not None else "true"
-        template_args = "<T, " + scratch_expr + ", " + bc_expr + ", " + tp_in_smem_expr + ">"
+        template_args = "<T>"
     id_so_code_start = "idsva_so_body_frame_inner" + template_args + "(" + ordered_arguments(var_names, "s_idsva_so", "s_q", "s_qd", "s_qdd") + ", "
     id_so_code_middle = self.gen_insert_helpers_function_call()
     # Unified signature: both fixed and floating inners take
@@ -1850,12 +1844,6 @@ def gen_idsva_so_body_frame_inner(self):
         hot buffer S (NOT on BC), so spilling BC truncates only the arena tail and leaves
         every hot buffer (incl. D3, read by the reference-order repair) in place. This is
         the de-alias that fixes the surgical-rung g1/h1_2 regression.
-      - TP_IN_SMEM (surgical): only the backward-accumulation region IC_tot/BC_tot/f_tot
-        (idsva_so_body_frame_tot_span = 78*NB floats; it replaced the legacy ancestor-pair
-        t/p scratch, barrier audit 2026-10-03) routes to d_workspace. It is anchored on
-        tp_anchor (the fixed in-smem hot-chain end); BC re-bases off tp_anchor too, so it
-        slides down to fill the vacated smem and the arena shrinks by exactly that span.
-        Mutually exclusive with BC_IN_SMEM/SCRATCH_IN_SMEM per the tier table.
     The inner loads/updates s_XImats from s_q internally, so it takes d_robotModel.
     """
     if self.robot.floating_base:
@@ -1932,11 +1920,7 @@ def gen_idsva_so_body_frame_inner(self):
     self.gen_add_func_doc("Computes the second order derivatives of inverse dynamics",func_notes,func_params,None)
     # SCRATCH_IN_SMEM: whole-arena lever (s_temp pool in smem vs routed to d_workspace).
     # BC_IN_SMEM: surgical lever (only the cold BC slab routes to d_workspace).
-    # TP_IN_SMEM: surgical lever (only the backward-accumulation region IC_tot/BC_tot/f_tot,
-    #   idsva_so_body_frame_tot_span floats, routes to d_workspace). It is read by every
-    #   consumer after the backward pass, so this rung trades smem for global reads of the
-    #   totals; it keeps the whole forward recursion in smem.
-    self.gen_add_code_line("template <typename T, bool SCRATCH_IN_SMEM = true, bool BC_IN_SMEM = true, bool TP_IN_SMEM = true>")
+    self.gen_add_code_line("template <typename T, bool SCRATCH_IN_SMEM = true, bool BC_IN_SMEM = true>")
     self.gen_add_code_line("__device__")
     self.gen_add_code_line(func_def, True)
     # Inner owns the pool placement; the repoint goes FIRST, before the offset-derived
@@ -2029,25 +2013,14 @@ def gen_idsva_so_body_frame_inner(self):
         'T *D2 = D1 + 36*NUM_BODIES;', # Temporary D2 tensor (6x6 for each joint)',
         'T *D3 = B_IC_S;', # Temporary D3 tensor - same as B(IC, S) (6x6 for each joint)',
         'T *D4 = crf_psid;', # Temporary D4 tensor (6x6 for each joint)',
-        # tp_anchor is the FIXED in-smem end of the recursion-hot chain (just past D2). The
-        # backward-accumulation region (IC_tot / BC_tot / f_tot, idsva_so_body_frame_tot_span
-        # floats) anchors here when in smem. It replaced the legacy ancestor-pair t/p scratch
-        # (barrier audit 2026-10-03: t1..t9 and p1..p6 are re-formed in registers by their
-        # consumers, and the backward IC/BC/f += child chain became ONE subtree-sum stage that
-        # writes here, after which IC/BC/f are repointed at the totals). Holding this anchor
-        # stable lets the TP_IN_SMEM=false rung relocate the region to d_workspace while BC
-        # re-bases off this same in-smem anchor.
-        f'T *tp_anchor = D2 + 36*NUM_BODIES;',
-        f'T *IC_tot = tp_anchor;', # subtree-summed IC (6x6 for each joint)
-        'if constexpr (!TP_IN_SMEM) { IC_tot = d_workspace; }',
+        # The backward totals share scratch with the forward recursion. Moving
+        # them independently would shorten the live forward scratch allocation.
+        'T *IC_tot = D2 + 36*NUM_BODIES;',
         'T *BC_tot = IC_tot + 36*NUM_BODIES;', # subtree-summed BC (6x6 for each joint)
         'T *f_tot = BC_tot + 36*NUM_BODIES;', # subtree-summed f (6x1 for each joint)
         'T *crf_S_IC = crm_psid;', # Cross product of S and IC (6x6 for each joint)',
         # Composite body-Coriolis Bias tensor (6x6 for each joint). It is the LAST 36*NB
-        # slab of the SMEM arena, anchored on tp_anchor (the in-smem hot-chain end) plus the
-        # in-smem tot span (idsva_so_body_frame_tot_span). When the tot region spills
-        # (TP_IN_SMEM=false) the in-smem span is 0, so BC slides DOWN to tp_anchor,
-        # reclaiming the vacated smem and shrinking the arena.
+        # slab of the arena, immediately after the backward totals.
         # BC is cold: written in the forward IC/BC propagation and last read by the
         # T2/T3/T4/D2 tensors, then dead before the t/p backward loops. The high arena
         # region it occupies is shared with Xup (forward-dead by the time BC is written)
@@ -2055,7 +2028,7 @@ def gen_idsva_so_body_frame_inner(self):
         # overlap. Because BC is the literal top smem slab, the surgical BC_IN_SMEM=false
         # rung shrinks the arena by exactly 36*NB and truncates only BC's tail; every hot
         # buffer below keeps its address.
-        f'T *BC = tp_anchor + (TP_IN_SMEM ? {idsva_so_body_frame_tot_span(num_bodies)} : 0);',
+        f'T *BC = IC_tot + {idsva_so_body_frame_tot_span(num_bodies)};',
 
 
         '\n\n',
@@ -2085,7 +2058,7 @@ def gen_idsva_so_body_frame_inner(self):
         # Public (reduced 4*NV^3) output destination handed in by the caller.
         self.gen_add_code_line("T *s_idsva_so_public = s_idsva_so;")
         # Internal 4*NB^3 slab anchored at the top of the (NB-grown) arena, just
-        # past BC (the legacy top slab). BC = tp_anchor + tot span when in smem.
+        # past BC (the legacy top slab).
         self.gen_add_code_line(f"T *s_idsva_so_internal = BC + 36*NUM_BODIES;")
         self.gen_add_code_line("s_idsva_so = s_idsva_so_internal;")
         # Shadow the output stride to NB for the whole assembly. This function-local
@@ -2883,19 +2856,13 @@ def gen_idsva_so_body_frame_public_dvdq_layout_repair(self):
 
 
 def _emit_idsva_so_body_frame_kernel_body_for_flags(self, n, NUM_POS, use_qdd_input, single_call_timing,
-                                                    use_global_output, s_temp_in_global, bc_in_global, tp_in_global=False):
+                                                    use_global_output, s_temp_in_global, bc_in_global):
     """Emit the idsva_so body-frame kernel body for one tier's spill flags.
 
     Flags (see the per-tier ladder in GRiDCodeGenerator.py):
       - use_global_output: 4*NV^3 output tensor lives in d_idsva_so (global) vs s_idsva_so (smem).
       - s_temp_in_global:  the whole inner s_temp arena routes to d_workspace (guaranteed-fit fallback).
       - bc_in_global:      surgical — only the cold BC buffer routes to d_workspace (inner BC_IN_SMEM=false).
-      - tp_in_global:      surgical — only the backward-accumulation region IC_tot/BC_tot/f_tot
-                           (idsva_so_body_frame_tot_span) routes to d_workspace (inner
-                           TP_IN_SMEM=false); BC slides down to fill the vacated smem so the
-                           arena shrinks by exactly that span.
-    bc_in_global and tp_in_global are mutually exclusive (separate rungs). Floating-base
-    (diagnostic) uses the gravity-shim spill at the SO offset regardless of flags.
     """
     extra_t_buffers = [("s_q_qd_u", 3*NUM_POS)]
     if not use_global_output:
@@ -2904,33 +2871,19 @@ def _emit_idsva_so_body_frame_kernel_body_for_flags(self, n, NUM_POS, use_qdd_in
         extra_t_buffers.append(("s_qdd", n))
     inner_temp = self.gen_idsva_so_body_frame_inner_temp_mem_size()
     bc_slab = 36 * self.robot.get_num_bodies()
-    tp_slab = idsva_so_body_frame_tot_span(self.robot.get_num_bodies())
-    # smem s_temp allocation per rung:
-    #   - s_temp_in_global (whole-arena rung): 0 (inner repoints s_temp -> d_workspace).
-    #   - bc_in_global (surgical BC rung): inner_temp - BC. BC is the LAST (top) 36*NB
-    #     slab (see gen_idsva_so_body_frame_inner var layout), so dropping its tail keeps
-    #     every hot buffer below in place. This MUST match the per-tier launch smem bytes
-    #     (GRiDCodeGenerator.py: _idsva_bf_out - _idsva_bf_BC) or the kernel arena and the
-    #     launch disagree and the top slab reads OOB.
-    #   - tp_in_global (surgical tot rung): inner_temp - idsva_so_body_frame_tot_span. The tot
-    #     region sits just below BC; when it spills, BC slides down to fill it so the smem arena
-    #     shrinks by exactly that span. MUST match _constants_arena.py: _idsva_bf_out - _idsva_bf_TP.
-    #   - otherwise (PERF / global_output rungs): full inner_temp.
-    if s_temp_in_global:
-        smem_temp = 0
-    elif bc_in_global:
-        smem_temp = inner_temp - bc_slab
-    elif tp_in_global:
-        smem_temp = inner_temp - tp_slab
-    else:
-        smem_temp = inner_temp
+    smem_temp = 0 if s_temp_in_global else inner_temp - (bc_slab if bc_in_global else 0)
+    if not self.robot.floating_base and not s_temp_in_global:
+        # Xup uses the twelfth matrix slab during the forward sweep, even
+        # when later phases reuse its storage. Check before adding Xfixed.
+        if smem_temp < 12 * bc_slab:
+            raise ValueError("idsva_so body scratch does not cover Xup")
     self.gen_XImats_helpers_temp_shared_memory_code(smem_temp, extra_t_buffers = extra_t_buffers)
     # `d_temp_spill` is the typed view into d_workspace handed to the inner as its
     # `d_workspace` arg. The inner does the s_temp/BC repoint itself (inner-owns
-    # placement): whole-arena rung -> inner sets s_temp = d_temp_spill; surgical BC/t-p rung
-    # -> inner sets BC / t = d_temp_spill; floating shim -> gravity-Hessian uses it directly.
+    # placement): whole-arena rung -> inner sets s_temp = d_temp_spill; surgical BC rung
+    # -> inner sets BC = d_temp_spill; floating shim -> gravity-Hessian uses it directly.
     self.gen_add_code_line("T *d_temp_spill = nullptr; (void)d_temp_spill;")
-    needs_workspace = self.robot.floating_base or s_temp_in_global or bc_in_global or tp_in_global
+    needs_workspace = self.robot.floating_base or s_temp_in_global or bc_in_global
     if not needs_workspace:
         self.gen_add_code_line("(void)d_workspace;")
     if use_qdd_input:
@@ -2939,15 +2892,12 @@ def _emit_idsva_so_body_frame_kernel_body_for_flags(self, n, NUM_POS, use_qdd_in
         self.gen_add_code_line(f"T *s_q = s_q_qd_u; T *s_qd = &s_q_qd_u[{NUM_POS}]; T *s_qdd = &s_q_qd_u[{2*NUM_POS}];")
     bc_in_smem_expr = "false" if bc_in_global else "true"
     scratch_in_smem_expr = "false" if s_temp_in_global else "true"
-    # Only thread the 4th template arg when t/p actually spills, so every non-tp rung emits
-    # the same <T, SCRATCH, BC> instantiation it did before (Gate A: byte-identical default).
-    tp_in_smem_expr = "false" if tp_in_global else None
     so_off = "GRID_SO_WORKSPACE_TEMP_OFFSET_BYTES<T>()"
     ts_off = ("grid_workspace_slot()*GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>() + " + so_off) if not single_call_timing else so_off
 
     def _emit_spill_ptrs():
         # Whichever spill is active routes through d_temp_spill; the inner consumes it.
-        if self.robot.floating_base or bc_in_global or s_temp_in_global or tp_in_global:
+        if self.robot.floating_base or bc_in_global or s_temp_in_global:
             self.gen_add_code_line(gen_workspace_repoint_line("d_temp_spill", ts_off))
 
     if not single_call_timing:
@@ -2960,8 +2910,8 @@ def _emit_idsva_so_body_frame_kernel_body_for_flags(self, n, NUM_POS, use_qdd_in
         self.gen_add_code_line("// compute (the inner loads/updates XImats internally, after its scratch repoint)")
         if use_global_output:
             self.gen_add_code_line("// Write directly to RAM due to output tensor size")
-            self.gen_add_code_line(f"T *s_idsva_so = &d_idsva_so[k*{4*n**3}];")
-        self.gen_idsva_so_body_frame_inner_function_call({"d_f_ext_name": "(d_f_ext ? d_f_ext + static_cast<size_t>(k)*6*NUM_BODIES : nullptr)"}, bc_in_smem_expr = bc_in_smem_expr, scratch_in_smem_expr = scratch_in_smem_expr, tp_in_smem_expr = tp_in_smem_expr)
+            self.gen_add_code_line(f"T *s_idsva_so = &d_idsva_so[size_t(k)*{4*n**3}];")
+        self.gen_idsva_so_body_frame_inner_function_call({"d_f_ext_name": "(d_f_ext ? d_f_ext + static_cast<size_t>(k)*6*NUM_BODIES : nullptr)"}, bc_in_smem_expr = bc_in_smem_expr, scratch_in_smem_expr = scratch_in_smem_expr)
         self.gen_idsva_so_body_frame_public_dvdq_layout_repair()
         _emit_public_idsva_slabs(self)
         if not use_global_output: self.gen_kernel_save_result("idsva_so",str(4*n**3),stride=str(4*n**3))
@@ -2982,7 +2932,7 @@ def _emit_idsva_so_body_frame_kernel_body_for_flags(self, n, NUM_POS, use_qdd_in
         if use_global_output:
             self.gen_add_code_line("// Write directly to RAM due to output tensor size")
             self.gen_add_code_line("T *s_idsva_so = d_idsva_so;")
-        self.gen_idsva_so_body_frame_inner_function_call({"d_f_ext_name": "d_f_ext"}, bc_in_smem_expr = bc_in_smem_expr, scratch_in_smem_expr = scratch_in_smem_expr, tp_in_smem_expr = tp_in_smem_expr)
+        self.gen_idsva_so_body_frame_inner_function_call({"d_f_ext_name": "d_f_ext"}, bc_in_smem_expr = bc_in_smem_expr, scratch_in_smem_expr = scratch_in_smem_expr)
         self.gen_idsva_so_body_frame_public_dvdq_layout_repair()
         _emit_public_idsva_slabs(self)
         self.gen_add_end_control_flow()
@@ -3028,18 +2978,16 @@ def gen_idsva_so_body_frame_kernel(self, use_qdd_input = False, single_call_timi
     self.gen_add_code_line("__maxnreg__(64)")
     self.gen_add_code_line(func_def, True)
 
-    table = self._idsva_so_body_tier_table  # [(name, t_count, use_global_output, s_temp_in_global, bc_in_global, tp_in_global), ...]
     if not getattr(self, "idsva_so_body_frame_use_ladder", False):
         # Floating-base diagnostic path: single body, legacy gravity-shim spill.
         ugo = getattr(self, "idsva_so_body_frame_use_global_output", False)
         _emit_idsva_so_body_frame_kernel_body_for_flags(self, n, NUM_POS, use_qdd_input, single_call_timing,
-                                                             ugo, False, False, False)
+                                                             ugo, False, False)
     else:
         picks = self.idsva_so_body_frame_spill_tier_3way
         def _emit_idsva_so_body_body(pick):
-            _, _, ugo, stg, bcg, tpg = table[pick]
             _emit_idsva_so_body_frame_kernel_body_for_flags(self, n, NUM_POS, use_qdd_input, single_call_timing,
-                                                                 ugo, stg, bcg, tpg)
+                                                                 *self._idsva_so_body_tier_table[pick])
         self.gen_tier_dispatch(picks, _emit_idsva_so_body_body)
     self.gen_add_end_function()
 
@@ -3067,7 +3015,7 @@ def gen_idsva_so_body_frame_host(self, mode = 0):
         # start code with memory transfer
         self.gen_add_code_lines(["// start code with memory transfer", \
                                 "gpuErrchk(cudaMemcpyAsync(hd_data->d_q_qd_u,hd_data->h_q_qd_u,stride_q_qd*" + \
-                                ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));", \
+                                ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));", \
                                  "gpuErrchkKernel();"])
     self.gen_add_code_line("// then call the kernel")
     # (possible future perf: skip the qdd-dependent terms when qdd is identically
@@ -3080,25 +3028,19 @@ def gen_idsva_so_body_frame_host(self, mode = 0):
     # actual kernel work. Other algorithms (FD/ABA/etc.) already do this.
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code, kernel_errcheck=True)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"idsva_so\", IDSVA_SO_BODY_FRAME_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()));")
     if single_call_timing:
         self.gen_add_code_lines(func_call_code)
     else:
         # workspace-slot seam (modes 0/2): grid clamped to the arena slot count.
         self.gen_add_workspace_clamped_launch(func_call_code)
+    if not single_call_timing:
+        self.gen_add_code_line("gpuErrchkKernel();")
     if not compute_only:
         # then transfer memory back
         # sizeof(T) leads: SECOND_ORDER_TENSOR_SIZE*num_timesteps overflows int on big robots
         self.gen_add_code_lines(["// finally transfer the result back", \
                                  "gpuErrchk(cudaMemcpy(hd_data->h_idsva_so,hd_data->d_idsva_so,sizeof(T)*SECOND_ORDER_TENSOR_SIZE" + \
-                                    ("*num_timesteps" if not single_call_timing else "") + ",cudaMemcpyDeviceToHost));",
-                                 "gpuErrchkKernel();"])
-    else:
-        # compute_only path needs an explicit sync after the kernel launch
-        # so the caller's batch-timing loop captures actual kernel completion
-        # time (otherwise the async launch returns ~immediately and we
-        # measure ~launch-overhead per call regardless of N).
-        self.gen_add_code_line("gpuErrchkKernel();")
+                                    ("*num_timesteps" if not single_call_timing else "") + ",cudaMemcpyDeviceToHost));"])
 
     # finally report out timing if requested. Label format matches the
     # bench's `parse_grid_output` parser, which keys on "single call idsva_so_body_frame"
@@ -4876,7 +4818,7 @@ def _emit_idsva_so_world_frame_kernel_body_for_flags(self, n, NUM_POS, single_ca
             self.gen_add_code_line(gen_workspace_repoint_line("d_temp_spill", ts_off))
         _emit_mjx_input_and_scratch(ts_off)
         if use_global_output:
-            self.gen_add_code_line(f"T *s_idsva_so = &d_idsva_so[k*{4*n**3}];")
+            self.gen_add_code_line(f"T *s_idsva_so = &d_idsva_so[size_t(k)*{4*n**3}];")
         self.gen_idsva_so_world_frame_inner_function_call(scratch_in_smem_expr, cold_in_smem_expr, mjx_expr, force_expr="(d_f_ext ? d_f_ext + static_cast<size_t>(k)*6*NUM_BODIES : nullptr)")
         _emit_public_idsva_slabs(self)
         if not use_global_output:
@@ -4966,7 +4908,7 @@ def gen_idsva_so_world_frame_host(self, mode = 0):
     if not compute_only:
         self.gen_add_code_lines([
             "// start code with memory transfer",
-            "gpuErrchk(cudaMemcpyAsync(hd_data->d_q_qd_u,hd_data->h_q_qd_u,stride_q_qd*" + ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));",
+            "gpuErrchk(cudaMemcpyAsync(hd_data->d_q_qd_u,hd_data->h_q_qd_u,stride_q_qd*" + ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));",
             "gpuErrchkKernel();",
         ])
     self.gen_add_code_line("// then call the kernel")
@@ -4977,21 +4919,19 @@ def gen_idsva_so_world_frame_host(self, mode = 0):
     # kernel-completion time (not just async-launch overhead).
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code, kernel_errcheck=True)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"idsva_so_world_frame\", IDSVA_SO_WORLD_FRAME_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()));")
     if single_call_timing:
         self.gen_add_code_lines(func_call_code)
     else:
         # workspace-slot seam (modes 0/2) — see gen_idsva_so_body_frame_host.
         self.gen_add_workspace_clamped_launch(func_call_code)
+    if not single_call_timing:
+        self.gen_add_code_line("gpuErrchkKernel();")
     if not compute_only:
         # sizeof(T) leads: SECOND_ORDER_TENSOR_SIZE*num_timesteps overflows int on big robots
         self.gen_add_code_lines([
             "// finally transfer the result back",
             "gpuErrchk(cudaMemcpy(hd_data->h_idsva_so,hd_data->d_idsva_so,sizeof(T)*SECOND_ORDER_TENSOR_SIZE" + ("*num_timesteps" if not single_call_timing else "") + ",cudaMemcpyDeviceToHost));",
-            "gpuErrchkKernel();",
         ])
-    else:
-        self.gen_add_code_line("gpuErrchkKernel();")
     # Label kept distinct from the original IDSVA_SO so a future bench
     # that times both can keep them separate. The parser doesn't know
     # this label today; if/when the bench wires it up, add a
@@ -5102,7 +5042,7 @@ def gen_idsva_so_dispatcher_host(self, mode = 0):
     frame_suffix = "world_frame" if _idsva_so_use_world_frame(self) else "body_frame"
     smem_macro = f"IDSVA_SO_{frame_suffix.upper()}_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()"
 
-    host = HostSpec("idsva_so")
+    host = HostSpec(f"idsva_so_{frame_suffix}", name="idsva_so")
 
     self.gen_add_func_doc(
         f"Dispatching IDSVA-SO wrapper (forwards to {frame_suffix} at codegen time)",
@@ -5145,7 +5085,6 @@ def gen_idsva_so_dispatcher_host(self, mode = 0):
             "gpuErrchkKernel();",
         ])
         self.gen_add_code_line("// then call the kernel")
-        self.gen_add_code_line(f"gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"idsva_so\", {smem_macro}));")
         self.gen_add_code_line("struct timespec start, end; clock_gettime(CLOCK_MONOTONIC,&start);")
         self.gen_add_code_line(
             f"{kernel_tmpl}<<<block_dimms,thread_dimms,{smem_macro}>>>(hd_data->d_idsva_so,{kernel_workspace_arg}hd_data->d_q_qd_u,stride_q_qd,d_robotModel,d_f_ext,gravity,num_timesteps);"
@@ -5170,10 +5109,11 @@ def gen_idsva_so_dispatcher_host(self, mode = 0):
         forward_args = "hd_data, d_robotModel, d_f_ext, gravity, num_timesteps, block_dimms, thread_dimms"
         if not compute_only:
             forward_args += ", streams"
-        # forward MUJOCO_OUTPUT + RESOURCE_TIER to the underlying host wrapper
-        # (world_frame is <T, KIND, MUJOCO_OUTPUT, RESOURCE_TIER>; body_frame is
-        # <T, KIND, RESOURCE_TIER>).
-        target_tmpl = "<T, KIND, MUJOCO_OUTPUT, RESOURCE_TIER>" if mjx_disp else "<T, KIND, RESOURCE_TIER>"
+        # forward MUJOCO_OUTPUT + RESOURCE_TIER to the underlying host wrapper, which has the
+        # flag wherever this one has it (<T, KIND, MUJOCO_OUTPUT, RESOURCE_TIER>, else
+        # <T, KIND, RESOURCE_TIER>). Keyed on mjx_disp, a robot with a mimic joint passed its
+        # tier in the place of the callee's flag.
+        target_tmpl = "<T, KIND, MUJOCO_OUTPUT, RESOURCE_TIER>" if host_declares_mujoco(self, mjx_disp) else "<T, KIND, RESOURCE_TIER>"
         self.gen_add_code_line(f"{target}{target_tmpl}({forward_args});")
     self.gen_add_end_function()
 

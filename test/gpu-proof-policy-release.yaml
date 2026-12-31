@@ -31,6 +31,8 @@ required_fingerprint_paths:
   - _build_resources.py
   - MANIFEST.in
   - tools/check_installed_package.py
+  - tools/check_import_origin.py
+  - tools/loaded_origin.py
   - tools/check_installed_numerics.py
   - examples/first_result_iiwa14.py
   - examples/first_result_go2.py
@@ -66,6 +68,7 @@ required_fingerprint_paths:
   - test/diagnostics/branched_clearance.cu
   - test/conftest.py
   - test/helpers.py
+  - test/index_width.py
   - test/test_model_descriptor.py
   - test/test_manifold_conventions.py
   - test/ee_constant_slot_warnings.py
@@ -90,6 +93,8 @@ required_fingerprint_paths:
   - test/receipt_cache_counts.py
   - test/build_ledger.py
   - test/test_armature_mixed_spherical.py
+  - test/mujoco_tangent.py
+  - test/slot_sweep
   - test/host_memory.py
   - test/gpu-proof-policy-provisional.yaml
   - test/gpu-proof-provisional-smoke.txt

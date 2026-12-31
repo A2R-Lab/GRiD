@@ -59,7 +59,7 @@ def test_numpy_rejects_zero_batch_and_shape_faults(iiwa):
     # a per-sample 1D input is a documented convenience (batch of one, 1D result)
     assert iiwa.forward_dynamics(q[0], qd[0], u[0]).shape == (iiwa.nq,)
     big = np.zeros((MAX_BATCH + 1, iiwa.nq), np.float32)
-    with pytest.raises((ValueError, RuntimeError), match="max_batch"):
+    with pytest.raises(ValueError, match="max_batch"):
         iiwa.forward_dynamics(big, big, big)
 
 
@@ -93,11 +93,20 @@ def test_numpy_broadcasts_one_shared_force_and_refuses_the_padded_width(iiwa, go
 
 # ─── torch ───────────────────────────────────────────────────────────────────
 
+def _check_world_controls(handle, q, qd, u, load):
+    for bad in (u[:1], u[:, :1]):
+        with pytest.raises(ValueError, match="u must have shape"):
+            handle.mujoco.forward_dynamics(q, qd, bad, f_ext=load)
+        with pytest.raises(ValueError, match="u must have shape"):
+            handle.mujoco.integrator(q, qd, bad, 0.01, f_ext=load)
+
+
 def test_torch_native_checks(iiwa):
     torch = pytest.importorskip("torch")
     import grid_rbd.torch as gt
     tv = gt.TorchRobotHandle(iiwa, _cache_key(iiwa), iiwa._so_path)
     q, qd, u = (torch.as_tensor(x, device="cuda") for x in _state(iiwa))
+    _check_world_controls(tv, q, qd, u, q.new_zeros((1, 6 * iiwa.num_bodies)))
     with pytest.raises(RuntimeError, match="batch must be >= 1"):
         tv.forward_dynamics(q[:0], qd[:0], u[:0])
     with pytest.raises(RuntimeError, match="must equal the leading operand's batch"):
@@ -124,6 +133,7 @@ def test_jax_python_checks(iiwa, go2):
     import jax.numpy as jnp, grid_rbd.jax as gj
     jv = gj.JaxRobotHandle(iiwa, _cache_key(iiwa), iiwa._so_path)
     q, qd, u = (jnp.asarray(x) for x in _state(iiwa))
+    _check_world_controls(jv, q, qd, u, jnp.zeros((1, 6 * iiwa.num_bodies)))
     with pytest.raises(ValueError, match="batch"):
         jv.forward_dynamics(q, qd[:3], u)
     with pytest.raises(ValueError, match="must be"):
@@ -211,5 +221,5 @@ def test_tool_wrench_and_runtime_target_are_validated(iiwa, plant):
     # the native runtime-EE target range check (Python resolves joint NAMES, so the
     # pybind runner is the boundary a bad id can reach) — on the full artifact
     qf = np.zeros((4, plant.nq), np.float32)
-    with pytest.raises(RuntimeError, match="rc=1"):
+    with pytest.raises(RuntimeError, match="target_jid must be a joint id from 0 to"):
         plant._runner.end_effector_pose_runtime(qf, 99, np.zeros(16, np.float32))

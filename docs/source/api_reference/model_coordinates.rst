@@ -57,6 +57,26 @@ exactly. ``configuration_layout`` is a view of these blocks sorted by q
 start. The Python property ``num_joints`` equals ``nq``. ``joint_names`` is
 indexed by effective joint ID, not by q or v slot.
 
+``joint_names`` and ``configuration_layout`` are members of the NumPy handle.
+A JAX or PyTorch handle ``h`` gives the same information through its
+descriptor. ``capabilities()`` is a member of every handle and describes the
+build that handle holds:
+
+.. code-block:: python
+
+   joints = h.model_descriptor["joints"]
+   names = [j["name"] for j in joints]                       # by joint ID
+   blocks = [(j["name"], j["q_start"], j["local_nq"]) for j in joints]
+   built = h.capabilities()["minv"]["built"]                 # this handle's build
+
+Do not look a handle up again by name to inspect it.
+``grid_rbd.get_robot(h.name)`` reads the default cache directory, where the
+name can be missing or can mean another build, and it applies the NumPy launch
+profile to the runtime context that ``h`` uses. A key of the result is a native
+operation of the build. A few are not methods of every handle
+(:ref:`python-backend-interfaces`), and ``built`` says nothing about
+differentiability.
+
 .. list-table:: Local parameterizations
    :header-rows: 1
 
@@ -95,6 +115,20 @@ Limits are attached to each effective joint. Null means no finite bound,
 not zero. A continuous joint has no position interval, and no box is
 invented for a quaternion. Ownership and effort bounds do not define a
 control dimension, a transmission or an underactuation policy.
+
+Comparing imported models
+-------------------------
+
+For MuJoCo 3.9.0 URDF comparisons, set ``fusestatic="false"`` on the
+MuJoCo compiler element to retain fixed links. With default fusion, some
+rotated inertias produced different link offsets in our comparisons,
+including on ``fr3`` and ``g1``. Check masses, centres of mass and frames
+before comparing accelerations.
+
+The bundled URDF parser rounds spatial inertia entries within ``1e-10``
+of zero to zero before code generation. This affects ten small finger
+inertias on ``h2_plus`` even in a float64 build. Check the parsed model
+against the original description when these terms matter.
 
 Transforms and frames
 ---------------------
@@ -169,6 +203,8 @@ With ``runtime_transform=True``, placements describe the nominal baked model,
 not current mutable origin parameters. The static composer refuses such models.
 Existing runtime-transform operations remain available through their own APIs.
 
+.. _prepared-artifacts:
+
 Identity and prepared deployment
 --------------------------------
 
@@ -195,6 +231,19 @@ The exact tag forms are ``["null"]``, ``["bool", value]``,
 ``["map", [[key, encoded_value], ...]]``. A map's keys remain plain strings;
 its values are recursively tagged. The top-level digest field alone is omitted.
 
+.. code-block:: python
+
+   from grid_rbd import describe_model, build_artifact, load_artifact
+
+   model = describe_model("robot.urdf")
+   art = build_artifact("myapp", "robot", "robot.urdf",
+                        sources=["kernel.cu"],
+                        algorithm_list=["end_effector_pose"],
+                        expected_descriptor_id=model["descriptor_id"])
+   # later, without a compiler or the URDF:
+   art = load_artifact("myapp", "robot",
+                       expected_descriptor_id=model["descriptor_id"])
+
 ``build_artifact(..., expected_descriptor_id=model["descriptor_id"])`` checks
 a previously inspected model on cold and reused builds. The returned
 ``ConsumerArtifact.model_descriptor`` is validated metadata. Prepared
@@ -202,6 +251,38 @@ a previously inspected model on cold and reused builds. The returned
 its generated-header representation, and the header/binary hashes without
 reading the original source or invoking a compiler. These are consistency
 checks, not authentication against an attacker replacing all files and hashes.
+
+``build_artifact`` reuses a stored entry only if the entry records the same
+request, compile options, compiler and devices, and its files have the recorded
+digests. An entry is found by the content of the headers GRiD ships, so another
+installation of the same GRiD version reuses it, wherever it is installed.
+Consumer source and include paths are build inputs. Keep those paths stable
+when rebuilding. For deployment, stop readers, replace the complete store
+and restart readers. ``force_rebuild=True`` replaces an entry.
+
+* The checks find stale, damaged and copied files. They do not find an artifact
+  that was replaced and whose digest was rewritten in the record to match.
+* A forced rebuild replaces an entry in place. A process that kept the path of
+  the earlier build finds the new files there.
+
+``list_artifacts(consumer, compatibility=True)`` adds a ``"compatibility"``
+record to each entry, from the records in the store alone. It loads nothing,
+reads no file contents and probes no device.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 76
+
+   * - ``"verdict"``
+     - Meaning
+   * - ``"incompatible"``
+     - ``load_artifact`` would refuse the entry; ``"reasons"`` says why.
+   * - ``"compatible"``
+     - Every check that was made passed. ``"not_checked"`` names the others: always
+       the file contents, and the device unless you pass ``cuda_arch=``. It is not
+       a promise that the load succeeds.
+   * - ``"unchecked"``
+     - The records could not be read.
 
 Consumer artifact schema 2 requires this association. Rebuild an older
 prepared artifact; do not copy a new descriptor onto an old binary.

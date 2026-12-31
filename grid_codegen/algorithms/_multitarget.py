@@ -488,9 +488,9 @@ def _gen_mt_kernel(self, name, out_size, doc, out_doc, ws_doc, single_call_timin
         self.gen_kernel_load_inputs("q", str(n_pos))
         self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
-        self.gen_anti_licm_input_reload("q", str(n_pos), feedback_from=name)
+        self.gen_anti_licm_input_reload("q", str(n_pos), feedback_from=name, feedback_count=out_size)
         self.gen_add_code_line(name + "_device<T, RESOURCE_TIER>(" + s_out + ", s_q, d_robotModel);")
-        self.gen_anti_licm_output_write(name)
+        self.gen_anti_licm_output_write(name, out_size)
         self.gen_add_end_control_flow()
         self.gen_kernel_save_result(name, str(out_size))
     self.gen_add_end_control_flow()
@@ -499,16 +499,16 @@ def _gen_mt_kernel(self, name, out_size, doc, out_doc, ws_doc, single_call_timin
         self.gen_add_parallel_loop("k", "NUM_TIMESTEPS", block_level=True)
         self.gen_kernel_load_inputs("q", str(n_pos), stride="stride_q")
         self.gen_add_code_line("// compute straight into this timestep's output slab")
-        self.gen_add_code_line(name + "_device<T, RESOURCE_TIER>(&" + d_out + "[k*" + str(out_size) + "], s_q, d_robotModel, " + _mt_kernel_workspace_expr() + ");")
+        self.gen_add_code_line(name + "_device<T, RESOURCE_TIER>(&" + d_out + "[size_t(k)*" + str(out_size) + "], s_q, d_robotModel, " + _mt_kernel_workspace_expr() + ");")
         self.gen_add_sync()
         self.gen_add_end_control_flow()
     else:
         self.gen_kernel_load_inputs("q", str(n_pos))
         self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
-        self.gen_anti_licm_input_reload("q", str(n_pos), feedback_from=name)
+        self.gen_anti_licm_input_reload("q", str(n_pos), feedback_from=name, feedback_count=out_size)
         self.gen_add_code_line(name + "_device<T, RESOURCE_TIER>(" + d_out + ", s_q, d_robotModel, " + _mt_kernel_workspace_expr() + ");")
-        self.gen_anti_licm_output_write(name, load_from_name=d_out)
+        self.gen_anti_licm_output_write(name, out_size, load_from_name=d_out)
         self.gen_add_end_control_flow()
     self.gen_add_end_control_flow()
     self.gen_add_end_function()
@@ -542,7 +542,6 @@ def _gen_mt_host(self, name, doc, out_size_expr, mode):
     func_call_code = [func_call_mem_adjust, func_call_mem_adjust2, "gpuErrchkKernel();"]
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"" + name + "\", " + macro + "));")
     # Spill tiers index d_workspace per BLOCK slot -> clamp the launch grid to
     # the slot count (no-op in the memory-comfortable default).
     self.gen_add_workspace_clamped_launch(func_call_code)

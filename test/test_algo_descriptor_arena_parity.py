@@ -92,6 +92,9 @@ _RT_RESERVING_FULL_KEYS = frozenset({
     # dY/dx (2026-09-17) composes inverse_dynamics_gradient_inner on top of the RNEA
     # sweep, so its full arena carries the same rt_xfixed band (`c.rt` in its ladder).
     "inverse_dynamics_regressor_gradient",
+    # osc_inertia_device loads XImats for its Minv, and its kernel carves the rt_xfixed band:
+    # the launch was 36*NJ scalars short of that layout at every tier (shared_memory_rules).
+    "osc_inertia",
 })
 
 

@@ -1,7 +1,7 @@
 from grid_codegen.helpers._call_arguments import call_arguments, ordered_arguments
 from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
 from grid_codegen.kernel_sigs import HostSpec, kernel_definition
-from grid_codegen.helpers._code_generation_helpers import _gen_mjx_build_R_lines, gen_launch_pair, gen_emit_host_result_transfer, gen_workspace_cast_expr, gen_workspace_repoint_line, host_mode_flags, host_q_qd_input_transfer_lines, host_std_func_params, wrap_host_single_call_timing
+from grid_codegen.helpers._code_generation_helpers import _no_licm_barrier, _gen_mjx_build_R_lines, gen_launch_pair, gen_emit_host_result_transfer, gen_workspace_cast_expr, gen_workspace_repoint_line, host_mode_flags, host_q_qd_input_transfer_lines, host_std_func_params, wrap_host_single_call_timing
 
 
 from grid_codegen.helpers._topology_helpers import _jd_alpha_fold
@@ -39,18 +39,23 @@ def _idg_damping_diag_cpp(self, n):
     sign model the Coulomb term therefore contributes to dc_dq, nowhere else).
     The floating root carries no damping (skipped).
 
-    EMITTED ONLY when USE_JOINT_DYNAMICS is enabled AND the robot declares
+    A runtime_joint_dynamics build emits the diagonal for EVERY velocity slot
+    (_jd_runtime), reading the table. A baked build emits it ONLY when
+    USE_JOINT_DYNAMICS is enabled AND the robot declares
     nonzero damping. With the flag off (the DEFAULT) this is a pure no-op, so
     every robot stays byte-identical to the historical emit (Gate-A). This sits
     PAST the serial/mimic/spherical/branched extraction forks and operates on
     the FINAL s_dc_du regardless of extraction path.
     """
-    if not getattr(self, "USE_JOINT_DYNAMICS", False):
+    RUNTIME = self._jd_runtime()
+    USE = bool(getattr(self, "USE_JOINT_DYNAMICS", False))
+    if not (USE or RUNTIME):
         return
     TANH = self._jd_tanh_active()
     HAS_VARIABLE = self.robot_has_variable_couplings()
-    if not (self.robot.robot_has_joint_damping() or TANH
-            or (HAS_VARIABLE and self.robot.robot_has_joint_friction())):
+    HAS_FRIC = self.robot.robot_has_joint_friction()
+    if not (RUNTIME or self.robot.robot_has_joint_damping() or TANH
+            or (HAS_VARIABLE and HAS_FRIC)):
         return
     HAS_MIMIC = self.robot_has_mimic_joints()
     HAS_DAMP = self.robot.robot_has_joint_damping()
@@ -62,11 +67,13 @@ def _idg_damping_diag_cpp(self, n):
     # the second diagonal term.
     diag = {}
     fdiag = {}
-    for jid in range(self.robot.get_num_joints()):
+    # The URDF values enter only with USE_JOINT_DYNAMICS (a runtime table without
+    # it starts at zero: _joint_dynamics_folded_by_vslot).
+    for jid in (range(self.robot.get_num_joints()) if USE else ()):
         if fb and jid == 0:
-            continue  # floating root carries no damping
+            continue  # the URDF gives the floating root no damping
         b = float(self.robot.get_damping_by_id(jid)) if HAS_DAMP else 0.0
-        fr = float(self.robot.get_friction_by_id(jid)) if (TANH or HAS_VARIABLE) else 0.0
+        fr = float(self.robot.get_friction_by_id(jid)) if (HAS_FRIC and (TANH or HAS_VARIABLE)) else 0.0
         if b == 0.0 and fr == 0.0:
             continue
         if HAS_MIMIC:
@@ -87,11 +94,11 @@ def _idg_damping_diag_cpp(self, n):
             diag[vs] = diag.get(vs, 0.0) + b_fold
         if fr != 0.0:
             fdiag[vs] = fdiag.get(vs, 0.0) + f_fold
-    if not (diag or fdiag or variable):
+    if not (diag or fdiag or variable or RUNTIME):
         return
     if variable:
         _idg_variable_fold_terms_cpp(self, n, variable, TANH)
-    if not (diag or fdiag):
+    if not (diag or fdiag or RUNTIME):
         return
     self.gen_add_code_line("//")
     if TANH:
@@ -100,13 +107,29 @@ def _idg_damping_diag_cpp(self, n):
         self.gen_add_code_line("// joint-local viscous damping gradient: dc_dqd diagonal += damping (friction -> 0)")
     self.gen_add_code_line("//")
     self.gen_add_sync()
-    # one thread per damped v-slot (parallel; each writes a distinct diagonal cell)
-    slots = sorted(set(diag.keys()) | set(fdiag.keys()))
-    RUNTIME = getattr(self, "runtime_joint_dynamics", False)
-    w_vslot = self.get_friction_width_baked() if TANH else None
+    # one thread per damped v-slot (parallel; each writes a distinct diagonal cell).
+    # A runtime table is read on EVERY slot: the setter can write where the URDF has
+    # no value. A slot's URDF-nonzero terms keep the baked statement, so an untouched
+    # table reproduces the baked build bit for bit; the rest is added in a statement
+    # of its own, an exact zero until the table is written.
     nv = self.robot.get_num_vel()
+    slots = list(range(nv)) if RUNTIME else sorted(set(diag.keys()) | set(fdiag.keys()))
+    w_vslot = self.get_friction_width_baked() if TANH else None
     self.gen_add_parallel_loop("ind", str(len(slots)))
     for k, vs in enumerate(slots):
+        if RUNTIME and vs not in diag and vs not in fdiag:
+            cell = n * n + n * vs + vs
+            guard = ("if (ind == " + str(k) + ") " if len(slots) > 1 else "")
+            d_expr = "d_robotModel->d_joint_dynamics_params[" + str(vs) + "]"
+            if TANH:
+                f_expr = "d_robotModel->d_joint_dynamics_params[" + str(nv + vs) + "]"
+                w_expr = "d_robotModel->d_joint_dynamics_params[" + str(2 * nv + vs) + "]"
+                self.gen_add_code_line(guard + "{ T th = tanh(s_qd[" + str(vs) + "] / " + w_expr + "); "
+                                       + "s_dc_du[" + str(cell) + "] += " + d_expr + " + (" + f_expr + " / " + w_expr
+                                       + ") * (static_cast<T>(1) - th * th); }")
+            else:
+                self.gen_add_code_line(guard + "s_dc_du[" + str(cell) + "] += " + d_expr + ";")
+            continue
         # diagonal cell of the dc_dqd half: base nv*nv, col vs, row vs
         cell = n * n + n * vs + vs
         if RUNTIME:
@@ -135,6 +158,14 @@ def _idg_damping_diag_cpp(self, n):
                                    + ") * (static_cast<T>(1) - th * th); }")
         else:
             self.gen_add_code_line(guard + "s_dc_du[" + str(cell) + "] += " + rhs + ";")
+            if RUNTIME and TANH:
+                # a slot with URDF damping and no URDF friction: the slope of the
+                # friction the setter can put there
+                f_expr = "d_robotModel->d_joint_dynamics_params[" + str(nv + vs) + "]"
+                w_expr = "d_robotModel->d_joint_dynamics_params[" + str(2 * nv + vs) + "]"
+                self.gen_add_code_line(guard + "{ T th = tanh(s_qd[" + str(vs) + "] / " + w_expr + "); "
+                                       + "s_dc_du[" + str(cell) + "] += (" + f_expr + " / " + w_expr
+                                       + ") * (static_cast<T>(1) - th * th); }")
     self.gen_add_end_control_flow()
     self.gen_add_sync()
 
@@ -955,7 +986,8 @@ def gen_inverse_dynamics_gradient_inner(self):
     # since all temps are done re-use one in practice
     self.gen_add_code_line("// At the same time compute the last temp var: -X^T * mx(f)")
     self.gen_add_code_line("// use Mx(Xv) temp memory as those values are no longer needed")
-    self.gen_add_parallel_loop("ind",str(6*n))
+    # one entry per body: a floating base has five more velocities than bodies
+    self.gen_add_parallel_loop("ind",str(6*NJ))
     if self.robot.floating_base: 
         self.gen_add_code_line("int XTcol = ind % 6; int jid = ind / 6; int dof_id6 = (jid+5)*6; int jid6 = jid*6;")
         self.gen_add_code_line("s_temp[" + str(Offset_MxXv) + " + ind] = -dot_prod<T,6,1,1>(" + \
@@ -1378,7 +1410,9 @@ def _emit_inverse_dynamics_gradient_mjx_output(self, use_qdd_input):
         updated_var_names = dict(
             s_M_name = "(s_temp + " + str(M_off) + ")",
             s_temp_name = "(s_temp + " + str(crba_scr_off) + ")",
-            d_workspace_name = "nullptr"),
+            # crba_inner takes its scratch from here when SCRATCH_IN_SMEM is false,
+            # and s_temp is already the workspace pool then
+            d_workspace_name = "(s_temp + " + str(crba_scr_off) + ")"),
         temp_in_smem_expr = "SCRATCH_IN_SMEM")
     self.gen_add_sync()
     # 2) The assembly itself — PARALLELIZED across the block (was single-thread;
@@ -1745,16 +1779,22 @@ def _emit_inverse_dynamics_gradient_kernel_body_for_flags(self, NUM_POS, n, use_
             self.gen_kernel_load_inputs("q_qd",str(n + NUM_POS))
         if use_selective_spill:
             self.gen_add_code_line(gen_workspace_repoint_line("d_temp_spill"))
+        def convert_inputs():
+            if mjx_kernel:
+                self.gen_add_code_line("if constexpr (MUJOCO_OUTPUT) {", True)
+                self.gen_mjx_input_convert(q_name="s_q", qd_name="s_qd", qdd_name="s_qdd")
+                self.gen_add_end_control_flow()
+        if _no_licm_barrier():
+            convert_inputs()  # the repetitions reload nothing, so once
         self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
         if use_qdd_input:
-            self.gen_anti_licm_input_reload("q_qd",str(n + NUM_POS),"qdd",str(n),feedback_from="dc_du")
+            self.gen_anti_licm_input_reload("q_qd",str(n + NUM_POS),"qdd",str(n),feedback_from="dc_du", feedback_count=n*2*n)
         else:
-            self.gen_anti_licm_input_reload("q_qd",str(n + NUM_POS),feedback_from="dc_du")
+            self.gen_anti_licm_input_reload("q_qd",str(n + NUM_POS),feedback_from="dc_du", feedback_count=n*2*n)
+        if not _no_licm_barrier():
+            convert_inputs()  # each repetition has just reloaded the caller's inputs
         # device owns s_temp placement (whole-pool global path = SCRATCH_IN_SMEM=false).
-        # Single-timing forwards MUJOCO_OUTPUT (perf only; the input-convert is
-        # omitted here — the anti-LICM loop reloads raw inputs each rep, so a one-
-        # shot convert would not apply; correctness is validated via the full kernel).
         self.gen_inverse_dynamics_gradient_device_function_call(
             use_qdd_input,
             scratch_in_smem_expr = ("false" if use_global_temp else "true"),
@@ -1762,7 +1802,7 @@ def _emit_inverse_dynamics_gradient_kernel_body_for_flags(self, NUM_POS, n, use_
             d_workspace_pool_name = (gen_workspace_cast_expr() if use_global_temp else "nullptr"),
             d_temp_spill_name = ("d_temp_spill" if use_selective_spill else "nullptr"),
             mujoco_output_expr = ("MUJOCO_OUTPUT" if mjx_kernel else None))
-        self.gen_anti_licm_output_write("dc_du")
+        self.gen_anti_licm_output_write("dc_du", n*2*n)
         self.gen_add_end_control_flow()
         self.gen_kernel_save_result("dc_du",str(n*2*n))
 
@@ -1817,14 +1857,18 @@ def gen_inverse_dynamics_gradient_host(self, mode = 0):
     # then generate the code
     self.gen_add_func_doc("Compute the RNEA (Recursive Newton-Euler Algorithm)",\
                           func_notes,func_params,None)
-    # MUJOCO_OUTPUT (floating + non-mimic/skew) host template flag: forwarded ONLY
-    # to the with-qdd kernel launch (the mjx-capable overload). Added LAST so
-    # existing positional template args are unaffected; default false -> byte-
-    # identical. The qdd=0 launch never carries it (mjx needs the with-qdd surface).
+    # MUJOCO_OUTPUT host template flag, between KIND and RESOURCE_TIER on every floating
+    # robot. Where the kernels convert (no mimic joint, skew axis or ball joint) it is
+    # forwarded ONLY to the with-qdd kernel launch (the mjx-capable overload); default
+    # false -> byte-identical. The qdd=0 launch cannot serve it (a zero qacc is not a zero
+    # Pinocchio acceleration), so the flag without USE_QDD_FLAG does not compile. Elsewhere
+    # the wrapper declares the flag and refuses it (gen_host_wrapper_head).
     mjx_host = (self.robot.floating_base
                 and not (self.robot_has_mimic_joints() or self.robot.robot_has_skew_axis() or self.robot.robot_has_spherical()))
     gen_host_wrapper(self, host, single_call_timing, compute_only,
-        mujoco=mjx_host, extra_tparams='bool USE_QDD_FLAG = false, ')
+        mujoco=mjx_host, extra_tparams='bool USE_QDD_FLAG = false, ', mujoco_needs=("USE_QDD_FLAG",
+            "MUJOCO_OUTPUT needs USE_QDD_FLAG=true and the acceleration in h_qdd (d_qdd for _compute_only). "
+            "Zeros there are a zero qacc, which is not a zero Pinocchio acceleration."))
     func_call_start = "inverse_dynamics_gradient_kernel<T, RESOURCE_TIER><<<block_dimms,thread_dimms,INVERSE_DYNAMICS_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_dc_du,hd_data->d_workspace,hd_data->d_q_qd,stride_q_qd,"
     # the with-qdd launch is the mjx-capable overload: name the tier positionally
     # to reach the trailing MUJOCO_OUTPUT flag.
@@ -1838,7 +1882,7 @@ def gen_inverse_dynamics_gradient_host(self, mode = 0):
         # start code with memory transfer
         self.gen_add_code_lines(host_q_qd_input_transfer_lines(single_call_timing) + \
                                 ["if (USE_QDD_FLAG) {gpuErrchk(cudaMemcpyAsync(hd_data->d_qdd,hd_data->h_qdd,NUM_JOINTS*" + \
-                                    ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[1]));}", \
+                                    ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[1]));}", \
                                  "gpuErrchkKernel();"])
     else:
         self.gen_add_code_line("int stride_q_qd = USE_COMPRESSED_MEM ? 2*NUM_JOINTS: 3*NUM_JOINTS;")
@@ -1856,7 +1900,6 @@ def gen_inverse_dynamics_gradient_host(self, mode = 0):
     # wrap function call in timing (if needed)
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"inverse_dynamics_gradient\", INVERSE_DYNAMICS_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()));")
     if not single_call_timing:
         self.gen_add_workspace_slot_count()
     workspace_bytes = "GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()" if single_call_timing else "GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()*static_cast<size_t>(_grid_ws_n)"

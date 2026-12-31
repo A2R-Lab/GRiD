@@ -70,6 +70,8 @@ jobs:
         run: python test/receipt_integrity.py --verify-all
 
   cpu-lane:
+    # Keep the required status names stable when the framework matrix expands.
+    name: cpu-lane (${{ matrix.python }}${{ matrix.frameworks && ', frameworks' || '' }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -77,6 +79,10 @@ jobs:
         # The receipt is recorded on 3.12; the lane also runs on the oldest and
         # the newest interpreter the wheels are built for (2026-10-15).
         python: ['3.10', '3.12', '3.13']
+        frameworks: [false]
+        include:
+          - python: '3.12'
+            frameworks: true
     steps:
       - uses: actions/checkout@v4
         with:
@@ -103,16 +109,43 @@ jobs:
           # cmeel-tinyxml2 11 ships libtinyxml2.so.11; pin 3.9 links .so.10.
           pip install "pin<4" cmeel-eigen "cmeel-urdfdom<5" "cmeel-tinyxml2<11"
 
+      - name: Install and verify CPU frameworks
+        if: matrix.frameworks
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install "jax[cpu]"
+          python -c "import jax, torch; print(jax.__version__, torch.__version__)"
+
       - name: Run CPU-only lane
         env:
           GRID_CPU_JUNIT: ${{ runner.temp }}/cpu.xml
         run: make test-cpu PY=python
 
+      - name: Require framework test coverage
+        if: matrix.frameworks
+        run: |
+          python - "$RUNNER_TEMP/cpu.xml" <<'PY'
+          import collections, sys, xml.etree.ElementTree as ET
+          expected = dict(second_derivative_pairs=649, host_composed_inputs=39, params_shape_validation=35,
+                          frame_argument_validation=108, torch_missing_operator_message=2,
+                          torch_second_differentiation=14, jax_backend_guard=2, error_messages=28,
+                          mujoco_convention_q_only_methods=21, mujoco_view_convention_methods=29,
+                          planar_root_cpu=25, register_forwarding=9)
+          passed = collections.defaultdict(set)
+          for case in ET.parse(sys.argv[1]).iter("testcase"):
+              if all(case.find(tag) is None for tag in ("error", "failure", "skipped")):
+                  passed[case.get("classname").split(".")[-1]].add(case.get("name"))
+          for module, minimum in expected.items():
+              count = len(passed["test_" + module])
+              if count < minimum:
+                  sys.exit(f"{module} only passed {count} of {minimum} required cases")
+          PY
+
       - name: Save CPU test results
         if: success() || failure()
         uses: actions/upload-artifact@v4
         with:
-          name: cpu-results-${{ matrix.python }}
+          name: cpu-results-${{ matrix.python }}-frameworks-${{ matrix.frameworks }}
           path: ${{ runner.temp }}/cpu.xml
           retention-days: 7
           if-no-files-found: error

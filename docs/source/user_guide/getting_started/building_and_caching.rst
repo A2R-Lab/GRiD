@@ -57,8 +57,10 @@ physics, use ``load_robot`` or ``register_robot`` with the source again.
    print(plan["code_options"]["launch_config_robot"])
 
 This CPU preview assumes an SM 120 GPU. Set the target architecture to
-match your deployment. If a build fails, open ``robot.build.log`` at the
-path in the build notice. Use ``list_registered()`` to inspect named builds.
+match your deployment. A failed build stores nothing: the exception carries the
+compiler output (:doc:`troubleshooting`). ``robot.build.log`` is kept for
+builds that succeed; while a build runs it is in a temporary directory that the
+build notice names. Use ``list_registered()`` to inspect named builds.
 
 .. list-table::
    :header-rows: 1
@@ -69,9 +71,12 @@ path in the build notice. Use ``list_registered()`` to inspect named builds.
    * - ``RobotNotRegisteredError``
      - The name is absent.
    * - ``StaleRobotError``
-     - The record is missing or the build has incompatible numerics, wrapper,
-       framework ABI or GPU architecture. Run ``register_robot`` or ``precompile``
-       again with the original source and options.
+     - The record is missing, the build has incompatible numerics, wrapper,
+       framework ABI or GPU architecture, ``robot.so`` does not match its
+       recorded digest, or the library and its ``meta.json`` were not built
+       for the store entry they sit in or are not the build registered under
+       the name. Run ``register_robot`` or ``precompile`` again with the
+       original source and options.
 
 A named lookup can load a compatible shipped cache without discovering a
 compiler or SDK headers. A numerical fix can invalidate older binaries even
@@ -80,6 +85,22 @@ bases and spherical joints. Rebuild all earlier registrations, including
 fixed arms. For a prepared consumer, ``load_artifact`` raises
 ``ArtifactIncompatibleError`` until you rebuild with ``build_artifact``.
 On a runtime-only machine, deploy the rebuilt cache from the build host.
+While an older GRiD release still uses a store, keep a separate one for the new
+release, or a copy: a rebuild points the name at a build the older release refuses.
+
+A read-only deployment can use a snapshot without lock files or on a file
+system without file locking. Switch complete snapshots between runs. Never update a deployed snapshot
+in place, merge stores or restore only ``manifest.json``. A name resolves
+through the active manifest and can select another robot. If the mapping
+is suspect, rebuild in a fresh store from the authoritative URDF and
+original options or register with ``force_rebuild=True``.
+Build a separate store, stop readers, switch the whole directory and restart
+the readers. Use stable paths for consumer source files and include directories
+on the build host. Moving these inputs can trigger a rebuild even when the
+prepared store loads successfully at its new location. Even on
+a file system with locks, a named load during a rebuild can report a stale
+registration. Retry after the rebuild finishes. Run cache cleanup only when
+no builds are in progress.
 
 .. _compile-on-first-use:
 
@@ -101,6 +122,7 @@ The cache root is ``grid_rbd.default_cache_dir()``, by default
    ├── bykey/<input_key>          # stage-1 pointer -> content key
    ├── objects/<unit>-<key>.o     # per-unit object cache (multi-unit build)
    └── store/<content_key>/
+       ├── requests/<input_key>   # record for this build request
        ├── grid.cuh
        ├── wrapper.cu             # the fenced wrapper source of truth
        ├── wrapper_common.cuh     # + wrapper_<unit>.cu: the units nvcc compiles
@@ -147,6 +169,16 @@ content-key inputs are unchanged, the build reuses the library. See
   to ``grid.cuh`` recompiles every unit.
 * To use a shipped library without rebuilding, call ``get_robot(name)``.
   Registering from source checks the local build environment again.
+* For loading, ship or move the complete cache to any path. ``meta.json``
+  names the content key of its entry, and ``manifest.json`` the digest of the
+  library registered under each name. Files copied from one entry into
+  another are refused, even when they agree with each other. So is an entry
+  written before the entry was recorded; registering it again links it from
+  the cached objects.
+* The checks find stale, damaged and copied files, not records edited by hand to
+  match a replaced library. ``get_robot`` checks the library and its record and
+  does not read the generated sources; ``register_robot`` does. When in doubt,
+  register with ``force_rebuild=True``.
 
 These environment variables are part of the input key (the list is
 ``grid_codegen/env_knobs.py``):
@@ -274,6 +306,11 @@ and peak memory by the number of parallel units.
    * - ``GRID_RBD_SPLIT_COMPILE=N``
      - Off by default. Passes ``--split-compile N`` to ``nvcc`` on the
        heaviest units: about 3x faster for that unit at about 3x its memory.
+       ``GRID_RBD_SPLIT_COMPILE_UNITS`` names the units.
+   * - ``GRID_RBD_CUDA_ARCHS=86,89,120``
+     - Builds one library for several architectures, in addition to the one of
+       ``cuda_arch=`` or the detected GPU. All of them use the launch
+       configuration of that one. The list is part of both keys.
 
 Measured for 0.5.1 on an RTX 5090 with a 24-core host:
 ``max_batch_size=1024``, no MuJoCo twins, one build per process into an empty
@@ -414,6 +451,8 @@ go2 from a script or CI job. The call is safe to repeat.
 The first ``import jax`` or ``import torch`` and the first ``jax.jit`` trace in
 a process have their own one-time costs, which the cache does not remove.
 
+.. _gpu-memory-and-the-framework-allocator-pool:
+
 GPU memory and the framework allocator pool
 -------------------------------------------
 
@@ -424,8 +463,14 @@ allocator) instead of ``cudaMalloc``. XLA's default 75% preallocation can stay
 on without starving GRiD's allocations. The numpy handle keeps ``cudaMalloc``
 and fits its arena to the free device memory.
 ``GRID_WORKSPACE_TIMESTEP_SLOTS`` is honoured in both modes.
+:ref:`troubleshooting-gpu-memory` explains the slots and what to do when the
+arena does not fit.
 
-Use :py:meth:`~grid_rbd.RobotHandle.capabilities` to inspect a build.
+What a build contains
+---------------------
+
+Use :py:meth:`~grid_rbd.RobotHandle.capabilities` to inspect a build. The JAX
+and PyTorch handles have the same method with the same result.
 For example, ``handle.capabilities()["world_wrench_jacobian"]["built"]``
 reports whether the generated header enabled this operation. It can be
 enabled by ``inverse_dynamics`` without appearing in the list of requested
@@ -447,4 +492,4 @@ See also
 * :doc:`../../api_reference/model_coordinates`: ``nq``, ``nv``, joint IDs and
   named frames of a loaded robot, and ``describe_model`` to inspect them
   without a GPU.
-* :doc:`migrating_to_0_7`: moving a 0.6 deployment to 0.7.
+* :doc:`troubleshooting`: messages, rebuilding after an upgrade and GPU memory.

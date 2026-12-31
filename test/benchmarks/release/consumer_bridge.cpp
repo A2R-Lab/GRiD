@@ -27,7 +27,7 @@ static int dispose(Consumer *c) {
 }
 extern "C" int consumer_create(void **out, Evaluate evaluate, void *context, int gpu,
                                int batch, int input_width, int output_width, const float *input) {
-    if(!out || !evaluate || !context || !input || batch<1 || batch>1024 || input_width<1 || output_width<1) return -1;
+    if(!out || !evaluate || !context || !input || batch<1 || batch>16384 || input_width<1 || output_width<1) return -1;
     *out=nullptr;
     auto *c=new(std::nothrow) Consumer{evaluate,context,gpu!=0,batch,
         size_t(batch)*input_width*sizeof(float),size_t(batch)*output_width*sizeof(float)};

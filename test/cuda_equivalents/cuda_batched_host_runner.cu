@@ -78,9 +78,7 @@ void run() {
 
     if constexpr (Profile) {
         grid::minv<T, false, grid::GRID_DATA_ALL,
-#ifdef GRID_TEST_FLOATING
-                   false,  // MUJOCO_OUTPUT is present only on the floating overload.
-#endif
+                   false,  // MUJOCO_OUTPUT comes before the tier on every robot.
                    Minv::TIER>(hd_data, d_robotModel, B, block_dimms, minv_threads, streams);
     } else {
         grid::minv<T>(hd_data, d_robotModel, B, block_dimms, minv_threads, streams);
@@ -92,9 +90,7 @@ void run() {
 #ifdef GRID_HAS_CRBA
     if constexpr (Profile) {
         grid::crba<T, false, grid::GRID_DATA_ALL,
-#ifdef GRID_TEST_FLOATING
-                   false,  // MUJOCO_OUTPUT is present only on the floating overload.
-#endif
+                   false,  // MUJOCO_OUTPUT comes before the tier on every robot.
                    Crba::TIER>(hd_data, d_robotModel, B, block_dimms, crba_threads, streams);
     } else {
         grid::crba<T>(hd_data, d_robotModel, B, block_dimms, crba_threads, streams);

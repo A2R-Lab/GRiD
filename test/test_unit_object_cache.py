@@ -285,7 +285,7 @@ def test_changing_compiler_during_compilation_does_not_publish_the_object(env, t
     def replace_while_compiling(cmd, **kw):
         result = fake(cmd, **kw)
         if "-c" in cmd:
-            host.write_text("replaced")
+            host.write_text("replacement host")  # size changes even on coarse timestamp filesystems
         return result
 
     monkeypatch.setattr(_compile.subprocess, "run", replace_while_compiling)
@@ -301,3 +301,34 @@ def test_numerics_change_recompiles_all_units(env, monkeypatch):
     monkeypatch.setattr(_cache, "_NUMERICS", "future")
     _build(src, objects)
     assert len(fake.compiled) == 3
+
+
+def test_build_reports_actual_units_after_link_in_callers_context(env):
+    from grid_rbd._cache_events import observe_wrapper
+    _, src, objects = env
+    with observe_wrapper() as outer:
+        _build(src, objects)
+        with observe_wrapper() as inner:
+            _build(src, objects)
+        (src / "wrapper_core.cu").write_text("// changed")
+        _build(src, objects)
+        _build(src, objects, reuse=False)
+    assert outer == [(3, 0), (1, 2), (3, 0)]
+    assert inner == [(0, 3)]
+
+
+@pytest.mark.parametrize("link,rc", [(False, 1), (False, -9), (True, 1)])
+def test_build_advice_at_failure_site(env, monkeypatch, link, rc):
+    from types import SimpleNamespace
+    fake, src, objects = env
+
+    def fail(cmd, **kwargs):
+        if ("-c" not in cmd) == link:
+            return SimpleNamespace(returncode=rc)
+        return fake(cmd, **kwargs)
+
+    monkeypatch.setattr(_compile.subprocess, "run", fail)
+    with pytest.raises(RuntimeError, match="linker failed" if link else "compiler failed") as raised:
+        _build(src, objects)
+    assert ("force_rebuild=True" in str(raised.value)) == link
+    assert ("GRID_RBD_BUILD_JOBS=1" in str(raised.value)) == (rc == -9)

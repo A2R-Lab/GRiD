@@ -297,11 +297,50 @@ the release freeze. It is contributor evidence, never release evidence; do not
 copy it into the release branch. Review this removal explicitly in the promotion
 diff. Historical primary and secondary receipts remain subject to their policies.
 
+Merge each dependency change into its upstream `main` before recording.
+Update the release branch from GRiD's `main` and pin every submodule
+to the current commit of its public `main`. In a clean recursive checkout
+without credentials, compare each pinned commit with the public tip.
+
+```sh
+git submodule status --recursive
+git submodule foreach --recursive '
+    tip=$(git ls-remote --exit-code origin refs/heads/main) &&
+    test "$sha1" = "${tip%%[[:space:]]*}" &&
+    test "$(git rev-parse HEAD)" = "$sha1" &&
+    test -z "$(git status --porcelain)"
+'
+```
+
+Stop on a missing submodule, a mismatch or a dirty checkout. Keep these
+exact pins through recording and publication. Changing a pinned correctness
+dependency requires new evidence. Merge the signed release into GRiD's
+protected `main` and verify the receipt there before tagging.
+
+Before the full GPU run, check Pinocchio's C++ extension in the same
+interpreter that will record the tests. From the repository root, run
+
+```sh
+PYTHONPATH="$PWD/external" .venv/bin/python -c 'from RBDReference.equivalents.pin_so_ext import load; print(load().__file__)'
+```
+
+The first call can compile the extension. A successful Python import of
+Pinocchio alone does not check native discovery. The extension looks for
+`cmeel.prefix` under the interpreter's `sysconfig` purelib and platlib
+directories. If the build fails, check that the same installation provides
+`include/pinocchio`, `lib/pkgconfig/pinocchio.pc` and Eigen. An environment
+that shares dependencies through a `.pth` file also needs access to the
+matching native prefix. Verify the loaded extension comes from this
+checkout before starting the full run.
+
 Set the agreed version in `pyproject.toml` before freezing. Run the CPU/docs/artifact
 gates, `make release-check`, and focused GPU/sanitizer checks, then commit all
 correctness inputs. Coordinate
 other projects' quiet timing before starting `test/run_validation.py --full`. After
-recording, commit only the generated evidence and use `--finalize` to verify its
+recording, commit only the signed `gpu-proof.json`, the generated
+`test/gpu-proof-header-keys.json` and the refreshed
+`docs/source/user_guide/getting_started/receipt_tiers.inc`.
+Use `--finalize` to verify the receipt's
 signature, complete scope and release policy on the clean descendant. No carried
 shards, policy bypass or tolerance relaxation: a release receipt is one fresh full
 pass at the release tip, verified under `test/gpu-proof-policy-release.yaml`.
@@ -433,8 +472,8 @@ machine. It recorded the 0.7.5 release receipt at `e9e5065d` with
   same robot. A shard's class includes its ordered test IDs and parameters.
   The exact job's largest recorded peak sets a lower bound on either
   estimate before the margin. A wrapper can report a build when it only
-  relinked cached objects. Wrapper samples below 2 GiB cannot establish a
-  cold allowance, even when a log says the build succeeded.
+  relinked cached objects. Only a wrapper build that compiled every unit
+  establishes a cold allowance; a partial build can only raise the charge.
   `python test/resource_history.py --import-run <run>/shards/compile` seeds the
   history from a finished serial or bounded-overlap run.
   A write merges the stored peaks under a file lock, so two writers keep the
@@ -485,7 +524,8 @@ Never edit a frozen harness to obtain fallback.
 
 Insufficient admission writes `resource-blocked.json` and `PAUSE` in the split
 run directory and returns nonzero without merging receipts. Completed shard
-results remain intact. After inspecting memory pressure, remove that run's
+results remain intact. The message says when the job could not run
+even on the idle machine; a resume then stops at the same job. After inspecting memory pressure, remove that run's
 `PAUSE` marker and resume at the same clean commit with the same full/refresh
 mode. A manual PAUSE during prewarm stops queued builds and lets the current
 build finish before returning; resume reuses its content cache. A paused or
@@ -553,13 +593,15 @@ ordinary push. Its jobs, in order:
 1. `receipt` (tags `v*` only; skipped on a `workflow_dispatch` rehearsal) checks
    out the tagged commit with submodules, installs the pinned `pytest-gpu-proof` from
    `install/requirements-dev.txt`, and runs
-   `gpu-proof verify --receipt gpu-proof.json --repo . --policy test/gpu-proof-policy-release.yaml --expected-skips test/gpu-proof-expected-skips.txt`.
-   A tag whose committed receipt is not a fresh release-policy receipt at that exact
-   commit (carried shards, stale fingerprints, missing scope) fails here and nothing is
-   built.
+   `python test/receipt_integrity.py --release "${GITHUB_REF_NAME#v}"`.
+   Run it locally with the stable version before pushing. It checks existing
+   historical receipts and enforces fresh signed evidence for each required
+   hardware tier. The recorded source must be an ancestor of the tag with
+   the same correctness fingerprint. A failure blocks the build.
 2. `build` (CPython 3.10 / 3.11 / 3.12 / 3.13) refuses a tag that does not equal
    `v<pyproject version>`; builds the sdist and the wheel from that sdist under
-   `SOURCE_DATE_EPOCH` (reproducible artifacts), `auditwheel repair`s, `twine check`s,
+   `SOURCE_DATE_EPOCH`, repacks the sdist in reproducible PAX format with
+   `tools/repack_sdist.sh`, runs `auditwheel repair` and `twine check`,
    installs the wheel into a fresh venv outside the checkout with no GPU or build tools
    and runs `tools/check_installed_package.py`; uploads one sdist (the 3.12 job's) plus
    every wheel and their `SHA256SUMS-cp*.txt` as the `release-cp*` artifacts.

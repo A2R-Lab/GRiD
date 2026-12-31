@@ -413,10 +413,10 @@ def gen_frame_jacobian_kernel(self, single_call_timing=False):
         self.gen_kernel_load_inputs("q", str(n))
         self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
-        self.gen_anti_licm_input_reload("q", str(n), feedback_from="frame_jacobian")
+        self.gen_anti_licm_input_reload("q", str(n), feedback_from="frame_jacobian", feedback_count=6 * nv)
         self.gen_load_update_XmatsHom_helpers_function_call()
         self.gen_add_code_line("frame_jacobian_inner<T>(s_frame_jacobian, target_jid, reference_frame, s_q, s_XmatsHom, d_robotModel, s_temp);")
-        self.gen_anti_licm_output_write("frame_jacobian")
+        self.gen_anti_licm_output_write("frame_jacobian", 6 * nv)
         self.gen_add_end_control_flow()
         self.gen_kernel_save_result("frame_jacobian", str(6 * nv))
     self.gen_add_end_function()
@@ -467,8 +467,7 @@ def gen_frame_jacobian_host(self, mode=0):
     func_call_code = [func_call_mem_adjust, func_call_mem_adjust2, "gpuErrchkKernel();"]
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"frame_jacobian\", FRAME_JACOBIAN_DYNAMIC_SHARED_MEM_BYTES<T>()));")
-    self.gen_add_code_lines(func_call_code)
+    self.gen_add_host_launch(func_call_code, single_call_timing)
     if not compute_only:
         gen_emit_host_result_transfer(self, "h_frame_jacobian", "d_frame_jacobian", "6*NUM_VEL*", single_call_timing)
     if single_call_timing:
@@ -773,9 +772,9 @@ def gen_frame_jacobian_dot_kernel(self, single_call_timing=False):
         self.gen_kernel_load_inputs("q_qd", str(n_pos + n_vel))
         self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
-        self.gen_anti_licm_input_reload("q_qd", str(n_pos + n_vel), feedback_from="frame_jacobian_dot")
+        self.gen_anti_licm_input_reload("q_qd", str(n_pos + n_vel), feedback_from="frame_jacobian_dot", feedback_count=6 * n_vel)
         self.gen_add_code_line("frame_jacobian_dot_device<T>(s_frame_jacobian_dot, target_jid, reference_frame, s_q, s_qd, d_robotModel);")
-        self.gen_anti_licm_output_write("frame_jacobian_dot")
+        self.gen_anti_licm_output_write("frame_jacobian_dot", 6 * n_vel)
         self.gen_add_end_control_flow()
         self.gen_kernel_save_result("frame_jacobian_dot", str(6 * n_vel))
     self.gen_add_end_function()
@@ -818,7 +817,7 @@ def gen_frame_jacobian_dot_host(self, mode=0):
         self.gen_add_code_lines(["// start code with memory transfer",
                                  "int stride_q_qd = 3*NUM_JOINTS;",
                                  "gpuErrchk(cudaMemcpyAsync(hd_data->d_q_qd_u,hd_data->h_q_qd_u,stride_q_qd*" +
-                                    ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));",
+                                    ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));",
                                  "gpuErrchkKernel();"])
     else:
         self.gen_add_code_line("int stride_q_qd = 3*NUM_JOINTS;")
@@ -826,8 +825,7 @@ def gen_frame_jacobian_dot_host(self, mode=0):
     func_call_code = [func_call, "gpuErrchkKernel();"]
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"frame_jacobian_dot\", FRAME_JACOBIAN_DOT_DYNAMIC_SHARED_MEM_BYTES<T>()));")
-    self.gen_add_code_lines(func_call_code)
+    self.gen_add_host_launch(func_call_code, single_call_timing)
     if not compute_only:
         gen_emit_host_result_transfer(self, "h_frame_jacobian_dot", "d_frame_jacobian_dot", "6*NUM_VEL*", single_call_timing)
     if single_call_timing:
@@ -925,6 +923,41 @@ def gen_frame_acceleration_device(self):
     self.gen_add_end_function()
 
 
+def _gen_mjx_frame_gradient_coupling(self, out, nv, with_qdd):
+    """Add what a MuJoCo derivative of a frame velocity or acceleration carries beyond
+    rotated columns, in place on the column-major 6 x NV blocks [d/dq | d/dv (| d/da)].
+
+    A MuJoCo derivative holds qvel and qacc fixed. The kernel evaluates at
+    v = R^T qvel and a = R^T qacc - w x v (base-linear parts, body frame), so turning
+    the base by a small body-frame angle t moves both, and changing qvel moves a:
+
+        dv = v x t                       da = (a + w x v) x t - w x (v x t)
+        d(qvel) = (R p, t):              da = -w x p + v x t
+
+    Each row contracts the base-linear columns of d/dv and d/da with these. Runs before
+    the column reframe: p is still in the body frame."""
+    n = 6 * nv
+    self.gen_add_code_line("// mjx output: hold qvel" + (" and qacc" if with_qdd else "") + " fixed while the base turns (chain rule through the input convert)")
+    self.gen_add_code_line("if (threadIdx.x == 0 && threadIdx.y == 0) {", True)
+    self.gen_add_code_line("const T vx = s_qd[0], vy = s_qd[1], vz = s_qd[2];")
+    if with_qdd:
+        self.gen_add_code_line("const T wx = s_qd[3], wy = s_qd[4], wz = s_qd[5];")
+        self.gen_add_code_line("const T ax = s_qdd[0] + wy*vz - wz*vy, ay = s_qdd[1] + wz*vx - wx*vz, az = s_qdd[2] + wx*vy - wy*vx;  // R^T qacc")
+    self.gen_add_code_line("for (int r = 0; r < 6; r++) {", True)
+    self.gen_add_code_line(f"T *dq = &{out}[r], *dv = &{out}[r + {n}];")
+    self.gen_add_code_line("const T b0 = dv[0], b1 = dv[6], b2 = dv[12];")
+    self.gen_add_code_line("dq[18] += b1*vz - b2*vy; dq[24] += b2*vx - b0*vz; dq[30] += b0*vy - b1*vx;")
+    if with_qdd:
+        self.gen_add_code_line(f"const T c0 = {out}[r + {2*n}], c1 = {out}[r + {2*n + 6}], c2 = {out}[r + {2*n + 12}];")
+        self.gen_add_code_line("const T d0 = c1*wz - c2*wy, d1 = c2*wx - c0*wz, d2 = c0*wy - c1*wx;  // c x w")
+        self.gen_add_code_line("dq[18] += c1*az - c2*ay - (d1*vz - d2*vy); dq[24] += c2*ax - c0*az - (d2*vx - d0*vz); dq[30] += c0*ay - c1*ax - (d0*vy - d1*vx);")
+        self.gen_add_code_line("dv[18] += c1*vz - c2*vy; dv[24] += c2*vx - c0*vz; dv[30] += c0*vy - c1*vx;")
+        self.gen_add_code_line("dv[0] -= d0; dv[6] -= d1; dv[12] -= d2;")
+    self.gen_add_end_control_flow()
+    self.gen_add_end_control_flow()
+    self.gen_add_sync()
+
+
 def _gen_frame_kin_kernel(self, name, single_call_timing, with_qdd, out_count=6, grad_blocks=0):
     """Shared kernel emitter for frame_velocity / frame_acceleration: batched over
     the packed [q; qd; u] buffer (stride 3*NUM_POS), runtime target_jid and
@@ -970,10 +1003,11 @@ def _gen_frame_kin_kernel(self, name, single_call_timing, with_qdd, out_count=6,
         self.gen_add_code_line(call)
         self.gen_add_sync()
         if self.robot.floating_base and grad_blocks:
-            # derivative columns against the mjx tangent: base-linear columns of
-            # every 6 x NV block are reframed by R^T (the same column reframe as
-            # the frame Jacobian twin; the rows are frame quantities).
+            # derivatives in mjx coordinates: the chain rule through the input
+            # conversion, then the base-linear columns of every 6 x NV block are
+            # reframed by R^T like the frame Jacobian's. The rows are frame quantities.
             self.gen_add_code_line("if constexpr (MUJOCO_OUTPUT) {", True)
+            _gen_mjx_frame_gradient_coupling(self, "s_" + name, n_vel, with_qdd)
             for b in range(grad_blocks):
                 self.gen_mjx_column_reframe("(s_" + name + " + " + str(6 * n_vel * b) + ")", 6, n_vel)
             self.gen_add_end_control_flow()
@@ -983,9 +1017,9 @@ def _gen_frame_kin_kernel(self, name, single_call_timing, with_qdd, out_count=6,
         self.gen_kernel_load_inputs("q_qd", str(load_count))
         self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
-        self.gen_anti_licm_input_reload("q_qd", str(load_count), feedback_from=name)
+        self.gen_anti_licm_input_reload("q_qd", str(load_count), feedback_from=name, feedback_count=out_count)
         self.gen_add_code_line(call)
-        self.gen_anti_licm_output_write(name)
+        self.gen_anti_licm_output_write(name, out_count)
         self.gen_add_end_control_flow()
         self.gen_kernel_save_result(name, str(out_count))
     self.gen_add_end_function()
@@ -1018,7 +1052,7 @@ def _gen_frame_kin_host(self, name, mode, bytes_macro, out_expr="6*"):
         self.gen_add_code_lines(["// start code with memory transfer",
                                  "int stride_q_qd = 3*NUM_JOINTS;",
                                  "gpuErrchk(cudaMemcpyAsync(hd_data->d_q_qd_u,hd_data->h_q_qd_u,stride_q_qd*" +
-                                    ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));",
+                                    ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));",
                                  "gpuErrchkKernel();"])
     else:
         self.gen_add_code_line("int stride_q_qd = 3*NUM_JOINTS;")
@@ -1026,8 +1060,7 @@ def _gen_frame_kin_host(self, name, mode, bytes_macro, out_expr="6*"):
     func_call_code = [func_call, "gpuErrchkKernel();"]
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"" + name + "\", " + bytes_macro + "<T>()));")
-    self.gen_add_code_lines(func_call_code)
+    self.gen_add_host_launch(func_call_code, single_call_timing)
     if not compute_only:
         gen_emit_host_result_transfer(self, "h_" + name, "d_" + name, out_expr, single_call_timing)
     if single_call_timing:
@@ -1542,9 +1575,9 @@ def gen_osc_inertia_kernel(self, single_call_timing=False):
         self.gen_kernel_load_inputs("q", str(n))
         self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
-        self.gen_anti_licm_input_reload("q", str(n), feedback_from="osc_inertia")
+        self.gen_anti_licm_input_reload("q", str(n), feedback_from="osc_inertia", feedback_count=36)
         self.gen_add_code_line("osc_inertia_device<T, RESOURCE_TIER>(s_osc_inertia, target_jid, reference_frame, s_q, d_robotModel, d_workspace);")
-        self.gen_anti_licm_output_write("osc_inertia")
+        self.gen_anti_licm_output_write("osc_inertia", 36)
         self.gen_add_end_control_flow()
         self.gen_kernel_save_result("osc_inertia", "36")
     self.gen_add_end_function()
@@ -1583,7 +1616,6 @@ def gen_osc_inertia_host(self, mode=0):
     func_call_code = [func_call_mem_adjust, func_call_mem_adjust2, "gpuErrchkKernel();"]
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"osc_inertia\", OSC_INERTIA_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()));")
     if single_call_timing:
         self.gen_add_code_lines(func_call_code)
     else:

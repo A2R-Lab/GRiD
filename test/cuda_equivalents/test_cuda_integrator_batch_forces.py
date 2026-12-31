@@ -14,7 +14,7 @@ from RBDReference.tests.model_sources import resolve_robot_spec
 from test.cuda_equivalents.model_codegen import project_from_source
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch, _parse_runner_output
 from test.cuda_equivalents.executable_cache import cached_nvcc_executable
-from test.cuda_equivalents.test_cuda_integrator_equivalence import (
+from test.cuda_equivalents.integrator_helpers import (
     _robot_spec, _generate_header, _INTEGRATORS, _assert_close_scaled,
 )
 

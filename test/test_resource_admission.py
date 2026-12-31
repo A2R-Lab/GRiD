@@ -28,7 +28,7 @@ def test_reservations_are_atomic_and_do_not_double_count_rss(tmp_path):
     b.release("shard")
     assert not b.active
     events = [json.loads(x) for x in (tmp_path / "memory.jsonl").read_text().splitlines()]
-    assert [e["event"] for e in events] == ["admit", "admit", "release", "release"]
+    assert [e["event"] for e in events] == ["admit", "refuse", "admit", "refuse", "release", "release"]
 
 
 def test_memory_cap_is_an_extra_refusal_and_never_relaxes_the_reserve():
@@ -194,7 +194,7 @@ def test_unlatched_pressure_refuses_then_resumes_when_headroom_returns(tmp_path)
     now[0] = 59 + 61
     assert b.give_up() and b.waits == 2
     events = [json.loads(x)["event"] for x in (tmp_path / "m.jsonl").read_text().splitlines()]
-    assert events == ["wait", "admit", "release", "wait"]
+    assert events == ["refuse", "wait", "admit", "release", "refuse", "wait"]
 
 
 def test_unlatched_never_gives_up_while_it_holds_work_and_halt_still_stops():
@@ -219,16 +219,15 @@ def _job(name, tmp_path, **kw):
 
 
 class _History:
-    shows_build = staticmethod(lambda text: "compiling runner" in text)
-
     def __init__(self, peaks):
         self.peaks, self.recorded = peaks, []
 
     def predict_kb(self, kind, robot, name, units, floor_kb):
         return self.peaks.get(name, floor_kb)
 
-    def record(self, *row):
-        self.recorded.append(row[:4])
+    def record_build(self, klass, text, tree_kb, proc_kb, secs):
+        assert klass[0] == 'native' and 'compiling runner' in text
+        self.recorded.append(klass)
 
 
 def test_scheduler_charges_the_measured_class_and_records_real_builds(tmp_path, monkeypatch):
@@ -298,3 +297,41 @@ def test_cpu_budget_counts_units_and_other_load(tmp_path, monkeypatch):
     hold.unlink()
     pool.wait([j.name for j in jobs])
     assert all(pool.results[j.name].rc == 0 for j in jobs)
+
+
+def test_admission_reports_overlapping_waits_without_changing_idle_patience(tmp_path):
+    now, available = 0, 100
+    path = tmp_path / "events"
+    b = MemoryAdmission(floor_kb=20, cap_kb=70, available=lambda: available,
+                        rss=lambda _: 0, log_path=path, latch=False, clock=lambda: now)
+    assert b.reserve("active", 50)
+    for now in (0, 1, 59, 60):
+        assert not b.reserve("queued", 25)
+    available, now = 90, 61
+    assert not b.reserve("queued", 25)
+    b.release("active")
+    now = 68
+    assert b.reserve("queued", 25)
+    b.release("queued")
+    assert b.reserve("queued", 25)
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    delays = [e for e in events if e["event"] == "refuse"]
+    assert [(e["cause"], e["wait_s"], e["active"]) for e in delays] == [
+        ("cap", 0, 1), ("cap", 60, 1), ("reserve", 61, 1)]
+    assert [(e["refusals"], e["wait_s"]) for e in events if e["event"] == "admit"] == [
+        (0, 0), (5, 68), (0, 0)]
+    assert b.waits == 0
+
+
+def test_refusal_says_when_freeing_memory_cannot_help():
+    gib = 1024 * 1024
+    b = MemoryAdmission(floor_kb=4 * gib, available=lambda: 8 * gib, rss=lambda pid: 0,
+                        total_kb=16 * gib, cap_kb=11 * gib, latch=False)
+    assert not b.reserve("later", 6 * gib) and not b.never_fits      # 10 of 16 GiB: a wait
+    assert "in all" not in b.refusal
+    assert not b.reserve("huge", 13 * gib) and b.never_fits          # 17 of 16 GiB: never
+    assert "needs 17.0 GiB with the reserve; this machine has 16.0 GiB in all" in b.refusal
+    assert not b.reserve("later", 6 * gib) and not b.never_fits      # the answer is per refusal
+    b.available = lambda: 16 * gib
+    assert not b.reserve("over cap", 12 * gib) and b.never_fits
+    assert "larger than the cap" in b.refusal

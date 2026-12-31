@@ -1,5 +1,14 @@
-Migrating from 0.7.5 to 0.7.6
-=============================
+Upgrading from 0.7.5 or earlier
+===============================
+
+Start with :ref:`upgrading-from-0-7-6`, which applies to every older version.
+This page adds the changes of 0.7.6, then those of 0.7.0. Follow the sections
+that are newer than the version you have.
+
+.. _migrating-from-0-7-5-to-0-7-6:
+
+From 0.7.5 to 0.7.6
+-------------------
 
 If you unpack ``idsva_so`` by position, update that code before running it on
 0.7.6. The mixed and velocity–velocity blocks have the same shape and have
@@ -13,7 +22,7 @@ gravity or an external force accept the corresponding keyword arguments
 Section 9 gives their order for direct callers.
 
 1. Second-order results: unpack by field name
----------------------------------------------
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``idsva_so`` and ``fdsva_so`` return their four blocks in one order:
 configuration-configuration, velocity-configuration, velocity-velocity, then
@@ -41,7 +50,7 @@ check code that read them by name. ``RBDReference.idsva_so`` and ``fdsva_so``
 return the same orders.
 
 2. Joint damping and friction under the MuJoCo convention
----------------------------------------------------------
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. warning::
 
@@ -61,7 +70,7 @@ built. With the option on, GRiD and MuJoCo agree while a joint moves and
 differ at rest (:doc:`../python/runtime_model_parameters`).
 
 3. Configurations and omitted accelerations under the MuJoCo convention
------------------------------------------------------------------------
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Three results change on the MuJoCo interfaces (``handle.mujoco`` or a handle
 with ``output_convention="mujoco"``). The standard interface is unchanged.
@@ -114,7 +123,7 @@ It lives in the RBDReference source checkout. Applications can use the
 conversions above without installing the test helpers.
 
 4. Geometric cost derivatives use the tangent state
----------------------------------------------------
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 On a floating base or with a spherical joint the stored state has ``nq + nv``
 entries and its tangent has ``2*nv``. ``ee_pos_cost`` and ``com_cost`` (and
@@ -133,7 +142,7 @@ reads different coefficients. On floating go2 the stride is 36, even though
 the stored state has 37 entries.
 
 5. External force: one layout, validated
-----------------------------------------
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``f_ext`` is one wrench per body, in that body's link frame about the link
 origin, ordered ``[angular; linear]`` and held constant in the link frame. One
@@ -167,7 +176,7 @@ and ``plant_step_hessian``, and by the parameter gradients. The step Hessian
 supports Euler and semi-implicit Euler, as before.
 
 6. Gradients in the acceleration and in a link-frame load are no longer zero
-----------------------------------------------------------------------------
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 On the JAX and PyTorch handles two inputs of the differentiable methods had no
 derivative in 0.7.5: the acceleration of ``inverse_dynamics`` and a link-frame
@@ -191,13 +200,13 @@ gives the derivatives.
 * Gradients in ``q``, ``qd`` and ``u`` are unchanged.
 
 7. Arguments that were accepted and ignored are gone
-----------------------------------------------------
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``crba``, ``coriolis_matrix`` and ``kinetic_energy_regressor`` do not depend on
 gravity and no longer take it. Remove the argument; the result is unchanged.
 
 8. The CPU reference
---------------------
+~~~~~~~~~~~~~~~~~~~~
 
 * ``RBDReference`` spells the keyword ``gravity``, not ``GRAVITY``, and
   ``gravity`` and ``f_ext`` are keyword-only on every method. A call with
@@ -214,10 +223,70 @@ gravity and no longer take it. Remove the argument; the result is unchanged.
   ``minv``.
 
 9. Rebuild once
----------------
+~~~~~~~~~~~~~~~
 
 The generated code changed, so each robot recompiles on its first registration
 after the upgrade. A consumer who compiles the header into their own kernels
 must update direct calls: where a device or host function takes both, the
 external force precedes gravity, and the time step follows gravity. A null
 force pointer selects unforced dynamics.
+
+.. _migrating-from-0-6-to-0-7:
+
+From 0.6 to 0.7
+---------------
+
+Python code that calls ``load_robot`` and the batched handle methods needs only
+a rebuild. Code that compiles the generated header into its own kernels should
+check every row. Install the new version into a new environment with its own
+cache (``cache_dir=`` or ``GRID_RBD_CACHE_DIR``) and keep the old one until your
+own regression passes. Do not purge a cache that another process may use.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 76
+
+   * - Changed in 0.7.0
+     - What to do
+   * - Prepared artifacts
+     - An artifact now stores the model descriptor and binds it to the header
+       and the binary. ``load_artifact`` refuses one built by 0.6. Rebuild it
+       with ``build_artifact``; do not copy a descriptor beside an old binary.
+       Pass ``expected_descriptor_id=`` if your application inspected the model
+       earlier. The descriptor does not cover inertias
+       (:doc:`../../api_reference/model_coordinates`).
+   * - Python extensions
+     - Pass ``python_extension=True`` to ``build_artifact`` for a pybind11
+       module. Without it, a build that exports a ``PyInit_*`` symbol is
+       refused. A module built for CPython 3.12 is reused by CPython 3.12 only.
+       Load another revision of the same module in a new process.
+   * - Lookup and prepared use
+     - ``build_artifact`` runs ``nvcc -MM`` over the sources to find changed
+       headers, so even a lookup that builds nothing needs the compiler and
+       the sources. ``load_artifact`` needs neither. A container without a
+       toolchain must use it.
+   * - Collision margins
+     - The checkers take ``CollisionMargins<T>`` with ``environment_margin`` and
+       ``self_margin``. One scalar still compiles and applies to both. For a
+       margin against the environment only, use
+       ``grid_collision::make_collision_margins<float>(0.02f, std::nullopt, 0.0f)``.
+       Negative and non-finite values are rejected (:doc:`../cuda/collisions`).
+   * - Dimensions
+     - On a floating base or a ball joint ``nq`` exceeds ``nv``. A stored state
+       has ``nq + nv`` entries and a tangent state ``2*nv``. Neither count is
+       the number of actuators (:doc:`../python/coordinate_conventions`).
+   * - Defects and the step Hessian
+     - The Jacobians of ``D(a, b)`` are ``-I`` and ``+I`` only for scalar joints.
+       With a floating base or a ball joint, a shooting solver must compose the
+       step gradient with the difference Jacobians and transport its
+       multipliers. ``plant_step_hessian`` differentiates the moving step
+       gradient. It is not the curvature of a defect
+       (:doc:`../../api_reference/integration_conventions`).
+   * - Workspaces in your kernel
+     - ``grid_plant`` has checked ``bind`` views for the plant gradient, the plant
+       Hessian and the costs. A view checks size and alignment. Your kernel
+       must still fit its shared memory (:doc:`../cuda/workspace_composition`).
+
+To check a consumer, load the rebuilt artifacts in a process without a compiler.
+``test/python_wrappers/consumer_artifact_migration.py`` in the checkout does this
+for a native library and a Python extension.

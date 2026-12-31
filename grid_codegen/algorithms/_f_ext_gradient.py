@@ -608,13 +608,13 @@ def gen_f_ext_gradient_dq_kernel(self, single_call_timing=False):
             self.gen_add_parallel_loop("k", "NUM_TIMESTEPS", block_level=True)
             self.gen_kernel_load_inputs("q", str(n_pos), stride="stride_q")
             self.gen_add_code_line("// compute")
-            _emit_f_ext_gradient_dq_body(self, "&d_f_ext_gradient_dq[k*" + str(out_each) + "]", in_timestep_loop=True, slab_in_smem=slab_in_smem)
+            _emit_f_ext_gradient_dq_body(self, "&d_f_ext_gradient_dq[size_t(k)*" + str(out_each) + "]", in_timestep_loop=True, slab_in_smem=slab_in_smem)
             self.gen_add_end_control_flow()
         else:
             self.gen_kernel_load_inputs("q", str(n_pos))
             self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
             self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
-            self.gen_anti_licm_input_reload("q", str(n_pos), feedback_from="f_ext_gradient_dq")
+            self.gen_anti_licm_input_reload("q", str(n_pos), feedback_from="f_ext_gradient_dq", feedback_count=out_each)
             _emit_f_ext_gradient_dq_body(self, "d_f_ext_gradient_dq", in_timestep_loop=False, slab_in_smem=slab_in_smem)
             self.gen_add_end_control_flow()
 
@@ -647,8 +647,8 @@ def gen_f_ext_gradient_dq_host(self, mode=0):
         self.gen_add_code_lines([
             "// start code with memory transfer",
             "int stride_q;",
-            "if (USE_COMPRESSED_MEM) {stride_q = NUM_JOINTS; gpuErrchk(cudaMemcpyAsync(hd_data->d_q,hd_data->h_q,stride_q*" + ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));}",
-            "else {stride_q = 3*NUM_JOINTS; gpuErrchk(cudaMemcpyAsync(hd_data->d_q_qd_u,hd_data->h_q_qd_u,stride_q*" + ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));}",
+            "if (USE_COMPRESSED_MEM) {stride_q = NUM_JOINTS; gpuErrchk(cudaMemcpyAsync(hd_data->d_q,hd_data->h_q,stride_q*" + ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));}",
+            "else {stride_q = 3*NUM_JOINTS; gpuErrchk(cudaMemcpyAsync(hd_data->d_q_qd_u,hd_data->h_q_qd_u,stride_q*" + ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));}",
             "gpuErrchkKernel();"])
     else:
         self.gen_add_code_line("int stride_q = USE_COMPRESSED_MEM ? NUM_JOINTS: 3*NUM_JOINTS;")
@@ -658,7 +658,6 @@ def gen_f_ext_gradient_dq_host(self, mode=0):
     func_call_code = [func_call_mem_adjust, func_call_mem_adjust2, "gpuErrchkKernel();"]
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"f_ext_gradient_dq\", F_EXT_GRADIENT_DQ_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()));")
     # mimic-spill: L2-pin d_workspace when the tier spills the per-sub slab into it
     # (non-mimic robots never spill, so SLAB_IN_SMEM stays true and this is a no-op).
     if not single_call_timing:
@@ -839,9 +838,9 @@ def _emit_f_ext_gradient_kernel_body_for_flags(self, pick, single_call_timing):
         _repoint_spilled_output(in_timestep_loop=False)
         self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
-        self.gen_anti_licm_input_reload("q", str(n_pos), feedback_from="dtau_dfext")
+        self.gen_anti_licm_input_reload("q", str(n_pos), feedback_from="dtau_dfext", feedback_count=out_each)
         _body(in_timestep_loop=False)
-        self.gen_anti_licm_output_write("dtau_dfext")
+        self.gen_anti_licm_output_write("dtau_dfext", out_each)
         self.gen_add_end_control_flow()
         self.gen_kernel_save_result("dtau_dfext", str(out_each), sync=False)
         self.gen_kernel_save_result("dqdd_dfext", str(out_each))
@@ -903,8 +902,8 @@ def gen_f_ext_gradient_host(self, mode=0):
         self.gen_add_code_lines([
             "// start code with memory transfer",
             "int stride_q;",
-            "if (USE_COMPRESSED_MEM) {stride_q = NUM_JOINTS; gpuErrchk(cudaMemcpyAsync(hd_data->d_q,hd_data->h_q,stride_q*" + ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));}",
-            "else {stride_q = 3*NUM_JOINTS; gpuErrchk(cudaMemcpyAsync(hd_data->d_q_qd_u,hd_data->h_q_qd_u,stride_q*" + ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));}",
+            "if (USE_COMPRESSED_MEM) {stride_q = NUM_JOINTS; gpuErrchk(cudaMemcpyAsync(hd_data->d_q,hd_data->h_q,stride_q*" + ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));}",
+            "else {stride_q = 3*NUM_JOINTS; gpuErrchk(cudaMemcpyAsync(hd_data->d_q_qd_u,hd_data->h_q_qd_u,stride_q*" + ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));}",
             "gpuErrchkKernel();"])
     else:
         self.gen_add_code_line("int stride_q = USE_COMPRESSED_MEM ? NUM_JOINTS: 3*NUM_JOINTS;")
@@ -914,7 +913,6 @@ def gen_f_ext_gradient_host(self, mode=0):
     func_call_code = [func_call_mem_adjust, func_call_mem_adjust2, "gpuErrchkKernel();"]
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"f_ext_gradient\", F_EXT_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()));")
     # g1-spill: L2-pin d_workspace when the default tier spills s_dqdd_dfext into it.
     if not single_call_timing:
         self.gen_add_workspace_slot_count()
@@ -928,8 +926,8 @@ def gen_f_ext_gradient_host(self, mode=0):
     if not compute_only:
         self.gen_add_code_lines([
             "// finally transfer the result back",
-            "gpuErrchk(cudaMemcpy(hd_data->h_dtau_dfext,hd_data->d_dtau_dfext," + out_each + "*" + ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyDeviceToHost));",
-            "gpuErrchk(cudaMemcpy(hd_data->h_dqdd_dfext,hd_data->d_dqdd_dfext," + out_each + "*" + ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyDeviceToHost));",
+            "gpuErrchk(cudaMemcpy(hd_data->h_dtau_dfext,hd_data->d_dtau_dfext," + out_each + "*" + ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyDeviceToHost));",
+            "gpuErrchk(cudaMemcpy(hd_data->h_dqdd_dfext,hd_data->d_dqdd_dfext," + out_each + "*" + ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyDeviceToHost));",
             "gpuErrchkKernel();"])
     if single_call_timing:
         from ..algo_registry import single_call_printf_line

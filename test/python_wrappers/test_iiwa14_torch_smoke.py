@@ -536,7 +536,7 @@ def test_forward_only_table_covers_every_method(th):
                       "armature_regressor"}
     host_composed = {"plant_step_hessian", "link_wrench_to_xfrc", "f_ext_gradient", "xfrc_gradient",
                      "tool_fext", "contact_fext"}
-    not_tensor = {"context", "capture", "close", "attach_tool", "detach_tool", "kernel_max_threads",
+    not_tensor = {"capabilities", "context", "capture", "close", "attach_tool", "detach_tool", "kernel_max_threads",
                   "set_armature", "set_inertia_params", "set_joint_dynamics", "set_threads_per_block",
                   "set_transform_params", "apply_profile_overlay", "apply_batch_overlay",
                   "xfrc_from_mujoco", "xfrc_to_mujoco", "project_body_names"}
@@ -605,10 +605,9 @@ def test_forward_only_methods_are_the_ones_jax_does_not_differentiate(th, jh, sa
                 return total(call(*args[:index], value, *args[index + 1:]))
             if method == "forward_dynamics_armature_gradient":
                 # not in a build without runtime armature: both handles say so by name
-                # (RuntimeError on jax, the op namespace's AttributeError on torch)
                 with pytest.raises(RuntimeError, match=method):
                     jax.grad(scalar)(jnp.asarray(args[index]))
-                with pytest.raises(AttributeError, match=method), torch.no_grad():
+                with pytest.raises(RuntimeError, match=method), torch.no_grad():
                     getattr(th, method)(*[_t(a) if isinstance(a, np.ndarray) else a for a in args])
                 continue
             with pytest.raises(ValueError, match="cannot be differentiated"):

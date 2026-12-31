@@ -60,10 +60,8 @@ Dynamics and derivatives
      - ``rbd.fdsva_so(q, qd, u)``
 
 ``gravity`` and ``f_ext`` are keyword-only where a method takes them.
-``idsva_so`` calls the body-frame implementation for a fixed base and the
-world-frame implementation for a floating base. The generated code also uses
-the world-frame kernel for any robot with a spherical joint and for a fixed
-base with 20 or more degrees of freedom; see :ref:`dynamics-idsva`.
+``idsva_so`` selects one of two variants; :ref:`dynamics-idsva` gives the rule
+here and in the generated code.
 
 Kinematics, centroidal quantities and energy
 ------------------------------------------------
@@ -77,7 +75,7 @@ Kinematics, centroidal quantities and energy
    * - ``rbd.end_effector_pose(q)``
      - end-effector poses
    * - ``rbd.end_effector_pose_gradient(q)``
-     - geometric Jacobians with tangent columns
+     - derivatives of ``[xyz, rpy]`` with tangent columns
    * - ``rbd.end_effector_pose_hessian(q)``
      - finite-difference reference, ``(6, NV, NV)`` per end effector
    * - ``rbd.end_effector_pose_hessian_analytic(q)``

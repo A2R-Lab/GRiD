@@ -43,7 +43,7 @@ from test.cuda_equivalents.cuda_harness import (
     _parse_runner_output,
     _run_runner,
 )
-from test.cuda_equivalents.hessian_checks import assert_scalar_step_hessian_rows
+from test.cuda_equivalents.hessian_checks import assert_bitwise_symmetric, assert_scalar_step_hessian_rows
 from test.cuda_equivalents.executable_cache import cached_nvcc_executable
 from RBDReference.tests import MANIFEST_PATH
 from RBDReference.tests.model_sources import iter_robot_cases, resolve_robot_spec
@@ -264,12 +264,73 @@ def _check_tracking_chart(out, project_model, q, v, u, target=None):
         grad[i] += (barrier(di)-barrier(-di))/(2*step)
         for j, dj in enumerate(np.eye(nv)*step):
             hess[i,j] += (barrier(di+dj)-barrier(di-dj)-barrier(-di+dj)+barrier(-di-dj))/(4*step**2)
+    assert_bitwise_symmetric(out["tracking_preset_Qk"].reshape(nx, nx), "tracking chart")
     du = u - _u_des(nv)
     value += 0.5*np.dot(du*_Rw(nv), du)
     for key, expected in (("value", [value]), ("qk", grad), ("Qk", hess.flatten(order="F")),
                           ("rk", _Rw(nv)*du), ("Rk", np.diag(_Rw(nv)+0.2).flatten())):
         np.testing.assert_allclose(out["tracking_preset_"+key].ravel(), expected,
                                    atol=2e-4, rtol=2e-4, err_msg=key)
+
+
+def _check_cost_accumulation(build_dir, nq, nv):
+    """Check independent stored-coordinate and tangent blocks after two additions."""
+    arch = _detect_cuda_arch()
+    exe, _ = cached_nvcc_executable(
+        [Path(__file__).with_name("cuda_cost_accumulation_runner.cu"), build_dir / "grid.cuh"],
+        [*kernel_flags(), f"-arch=sm_{arch}"], exe_name="cuda_cost_accumulation_runner.exe",
+        fallback_dir=build_dir, what="CUDA cost accumulation",
+    )
+    data = subprocess.check_output([str(exe)], timeout=300)
+    # xyzw = (1,2,3,4)/sqrt(30). The rotation axis must not coincide with the seed.
+    rotation = np.array([[4, -20, 22], [28, 10, 4], [-10, 20, 20]]) / 30
+    names = ("raw", "com", "ee_gn", "ee_newton", "ee_projected")
+    width = nq + nv
+    stride = width + width**2
+    offset = 0
+    for dtype in (np.float32, np.float64):
+        shape = (2, 4, len(names), stride)
+        values = np.frombuffer(data, dtype, np.prod(shape), offset).reshape(shape)
+        offset += values.nbytes
+        seed = ((np.arange(len(names)*stride) % 17 - 8) / 16).astype(dtype).reshape(len(names), stride)
+        assert np.isfinite(values).all()
+        for k, name in enumerate(names):
+            n = width if k == 0 else 2*nv
+            start = nq if k == 0 else 0
+            G = np.eye(n)
+            G[start:start+3, start:start+3] = rotation
+            for weight_index, (pin, mj, once, twice) in enumerate(values[:, :, k]):
+                zero = weight_index == 0
+                label = f"{name} {dtype} zero={zero}"
+                for section, frame in ((slice(0, n), lambda a: G @ a),
+                                       (slice(width, width+n*n), lambda a: G @ a @ G.T)):
+                    def view(row):
+                        block = row[section]
+                        return block if block.size == n else block.reshape(n, n, order="F")
+                    local, converted = view(pin), view(mj)
+                    if converted.ndim == 2:
+                        assert_bitwise_symmetric(converted, label)
+                    # Only the optional projection can add a positive floor at zero weight.
+                    if zero and (name != "ee_projected" or converted.ndim == 1):
+                        np.testing.assert_array_equal(converted, 0, err_msg=label)
+                        np.testing.assert_array_equal(view(once), view(seed[k]), err_msg=label)
+                        np.testing.assert_array_equal(view(twice), view(seed[k]), err_msg=label)
+                    # Floating-point dot products and additions may contract differently.
+                    tol = 32 * np.finfo(dtype).eps
+                    np.testing.assert_allclose(converted, frame(local), rtol=tol, atol=tol, err_msg=label)
+                    if name == "ee_projected" and converted.ndim == 2:
+                        # Project in the output frame independently. The rotation is
+                        # orthogonal, so this must commute with flooring the q-block.
+                        newton = view(values[weight_index, 1, names.index("ee_newton")])
+                        eig, basis = np.linalg.eigh(newton[:nv, :nv].astype(np.float64))
+                        if not zero:
+                            assert eig.min() < 0, label
+                        expected = np.zeros((n, n))
+                        expected[:nv, :nv] = (basis * np.maximum(eig, 0.01)) @ basis.T
+                        np.testing.assert_allclose(converted, expected, rtol=tol, atol=tol, err_msg=label)
+                    np.testing.assert_allclose(view(once), view(seed[k])+converted, rtol=tol, atol=tol, err_msg=label)
+                    np.testing.assert_allclose(view(twice), view(once)+converted, rtol=tol, atol=tol, err_msg=label)
+    assert offset == len(data)
 
 
 @pytest.mark.cuda_equivalence
@@ -289,6 +350,8 @@ def test_cuda_plant_matches_reference(tmp_path, robot_id, base_mode):
     build_dir = tmp_path / f"{robot_id}_{base_mode}_plant"
     build_dir.mkdir()
     _generate_header(project_model, build_dir)
+    if (robot_id, base_mode) == ("go2", "floating"):
+        _check_cost_accumulation(build_dir, project_model.nq, project_model.nv)
     executable, cmd = _compile_runner(build_dir, base_mode)
 
     nq, nv = project_model.nq, project_model.nv
@@ -350,6 +413,7 @@ def test_cuda_plant_matches_reference(tmp_path, robot_id, base_mode):
         # qd-block [NQ, NX) must be EXACTLY zero
         assert np.all(ee_grad[nv:] == 0.0), f"{tag} ee grad qd-block not exactly zero"
         ee_hess = out["ee_cost_hess"].reshape(2 * nv, 2 * nv, order="F")
+        assert_bitwise_symmetric(ee_hess, "ee position")
         close(ee_hess, H_x, f"{tag} ee GN hess (J^T W J)")
         # A position residual has no velocity Jacobian, including on a free base.
         assert np.all(ee_hess[nv:, :] == 0), f"{tag} nonzero velocity row in EE Hessian"
@@ -654,6 +718,7 @@ def test_cuda_plant_centroidal_costs_match_reference(tmp_path, robot_id, base_mo
         assert np.all(np.asarray(out["com_cost_grad"]).reshape(-1)[nv:] == 0.0), \
             f"{tag} com grad qd-block not exactly zero"
         matrix = out["com_cost_hess"].reshape(2 * nv, 2 * nv, order="F")
+        assert_bitwise_symmetric(matrix, "com")
         # A position-only residual cannot couple to velocity in either input slot.
         np.testing.assert_array_equal(matrix[nv:, :], 0.)
         np.testing.assert_array_equal(matrix[:, nv:], 0.)
@@ -721,6 +786,7 @@ def test_cuda_tangent_state_cost_matches_reference(tmp_path):
         # The additive velocity residual is independent of the position chart.
         for key in ("tangent_cost_hess_gn", "tangent_cost_hess_newton"):
             matrix = out[key].reshape(tn, tn, order="F")
+            assert_bitwise_symmetric(matrix, key)
             np.testing.assert_array_equal(matrix[:nv, nv:], 0.)
             np.testing.assert_array_equal(matrix[nv:, :nv], 0.)
             np.testing.assert_array_equal(matrix[nv:, nv:], np.diag(Q2[nv:]))
@@ -853,6 +919,7 @@ def test_cuda_cost_menu_matches_reference(tmp_path, robot_id, base_mode):
             assert "menu_tstate" in out, f"{tag}: the floating menu must emit state_cost_tangent"
             x_des_t = np.asarray(out["menu_tstate_xdes"], dtype=np.float64).reshape(-1)
             val, grad, hess = _unpack_term(out["menu_tstate"], tn)
+            assert_bitwise_symmetric(hess, "menu_tstate")
             rv, rg, rh = ref.state_cost_tangent(x, x_des_t, _Qw(tn), _PSEUDO_HUBER, _menu_eps(1))
             close(val, rv, f"{tag} tangent state value"); close(grad, rg, f"{tag} tangent state grad"); close(hess, rh, f"{tag} tangent state hess")
             feat = np.concatenate([np.zeros(6), x_des_t[7:nq], x_des_t[nq:]])
@@ -868,32 +935,38 @@ def test_cuda_cost_menu_matches_reference(tmp_path, robot_id, base_mode):
 
         # frame 0 position: the end-effector target
         val, grad, hess = _unpack_term(out["menu_ee"], tn)
+        assert_bitwise_symmetric(hess, "menu_ee")
         rv, rg, rh = ref.frame_position_cost(q, frames[0], np.zeros(3), _Ww(), _PSEUDO_HUBER, _menu_eps(0))
         close(val, rv, f"{tag} frame 0 position value"); close(grad, rg, f"{tag} frame 0 position grad"); close(hess, rh, f"{tag} frame 0 position hess")
         assert np.count_nonzero(grad[nv:]) == 0, f"{tag} frame position grad qd-block must be zero"
 
         # frame 0 orientation: log-map residual against R_des = Rz(0.3) Ry(0.2) Rx(0.1)
         val, grad, hess = _unpack_term(out["menu_orient"], tn)
+        assert_bitwise_symmetric(hess, "menu_orient")
         rv, rg, rh = ref.frame_orientation_cost(q, frames[0], _R_des().flatten(order="F"), _Ww(), _PSEUDO_HUBER, _menu_eps(5))
         close(val, rv, f"{tag} orientation value"); close(grad, rg, f"{tag} orientation grad"); close(hess, rh, f"{tag} orientation hess")
 
         # frame 1 position
         val, grad, hess = _unpack_term(out["menu_frame2"], tn)
+        assert_bitwise_symmetric(hess, "menu_frame2")
         rv, rg, rh = ref.frame_position_cost(q, frames[1], _cf_des(), _Wcf(), _PSEUDO_HUBER, _menu_eps(7))
         close(val, rv, f"{tag} frame 1 position value"); close(grad, rg, f"{tag} frame 1 position grad"); close(hess, rh, f"{tag} frame 1 position hess")
 
         # frame 0 twist (both bases; the configuration derivative is taken along the tangent)
         assert "menu_vel" in out, f"{tag}: frame_velocity_cost must be emitted"
         val, grad, hess = _unpack_term(out["menu_vel"], tn)
+        assert_bitwise_symmetric(hess, "menu_vel")
         rv, rg, rh = ref.frame_velocity_cost(q, qd, frames[0], _v_des(), _Wv(), _PSEUDO_HUBER, _menu_eps(6))
         close(val, rv, f"{tag} twist value"); close(grad, rg, f"{tag} twist grad"); close(hess, rh, f"{tag} twist hess")
 
         vx = np.concatenate([q[7:], qd]) if floating else x
         val, grad, hess = _unpack_term(out["menu_linx"], nlx)
+        assert_bitwise_symmetric(hess, "menu_linx")
         rv, rg, rh = ref.linear_feature_cost(vx, _lin_Ax(nlx), _lin_bx(), _lin_tx(), _lin_Wx(), _PSEUDO_HUBER, _menu_eps(3))
         close(val, rv, f"{tag} linear x value"); close(grad, rg, f"{tag} linear x grad"); close(hess, rh, f"{tag} linear x hess")
 
         val, grad, hess = _unpack_term(out["menu_linu"], mnu)
+        assert_bitwise_symmetric(hess, "menu_linu")
         rv, rg, rh = ref.linear_feature_cost(u[:mnu], _lin_Au(mnu), [0.1], [-0.1], [5.0], _PSEUDO_HUBER, _menu_eps(4))
         close(val, rv, f"{tag} linear u value"); close(grad, rg, f"{tag} linear u grad"); close(hess, rh, f"{tag} linear u hess")
 
@@ -910,6 +983,7 @@ def test_cuda_cost_menu_matches_reference(tmp_path, robot_id, base_mode):
         blk = np.asarray(out["menu_preset"], dtype=np.float64).reshape(-1)
         cnt = 1 + tn + mnu + tn * tn + mnu * mnu
         preset, reference = blk[:cnt], blk[cnt:]
+        assert_bitwise_symmetric(preset[1+tn+mnu:1+tn+mnu+tn*tn].reshape(tn, tn), "menu preset")
         close(preset[0], reference[0], f"{tag} menu preset value == composition")
         close(preset[1:1 + tn], reference[1:1 + tn], f"{tag} menu preset s_qk == composition")
         close(preset[1 + tn:1 + tn + mnu], reference[1 + tn:1 + tn + mnu], f"{tag} menu preset s_rk == composition")

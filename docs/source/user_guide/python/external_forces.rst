@@ -54,43 +54,34 @@ Force methods
        at unit loads.
    * - ``contact_fext(q, f_c)``
      - ``(B, 6*NB)``
-     - World-aligned wrenches at the registered contact frames, mapped to
-       link-frame ``f_ext``. Needs ``contact_frames=[...]`` at registration.
+     - Maps wrenches at the registered contact frames to ``f_ext`` rows.
+       ``f_c`` is ``(B, 6*NC)``, one ``[moment; force]`` per frame in
+       registration order, in world axes about the frame's origin. Needs
+       ``contact_frames=[...]`` at registration.
    * - ``tool_fext(q, wrench)``
      - ``(B, 6*NB)``
-     - A world-aligned wrench at the tool tip, mapped to link-frame
-       ``f_ext``. Needs ``enable_tool=True``.
+     - Maps a wrench ``(B, 6)``, ``[moment; force]`` in world axes about the
+       tool tip, to ``f_ext`` rows. The tip is that of the attached tool, or
+       ``offset`` in the frame of ``joint``. Needs ``enable_tool=True``.
    * - ``attach_tool(joint, mass=..., ...)`` / ``detach_tool()``
      - varies / none
      - Welds a tool or payload to a joint at run time and removes it. Needs
        ``enable_tool=True``.
-   * - ``xfrc_to_link_wrench(q, xfrc, point=None)`` /
-       ``link_wrench_to_xfrc(q, f_ext, point=None)``
-     - ``(B, NB, 6)``
-     - ``xfrc_applied`` rows converted to link-frame ``f_ext`` at ``q`` on
-       the GPU, and the inverse.
-   * - ``project_body_names()`` /
-       ``xfrc_from_mujoco(mujoco_body_names, xfrc_applied)`` /
-       ``xfrc_to_mujoco(mujoco_body_names, xfrc)``
-     - names / ``(NB, 6)`` / ``(nbody, 6)``
-     - The link name of each ``xfrc`` row, and a raw ``data.xfrc_applied``
-       reordered to those rows by name and back.
-   * - ``xfrc_gradient(q, point=None)``
-     - dict of blocks
-     - ``dtau_dxfrc``, ``dqdd_dxfrc`` and ``dqdd_dxfrc_dq`` for a world-fixed
-       load, on the MuJoCo interfaces.
-   * - ``world_wrench_jacobian(q, point=None)``
-     - ``(B, NV, 6*NB)``
-     - Generalized force of world-fixed rows per unit row.
-   * - ``world_wrench_gradient(q, xfrc, point=None)``
-     - ``(B, NV, NV)``
-     - Its configuration derivative for given rows.
-   * - ``world_wrench_hessian(q, xfrc, point=None)``
-     - ``(B, NV, NV, NV)``
-     - The derivative of that gradient. Not symmetric in its last two indices
-       on a robot with spherical joints or a floating base.
 
-The last five rows are specified under :ref:`world-fixed-loads`.
+The rows of ``contact_fext`` and ``tool_fext`` are in the layout that the same
+handle's ``f_ext=`` reads by default: link-frame wrenches in the standard
+convention, ``xfrc_applied`` rows under MuJoCo's
+(:ref:`mujoco-tool-and-contact-rows`). They are for the ``q`` they were computed
+at. For the derivative of a contact force held in world axes use
+``world_wrench_gradient(q, rows, point=...)``, with the force as a
+``[force; torque]`` row of the contact body and ``point`` the frame origin.
+
+World-fixed loads have their own methods, listed with their arguments and
+results under :ref:`world-fixed-loads`: ``xfrc_to_link_wrench`` and
+``link_wrench_to_xfrc`` convert between the two layouts,
+``project_body_names``, ``xfrc_from_mujoco`` and ``xfrc_to_mujoco`` match
+MuJoCo's body order, and ``xfrc_gradient``, ``world_wrench_jacobian``,
+``world_wrench_gradient`` and ``world_wrench_hessian`` are the derivatives.
 :doc:`differentiation` covers ``jax.grad`` and PyTorch ``backward`` in
 ``f_ext``.
 

@@ -25,6 +25,7 @@ terms sit on grid::frame_jacobian_inner through a caller-scratch evaluator.
 `cost_menu_params<T>`; a term whose activation entry is GRID_PLANT_ACTIVATION_NONE
 is skipped.
 """
+from ._cost_hessian import GRAM_INDICES
 import numpy as np
 
 
@@ -34,7 +35,7 @@ ACTIVATIONS = (("GRID_PLANT_ACTIVATION_NONE", -1), ("GRID_PLANT_ACTIVATION_QUADR
 MENU_TERMS = ("FRAME_POS", "STATE", "INPUT", "LINEAR_X", "LINEAR_U", "ORIENTATION", "VELOCITY", "FRAME_POS_2")
 
 
-def _resolve_cost_frame(robot, nm):
+def _resolve_cost_frame(robot, nm, what="cost frame"):
     """(jid, X_offset[16] column-major) of a named frame, or None when the name is
     a fixed joint attached to the world root (no joint moves it). An articulated
     joint resolves to its own id with an identity offset; a fixed joint to its
@@ -44,7 +45,7 @@ def _resolve_cost_frame(robot, nm):
         return int(joint.get_id()), [float(v) for v in np.eye(4).flatten(order="F")]
     fixed = robot.get_fixed_joint_by_name(nm)
     if fixed is None:
-        raise ValueError(f"cost frame '{nm}' is neither a joint nor a fixed joint of this URDF")
+        raise ValueError(f"{what} '{nm}' is neither a joint nor a fixed joint of this URDF")
     parent_name = fixed.get_parent()
     parent = robot.get_joint_by_name(parent_name) if parent_name else None
     if parent is None:
@@ -62,7 +63,8 @@ def resolve_cost_frames(self, names):
     robot = self.robot
     default = getattr(self, "_ee_target_name", "") or robot.get_joint_by_id(robot.get_leaf_nodes()[0]).get_name()
     frames = []
-    resolved = _resolve_cost_frame(robot, default)
+    # a default that does not resolve is the caller's end-effector name, not one of cost_frames
+    resolved = _resolve_cost_frame(robot, default, "ee_joint_names entry")
     if resolved is not None:
         frames.append((default, resolved[0], resolved[1]))
     for nm in (names or []):
@@ -339,8 +341,9 @@ def gen_linear_feature_cost(self):
     self.gen_add_parallel_loop("ind", "N * N")
     self.gen_add_code_line("int row = ind % N;")
     self.gen_add_code_line("int col = ind / N;")
+    self.gen_add_code_line(GRAM_INDICES)
     self.gen_add_code_line("T h = static_cast<T>(0);")
-    self.gen_add_code_line("for (int m = 0; m < M; ++m) h += s_A[m + M * row] * s_scratch[m] * s_A[m + M * col];")
+    self.gen_add_code_line("for (int m = 0; m < M; ++m) h += s_A[m + M * gram_i] * s_scratch[m] * s_A[m + M * gram_j];")
     self.gen_add_code_line("if (ACCUMULATE) { s_hess[row + LD * col] += h; } else { s_hess[row + LD * col] = h; }")
     self.gen_add_end_control_flow()
     self.gen_add_end_function()
@@ -377,7 +380,7 @@ def gen_gravity_torque(self):
     if layout.topology_count > 0:
         self.gen_add_code_line("load_topology_helpers<T>(s_topology_helpers, d_robotModel);")
     self.gen_load_update_XImats_helpers_function_call()
-    self.gen_add_code_line("glass::set_const<T, " + str(nv) + ">(static_cast<T>(0), s_qd0);")
+    self.gen_add_code_line("grid::glass::set_const<T, " + str(nv) + ">(static_cast<T>(0), s_qd0);")
     self.gen_add_sync()
     self.gen_inverse_dynamics_inner_function_call(compute_c=True, use_qdd_input=False,
                                                   updated_var_names=dict(s_c_name="s_g", s_qd_name="s_qd0", d_f_ext_name="nullptr"))
@@ -497,8 +500,9 @@ def gen_frame_position_cost(self):
         self.gen_add_code_line(l)
     self.gen_add_parallel_loop("ind", str(nx * nx))
     self.gen_add_code_line("int row = ind % " + NX + "; int col = ind / " + NX + ";")
+    self.gen_add_code_line(GRAM_INDICES)
     self.gen_add_code_line("T h = static_cast<T>(0);")
-    self.gen_add_code_line("if (row < " + NV + " && col < " + NV + ") { for (int r = 0; r < 3; ++r) { " + _bound_reads("r") + " T p = s_X[12 + r]; h += s_J[6 * row + r] * activation_curvature<T>(activation, s_W[r], p - s_p_des[r], eps, p, lo, hi) * s_J[6 * col + r]; } }")
+    self.gen_add_code_line("if (row < " + NV + " && col < " + NV + ") { for (int r = 0; r < 3; ++r) { " + _bound_reads("r") + " T p = s_X[12 + r]; h += s_J[6 * gram_i + r] * activation_curvature<T>(activation, s_W[r], p - s_p_des[r], eps, p, lo, hi) * s_J[6 * gram_j + r]; } }")
     self.gen_add_code_line("if (ACCUMULATE) { s_hess[ind] += h; } else { s_hess[ind] = h; }")
     self.gen_add_end_control_flow()
     self.gen_add_end_function()
@@ -581,8 +585,9 @@ def gen_frame_orientation_cost(self):
         else:
             self.gen_add_parallel_loop("ind", str(nx * nx))
             self.gen_add_code_line("int row = ind % " + NX + "; int col = ind / " + NX + ";")
+            self.gen_add_code_line(GRAM_INDICES)
             self.gen_add_code_line("T h = static_cast<T>(0);")
-            self.gen_add_code_line("if (row < " + NV + " && col < " + NV + ") { for (int r = 0; r < 3; ++r) h += s_J[6 * row + 3 + r] * activation_curvature<T>(activation, s_W[r], s_X[r], eps) * s_J[6 * col + 3 + r]; }")
+            self.gen_add_code_line("if (row < " + NV + " && col < " + NV + ") { for (int r = 0; r < 3; ++r) h += s_J[6 * gram_i + 3 + r] * activation_curvature<T>(activation, s_W[r], s_X[r], eps) * s_J[6 * gram_j + 3 + r]; }")
             self.gen_add_code_line("if (ACCUMULATE) { s_hess[ind] += h; } else { s_hess[ind] = h; }")
             self.gen_add_end_control_flow()
         self.gen_add_end_function()
@@ -713,8 +718,9 @@ def gen_frame_velocity_cost(self):
         self.gen_add_code_line(l)
     self.gen_add_parallel_loop("ind", str(nx * nx))
     self.gen_add_code_line("int row = ind % " + NX + "; int col = ind / " + NX + ";")
+    self.gen_add_code_line(GRAM_INDICES)
     self.gen_add_code_line("T h = static_cast<T>(0);")
-    self.gen_add_code_line("for (int r = 0; r < 6; ++r) { " + _bound_reads("r") + " T cu = activation_curvature<T>(activation, s_W[r], s_v[r] - s_v_des[r], eps, s_v[r], lo, hi); int c = row; T jr = " + jx + "; c = col; T jc = " + jx + "; h += jr * cu * jc; }")
+    self.gen_add_code_line("for (int r = 0; r < 6; ++r) { " + _bound_reads("r") + " T cu = activation_curvature<T>(activation, s_W[r], s_v[r] - s_v_des[r], eps, s_v[r], lo, hi); int c = gram_i; T jr = " + jx + "; c = gram_j; T jc = " + jx + "; h += jr * cu * jc; }")
     self.gen_add_code_line("if (ACCUMULATE) { s_hess[ind] += h; } else { s_hess[ind] = h; }")
     self.gen_add_end_control_flow()
     self.gen_add_end_function()
@@ -795,8 +801,9 @@ def gen_state_cost_tangent(self):
     per_entry("curvature")
     self.gen_add_parallel_loop("ind", str(tn * tn))
     self.gen_add_code_line("int row = ind % " + TN + "; int col = ind / " + TN + ";")
+    self.gen_add_code_line(GRAM_INDICES)
     self.gen_add_code_line("T h = static_cast<T>(0);")
-    self.gen_add_code_line("if (row < 6 && col < 6) { for (int b = 0; b < 6; ++b) h += s_Ji[6 * b + row] * s_a[b] * s_Ji[6 * b + col]; } else if (row == col) { h = s_a[row]; }")
+    self.gen_add_code_line("if (row < 6 && col < 6) { for (int b = 0; b < 6; ++b) h += s_Ji[6 * b + gram_i] * s_a[b] * s_Ji[6 * b + gram_j]; } else if (row == col) { h = s_a[row]; }")
     self.gen_add_code_line("if (ACCUMULATE) { s_hess[ind] += h; } else { s_hess[ind] = h; }")
     self.gen_add_end_control_flow()
     self.gen_add_sync()
@@ -841,6 +848,15 @@ def _gen_tracking_cost_menu_arena(self):
         "};",
         "// Cost menu workspace ends.",
     ])
+
+
+def _gen_cost_frame_index_check(self, function):
+    """First statement of a menu preset: refuse at compile time a cost-frame index the header
+    has no frame for. CF and CF2 are template arguments that select a baked frame
+    (GRID_PLANT_NUM_COST_FRAMES of them); CF2 = -1 leaves the second frame term out."""
+    self.gen_add_code_line('static_assert(CF >= 0 && CF < GRID_PLANT_NUM_COST_FRAMES && CF2 >= -1 && CF2 < GRID_PLANT_NUM_COST_FRAMES, "'
+                           + function + ': CF and CF2 are cost-frame indices, 0 to GRID_PLANT_NUM_COST_FRAMES - 1 (CF2 = -1 for no second frame). '
+                           'The template arguments are ' + function + '<T, MX, MU, CF, CF2, ACCUMULATE>.");')
 
 
 def gen_tracking_cost_menu(self):
@@ -901,6 +917,7 @@ def gen_tracking_cost_menu(self):
     self.gen_add_code_line(tmpl)
     self.gen_add_code_line("__device__")
     self.gen_add_code_line("void tracking_cost_menu(T *s_out, const T *s_x, const T *s_u, const cost_menu_params<T> &p, T *s_frame, T *s_scratch, const grid::robotModel<T> *d_robotModel) {", True)
+    _gen_cost_frame_index_check(self, "tracking_cost_menu")
     self.gen_add_code_line("if (!ACCUMULATE) { if (threadIdx.x == 0 && threadIdx.y == 0) { s_out[0] = static_cast<T>(0); } }")
     self.gen_add_sync()
     terms = [
@@ -958,6 +975,7 @@ def gen_tracking_cost_menu(self):
             self.gen_add_code_line(tmpl)
             self.gen_add_code_line("__device__")
             self.gen_add_code_line("void tracking_cost_menu_gradient(T *s_qk, T *s_rk, const T *s_x, const T *s_u, const cost_menu_params<T> &p, T *s_frame, T *s_scratch, const grid::robotModel<T> *d_robotModel) {", True)
+            _gen_cost_frame_index_check(self, "tracking_cost_menu_gradient")
             nqk, nrk = TN, NU
             fn = lambda base: base + "_gradient"
         else:
@@ -967,6 +985,7 @@ def gen_tracking_cost_menu(self):
             self.gen_add_code_line(tmpl)
             self.gen_add_code_line("__device__")
             self.gen_add_code_line("void tracking_cost_menu_hessian(T *s_qk, T *s_rk, const T *s_x, const T *s_u, const cost_menu_params<T> &p, T *s_frame, T *s_scratch, const grid::robotModel<T> *d_robotModel) {", True)
+            _gen_cost_frame_index_check(self, "tracking_cost_menu_hessian")
             nqk, nrk = str(tn * tn), str(nu * nu)
             fn = lambda base: base + "_hessian"
         self.gen_add_code_line("if (!ACCUMULATE) {", True)

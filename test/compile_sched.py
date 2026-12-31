@@ -37,6 +37,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -186,11 +187,20 @@ class Ledger:
                    "secs": max(cur["secs"], float(secs))}
             if new != cur:
                 self.data[key] = new
-                self.path.parent.mkdir(parents=True, exist_ok=True)
                 tmp = self.path.with_suffix(f".{os.getpid()}.tmp")
-                tmp.write_text(json.dumps({"schema": LEDGER_SCHEMA, "jobs": self.data},
-                                          indent=0, sort_keys=True))
-                tmp.replace(self.path)
+                try:
+                    self.path.parent.mkdir(parents=True, exist_ok=True)
+                    tmp.write_text(json.dumps({"schema": LEDGER_SCHEMA, "jobs": self.data},
+                                              indent=0, sort_keys=True))
+                    tmp.replace(self.path)
+                except OSError as exc:
+                    # A prediction that cannot be stored must not fail the job it describes,
+                    # and neither may clearing up: below a regular file the unlink raises too.
+                    try:
+                        tmp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    print(f"[compile ledger] {self.path}: not stored ({exc})", file=sys.stderr)
 
 
 class RamScheduler:
@@ -457,10 +467,7 @@ class RamScheduler:
             text = Path(job.log_path).read_text(errors="replace")
         except OSError:
             return
-        if self.class_history.shows_build(text):   # a cache hit measures a relink
-            kind, robot, name, units = job.klass
-            self.class_history.record(kind, robot, name, units, result.peak_kb,
-                                      result.proc_kb, result.secs)
+        self.class_history.record_build(job.klass, text, result.peak_kb, result.proc_kb, result.secs)
 
     def _launch(self, job: Job, pred_kb: int, running: dict, busy_groups: set) -> bool:
         env = dict(os.environ)

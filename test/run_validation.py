@@ -16,6 +16,7 @@ import shutil
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK_PATH = Path('/tmp/a2rlab-timing.lock')
@@ -188,10 +189,20 @@ def run_driver(command, *, log, lock, profile=DEFAULT_PROFILE, tuning=None):
 
 
 def installed_extension_problems():
-    """Text naming what is stale in the installed grid_rbd, or '' when it matches the sources."""
-    check = subprocess.run([sys.executable, str(ROOT / 'test/installed_extension.py')],
-                           cwd=ROOT, capture_output=True, text=True)
-    return (check.stdout + check.stderr).strip() if check.returncode else ''
+    """Text naming what is stale in the installed grid_rbd, or '' when it matches the sources.
+
+    The second check compiles the extension again and compares bytes. File times are no use here:
+    a clone or a branch switch leaves a good extension older than its source. It also refuses an
+    extension built from these sources with another pybind11 or compiler, and says so."""
+    found = []
+    with tempfile.TemporaryDirectory(prefix='grid-rebuild-') as folder:
+        for check in (['test/installed_extension.py'],
+                      ['tools/check_import_origin.py', '--root', str(ROOT), '--rebuild-in', folder]):
+            run = subprocess.run([sys.executable, str(ROOT / check[0]), *check[1:]],
+                                 cwd=ROOT, capture_output=True, text=True)
+            if run.returncode:
+                found.append((run.stdout + run.stderr).strip())
+    return '\n'.join(found)
 
 
 def main():

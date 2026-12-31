@@ -58,7 +58,7 @@ from test.cuda_equivalents.cuda_harness import (
     _run_samples,
     _sample_to_stdin,
 )
-from test.cuda_equivalents import test_cuda_frame_jacobian as fj
+from test.cuda_equivalents import frame_jacobian_runner as fj
 
 
 # Thread counts: the LOW end (1, 2, 16) catches missing __syncthreads between a

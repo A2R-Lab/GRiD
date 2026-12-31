@@ -16,7 +16,7 @@ diff harness before the swap (see auto_dispatch_design_2026-08-28.md).
 
 Emitter rules worth knowing:
 - out_size_expr is ALWAYS emitted parenthesized — additive expressions are
-  precedence-load-bearing inside `batch * <expr> * sizeof(T)` (a stripped
+  precedence-load-bearing inside `(size_t)batch * <expr> * sizeof(T)` (a stripped
   paren here was the bug class the offline harness caught).
 - Three generated regions (REGIONS): the C-ABI bodies, the kernel_max_threads
   branch table (incr-4a), and the mjx twin bodies (incr-4b — 30 twins from the
@@ -82,7 +82,7 @@ XTOOL_BLOCK = (
     "                   0,0,static_cast<T>(1),0, 0,0,0,static_cast<T>(1)};\n"
     "    if (offset) { for (int i = 0; i < 16; ++i) Xtool[i] = offset[i]; }\n"
     "    if (cudaMemcpy(g_data->d_eepose_runtime_offset, Xtool, 16*sizeof(T),\n"
-    "                   cudaMemcpyHostToDevice) != cudaSuccess) return 101;")
+    "                   cudaMemcpyHostToDevice) != cudaSuccess) return grid_rbd_fail(101);")
 
 BEGIN = "// ── BEGIN GENERATED C-ABI BODIES (grid_codegen/wrapper_body_gen.py — do not hand-edit) ──"
 END = "// ── END GENERATED C-ABI BODIES ──"
@@ -316,6 +316,23 @@ def _clamp_target(key, ksym, targs):
     return target
 
 
+# The return code of a joint id outside the robot (_core.cpp rc_message names the range).
+RC_BAD_JOINT_ID = 16
+
+
+def _target_jid_check(spec: AbiSpec) -> str:
+    """Refuse an id outside the kernels' per-joint tables. They have one entry per
+    joint, which is NUM_BODIES: a mimic joint has an id and a body but no coordinate,
+    and a floating base or a ball joint has more coordinates than joints, so
+    NUM_JOINTS (the configuration width) is not the joint count.
+
+    W03: the frame_jacobian family (has reference_frame) accepts -1 = the baked
+    leaf-EE default (mapped by the grid.cuh host wrapper); the runtime EE ops take a
+    resolved joint id only."""
+    lo = -1 if "reference_frame" in spec.trailing_runtime_args else 0
+    return f"    if (target_jid < {lo} || target_jid >= grid::NUM_BODIES) return {RC_BAD_JOINT_ID};"
+
+
 def gen_body(spec: AbiSpec) -> str:
     stem = spec.abi_stem or spec.key
     gate = spec.gate_macro or ("GRID_HAS_" + spec.key.upper())
@@ -330,11 +347,7 @@ def gen_body(spec: AbiSpec) -> str:
          "    if (batch < 1) return 1;",          # W03: zero batch is an argument error
          "    if (batch > kMaxBatch) return 2;"]
     if "target_jid" in spec.trailing_runtime_args:
-        # W03: the frame_jacobian family (has reference_frame) accepts -1 = the
-        # baked leaf-EE default (mapped by the grid.cuh host wrapper); the runtime
-        # EE ops take a resolved joint id only.
-        lo = -1 if "reference_frame" in spec.trailing_runtime_args else 0
-        L.append(f"    if (target_jid < {lo} || target_jid >= grid::NUM_JOINTS) return 1;")
+        L.append(_target_jid_check(spec))
     if spec.key in PRE_PACK_COMMENTS:
         L.append(PRE_PACK_COMMENTS[spec.key])
     L.append(_PACK[spec.pack_mode])
@@ -366,11 +379,11 @@ def gen_body(spec: AbiSpec) -> str:
         L.append(f"    {sym}<T>(g_data, g_robot, {load}{grav}batch, "
                  f"dim3((unsigned)batch, 1, 1), {dims}, g_streams{trail});")
     if spec.pre_launch_check:
-        L.append("    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }")
+        L.append("    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return grid_rbd_fail(200 + (int)_le); }")
     L.append("    if (int rc = grid_rbd_sync_consume()) return rc;")
     L.extend(_out_copy_lines(spec, out_name, _paren(spec.out_size_expr), gpuerr=True))
     msg = _STUB_MSG.get(spec.not_built_msg, spec.not_built_msg)
-    L += ["    return 0;",
+    L += [_final_return(spec),
           "#else",
           "    " + " ".join(f"(void){n};" for n in pnames),
           f"    return 3;  // {stem} {msg}",
@@ -440,6 +453,12 @@ def _out_copy_lines(spec: AbiSpec, out_name: str, size: str, *, gpuerr: bool) ->
     return [f"    gpuErrchk({call});" if gpuerr else f"    {call};"]
 
 
+def _final_return(spec: AbiSpec) -> str:
+    """A body that copies device memory to the caller itself reports that copy's error."""
+    copies = spec.out_copy != "memcpy_h" and not _mirror_swap(spec)
+    return "    return grid_rbd_copy_consume();" if copies else "    return 0;"
+
+
 def _size_c(expr: str) -> str:
     """Spell an out_size_expr with fully-qualified names (canonical style)."""
     import re as _re
@@ -500,9 +519,9 @@ def _gen_expanded(spec: AbiSpec, L: list[str]) -> str:
         # sync_consume cannot express (the 11-site class from the audit).
         L.append("    cudaError_t e = cudaDeviceSynchronize();")
         L.append(NO_EXIT_COMMENT)
-        L.append("    if (e == cudaSuccess) e = grid_consume_last_error();")
+        L.append("    if (e == cudaSuccess) e = grid_rbd_take_error();")
         L.extend(_reset_force(spec, "cabi"))
-        L.append("    if (e != cudaSuccess) return 100 + (int)e;")
+        L.append("    if (e != cudaSuccess) return grid_rbd_rc(e);")
     else:
         L.append("    if (int rc = grid_rbd_sync_consume()) return rc;")
     L.append("")
@@ -510,7 +529,7 @@ def _gen_expanded(spec: AbiSpec, L: list[str]) -> str:
         L.append(PRE_COPY_COMMENTS[spec.key])
     L.extend(_out_copy_lines(spec, out_name, _size_c(spec.out_size_expr), gpuerr=False))
     msg = _STUB_MSG.get(spec.not_built_msg, spec.not_built_msg)
-    L += ["    return 0;",
+    L += [_final_return(spec),
           "#else",
           "    " + " ".join(f"(void){n};" for n in pnames),
           f"    return 3;  // {stem} {msg}",
@@ -547,13 +566,23 @@ def _ww_kernel(key, targs="T"):
     return f"static_cast<{pointer}>(&grid::{key}_kernel<{targs}>)"
 
 
+def _ww_smem(kernel):
+    if kernel == "integrator_world_wrench":
+        expr = "INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T, grid::launch_cfg<grid::GRID_ALGO_INTEGRATOR>::TIER>"
+    else:
+        expr = f"{kernel.upper()}_DYNAMIC_SHARED_MEM_BYTES<T>"
+    return f"    const size_t smem = grid::{expr}();"
+
+
 def _ww_head(spec: AbiSpec) -> list[str]:
     sig = ", ".join(f"{t} {n}" for (n, t) in spec.inputs)
     return [f'extern "C" int grid_rbd_{spec.abi_stem or spec.key}(long long ctx_id, {sig}) {{',
             f"#{spec.gate_form} {spec.gate_macro}",
             "    GRID_RBD_CTX_OR_RETURN(ctx_id);",
             "    if (batch < 1) return 1;",
-            "    if (batch > kMaxBatch) return 2;"]
+            "    if (batch > kMaxBatch) return 2;",
+            _ww_smem(spec.key),
+            f'    if (cudaError_t err = grid::grid_check_dynamic_shared_memory_bytes("{spec.key}", smem); err != cudaSuccess) return grid_rbd_rc(err);']
 
 
 def _ww_tail(spec: AbiSpec) -> list[str]:
@@ -572,23 +601,22 @@ def gen_xfrc_to_link_wrench_body() -> str:
         "    pack_q_qd_u(g_ctx, q, /*qd=*/q, /*u=*/nullptr, batch, grid::NUM_JOINTS, grid::NUM_VEL);",
         "    const int stride_q = 3 * grid::NUM_JOINTS;",
         "    if (cudaMemcpy(g_data->d_q_qd_u, g_data->h_q_qd_u, (size_t)batch * stride_q * sizeof(T),",
-        "                   cudaMemcpyHostToDevice) != cudaSuccess) return 5;",
+        "                   cudaMemcpyHostToDevice) != cudaSuccess) return grid_rbd_fail(5);",
         "    // the world rows are staged into the force buffer and converted there, in place",
         "    if (int rc = apply_f_ext(g_ctx, xfrc, batch)) return rc;",
         f"    auto kernel = {_ww_kernel('xfrc_to_link_wrench')};",
-        "    const size_t smem = grid::XFRC_TO_LINK_WRENCH_DYNAMIC_SHARED_MEM_BYTES<T>();",
-        "    cudaError_t e = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);",
+        "    cudaError_t e = grid_rbd_allow_smem(kernel, smem);",
         "    if (e == cudaSuccess) {",
         "        kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_COUNT>(g_ctx, batch)), smem>>>(",
         "            g_data->d_f_ext, g_data->d_q_qd_u, stride_q, g_robot, batch);",
         "        e = cudaGetLastError();",
         "    }",
         "    if (e == cudaSuccess) e = cudaDeviceSynchronize();",
-        "    if (e == cudaSuccess) e = grid_consume_last_error();",
+        "    if (e == cudaSuccess) e = grid_rbd_take_error();",
         "    if (e == cudaSuccess) e = cudaMemcpy(out, g_data->d_f_ext, (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T),",
         "                                         cudaMemcpyDeviceToHost);",
-        "    reset_f_ext(g_ctx, xfrc, batch);",
-        "    return e == cudaSuccess ? 0 : 100 + (int)e;",
+        "    reset_f_ext(g_ctx, xfrc, batch, e);",
+        "    return grid_rbd_rc(e);",
     ] + _ww_tail(spec)
     return "\n".join(L) + "\n"
 
@@ -607,8 +635,8 @@ def gen_integrator_world_wrench_body() -> str:
          "static void launch_integrator_world_wrench(GridCtx *ctx, cudaStream_t stream, int batch, const T *d_xfrc, T gravity, T dt, cudaError_t *status) {",
          "    GRID_RBD_CTX_LOCALS(ctx);",
          f"    auto kernel = {_ww_kernel('integrator_world_wrench', 'T, IT, ' + tier)};",
-         f"    const size_t smem = grid::INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES<T, {tier}>();",
-         "    *status = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);",
+         _ww_smem(spec.key),
+         "    *status = grid_rbd_allow_smem(kernel, smem);",
          "    if (*status != cudaSuccess) return;",
          "    kernel<<<grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for(kernel, grid_rbd_launch_threads_n<grid::GRID_ALGO_INTEGRATOR>(g_ctx, batch)), smem, stream>>>(",
          "        g_data->d_x_kp1, g_data->d_workspace, g_data->d_q_qd_u, 3 * grid::NUM_JOINTS, g_robot,",
@@ -621,9 +649,9 @@ def gen_integrator_world_wrench_body() -> str:
         "    pack_q_qd_u(g_ctx, q, qd, u, batch, grid::NUM_JOINTS, grid::NUM_VEL);",
         "    const size_t force_bytes = (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T);",
         "    if (cudaMemcpy(g_data->d_q_qd_u, g_data->h_q_qd_u, (size_t)batch * 3 * grid::NUM_JOINTS * sizeof(T),",
-        "                   cudaMemcpyHostToDevice) != cudaSuccess) return 5;",
+        "                   cudaMemcpyHostToDevice) != cudaSuccess) return grid_rbd_fail(5);",
         "    T *d_xfrc = nullptr;",
-        "    if (cudaMalloc(&d_xfrc, force_bytes) != cudaSuccess) return 6;",
+        "    if (cudaMalloc(&d_xfrc, force_bytes) != cudaSuccess) return grid_rbd_fail(6);",
         "    // the force buffer is the per-stage link-frame scratch; leave it zero for later calls",
         "    GridForceOutput restore(g_data->d_f_ext, batch);",
         "    cudaError_t e = cudaMemcpy(d_xfrc, xfrc, force_bytes, cudaMemcpyHostToDevice);",
@@ -633,11 +661,11 @@ def gen_integrator_world_wrench_body() -> str:
         "        e = attribute != cudaSuccess ? attribute : cudaGetLastError();",
         "    }",
         "    if (e == cudaSuccess) e = cudaDeviceSynchronize();",
-        "    if (e == cudaSuccess) e = grid_consume_last_error();",
+        "    if (e == cudaSuccess) e = grid_rbd_take_error();",
         "    if (e == cudaSuccess) e = cudaMemcpy(x_kp1_out, g_data->d_x_kp1,",
         "                                         (size_t)batch * (grid::NUM_POS + grid::NUM_VEL) * sizeof(T), cudaMemcpyDeviceToHost);",
         "    cudaFree(d_xfrc);",
-        "    return e == cudaSuccess ? 0 : 100 + (int)e;",
+        "    return grid_rbd_rc(e);",
     ] + _ww_tail(spec)
     return "\n".join(L) + "\n"
 
@@ -661,9 +689,9 @@ def _gen_world_wrench_derivative_body(key: str, out_name: str, out_count: str) -
         "    const int stride_q = 3 * grid::NUM_JOINTS;",
         f"    const size_t out_bytes = (size_t)batch * {out_count} * sizeof(T);",
         "    if (cudaMemcpy(g_data->d_q_qd_u, g_data->h_q_qd_u, (size_t)batch * stride_q * sizeof(T),",
-        "                   cudaMemcpyHostToDevice) != cudaSuccess) return 5;",
+        "                   cudaMemcpyHostToDevice) != cudaSuccess) return grid_rbd_fail(5);",
         f"    T *{out_name} = nullptr;",
-        f"    if (cudaMalloc(&{out_name}, out_bytes) != cudaSuccess) return 6;",
+        f"    if (cudaMalloc(&{out_name}, out_bytes) != cudaSuccess) return grid_rbd_fail(6);",
     ]
     free = f"cudaFree({out_name});"
     if point:
@@ -671,15 +699,14 @@ def _gen_world_wrench_derivative_body(key: str, out_name: str, out_count: str) -
             "    // a caller's application points, one table per sample; null keeps the baked ones",
             "    T *d_point = nullptr;",
             "    const size_t point_bytes = (size_t)batch * 3 * grid::NUM_BODIES * sizeof(T);",
-            f"    if (point && cudaMalloc(&d_point, point_bytes) != cudaSuccess) {{ {free} return 6; }}",
+            f"    if (point && cudaMalloc(&d_point, point_bytes) != cudaSuccess) {{ {free} return grid_rbd_fail(6); }}",
         ]
         free += " cudaFree(d_point);"
     if rows:
         L += ["    // the world rows ride the force buffer as a read-only input",
               f"    if (int rc = apply_f_ext(g_ctx, xfrc, batch)) {{ {free} return rc; }}"]
     L += [f"    auto kernel = {_ww_kernel(key)};",
-          f"    const size_t smem = grid::{key.upper()}_DYNAMIC_SHARED_MEM_BYTES<T>();",
-          "    cudaError_t e = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);"]
+          "    cudaError_t e = grid_rbd_allow_smem(kernel, smem);"]
     if point:
         L.append("    if (e == cudaSuccess && point) e = cudaMemcpy(d_point, point, point_bytes, cudaMemcpyHostToDevice);")
     args = [out_name, "g_data->d_q_qd_u", "stride_q"] + (["g_data->d_f_ext"] if rows else []) \
@@ -690,12 +717,12 @@ def _gen_world_wrench_derivative_body(key: str, out_name: str, out_count: str) -
           "        e = cudaGetLastError();",
           "    }",
           "    if (e == cudaSuccess) e = cudaDeviceSynchronize();",
-          "    if (e == cudaSuccess) e = grid_consume_last_error();",
+          "    if (e == cudaSuccess) e = grid_rbd_take_error();",
           f"    if (e == cudaSuccess) e = cudaMemcpy(out, {out_name}, out_bytes, cudaMemcpyDeviceToHost);"]
     if rows:
-        L.append("    reset_f_ext(g_ctx, xfrc, batch);")
+        L.append("    reset_f_ext(g_ctx, xfrc, batch, e);")
     L += [f"    {free}",
-          "    return e == cudaSuccess ? 0 : 100 + (int)e;"] + _ww_tail(spec)
+          "    return grid_rbd_rc(e);"] + _ww_tail(spec)
     return "\n".join(L) + "\n"
 
 
@@ -794,7 +821,7 @@ def _ww_jax_head(name, buffers, out, attrs):
 def _ww_jax_bind(name, n_buffers, attrs, role=""):
     tail = "".join(f'.Attr<{t}>("{n}")' for t, n in attrs)
     suffix = "_" + role if role else ""
-    return (f"XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_{name}{suffix}, grid_rbd_jax_{name}{suffix}_impl, ffi::Ffi::Bind()\n"
+    return (f"XLA_FFI_DEFINE_HANDLER_SYMBOL(grid_rbd_jax_{name}{suffix}, GRID_RBD_FFI_HANDLER(grid_rbd_jax_{name}{suffix}_impl), ffi::Ffi::Bind()\n"
             "    GRID_RBD_JAX_CTX_ " + ("GRID_RBD_JAX_STAMP_ARG_ " if role == "checked" else "")
             + "GRID_RBD_JAX_ARG_ " * n_buffers + "GRID_RBD_JAX_RET_"
             + (" GRID_RBD_JAX_STAMP_RET_" if role == "stamped" else "") + "\n"
@@ -841,9 +868,10 @@ def gen_ww_jax_conversion() -> str:
     L += _ww_jax_head(name, ["q", "xfrc"], "out", [])
     L += [f'    GRID_RBD_FFI_VALIDATE_ROWS(xfrc, "{name}: xfrc", 6 * grid::NUM_BODIES, batch);',
           f"    auto kernel = {_ww_kernel(name)};",
-          "    const size_t smem = grid::XFRC_TO_LINK_WRENCH_DYNAMIC_SHARED_MEM_BYTES<T>();",
-          "    if (cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem) != cudaSuccess)",
-          f'        return ffi::Error::Internal("{name}: could not set the shared memory size");',
+          _ww_smem(name),
+          f'    GRID_RBD_FFI_CHECK_SMEM("{name}", smem);',
+          "    if (cudaError_t err = grid_rbd_allow_smem(kernel, smem); err != cudaSuccess)",
+          f'        return ffi::Error::Internal(grid_rbd_launch_refusal("{name}", err, smem));',
           "    cudaMemcpyAsync(out->typed_data(), xfrc.typed_data(), (size_t)batch * 6 * grid::NUM_BODIES * sizeof(T),",
           "                    cudaMemcpyDeviceToDevice, stream);",
           f"    kernel<<<grid_rbd_grid_for(g_ctx, batch), {_WW_THREADS}, smem, stream>>>(",
@@ -868,9 +896,10 @@ def gen_ww_jax_map(name: str) -> str:
         + ["use_point ? point.typed_data() : nullptr", "g_robot", "batch"]
     L += [f'    GRID_RBD_FFI_VALIDATE_ROWS(point, "{name}: point", 3 * grid::NUM_BODIES, batch);',
           f"    auto kernel = {_ww_kernel(kernel)};",
-          f"    const size_t smem = grid::{kernel.upper()}_DYNAMIC_SHARED_MEM_BYTES<T>();",
-          "    if (cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem) != cudaSuccess)",
-          f'        return ffi::Error::Internal("{name}: could not set the shared memory size");',
+          _ww_smem(kernel),
+          f'    GRID_RBD_FFI_CHECK_SMEM("{name}", smem);',
+          "    if (cudaError_t err = grid_rbd_allow_smem(kernel, smem); err != cudaSuccess)",
+          f'        return ffi::Error::Internal(grid_rbd_launch_refusal("{name}", err, smem));',
           f"    kernel<<<grid_rbd_grid_for(g_ctx, batch), {_WW_THREADS}, smem, stream>>>(",
           f"        {', '.join(args)});",
           f'    GRID_RBD_FFI_CHECK_LAUNCH("{kernel}_kernel");',
@@ -897,11 +926,13 @@ def gen_ww_jax_step() -> str:
          "// rows converted at every stage. The context's force buffer is the per-stage link-frame scratch."]
     L += _ww_jax_head(name, ["q", "qd", "u", "xfrc"], "x_kp1_out", [("T", "dt"), ("int64_t", "it"), ("T", "gravity")])
     L += [f'    GRID_RBD_FFI_VALIDATE_ROWS(xfrc, "{name}: xfrc", 6 * grid::NUM_BODIES, batch);',
+          _ww_smem(name),
+          f'    GRID_RBD_FFI_CHECK_SMEM("{name}", smem);',
           "    { ffi::Error _pe = grid_rbd_jax_pack_qqdu(g_ctx, stream, batch, grid::NUM_JOINTS, q, qd, u); if (_pe.failure()) return _pe; }",
           "    const T *d_xfrc = xfrc.typed_data();",
           "    cudaError_t attribute = cudaSuccess;"]
     L += _ww_step_switch("    ", f'return ffi::Error::InvalidArgument("{name}: bad it code");')
-    L += [f'    if (attribute != cudaSuccess) return ffi::Error::Internal("{name}: could not set the shared memory size");',
+    L += [f'    if (attribute != cudaSuccess) return ffi::Error::Internal(grid_rbd_launch_refusal("{name}", attribute, smem));',
           f'    GRID_RBD_FFI_CHECK_LAUNCH("{name}_kernel");',
           "    cudaMemcpyAsync(x_kp1_out->typed_data(), g_data->d_x_kp1,",
           "                    (size_t)batch * (grid::NUM_POS + grid::NUM_VEL) * sizeof(T), cudaMemcpyDeviceToDevice, stream);",
@@ -931,8 +962,8 @@ def _ww_torch_rows(name, tensor, width):
 
 
 def _ww_torch_attribute(name):
-    return ["    cudaError_t attribute = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);",
-            f'    TORCH_CHECK(attribute == cudaSuccess, "{name}: could not set the shared memory size: ", cudaGetErrorName(attribute));']
+    return ["    cudaError_t attribute = grid_rbd_allow_smem(kernel, smem);",
+            f'    TORCH_CHECK(attribute == cudaSuccess, grid_rbd_launch_refusal("{name}", attribute, smem));']
 
 
 def _ww_torch_stamps(name, *, schema=False):
@@ -965,9 +996,10 @@ def gen_ww_torch_conversion() -> str:
          "    int batch = grid_torch_batch(q);"]
     L += _ww_torch_rows(name, "xfrc", "6 * nb")
     L += [*_ww_torch_stream(name),
+          _ww_smem(name),
+          f'    grid_torch_check_smem("{name}", smem);',
           "    auto out = grid_torch_empty(batch, 6 * nb, q);",
-          f"    auto kernel = {_ww_kernel(name)};",
-          "    const size_t smem = grid::XFRC_TO_LINK_WRENCH_DYNAMIC_SHARED_MEM_BYTES<T>();"]
+          f"    auto kernel = {_ww_kernel(name)};"]
     L += _ww_torch_attribute(name)
     L += ["    cudaMemcpyAsync(out.data_ptr<T>(), xfrc.data_ptr<T>(), (size_t)batch * 6 * nb * sizeof(T), cudaMemcpyDeviceToDevice, stream);",
           f"    kernel<<<grid_rbd_grid_for(g_ctx, batch), {_WW_THREADS}, smem, stream>>>(",
@@ -997,9 +1029,10 @@ def gen_ww_torch_map(name: str) -> str:
           "        d_point = point->data_ptr<T>();",
           "    }",
           *_ww_torch_stream(name),
+          _ww_smem(kernel),
+          f'    grid_torch_check_smem("{name}", smem);',
           f"    auto out = grid_torch_empty(batch, {count}, q);",
-          f"    auto kernel = {_ww_kernel(kernel)};",
-          f"    const size_t smem = grid::{kernel.upper()}_DYNAMIC_SHARED_MEM_BYTES<T>();"]
+          f"    auto kernel = {_ww_kernel(kernel)};"]
     L += _ww_torch_attribute(name)
     launch = ["out.data_ptr<T>()", "q.data_ptr<T>()", "nj"] + (["xfrc.data_ptr<T>()"] if rows else []) \
         + ["d_point", "g_robot", "batch"]
@@ -1022,12 +1055,14 @@ def gen_ww_torch_step() -> str:
          "    int batch = grid_torch_batch(q);"]
     L += _ww_torch_rows(name, "xfrc", "6 * nb")
     L += ["    cudaStream_t stream = at::cuda::getCurrentCUDAStream();",
+          _ww_smem(name),
+          f'    grid_torch_check_smem("{name}", smem);',
           "    grid_torch_pack(g_ctx, stream, batch, nj, nv, &q, &qd, &u);",
           "    auto out = grid_torch_empty(batch, grid::NUM_POS + grid::NUM_VEL, q);",
           "    const T *d_xfrc = xfrc.data_ptr<T>();",
           "    cudaError_t attribute = cudaSuccess;"]
     L += _ww_step_switch("    ", f'TORCH_CHECK(false, "{name}: bad integrator-type code");')
-    L += [f'    TORCH_CHECK(attribute == cudaSuccess, "{name}: could not set the shared memory size: ", cudaGetErrorName(attribute));',
+    L += [f'    TORCH_CHECK(attribute == cudaSuccess, grid_rbd_launch_refusal("{name}", attribute, smem));',
           f'    grid_torch_check_launch("{name}_kernel");',
           "    cudaMemcpyAsync(out.data_ptr<T>(), g_data->d_x_kp1, (size_t)batch * (grid::NUM_POS + grid::NUM_VEL) * sizeof(T), cudaMemcpyDeviceToDevice, stream);",
           "    // leave the force buffer zero for later calls",
@@ -1075,7 +1110,7 @@ _MJX_QDD_REQ = "    if (!qdd_opt) return 4;  // mjx requires an explicit qdd"
 _MJX_QDD_COPY = (
     "    // NUM_VEL-wide rows into the NUM_JOINTS-pitched h_qdd (host wrapper copies h_qdd->d_qdd).\n"
     "    pack_qdd(g_ctx, qdd_opt, batch);")
-_POST_LAUNCH = "    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return 200 + (int)_le; }"
+_POST_LAUNCH = "    { cudaError_t _le = cudaGetLastError(); if (_le != cudaSuccess) return grid_rbd_fail(200 + (int)_le); }"
 
 
 def _mjx_mid(spec: AbiSpec) -> str:
@@ -1120,11 +1155,7 @@ def gen_mjx_body(spec: AbiSpec) -> str:
     L.append("    if (batch < 1) return 1;")
     L.append("    if (batch > kMaxBatch) return 2;")
     if "target_jid" in spec.trailing_runtime_args:
-        # W03: the frame_jacobian family (has reference_frame) accepts -1 = the
-        # baked leaf-EE default (mapped by the grid.cuh host wrapper); the runtime
-        # EE ops take a resolved joint id only.
-        lo = -1 if "reference_frame" in spec.trailing_runtime_args else 0
-        L.append(f"    if (target_jid < {lo} || target_jid >= grid::NUM_JOINTS) return 1;")
+        L.append(_target_jid_check(spec))
     L.append(_PACK[spec.pack_mode])
     if spec.key in XTOOL_STAGING:
         L.append(XTOOL_BLOCK)
@@ -1158,14 +1189,14 @@ def gen_mjx_body(spec: AbiSpec) -> str:
     if spec.f_ext_mode == "optional" and not spec.it_dispatch:
         L.append("    cudaError_t e = cudaDeviceSynchronize();")
         L.append(NO_EXIT_COMMENT)
-        L.append("    if (e == cudaSuccess) e = grid_consume_last_error();")
+        L.append("    if (e == cudaSuccess) e = grid_rbd_take_error();")
         L.extend(_reset_force(spec, "cabi"))
-        L.append("    if (e != cudaSuccess) return 100 + (int)e;")
+        L.append("    if (e != cudaSuccess) return grid_rbd_rc(e);")
     else:
         L.append("    if (int rc = grid_rbd_sync_consume()) return rc;")
 
     L.extend(_out_copy_lines(spec, out_name, _size_c(spec.out_size_expr), gpuerr=False))
-    L.append("    return 0;")
+    L.append(_final_return(spec))
     if inner:
         L += ["#else",
               "    " + " ".join(f"(void){n};" for n in pnames),
@@ -1343,6 +1374,7 @@ def emit_torch_body(key: str) -> str:
              if templated else "T")
     L = [sig, "    GRID_RBD_CTX_OR_THROW(ctx_id);", decls, *check_lines,
          "    int batch = grid_torch_batch(q);",
+         f'    grid_torch_check_smem("{key}", {smem_bytes_call(spec)});',
          "    cudaStream_t stream = at::cuda::getCurrentCUDAStream();"]
     if role == "grad":
         L.append("    grid_torch_stamp_check(g_ctx, stream, stamp_expect);")
@@ -1360,8 +1392,7 @@ def emit_torch_body(key: str) -> str:
           f"    grid::{ksym}<{targs}><<<grid_rbd_grid_for(g_ctx, batch), "
           f"grid_clamp_threads_for({_clamp_target(key, ksym, targs)}, grid_rbd_launch_threads_n<grid::{algo}>(g_ctx, batch)), {smem_bytes_call(spec)}, stream>>>(",
           f"        {kargs});",
-          f'    grid_torch_check_launch("{ksym}");']
-    batch_sz = "(size_t)batch" if spec.hoist_out_size else "batch"
+          f'    grid_torch_check_launch("{ksym}", {smem_bytes_call(spec)});']
     out_arg = kernel_launch_args(spec, "torch")[0]
     if spec.out_pitch_expr:
         pitch = _surface_size(spec.__class__(**{**spec.__dict__, "out_size_expr": spec.out_pitch_expr}))[1]
@@ -1369,7 +1400,7 @@ def emit_torch_body(key: str) -> str:
                  f"{pitch} * sizeof(T), {copy_size} * sizeof(T), batch, cudaMemcpyDeviceToDevice, stream);")
     else:
         L.append(f"    cudaMemcpyAsync(out.data_ptr<T>(), {out_arg}, "
-                 f"{batch_sz} * {copy_size} * sizeof(T), cudaMemcpyDeviceToDevice, stream);")
+                 f"(size_t)batch * {copy_size} * sizeof(T), cudaMemcpyDeviceToDevice, stream);")
     L.extend(_reset_force(spec, "torch"))
     if role == "fwd":
         L.append("    grid_torch_stamp_write(g_ctx, stream, stamp_out);")
@@ -1421,7 +1452,7 @@ def _reset_force(spec, surface):
         return ["    cudaMemsetAsync(g_data->d_f_ext, 0, "
                 "(size_t)batch * 6 * grid::NUM_BODIES * sizeof(T), stream);"]
     if spec.f_ext_mode == "optional" and surface == "cabi":
-        return ["    reset_f_ext(g_ctx, f_ext, batch);"]
+        return ["    reset_f_ext(g_ctx, f_ext, batch, e);"]
     return []
 
 
@@ -1471,6 +1502,7 @@ def emit_jax_handler(key: str) -> str:
     # the padded NUM_JOINTS-pitched staging rows receive NUM_VEL entries (leading slots).
     for b in packed[1:] + (["qdd"] if staged_qdd else []):
         L.append(f'    GRID_RBD_FFI_VALIDATE_ROWS({b}, "{key}: {b}", grid::NUM_VEL, batch);')
+    L.append(f'    GRID_RBD_FFI_CHECK_SMEM("{key}", {smem_bytes_call(spec)});')
     L.append("    const size_t q_bytes = nj * sizeof(T), v_bytes = grid::NUM_VEL * sizeof(T);")
     L.append("    const size_t dst_pitch = 3 * nj * sizeof(T);")
     slots = ["0", "nj", "2*nj"]
@@ -1492,19 +1524,19 @@ def emit_jax_handler(key: str) -> str:
     L.append(f"    grid::{ksym}<{targs}><<<")
     L.append(f"        grid_rbd_grid_for(g_ctx, batch), grid_clamp_threads_for({clamp_target}, grid_rbd_launch_threads_n<grid::{algo}>(g_ctx, batch)), {smem_bytes_call(spec)}, stream>>>(")
     L.append(f"            {kargs});")
-    L.append(f'    GRID_RBD_FFI_CHECK_LAUNCH("{ksym}");')
+    L.append(f'    GRID_RBD_FFI_CHECK_LAUNCH("{ksym}", {smem_bytes_call(spec)});')
     out_arg = kernel_launch_args(spec, "jax")[0]
     if spec.hoist_out_size:
         L.append(f"    const int out_size = {spec.out_size_expr};")
         L.append(f"    cudaMemcpyAsync(out->typed_data(), {out_arg}, "
-                 f"batch * out_size * sizeof(T), cudaMemcpyDeviceToDevice, stream);")
+                 f"(size_t)batch * out_size * sizeof(T), cudaMemcpyDeviceToDevice, stream);")
     elif spec.out_pitch_expr:
         pitch = _surface_size(spec.__class__(**{**spec.__dict__, "out_size_expr": spec.out_pitch_expr}))[1]
         L.append(f"    cudaMemcpy2DAsync(out->typed_data(), {copy_size} * sizeof(T), {out_arg}, "
                  f"{pitch} * sizeof(T), {copy_size} * sizeof(T), batch, cudaMemcpyDeviceToDevice, stream);")
     else:
         L.append(f"    cudaMemcpyAsync(out->typed_data(), {out_arg}, "
-                 f"batch * {copy_size} * sizeof(T), cudaMemcpyDeviceToDevice, stream);")
+                 f"(size_t)batch * {copy_size} * sizeof(T), cudaMemcpyDeviceToDevice, stream);")
     L.extend(_reset_force(spec, "jax"))
     L.append("    return ffi::Error::Success();")
     L.append("}")
@@ -1565,7 +1597,7 @@ def _jax_bind(name: str, impl: str, spec: AbiSpec, stamp: str | None = None) -> 
         attrs = "".join(attr_lines)
         return ("XLA_FFI_DEFINE_HANDLER_SYMBOL(\n"
                 f"    {name},\n"
-                f"    {impl},\n"
+                f"    GRID_RBD_FFI_HANDLER({impl}),\n"
                 "    ffi::Ffi::Bind()\n"
                 "        .Ctx<ffi::PlatformStream<cudaStream_t>>()\n"
                 f"{args}"
@@ -1795,16 +1827,16 @@ def _torch_family_registration(fam: str, rows: list[str]) -> str:
           "#endif  // GRID_RBD_WITH_MUJOCO",
           "}",
           f"void grid_rbd_torch_impl_{fam}(torch::Library &m) {{",
-          "#define GRID_TORCH_X_IMPL(name, sig) m.impl(#name, torch_##name<false>);",
+          "#define GRID_TORCH_X_IMPL(name, sig) m.impl(#name, GRID_TORCH_OP(torch_##name<false>));",
           f"    {ops}(GRID_TORCH_X_IMPL)",
           "#undef GRID_TORCH_X_IMPL"]
     for schema, impl, gate in _TORCH_STRAGGLERS.get(fam, []):
         name = schema.split("(", 1)[0].strip('"')
         if gate: L.append(f"#if {gate}")
-        L.append(f'    m.impl("{name}", {impl});')
+        L.append(f'    m.impl("{name}", GRID_TORCH_OP({impl}));')
         if gate: L.append(f"#endif  // {gate}")
     L += ["#ifdef GRID_RBD_WITH_MUJOCO",
-          '#define GRID_TORCH_X_IMPL_MJX(name, sig) m.impl(#name "_mujoco", torch_##name<true>);',
+          '#define GRID_TORCH_X_IMPL_MJX(name, sig) m.impl(#name "_mujoco", GRID_TORCH_OP(torch_##name<true>));',
           f"    {ops}(GRID_TORCH_X_IMPL_MJX)",
           "#undef GRID_TORCH_X_IMPL_MJX",
           "#endif  // GRID_RBD_WITH_MUJOCO",
@@ -1930,6 +1962,25 @@ def _fenced(key: str, text: str, surface: str | None = None) -> str:
 
 
 # Every generated region of the template: (begin marker, end marker, generator).
+def _guarded(generate):
+    """A region generator whose launches carry the assertion that the launch reserves what its
+    kernel lays out (shared_memory_rules.guard_wrapper_launches)."""
+    import functools
+    from .shared_memory_rules import guard_wrapper_launches
+
+    @functools.wraps(generate)
+    def guarded():
+        return guard_wrapper_launches(generate())
+    return guarded
+
+
+gen_mjx_block = _guarded(gen_mjx_block)
+gen_torch_bodies_block = _guarded(gen_torch_bodies_block)
+gen_jax_handlers_block = _guarded(gen_jax_handlers_block)
+gen_world_wrench_block = _guarded(gen_world_wrench_block)
+gen_world_wrench_jax_block = _guarded(gen_world_wrench_jax_block)
+gen_world_wrench_torch_block = _guarded(gen_world_wrench_torch_block)
+
 REGIONS = (
     (BEGIN, END, gen_block),
     (CEIL_BEGIN, CEIL_END, gen_ceil_block),
@@ -2002,6 +2053,9 @@ def main() -> int:
         _old, tail = rest.split(end, 1)
         new = head + gen().rstrip("\n") + tail
     new = render_specialized_signatures(new)
+    # the hand-written launches get the same assertion as the generated ones
+    from .shared_memory_rules import guard_wrapper_launches
+    new = guard_wrapper_launches(new)
     if check:
         if new != src:
             print("GENERATED BLOCK DRIFT: rerun python -m grid_codegen.wrapper_body_gen",

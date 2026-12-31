@@ -10,6 +10,7 @@
 #define GRID_HEADER
 #include "grid.cuh"
 #include <cstdio>
+#include <cstring>
 #include <cmath>
 #include <vector>
 #include <cstdlib>
@@ -18,7 +19,13 @@ using T = double;
 namespace gc = grid_collision;
 constexpr int NQ = grid::NUM_POS;
 constexpr int NV = grid::NUM_VEL;
-constexpr int NS = gc::NUM_COLLISION_SPHERES;
+#ifdef TEST_CAPSULE
+constexpr int NS = gc::NUM_COLLISION_ROWS, NT = 2*NS;
+#define ROW_PARAMETER s_t,
+#else
+constexpr int NS = gc::NUM_COLLISION_SPHERES, NT = NS;
+#define ROW_PARAMETER
+#endif
 
 #define CK(x) do{ cudaError_t e=(x); if(e){ printf("CUDA ERR %s @ %d: %s\n",#x,__LINE__,cudaGetErrorString(e)); return 2; } }while(0)
 
@@ -28,12 +35,12 @@ __device__ T d_margin, d_weight, d_eps;
 // analytic: fills d_ddist[NS*NV], d_grad[NV], d_hess[NV*NV] at q0
 __global__ void analytic_kernel(const T *q0, const grid::robotModel<T> *m,
                                 T *d_ddist, T *d_grad, T *d_hess) {
-    __shared__ T s_pos[3*NS], s_r[NS], s_n[3*NS], s_dist[NS], s_ddist[NS*NV], s_pg[3*NV*NS];
+    __shared__ T s_pos[3*NT], s_r[NS], s_t[NS], s_n[3*NS], s_dist[NS], s_ddist[NS*NV], s_pg[3*NV*NT];
     __shared__ T s_grad[NV], s_hess[NV*NV];
     gc::Environment<T> env{ &c_obst, 1, nullptr, 0, nullptr, 0 };
-    gc::collision_distance_gradient<T>(s_dist, s_ddist, q0, m, env, s_pos, s_r, s_n, s_pg);
-    gc::collision_cost_gradient<T>(s_grad, q0, m, env, d_margin, d_weight, s_pos, s_r, s_n, s_dist, s_ddist, s_pg);
-    gc::collision_cost_hessian<T>(s_hess, q0, m, env, d_margin, d_weight, s_pos, s_r, s_n, s_dist, s_ddist, s_pg);
+    gc::collision_distance_gradient<T>(s_dist, s_ddist, q0, m, env, s_pos, s_r, s_n, ROW_PARAMETER s_pg);
+    gc::collision_cost_gradient<T>(s_grad, q0, m, env, d_margin, d_weight, s_pos, s_r, s_n, ROW_PARAMETER s_dist, s_ddist, s_pg);
+    gc::collision_cost_hessian<T>(s_hess, q0, m, env, d_margin, d_weight, s_pos, s_r, s_n, ROW_PARAMETER s_dist, s_ddist, s_pg);
     __syncthreads();
     if (threadIdx.x == 0) {
         for (int k = 0; k < NS*NV; ++k) d_ddist[k] = s_ddist[k];
@@ -45,13 +52,13 @@ __global__ void analytic_kernel(const T *q0, const grid::robotModel<T> *m,
 // FD: perturb q[vi] +-eps, write per-sphere clearances into d_dist_pm (2 rows) and the scalar cost.
 __global__ void fd_kernel(const T *q0, const grid::robotModel<T> *m, int vi, int sign,
                           T *d_dist_out, T *d_cost_out) {
-    __shared__ T s_q[NQ], s_pos[3*NS], s_r[NS], s_n[3*NS], s_dist[NS], s_out[1];
+    __shared__ T s_q[NQ], s_pos[3*NT], s_r[NS], s_t[NS], s_n[3*NS], s_dist[NS], s_out[1];
     gc::Environment<T> env{ &c_obst, 1, nullptr, 0, nullptr, 0 };
     for (int i = threadIdx.x; i < NQ; i += blockDim.x) s_q[i] = q0[i];
     __syncthreads();
     if (threadIdx.x == 0) s_q[vi] += sign * d_eps;
     __syncthreads();
-    gc::collision_distance<T>(s_dist, s_n, s_q, m, env, s_pos, s_r);
+    gc::collision_distance<T>(s_dist, s_n, ROW_PARAMETER s_q, m, env, s_pos, s_r);
     gc::collision_cost<T>(s_out, s_q, m, env, d_margin, d_weight, s_pos, s_r);
     __syncthreads();
     if (threadIdx.x == 0) { for (int i = 0; i < NS; ++i) d_dist_out[i] = s_dist[i]; *d_cost_out = s_out[0]; }
@@ -71,6 +78,9 @@ int main(int argc, char **argv){
     // The harness checks h=1e-4 and 3e-4 with the unchanged relative tolerance.
     T margin=0.25, weight=5.0, eps=argc > 1 ? std::atof(argv[1]) : 1e-4;
     if (!(eps > 0) || !std::isfinite(eps)) return 2;
+#ifdef TEST_CAPSULE
+    margin = 1.25;  // exercise both rows, including the distal anchor
+#endif
     CK(cudaMemcpyToSymbol(d_margin,&margin,sizeof(T)));
     CK(cudaMemcpyToSymbol(d_weight,&weight,sizeof(T)));
     CK(cudaMemcpyToSymbol(d_eps,&eps,sizeof(T)));
@@ -117,6 +127,13 @@ int main(int argc, char **argv){
     T gnorm=0; for(int i=0;i<NV;++i) gnorm+=grad[i]*grad[i]; gnorm=sqrt(gnorm);
     // hessian symmetry + PSD diagonal
     T sym=0; for(int r=0;r<NV;++r) for(int c=0;c<NV;++c) sym=fmax(sym,fabs(hess[r+NV*c]-hess[c+NV*r]));
+    for (int r=0; r<NV; ++r) for (int c=0; c<NV; ++c) {
+        if (!std::isfinite(hess[r+NV*c]) ||
+            std::memcmp(&hess[r+NV*c], &hess[c+NV*r], sizeof(T))) {
+            printf("asymmetric or nonfinite Hessian (%d,%d), skew %.17g\n",r,c,sym);
+            return 4;
+        }
+    }
     T mindiag=1e30; for(int i=0;i<NV;++i) mindiag=fmin(mindiag,hess[i+NV*i]);
 
     printf("NS=%d NV=%d  |grad|=%.4f  ddist_relerr=%.2e  grad_relerr=%.2e  hess_sym=%.2e  hess_mindiag=%.3e\n",

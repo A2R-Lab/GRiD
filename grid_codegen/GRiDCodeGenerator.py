@@ -27,6 +27,17 @@ PLANT_TRIGGER_ALGORITHMS = frozenset({
     "end_effector_pose_gradient", "end_effector_pose_hessian", "com", "ccrba", "dccrba"})
 
 
+def require_moving_joint(robot):
+    """Refuse a robot in which nothing moves. URDFParser accepts it, because describe_model can
+    still list its frames, but no algorithm has anything to compute."""
+    if robot.get_num_joints() == 0:
+        from URDFParser import URDFParseError
+        fixed = [f"'{joint.get_name()}'" for joint in robot.fixed_joints]
+        why = "every joint is fixed: " + ", ".join(fixed) if fixed else "it declares no joint"
+        raise URDFParseError(f"robot '{robot.name}' has no moving joint on a fixed base ({why}). "
+                             "Use a floating base for a free body")
+
+
 def plant_block_requested(emit_plant, codegen_profile, algorithm_list, algorithms,
                           cost_frames, contact_frames, multi_target_batch):
     """Whether gen_all_code emits the grid_plant namespace. An explicit emit_plant wins; the 'all'
@@ -52,7 +63,7 @@ class GRiDCodeGenerator:
                          gen_var_not_in_list, gen_add_multi_threaded_select, gen_kernel_load_inputs, gen_kernel_save_result, \
                          gen_anti_licm_input_reload, gen_anti_licm_output_write, \
                          gen_static_array_ind_3d, \
-                         gen_mx_func_call_for_cpp, gen_add_shared_memory_helpers, gen_add_workspace_slot_count, gen_add_workspace_clamped_launch, gen_declare_shared_arena, _resolve_arena_layout, gen_arena_carve_struct, \
+                         gen_mx_func_call_for_cpp, gen_add_shared_memory_helpers, gen_add_workspace_slot_count, gen_add_workspace_clamped_launch, gen_add_host_launch, gen_declare_shared_arena, _resolve_arena_layout, gen_arena_carve_struct, shared_arena_counts, \
                          gen_device_wrapper, gen_tier_dispatch, gen_spatial_algebra_helpers, \
                          gen_get_XI_size, gen_init_XImats, gen_get_inertia_params_size, gen_init_inertia_params, gen_set_inertia_params, \
                          gen_get_transform_params_size, gen_init_transform_params, gen_set_transform_params, \
@@ -216,6 +227,7 @@ class GRiDCodeGenerator:
         self._code_cache = None
 
     def __init__(self, robotObj, DEBUG_MODE = False, NEED_PRINT_MAT = False, FILE_NAMESPACE = "grid", USE_JOINT_DYNAMICS = False, dtype = "float32", MUJOCO_OUTPUT = False, LAUNCH_CONFIG_ROBOT = None, LAUNCH_CONFIG_PROFILE = "host", runtime_joint_dynamics = False, LAUNCH_CONFIG_GPU = None, FRICTION_MODEL = "sign", FRICTION_WIDTH = 0.03, runtime_armature = False, armature = None):
+        require_moving_joint(robotObj)
         self.robot = robotObj
         # runtime_joint_dynamics: when True, the id/fd/aba/*_gradient bias reads
         # the per-DOF damping/friction coefficients from a mutable device table
@@ -386,13 +398,22 @@ class GRiDCodeGenerator:
 
     def _jd_tanh_active(self):
         """True when the emitted joint-dynamics bias uses the smooth tanh friction
-        model: USE_JOINT_DYNAMICS on, FRICTION_MODEL "tanh", and the robot declares
-        nonzero friction. Every tanh-only emit (value shape, gradient slope, second-
-        order triple diagonal, the table's third row) is gated on this, so sign-model
-        and friction-free robots stay byte-identical."""
+        model: USE_JOINT_DYNAMICS on, FRICTION_MODEL "tanh", and friction can be
+        nonzero: the robot declares some, or the build has the runtime table. Every
+        tanh-only emit (value shape, gradient slope, second-order triple diagonal, the
+        table's third row) is gated on this, so sign-model builds and baked
+        friction-free robots stay byte-identical."""
         return bool(getattr(self, "USE_JOINT_DYNAMICS", False)) \
             and getattr(self, "FRICTION_MODEL", "sign") == "tanh" \
-            and bool(self.robot.robot_has_joint_friction())
+            and bool(self.robot.robot_has_joint_friction() or self._jd_runtime())
+
+    def _jd_runtime(self):
+        """True on a runtime_joint_dynamics build. Such a build applies the mutable
+        table on EVERY velocity slot, for damping and for friction: the setter can
+        put a value on a slot the URDF left at zero, and on a robot whose URDF
+        declares none, with or without USE_JOINT_DYNAMICS. A baked build emits a
+        term only where the URDF value is nonzero."""
+        return bool(getattr(self, "runtime_joint_dynamics", False))
 
     def _normalize_codegen_algorithms(self, codegen_profile = "all", algorithm_list = None):
         from ._algo_profiles import normalize_codegen_algorithms
@@ -761,6 +782,9 @@ class GRiDCodeGenerator:
                 "True for floating-base) or remove fdsva_so from algorithms."
             )
         include_any_kinematics = any(name in algorithms for name in ("end_effector_pose", "end_effector_pose_gradient", "end_effector_pose_hessian"))
+        # Both optional geometry paths consume the homogeneous transforms
+        # and the world FK helpers even on a dynamics-only selection.
+        include_any_kinematics |= multi_target_batch is not None or collision_spec is not None
         # The contact families (baked contact_frames / runtime tool contact) compose
         # load_update_XmatsHom_helpers, which copies the homogeneous-transform block
         # out of d_XImats — so they need that block appended to the XImats table
@@ -947,7 +971,7 @@ class GRiDCodeGenerator:
             _ee_sfx = ident_suffix(fixed_target_name) if _ee_named else ""
             self.gen_add_code_lines([
                 "// ---- grid_rbd EE binding entry-point aliases (single named target routes here) ----",
-                "#define GRID_RBD_NUM_EES " + ("1" if _ee_named else "grid::NUM_EES"),
+                "#define GRID_RBD_NUM_EES " + ("1" if _ee_named else self.file_namespace + "::NUM_EES"),
                 "#define GRID_RBD_EE_POSE_FN end_effector_pose" + _ee_sfx,
                 "#define GRID_RBD_EE_POSE_GRADIENT_FN end_effector_pose_gradient" + _ee_sfx,
                 "#define GRID_RBD_EE_POSE_HESSIAN_FN end_effector_pose_hessian" + _ee_sfx,
@@ -1357,6 +1381,18 @@ class GRiDCodeGenerator:
         # 2026-06-19 incident). One pass fixes all ~170 launch sites for every
         # consumer (bindings, GATO/MPCGPU-style direct callers, bench exes).
         self.code_str = _apply_host_thread_clamp_pass(self.code_str)
+        from .workspace_rules import check_workspace_addressing as _check_workspace_addressing
+        _check_workspace_addressing(self.code_str)
+        # A kernel launched directly with MUJOCO_OUTPUT=true returns the MuJoCo convention or
+        # does not compile, as its host wrapper does (mujoco_kernel_rules).
+        from .mujoco_kernel_rules import refuse_unconverted_kernels as _refuse_unconverted_kernels
+        self.code_str = _refuse_unconverted_kernels(self.code_str, floating_base=self.robot.floating_base,
+                                                    ball_joint=self.robot.robot_has_spherical())
+        # Every launch reserves the shared memory its kernel lays out, or generation stops here
+        # (shared_memory_rules). The header then states each kernel's need and asserts it at
+        # every launch, so a size that falls behind a layout does not compile.
+        from .shared_memory_rules import guard_header as _guard_shared_memory
+        self.code_str = _guard_shared_memory(self.code_str, getattr(self, "kernel_launch_sizes", None))
         # M3 F0 (docs/open-tasks/header_fragments_design_2026-09-14.md): slice
         # the stream on the fragment sentinels and STRIP them, so the written
         # grid.cuh is byte-identical to the pre-F0 emission (gate:

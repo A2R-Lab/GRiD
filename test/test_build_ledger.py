@@ -140,6 +140,8 @@ def test_a_recorded_model_is_replayed_from_its_text(monkeypatch):
     seen = {}
 
     def warm_robot(name, urdf_path=None, **kwargs):
+        from grid_rbd._cache_events import record_cache_event
+        record_cache_event("wrapper", "hit")
         seen.update(name=name, urdf_path=urdf_path, kwargs=kwargs)
         return "0123456789abcdef", Path("robot.so"), {}
 
@@ -163,3 +165,29 @@ def test_a_clean_wrapper_shard_stores_its_requests_under_the_module_file(module,
     rss._store_build_requests(rss.ShardSpec(name="cuda_00", domain="cuda", targets=["a::b"],
                                             fingerprint_paths=[]), tmp_path)
     assert set(json.loads(build_ledger.LEDGER_PATH.read_text())["modules"]) == {module.stem}
+
+
+@pytest.mark.parametrize("events, expected", [
+    ([(3, 0)], "BUILT"), ([(0, 0)], "HIT"), ([(0, 3)], "RELINK"),
+    ([(2, 1)], "PARTIAL"), ([], "UNKNOWN"), ([(0, 0), (3, 0)], "UNKNOWN"),
+])
+def test_pool_classifies_by_object_counts(tmp_path, monkeypatch, capsys, events, expected):
+    from grid_rbd._cache_events import record_wrapper_units
+    import resource_history
+
+    def warm(**kw):
+        for pair in events:
+            record_wrapper_units(*pair)
+        return "0123456789abcdef", Path("robot.so"), {}
+
+    monkeypatch.setattr(grid_rbd, "warm_robot", warm)
+    result = tmp_path / "result.json"
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps(dict(desc="iiwa14", entry=dict(robot="iiwa14"), result_path=str(result))))
+    assert rss.warm_one_worker(str(spec)) == 0
+    row = json.loads(result.read_text())
+    assert row["status"] == expected
+    if len(events) == 1:
+        a, b = events[0]
+        assert row["units"] == dict(compiled=a, reused=b, total=a+b)
+    assert resource_history.confirmed_build("wrapper", capsys.readouterr().out) == (expected == "BUILT")

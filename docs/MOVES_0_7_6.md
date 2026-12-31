@@ -6,7 +6,7 @@ row at the old path, under the legacy root and under `/docs/`, and `docs/check_s
 path and anchor of the site as it was published (`docs/site_inventory.json`) to an existing section.
 Paths are relative to `docs/source/`.
 
-41 published pages: 25 moved, 3 split, 10 merged, 3 dropped. 9 pages were created to receive them. 4 further rows are paths that were never published and redirect only for links written during the release.
+42 published pages: 25 moved, 3 split, 11 merged, 3 dropped. 10 pages were created to receive them. 4 further rows are paths that were never published and redirect only for links written during the release.
 
 | Old page | What happened | Now at | Sections that went to another page | Note |
 |---|---|---|---|---|
@@ -47,6 +47,7 @@ Paths are relative to `docs/source/`.
 | `user_guide/concepts/algorithms/idsva.rst` | merged | `user_guide/algorithms/dynamics.rst` (`#dynamics-idsva`) | none | Merged into the Dynamics page as a subsection. |
 | `user_guide/concepts/algorithms/inverse_dynamics.rst` | merged | `user_guide/algorithms/dynamics.rst` (`#dynamics-inverse-dynamics`) | none | Merged into the Dynamics page as a subsection. |
 | `user_guide/concepts/algorithms/minv.rst` | merged | `user_guide/algorithms/dynamics.rst` (`#dynamics-minv`) | none | Merged into the Dynamics page as a subsection. |
+| `user_guide/getting_started/migrating_to_0_7.rst` | merged | `user_guide/getting_started/migrating_to_0_7_6.rst` (`#migrating-from-0-6-to-0-7`) | none | Condensed into one section of the upgrade page. Its artifact example is on Model coordinates. |
 | `user_guide/python/verified_inputs.rst` | merged | `user_guide/python/coordinate_conventions.rst` | none | Path used only while 0.7.6 was prepared (the published page was user_guide/tutorials/verified_inputs); it redirects because README files link to it. Merged into Conventions; the sections keep their ids. |
 | `user_guide/tutorials/backend_coverage.rst` | merged | `api_reference/cuda_support_status.rst` (`#python-backend-interfaces`) | none | Merged into the support matrix: the method-by-handle table is its section "Methods by Python handle", and the restrictions are in its joint-type table. |
 | `user_guide/tutorials/python_algorithms.rst` | merged | `api_reference/rbd.rst` | none | Merged into the RBDReference reference page. |
@@ -69,6 +70,7 @@ Paths are relative to `docs/source/`.
 | `user_guide/python/runtime_model_parameters.rst` | From python_wrappers: joint damping and friction, rotor armature, armature identification, runtime geometry limits. |
 | `user_guide/algorithms/dynamics.rst` | The six core algorithm pages (inverse_dynamics, aba, crba, minv, idsva, fdsva_so), one after the other as subsections. |
 | `user_guide/performance/tuning.rst` | From benchmarks: per-host autotuning, launch-config autotuning and re-baking. |
+| `user_guide/getting_started/troubleshooting.rst` | New: install and build errors, rebuilding after an upgrade, GPU memory, launch errors, accumulation and buffer lifetime. |
 
 ## Section anchors retired on pages that stayed
 

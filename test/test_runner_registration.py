@@ -24,6 +24,8 @@ CONVERTED = {
         "inverse_dynamics_gradient", "forward_dynamics_gradient"},
     "cuda_second_order_smoke_runner.cu": {"idsva_so_body_frame", "fdsva_so"},
     "cuda_integrator_smoke_runner.cu": {"integrator", "integrator_gradient", "integrator_with_gradient"},
+    # every tier of these two, which the per-algorithm twins (default tier) do not register
+    "cuda_integrator_gradient_slots_runner.cu": {"integrator_gradient", "integrator_with_gradient"},
     "cuda_plant_smoke_runner.cu": {"integrator", "integrator_gradient"},
     "cuda_centroidal_smoke_runner.cu": set(),
     "cuda_centroidal_mimic_smoke_runner.cu": set(),
@@ -58,10 +60,22 @@ CONVERTED = {
                                            "forward_dynamics_parameter_gradient"},
     "cuda_mimic_scratch_bounds_runner.cu": {"inverse_dynamics", "crba", "aba", "minv", "forward_dynamics",
                                             "nonlinear_effects", "generalized_gravity"},
+    "cuda_launch_shape_runner.cu": {"forward_dynamics_armature_gradient", "forward_dynamics", "inverse_dynamics"},
+    "cuda_fd_gradient_given_minv_runner.cu": {"forward_dynamics", "minv", "forward_dynamics_gradient"},
+    # one macro row per family names the kernel it registers and launches, so the two cannot disagree
+    "cuda_single_timing_feedback_runner.cu": set(),
+    "cuda_launch_errors_runner.cu": {"end_effector_pose"},
+    "cuda_mujoco_gradient_runner.cu": set(),
+    "cuda_mujoco_frame_gradient_runner.cu": set(),
 }
 # a launched host wrapper that dispatches to frame-specific kernels
-_DISPATCH = {"idsva_so": {"idsva_so_world_frame", "idsva_so_body_frame"}}
+_DISPATCH = {"idsva_so": {"idsva_so_world_frame", "idsva_so_body_frame"},
+             # the launch-shape runner sizes this one bench-only twin itself
+             "forward_dynamics_single_timing": {"forward_dynamics"},
+             # its shared memory is static, so it has no attribute to register
+             "ee_pose_fk_batched": set()}
 _REG = re.compile(r"init_grid_kernel_attr_([a-z_0-9]+)_checked<T>\(\)")
+_DIRECT_REG = re.compile(r"cudaFuncSetAttribute\(\(const void \*\)&grid::(\w+)_kernel<")
 _HOST_CALL = re.compile(r"grid::([a-z_0-9]+)<T(?:,[^<>()]*)?>\(")
 
 
@@ -76,7 +90,7 @@ def test_runner_registers_only_what_it_launches(runner):
     text = _code(RUNNERS / runner)
     assert "grid::init_grid<T>()" not in text, f"{runner}: aggregate registration is back"
     assert "grid::init_grid_streams<T>()" in text, f"{runner}: streams-only init missing"
-    registered = set(_REG.findall(text))
+    registered = set(_REG.findall(text)) | set(_DIRECT_REG.findall(text))
     assert registered == CONVERTED[runner], (runner, registered)
     # every generated host wrapper the runner calls is covered by a registration
     # (kernels launched directly are `<name>_kernel`; runner-local kernels are not grid::)

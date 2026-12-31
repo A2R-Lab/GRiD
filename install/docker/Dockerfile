@@ -2,9 +2,9 @@
 # and PyTorch CUDA builds, and the generated iiwa14 header baked in.
 #
 # Build from the repository root (the build context supplies the sample URDF):
-#   docker build -f install/docker/Dockerfile -t grid:0.7.7 .
+#   docker build -f install/docker/Dockerfile -t grid:0.7.8 .
 # Run with the NVIDIA Container Toolkit:
-#   docker run --rm -it --gpus all -v grid-cache:/var/cache/grid-rbd grid:0.7.7
+#   docker run --rm -it --gpus all -v grid-cache:/var/cache/grid-rbd grid:0.7.8
 #
 # The image's cache store carries one compiled iiwa14 library: a fat binary for
 # the compute capabilities in GRID_ARCHS (default sm_86, sm_89, sm_90 and
@@ -26,7 +26,7 @@
 ARG CUDA_IMAGE=nvidia/cuda:13.2.0-devel-ubuntu24.04
 FROM ${CUDA_IMAGE}
 
-ARG GRID_RBD_VERSION=0.7.7
+ARG GRID_RBD_VERSION=0.7.8
 ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cu128
 # Compute capabilities the precompiled iiwa14 library embeds (GRID_RBD_CUDA_ARCHS).
 ARG GRID_ARCHS=86,89,90,120
@@ -48,7 +48,7 @@ RUN python3 -m venv /opt/venv && pip install --upgrade pip
 RUN pip install torch --index-url "${TORCH_INDEX_URL}" \
     && pip install "grid-rbd[jax,torch]==${GRID_RBD_VERSION}" "jax[cuda12]"
 
-# The sample robot and its generated header. The wheel ships no URDF; this one
+# The sample robot and its generated header. This copy
 # comes from the build context (grid_assets/robots/iiwa14.urdf).
 COPY grid_assets/robots/iiwa14.urdf /opt/grid/robots/iiwa14.urdf
 RUN mkdir -p /opt/grid/iiwa14 \

@@ -83,6 +83,7 @@ def test_framework_handle_keeps_base_artifact_if_registration_changes(stubs, mon
         def __init__(self, name, so, meta):
             super().__init__(name, so, meta)
             self._so_path = so
+            self.dtype = meta["dtype"]
 
         def apply_batch_overlay(self, profile):
             pass

@@ -493,6 +493,21 @@ def build_cuda_shards(cuda_k: str | None,
     return pack_cuda_shards(ids, load_durations(), budget_secs), ids
 
 
+def _refresh_blocker(*, receipt_ok, shard_verdict, oracle_changed, failed, covered):
+    """First reason a shard needs a fresh run before any CUDA replay proof."""
+    if receipt_ok is not True:
+        return "tool refused receipt"
+    if shard_verdict != "carryable":
+        return "tool refused shard"
+    if oracle_changed:
+        return "reference changed"
+    if failed:
+        return "recorded non-passing result"
+    if not covered:
+        return "current inputs not covered"
+    return None
+
+
 def plan_refresh(old_receipt: dict, cuda_ids_now: list[str],
                  wrapper_mods_now: list[str], durations: dict,
                  budget_secs: float, carry_plan: dict):
@@ -567,24 +582,20 @@ def plan_refresh(old_receipt: dict, cuda_ids_now: list[str],
     tool_verdict = {sh.get("name"): sh for sh in carry_plan.get("shards") or []}
     carried, stale = [], []
     for s in shards:
-        if oracle_changed:
-            stale.append(s)
-            continue
-        tv = tool_verdict.get(s.get("name"))
-        if tv is None or tv.get("verdict") != "carryable":
-            if tv is not None and plan_receipt.get("carryable", False) \
-                    and tv.get("reason") != "fingerprint changed":
-                print(f"  carry soundness: {s.get('name')} stale — {tv.get('reason')}")
-            stale.append(s)
-            continue
-        if _bad_ids.intersection(s.get("node_ids") or []):
-            stale.append(s)
-            continue
-        # A matching old digest says nothing about newly discovered inputs.
-        if not _current_inputs_covered(s):
-            stale.append(s)
-            continue
-        carried.append(s)
+        tv = tool_verdict.get(s.get("name")) or {}
+        # Resolving the dependency graph is expensive. Do it only after the
+        # receipt and shard have both passed the tool's own checks.
+        eligible = (not oracle_changed and plan_receipt.get("carryable") is True
+                    and tv.get("verdict") == "carryable")
+        reason = _refresh_blocker(
+            receipt_ok=plan_receipt.get("carryable"), shard_verdict=tv.get("verdict"),
+            oracle_changed=oracle_changed, failed=bool(_bad_ids.intersection(s.get("node_ids") or [])),
+            covered=eligible and _current_inputs_covered(s))
+        if reason and not oracle_changed and plan_receipt.get("carryable"):
+            why = tv.get("reason") if reason == "tool refused shard" else reason
+            if why and why != "fingerprint changed":
+                print(f"  carry soundness: {s.get('name')} stale — {why}")
+        (stale if reason else carried).append(s)
 
     # 2026-09-11 byte-neutrality gate (user decision, option 2): cuda narrow
     # fingerprints are test-side only — the GENERATOR inputs (grid_codegen,
@@ -1298,27 +1309,35 @@ def warm_entries(modules: list[str] | None = None) -> list[tuple[str, dict]]:
     return out
 
 
-def _warm_one_entry(desc: str, entry: dict) -> tuple[str, float, str]:
-    """One warm_robot call. Returns (status, secs, detail)."""
+def _warm_one_entry(desc: str, entry: dict, *, counts=None) -> tuple[str, float, str]:
+    """Classify one warm_robot call by successful compile units, never duration."""
     sys.path.insert(0, str(REPO_ROOT))
     from grid_assets import robot_urdf  # noqa: PLC0415
     import grid_rbd  # noqa: PLC0415
+    from grid_rbd._cache_events import observe_wrapper
 
     kw = dict(entry)
     robot = kw.pop("robot")
     t0 = time.monotonic()
     try:
-        if "urdf_string" in kw:  # a recorded request for a model the test wrote itself
-            key, _so_path, _meta = grid_rbd.warm_robot(name=f"__split_warm_{robot}", **kw)
-            dt = time.monotonic() - t0
-            return ("HIT" if dt < 5.0 else "BUILT"), dt, key[:12]
-        urdf = robot_urdf(robot)
-        if not urdf.exists():
-            return "SKIP", 0.0, f"no urdf: {urdf}"
-        key, _so_path, _meta = grid_rbd.warm_robot(
-            name=f"__split_warm_{robot}", urdf_path=str(urdf), **kw)
+        if "urdf_string" not in kw:
+            urdf = robot_urdf(robot)
+            if not urdf.exists():
+                return "SKIP", 0.0, f"no urdf: {urdf}"
+            kw["urdf_path"] = str(urdf)
+        with observe_wrapper() as observed:
+            key, _, _ = grid_rbd.warm_robot(name=f"__split_warm_{robot}", **kw)
         dt = time.monotonic() - t0
-        return ("HIT" if dt < 5.0 else "BUILT"), dt, key[:12]
+        if len(observed) != 1:
+            return "UNKNOWN", dt, key[:12]
+        compiled, reused = observed[0]
+        if counts is not None:
+            counts.update(compiled=compiled, reused=reused, total=compiled + reused)
+        if compiled:
+            status = "PARTIAL" if reused else "BUILT"
+        else:
+            status = "RELINK" if reused else "HIT"
+        return status, dt, key[:12]
     except Exception as exc:  # a warm failure must never stop Phase B
         return "COMPILE-FAIL", time.monotonic() - t0, repr(exc)[:200]
 
@@ -1328,11 +1347,13 @@ def warm_one_worker(spec_path: str) -> int:
     pool (test/compile_sched.py wraps this process with /usr/bin/time -v) and
     write its outcome JSON where the parent expects it."""
     spec = json.loads(Path(spec_path).read_text())
-    status, secs, detail = _warm_one_entry(spec["desc"], spec["entry"])
-    Path(spec["result_path"]).write_text(json.dumps(
-        {"desc": spec["desc"], "status": status, "secs": secs, "detail": detail}))
+    counts = {}
+    status, secs, detail = _warm_one_entry(spec["desc"], spec["entry"], counts=counts)
+    result = dict(desc=spec["desc"], status=status, secs=secs, detail=detail, units=counts)
+    Path(spec["result_path"]).write_text(json.dumps(result))
     print(f"{status} {spec['desc']} {detail}", flush=True)
-    return 0 if status in ("HIT", "BUILT", "SKIP") else 1
+    print("GRID_WRAPPER_UNITS " + json.dumps(dict(status=status, **counts)), flush=True)
+    return 0 if status in ("HIT", "BUILT", "PARTIAL", "RELINK", "UNKNOWN", "SKIP") else 1
 
 
 def phase_warm(out_dir: Path) -> list[tuple[str, str, float, str]]:
@@ -1669,6 +1690,10 @@ def resource_report(cap_kb: int | None = None, reserve_kb: int | None = None) ->
     import resource_history
     history, cores = class_history(), os.cpu_count() or 1
     total = compile_sched.meminfo_kb("MemTotal")
+    if fixed_profile_need_kb() > total:
+        lines.append(f"  serial and bounded-overlap cannot run here: their smallest job needs "
+                     f"{fixed_profile_need_kb() / gib:.1f} GiB with the reserve, "
+                     f"this machine has {total / gib:.1f} GiB in all")
     reserve = reserve_kb or resource_history.adaptive_reserve_kb(total)
     plan_budget = min(total - reserve, cap_kb or total)
     slots, units, largest = resource_history.plan_width(
@@ -1678,6 +1703,8 @@ def resource_report(cap_kb: int | None = None, reserve_kb: int | None = None) ->
                  f"({live / gib:.1f} GiB free of it now), {units} units per build, up to {slots} "
                  f"pool jobs, largest single charge {largest / gib:.1f} GiB "
                  f"({len(history.rows)} measured classes)")
+    if largest > plan_budget:
+        lines.append(NEVER_ADMITTED)
     return "\n".join(lines)
 
 
@@ -1728,12 +1755,29 @@ def shard_class(spec) -> tuple[str, str, str, int]:
             positive_int_env('GRID_RBD_BUILD_JOBS', 2))
 
 
-def pause_for_resources(out_dir: Path, reason: str) -> None:
+# The charge can be the class floor of a build nobody has measured on this machine.
+NEVER_ADMITTED = "  a job charged that much can never be admitted here: the run does what fits, waits and pauses"
+
+
+def fixed_profile_need_kb() -> int:
+    """Memory the smallest job of the serial and bounded-overlap profiles needs."""
+    import resource_history
+    return int(resource_history.compile_floor_kb('native', 'iiwa14', 2) * SERIAL_MARGIN) + GPU_PHASE_FLOOR_KB
+
+
+def pause_for_resources(out_dir: Path, reason: str, admission=None) -> None:
     """Persist a non-successful, resumable stop; never manufacture test rows."""
     (out_dir / "resource-blocked.json").write_text(json.dumps({"reason": reason}, indent=2) + "\n")
     (out_dir / "PAUSE").touch()
-    print(f"RESOURCE BLOCKED: {reason}; inspect memory, remove {out_dir / 'PAUSE'} "
-          "and resume (no scope change)", flush=True)
+    import compile_sched
+    fixed = admitted_profile() and not adaptive_profile()
+    if getattr(admission, "never_fits", False) or (
+            fixed and fixed_profile_need_kb() > compile_sched.meminfo_kb("MemTotal")):
+        advice = ("freeing memory will not help. Finished work is kept. "
+                  "test/run_validation.py --print-resources shows what each profile needs")
+    else:
+        advice = f"inspect memory, remove {out_dir / 'PAUSE'} and resume (no scope change)"
+    print(f"RESOURCE BLOCKED: {reason}; {advice}", flush=True)
 
 
 def finish_compile_phase(pool, thread, out_dir: Path) -> bool:
@@ -1749,7 +1793,7 @@ def finish_compile_phase(pool, thread, out_dir: Path) -> bool:
             pool.stop()
         thread.join(timeout=.25)
     if pool.resource_blocked:
-        pause_for_resources(out_dir, pool.resource_blocked)
+        pause_for_resources(out_dir, pool.resource_blocked, pool.admission)
         paused = True
     return paused or (out_dir / "PAUSE").exists()
 
@@ -1774,7 +1818,7 @@ def run_phases(shards, out_dir, receipts, extra_args, prior, pool, pool_jobs, pr
         admission = MemoryAdmission(floor_kb=host_reserve_kb(),
             available=compile_sched.mem_available_kb, rss=compile_sched.session_tree_rss_kb,
             log_path=out_dir / "memory-admission.jsonl", cap_kb=cap_kb,
-            latch=not adaptive_profile(),
+            latch=not adaptive_profile(), total_kb=compile_sched.meminfo_kb("MemTotal"),
             patience_s=60.0 * positive_int_env(PRESSURE_WAIT_ENV, 30))
         if adaptive_profile():
             print(f"Resource profile: adaptive; reserve {host_reserve_kb() / (1024 * 1024):.1f} GiB"
@@ -2011,7 +2055,7 @@ def report_pool(pool, out_dir: Path) -> int:
     for name, res in sorted(pool.results.items()):
         detail = ""
         rp = cdir / f"{name}.result.json"
-        if rp.exists():  # wrapper warm job: result JSON carries HIT/BUILT
+        if rp.exists():  # wrapper warm job: result JSON carries unit counts
             try:
                 r = json.loads(rp.read_text())
                 detail = f"{r['status']} {r['detail']}"
@@ -2208,7 +2252,7 @@ def phase_run(shards: list[ShardSpec], out_dir: Path, receipts: bool,
             if admission is not None and not paused:
                 if admission.pressure() or (pool is not None and pool.resource_blocked):
                     reason = admission.blocked or pool.resource_blocked
-                    pause_for_resources(out_dir, reason)
+                    pause_for_resources(out_dir, reason, admission)
                     if pool is not None:
                         pool.stop()
                     paused = True
@@ -2244,7 +2288,7 @@ def phase_run(shards: list[ShardSpec], out_dir: Path, receipts: bool,
                 if admission is not None:
                     if not admission.reserve(token, predicted):
                         if not admission.active and admission.give_up():
-                            pause_for_resources(out_dir, admission.refusal)
+                            pause_for_resources(out_dir, admission.refusal, admission)
                             paused = True
                             if pool is not None:
                                 pool.stop()
@@ -2424,8 +2468,7 @@ def _main(cleanup: ExitStack) -> int:
         print(f"Adaptive plan: budget {budget / gib:.1f} GiB, {units} units per build, "
               f"up to {slots} pool jobs, largest single charge {largest / gib:.1f} GiB", flush=True)
         if largest > budget:
-            print("  the largest recorded build does not fit this budget at one unit; "
-                  "it will wait and then pause", flush=True)
+            print(NEVER_ADMITTED, flush=True)
 
     if args.warm_one:
         return warm_one_worker(args.warm_one)

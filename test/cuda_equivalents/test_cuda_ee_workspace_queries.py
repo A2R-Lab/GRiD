@@ -4,7 +4,6 @@ Numerical equality alone missed a widened LDS.128 overlapping the other pose
 bank. Keep the optimized build and racecheck; debug/-O0 builds hide that hazard.
 """
 from grid_codegen.nvcc_flags import kernel_flags
-import shutil
 import subprocess
 import numpy as np
 import pytest
@@ -13,6 +12,7 @@ from grid_assets import robot_urdf
 from test.cuda_equivalents.model_codegen import generator_for, parse_from_source
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 from test.cuda_equivalents.executable_cache import cached_nvcc_executable
+from test.cuda_equivalents.sanitizer import clean_summary, sanitizer_command
 
 pytestmark=[pytest.mark.cuda_equivalence,pytest.mark.robot_smoke]
 
@@ -115,16 +115,11 @@ def test_exact_target_scratch(tmp_path,name,target,scalar):
                                    atol=2e-5 if scalar=='float' else 1e-9)
         if baseline is not None:np.testing.assert_array_equal(actual,baseline)
         baseline=actual
-    sanitizer=shutil.which('compute-sanitizer')
-    assert sanitizer, 'CUDA acceptance requires compute-sanitizer on the capable box'
     for tool in ('racecheck','memcheck','synccheck'):
         output=tmp_path/f'{tool}.bin'
-        result=subprocess.run([sanitizer,'--tool',tool,'--error-exitcode','86',
-            str(exe),str(tmp_path/'input.bin'),str(output),'17'],capture_output=True,text=True)
+        result=subprocess.run([*sanitizer_command(tool),str(exe),str(tmp_path/'input.bin'),str(output),'17'],capture_output=True,text=True)
         log=result.stdout+result.stderr
         (tmp_path/f'{tool}.log').write_text(log)
         assert result.returncode==0,log
-        summary=('RACECHECK SUMMARY: 0 hazards displayed (0 errors, 0 warnings)'
-                 if tool=='racecheck' else 'ERROR SUMMARY: 0 errors')
-        assert summary in log,log
+        assert clean_summary(tool) in log,log
         np.testing.assert_array_equal(np.fromfile(output,dtype),baseline)

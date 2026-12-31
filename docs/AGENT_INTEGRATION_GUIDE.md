@@ -58,8 +58,8 @@ FFI handler. Details and the not-checked column: the *Operand validation* concep
 
 ### Build calls
 
-Three build calls plus one lookup, all over the same cache (the *Fast Robot
-Setup* page is the canonical description):
+Three build calls plus one lookup, all over the same cache (the
+*Building and caching* page is the canonical description):
 
 | Call | Does | Use when |
 |------|------|----------|
@@ -82,7 +82,7 @@ With ordinary compiler settings, `precompile` reuses a cached tier without invok
 warmed without a handle or a CUDA context (a GPU-less build box works with `cuda_arch=`);
 `grid_rbd.build_plan(name, urdf, cuda_arch=...)` shows what a build would key on and whether the
 cache already holds it, without building. Build times are tabulated on the
-*Fast Robot Setup* page (0.5.1 multi-unit build: iiwa14 ~100 s, go2-floating ~2 min, g1
+*Building and caching* page (0.5.1 multi-unit build: iiwa14 ~100 s, go2-floating ~2 min, g1
 pin-only ~6 min on an RTX 5090 / 24-core host; humanoid second-order units need
 a few GB of RAM each). A first build announces itself with a one-line `WARNING`
 on the `grid_rbd` logger (robot, unit count, rough duration, cache path);
@@ -90,7 +90,7 @@ on the `grid_rbd` logger (robot, unit count, rough duration, cache path);
 units; `GRID_RBD_SPLIT_COMPILE=N` (opt-in) trades RAM for a faster heavy unit;
 `GRID_RBD_CUDA_ARCHS=86,89,90,120` (opt-in) builds one fat `.so` for several GPUs,
 keyed apart from the single-arch build and carrying the launch configs of its
-`cuda_arch` (see the build knobs in `bindings/README.md`);
+`cuda_arch` (variables under *Build times* on the building and caching page);
 `python -m grid_rbd.gc_cache` lists (`--execute` deletes) store entries no name
 binds any more.
 
@@ -167,7 +167,8 @@ compiled before links from the per-consumer object cache. The artifact, its `gri
 `meta.json`, `build_inputs.json` and `build.log` are staged together and published under
 `consumers/<consumer>/store/<content_key>/`, and the consumer's manifest binds the name under
 a lock. `grid_rbd.load_artifact("hjcd", "panda")` returns a prepared artifact without a
-toolchain, refusing one recorded for another device or key schema;
+toolchain, refusing one recorded for another device or key schema; the first build over
+a GRiD 0.6.0 store keeps its list as `manifest.schema-1.json` and leaves its entries alone;
 `build_artifact(..., plan_only=True)` reports what a build would use and whether it is
 already there. Checking a cached plan performs dependency preprocessing; a cold
 plan does not generate or compile. `grid_rbd.list_artifacts("hjcd")` lists the manifest. The gate is
@@ -267,8 +268,9 @@ g_u    = jax.grad(step, argnums=2)(q, qd, u)     # ANALYTIC gradient via GRiD's 
 batched = jax.vmap(step)(qb, qdb, ub)            # batch with no Python loop
 ```
 
-- Every method is a `jax.custom_vjp` over `jax.ffi.ffi_call`: it composes under
-  `jit`/`vmap`/`grad` and chains into the next GRiD call with no host hop.
+- Forward dynamics supports the transformations shown here. Pass whole batches
+  directly to plant steps, costs and barriers. Per-row `vmap` can fail on those
+  methods. Host compositions need concrete inputs.
 - Gradients are GRiD's analytic Jacobians (a matvec FFI call), not autodiff or
   finite-difference.
 - For a resident rollout, put a GRiD call inside `jax.lax.scan` so a whole K-step MPC/rollout
@@ -362,8 +364,8 @@ time, one compiled robot serves all).
 | `inverse_dynamics_regressor(q,qd,qdd=None)` | `(B,NV,10·NB)` | the joint-torque regressor `Y`, `tau = Y·π`; all three backends |
 | `inverse_dynamics_wrt_params(q,qd,params)` | | differentiable in π; jax/torch; autograd flows `∂c/∂π = Y` to `params` |
 | `forward_dynamics_parameter_gradient(q,qd,u)` | `(B,NV,10·NB)` | jax/torch; `∂q̈/∂π = −M⁻¹Y` |
-| `tool_fext(q, wrench)` | `(B,6·NB)` | maps a world-aligned tool-tip wrench to joint-local `f_ext`; needs `enable_tool=True` |
-| `contact_fext(q, f_c)` | `(B,6·NB)` | maps per-contact-frame wrenches to joint-local `f_ext`; needs `register_robot(contact_frames=[...])` |
+| `tool_fext(q, wrench)` | `(B,6·NB)` | maps a world-aligned tool-tip wrench to `f_ext` rows in the layout this handle's `f_ext=` reads; needs `enable_tool=True` |
+| `contact_fext(q, f_c)` | `(B,6·NB)` | maps per-contact-frame wrenches to `f_ext` rows in the same layout; needs `register_robot(contact_frames=[...])` |
 
 The canonical per-backend surface list is the section "Methods by Python
 handle" of `docs/source/api_reference/cuda_support_status.rst`.
@@ -382,7 +384,7 @@ outside the signed receipt.
 differentiable method carries GRiD's own analytic Jacobian (a matvec FFI call). On JAX:
 `inverse_dynamics`/`forward_dynamics`/`aba`/`end_effector_pose`/`integrator` + the π-regressor VJP
 + `f_ext` parity. On torch: `inverse_dynamics`/`forward_dynamics`/`aba`/`end_effector_pose`/
-`integrator` (the rest are forward-only). The `inverse_dynamics` gradient is qdd-aware (includes
+`integrator`/`inverse_dynamics_wrt_params`/`forward_dynamics_wrt_params`. The `inverse_dynamics` gradient is qdd-aware (includes
 the `∂(M·q̈)/∂q` term). A forward-only method never drops a gradient: differentiating one raises
 (jax: `ValueError`, "cannot be differentiated"; torch: `NotImplementedError` naming the method, when
 grad mode is on and an input requires a gradient). Detach the inputs or use `torch.no_grad()` to take
@@ -403,9 +405,9 @@ the value. `grid_rbd.torch.FORWARD_ONLY_METHODS` lists them.
 
 ## Runtime-mutable model parameters (no recompile)
 
-Two opt-in tables let you change the model after compile with no nvcc rebuild, on all
-three backends: the jax/torch kernels read the same device-resident table the numpy mutator
-writes, so one `set_*_params` call is seen by every surface over that `.so`:
+The three backends share device tables for each loaded library. The inertia and
+transform tables are shown below. See [runtime model parameters](source/user_guide/python/runtime_model_parameters.rst)
+for `runtime_armature` and `runtime_joint_dynamics`, including how to reset a table.
 
 | Build flag | Mutator | Table shape | Mutates |
 |------------|---------|-------------|---------|
@@ -505,7 +507,7 @@ builds its cost from the `grid_plant` menu passes `cost_frames=[...]` (named
 joints or fixed joints) to `register_robot` or `gen_all_code`, which bakes the
 frames the position, orientation and twist terms address by index and pulls
 the frame Jacobian family into the build; the plant concept page lists the
-activations and terms. See `examples/cuda/wrapper_types.md`.
+activations and terms. See "Choose a layer" in `examples/cuda/README.md`.
 
 ## Recommended practice
 
@@ -531,7 +533,7 @@ activations and terms. See `examples/cuda/wrapper_types.md`.
 | Symptom | Cause and remedy |
 |---------|------------------|
 | `RobotNotRegisteredError` from `get_robot` | the cache is not warm and no `urdf_path=` was given; pass `urdf_path=` (compile on miss), run `register_robot` / `precompile` first, or ship the cache dir |
-| `StaleRobotError` from `get_robot` | the manifest names a build this `grid_rbd` cannot load (older wrapper / torch-jax ABI / GPU arch, or a pre-2026-09-22 entry with no build record); re-run `register_robot` / `precompile`; byte-identical sources re-hit the store without `nvcc` |
+| `StaleRobotError` from `get_robot` | the manifest names a build this `grid_rbd` cannot load (older wrapper / torch-jax ABI / GPU arch, or a pre-2026-09-22 entry with no build record), or `robot.so` does not match its recorded digest, or it and its `meta.json` were built for another store entry or are not the build registered under the name; re-run `register_robot` / `precompile`; byte-identical sources re-hit the store without `nvcc` |
 | "symbol missing" / "not built into this `.so`" | you used `algorithm_list=` and called a method outside the subset; add it and rebuild. Same on all three surfaces |
 | torch "no kernel image available for sm_120" | the backward VJP runs torch's own CUDA kernels, so the installed torch wheel must support the GPU arch (e.g. RTX 5090 / sm_120 needs a cu128+ build; cu124 maxes at sm_90). The receipt ran a cu128 wheel on a CUDA 13.2 toolkit; other torch wheels are untested. The GRiD kernels themselves are always nvcc-built for the detected arch |
 | torch `capture()` during stream capture | `capture()` runs a mandatory off-graph warmup for one-time device setup (the >48 KB dynamic-smem opt-in) before recording; do not call methods cold inside your own `torch.cuda.graph` context |
@@ -595,7 +597,7 @@ h.detach_tool()                    # restore the baked robot
   finger DOFs (that would need a recompile). Hold the fingers with `qd=0` (optionally stiff via
   `runtime_joint_dynamics`). Only an articulated tool (one that adds a DOF) needs a rebuild.
 - For tip forces (grinding, pushing, a second gripper finger), `h.tool_fext(q, wrench)` maps a
-  world-aligned tool-tip wrench `(B, 6)` = `[n_w; f_w]` to a joint-local `f_ext` `(B, 6*num_bodies)`
+  world-aligned tool-tip wrench `(B, 6)` = `[n_w; f_w]` to `f_ext` rows `(B, 6*num_bodies)` in the handle's convention
   you pass straight to `inverse_dynamics(f_ext=...)` / `aba(f_ext=...)`. The `∂/∂f_c` and `∂/∂q`
   derivatives are validated at the device level (`grid::f_ext_body_jacobian_d{fc,q}_runtime_device`)
   for solvers that need the chain-rule term.

@@ -35,7 +35,8 @@ by the caller). An `isfinite` guard skips any side whose bound is +/-inf, so an
 unbounded joint contributes EXACTLY zero to value/gradient/hessian.
 """
 
-from grid_codegen.helpers._code_generation_helpers import _gen_mjx_build_R_lines, gen_workspace_repoint_line
+from ._cost_hessian import GRAM_INDICES
+from grid_codegen.helpers._code_generation_helpers import _gen_mjx_build_R_lines, gen_kernel_argument_checks, gen_workspace_repoint_line
 from grid_codegen.algorithms._centroidal import (
     _gen_centroidal_call, _centroidal_inner_temp_mem_size, _centroidal_device_extra,
 )
@@ -106,20 +107,8 @@ def _emit_centroidal_caller_scratch(self):
 
 
 # ---------------------------------------------------------------------------
-# mjx (MuJoCo output-convention) helper for the tracking-cost epilogues.
-#
-# The Gauss-Newton tracking costs (ee_pos_cost / com_cost q-block at offset 0;
-# quadratic-state velocity block at offset nq) have an nv-wide tangent
-# block. Its base-LINEAR 3 entries reframe by the value-Jacobian column map
-# (J_mjx = J_pin G^{-1}): grad reframes as a covector (G·) and the GN hessian by
-# congruence (G·Gᵀ). For ee_pos/com the block sits at offset 0 so the shared
-# `gen_mjx_base_rotate(s_grad)` / `gen_mjx_congruence(s_hess, nx)` apply directly
-# (the zero qd rows/cols are untouched). For quadratic-state velocity it is at offset nq,
-# so the congruence base rows/cols are at nq:nq+3 (NOT 0:3): the shared
-# `gen_mjx_congruence` hardcodes 0,1,2 and cannot be used. `_gen_cost_congruence_at_offset`
-# emits the identical R-rotation on rows/cols off:off+3 (transcribing the helper's
-# exact row-major R-indexing, validated in numpy vs `quadratic_tracking_cost_pin_to_mjx`).
-# The GN hessian DROPS the value-curvature, so there is NO frame-correction term.
+# MuJoCo inputs are converted once in the kernel. Device costs transform
+# their own derivatives before writing caller-owned output in either mode.
 # ---------------------------------------------------------------------------
 
 def _gen_cost_mjx_kernel_input(self, nq, convert_qd=False):
@@ -178,7 +167,7 @@ def _gen_state_cost_mjx_kernel_input(self, nq, nv):
         base-linear velocity, at x[NQ:NQ+3]); the q-block is UNCHANGED (still wxyz, to
         match the mjx-frame ``x_des``/``Q`` in the residual ``r = x_use - x_des``).
       * ``s_q_xyzw`` (size NQ): the config with the base quaternion reordered
-        wxyz->xyzw, used ONLY to build R in the grad/hess epilogues.
+        wxyz->xyzw, used only for the derivative frame change.
 
     R is built from the reordered xyzw quaternion. Single thread + sync. Returns
     ``("s_x_use", "s_q_xyzw")``. Floating-base only (caller gates)."""
@@ -212,45 +201,53 @@ def _gen_state_cost_mjx_kernel_input(self, nq, nv):
     return ("s_x_use", "s_q_xyzw")
 
 
-def _gen_cost_congruence_at_offset(self, mat, n, off, q_name="s_q"):
-    """Emit a congruence ``X_mjx = G X G^T`` on the base-linear block at rows/cols
-    ``off:off+3`` of an ``n x n`` COLUMN-MAJOR matrix ``mat`` (element (r,c) at
-    ``mat[r + n*c]``). Mirrors :func:`gen_mjx_congruence` EXACTLY except the base
-    block is at ``off`` rather than 0 (for the momentum-cost qd-block at offset nq).
-    R is built row-major from the xyzw quaternion at ``q_name[3..6]``.
+def _emit_cost_frame_helpers(self):
+    """Read a local cost in the output frame without reading the accumulator."""
+    self.gen_add_code_lines("""
+namespace cost_detail {
+// G is identity except for the three base translations. The raw state
+// gradient uses the velocity offset, geometric costs use offset zero.
+template<bool MJ, int Offset, class T, class Read>
+__device__ inline T gradient(int i, const T *q, Read local) {
+    if constexpr (MJ) {
+        if (i >= Offset && i < Offset + 3) {
+            T R[9];
+            grid_base_rotation<T>(&q[3], R);
+            T sum = T(0);
+            for (int k = 0; k < 3; ++k)
+                sum += R[3*(i-Offset)+k] * local(Offset+k);
+            return sum;
+        }
+    }
+    return local(i);
+}
 
-    BLOCK-PARALLEL (the two sweeps each touch all ``n`` columns/rows — O(nv) serial
-    work). Phase 1 reframes the base ROWS over every column ``c`` (independent across
-    c); phase 2 reframes the base COLS over every row ``r`` (independent across r).
-    A sync separates them: phase 2 reads the ``off:off+3`` x ``off:off+3`` corner
-    that phase 1 wrote. R is recomputed register-local per thread from the read-only
-    smem quaternion (no shared scratch) — math is byte-identical to the serial form."""
-    self.gen_add_code_line(
-        "// mjx output: congruence G " + mat + " G^T on the base block at offset " + str(off) + " (rows then cols)")
-    # Phase 1: rows off:off+3 <- R . rows, one thread per column c.
-    self.gen_add_parallel_loop("c", str(n))
-    self.gen_add_code_lines(_gen_mjx_build_R_lines(q_name))
-    self.gen_add_code_lines([
-        "T m0 = {m}[{o0} + {n}*c], m1 = {m}[{o1} + {n}*c], m2 = {m}[{o2} + {n}*c];".format(
-            m=mat, n=n, o0=off + 0, o1=off + 1, o2=off + 2),
-        "{m}[{o0} + {n}*c] = R[0]*m0 + R[1]*m1 + R[2]*m2;".format(m=mat, n=n, o0=off + 0),
-        "{m}[{o1} + {n}*c] = R[3]*m0 + R[4]*m1 + R[5]*m2;".format(m=mat, n=n, o1=off + 1),
-        "{m}[{o2} + {n}*c] = R[6]*m0 + R[7]*m1 + R[8]*m2;".format(m=mat, n=n, o2=off + 2),
-    ])
-    self.gen_add_end_control_flow()
-    self.gen_add_sync()
-    # Phase 2: cols off:off+3 <- cols . R^T, one thread per row r.
-    self.gen_add_parallel_loop("r", str(n))
-    self.gen_add_code_lines(_gen_mjx_build_R_lines(q_name))
-    self.gen_add_code_lines([
-        "T m0 = {m}[r + {n}*{o0}], m1 = {m}[r + {n}*{o1}], m2 = {m}[r + {n}*{o2}];".format(
-            m=mat, n=n, o0=off + 0, o1=off + 1, o2=off + 2),
-        "{m}[r + {n}*{o0}] = m0*R[0] + m1*R[1] + m2*R[2];".format(m=mat, n=n, o0=off + 0),
-        "{m}[r + {n}*{o1}] = m0*R[3] + m1*R[4] + m2*R[5];".format(m=mat, n=n, o1=off + 1),
-        "{m}[r + {n}*{o2}] = m0*R[6] + m1*R[7] + m2*R[8];".format(m=mat, n=n, o2=off + 2),
-    ])
-    self.gen_add_end_control_flow()
-    self.gen_add_sync()
+// One entry of G H G^T. Both destinations read the same triangle
+// (i >= j). Only the 3x3 corner needs rotations on both sides.
+template<bool MJ, class T, class Read>
+__device__ inline T hessian(int i, int j, const T *q, Read local) {
+    if constexpr (MJ) {
+        if (j < 3) {
+            T R[9];
+            grid_base_rotation<T>(&q[3], R);
+            T sum = T(0);
+            for (int k = 0; k < 3; ++k) {
+                T h = T(0);
+                if (i < 3) {
+                    for (int a = 0; a < 3; ++a)
+                        h += R[3*i+a] * (a >= k ? local(a,k) : local(k,a));
+                } else {
+                    h = local(i,k);
+                }
+                sum += h * R[3*j+k];
+            }
+            return sum;
+        }
+    }
+    return local(i,j);
+}
+} // namespace cost_detail
+""".strip().splitlines())
 
 
 # ---------------------------------------------------------------------------
@@ -527,11 +524,11 @@ def _gen_quadratic_cost_family(self, which):
         base = "quadratic_input_cost"
         size_doc = "NUM_VEL = " + str(size)
     N = str(size)
-    # mjx (MuJoCo output-convention) epilogue applies ONLY to the STATE cost on a
+    # MuJoCo output conversion applies ONLY to the STATE cost on a
     # FLOATING base: the velocity (qd) block of x reframes by G (base-linear GLOBAL
     # vs LOCAL). The q-block is convention-invariant raw coords; input cost has no
     # base block. The grad/hess device fns take an extra `s_q` (xyzw quaternion, the
-    # kernel-reordered config) used ONLY to build R for the epilogue.
+    # kernel-reordered config) used ONLY to build R for the new term.
     mjx = (which == "state" and self.robot.floating_base)
     mjx_tmpl = ", bool MUJOCO_OUTPUT = false"
     mjx_qarg = ", const T *s_q" if mjx else ""
@@ -584,25 +581,24 @@ def _gen_quadratic_cost_family(self, which):
     self.gen_add_code_line("void " + base + "_gradient(T *s_grad, const T *" + var + ", const T *" + des +
                            ", const T *" + w + mjx_qarg + ") {", True)
     self.gen_add_parallel_loop("i", N)
-    self.gen_add_code_line("T g = " + w + "[i] * (" + var + "[i] - " + des + "[i]);")
+    if mjx:
+        self.gen_add_code_line(f"const T g = cost_detail::gradient<MUJOCO_OUTPUT, {nq}>(i, s_q, [=](int k) {{")
+        self.gen_add_code_line("    return s_Q[k] * (s_x[k] - s_x_des[k]);")
+        self.gen_add_code_line("});")
+    else:
+        self.gen_add_code_line("T g = " + w + "[i] * (" + var + "[i] - " + des + "[i]);")
     self.gen_add_code_line("if (ACCUMULATE) { s_grad[i] += g; } else { s_grad[i] = g; }")
     self.gen_add_end_control_flow()
     if mjx:
-        # mjx output: the velocity (qd) tangent block sits at offset NQ of the NX
-        # gradient; its base-LINEAR 3 entries are at s_grad[NQ:NQ+3]. Reframe as a
-        # covector via base_rotate on the SUB-POINTER (s_grad + NQ), NEVER &s_grad[NQ].
-        # s_q is the xyzw-reordered config (kernel-converted). The q-block is untouched.
         self.gen_add_sync()
-        self.gen_add_code_line("if constexpr (MUJOCO_OUTPUT) {", True)
-        self.gen_mjx_base_rotate("(s_grad + " + str(nq) + ")", q_name="s_q")
-        self.gen_add_end_control_flow()
     self.gen_add_end_function()
 
     # ---- GN-diag hessian: H = diag(W), column-major n x n ----
     self.gen_add_func_doc(
         base + "_hessian: Gauss-Newton hessian = diag(" + w + ") (RATIFIED: GN outer product; for a quadratic cost this is exactly diag(W))",
-        ["Writes a dense column-major " + N + " x " + N + " matrix; off-diagonal entries are zero.",
-         "ACCUMULATE=false overwrites; ACCUMULATE=true adds into the diagonal of an existing block."],
+        ["Writes a dense column-major " + N + " x " + N + " matrix.",
+         "ACCUMULATE=true adds the new contribution in the output frame."] +
+        (["MUJOCO_OUTPUT rotates the base linear velocity block, which can become dense."] if mjx else []),
         ["s_hess is the dense hessian output (size " + N + "*" + N + ", column-major)",
          w + " is the diagonal weight vector (size " + size_doc + ")"],
         None)
@@ -613,18 +609,20 @@ def _gen_quadratic_cost_family(self, which):
     self.gen_add_code_line("int row = ind % " + N + ";")
     self.gen_add_code_line("int col = ind / " + N + ";")
     self.gen_add_code_line("T h = (row == col) ? " + w + "[row] : static_cast<T>(0);")
+    if mjx:
+        # G diag(Q) G^T differs from diag(Q) only in this 3x3 block.
+        self.gen_add_code_line("if constexpr (MUJOCO_OUTPUT) {", True)
+        self.gen_add_code_line(f"if (row >= {nq} && row < {nq+3} && col >= {nq} && col < {nq+3}) {{", True)
+        self.gen_add_code_line(GRAM_INDICES)
+        self.gen_add_code_lines(_gen_mjx_build_R_lines())
+        self.gen_add_code_line("h = T(0);")
+        self.gen_add_code_line(f"for (int k = 0; k < 3; ++k) h += R[3*(gram_i-{nq})+k] * s_Q[{nq}+k] * R[3*(gram_j-{nq})+k];")
+        self.gen_add_end_control_flow()
+        self.gen_add_end_control_flow()
     self.gen_add_code_line("if (ACCUMULATE) { s_hess[ind] += h; } else { s_hess[ind] = h; }")
     self.gen_add_end_control_flow()
     if mjx:
-        # mjx output: the velocity (qd) block is at offset NQ of the NX x NX col-major
-        # hessian; its base-LINEAR rows/cols are at NQ:NQ+3 (NOT 0:3), so the shared
-        # gen_mjx_congruence (hardcoded 0,1,2) cannot be used — emit the identical
-        # R-congruence on rows/cols NQ:NQ+3. The cross blocks (q-qd) are exactly zero
-        # (hess = diag(Q)) so there is NO cross-reframe. s_q is the xyzw config.
         self.gen_add_sync()
-        self.gen_add_code_line("if constexpr (MUJOCO_OUTPUT) {", True)
-        _gen_cost_congruence_at_offset(self, "s_hess", size, nq, q_name="s_q")
-        self.gen_add_end_control_flow()
     self.gen_add_end_function()
 
     # ---- fused value + grad + hess ----
@@ -791,16 +789,9 @@ def gen_quadratic_state_cost_tangent(self):
     self.gen_add_code_line("void quadratic_state_cost_tangent_hessian(T *s_hess, const T *s_x, const T *s_x_des, const T *s_Q, T *s_scratch) {", True)
     self.gen_add_code_line("quadratic_state_cost_tangent_setup<T>(s_x, s_x_des, s_scratch);")
     self.gen_add_code_line("const T *s_eq = s_scratch; const T *s_Ji = &s_scratch[" + NV + " + 36];")
-    self.gen_add_parallel_loop("ind", str(tn * tn))
-    self.gen_add_code_line("int row = ind % " + TN + ";")
-    self.gen_add_code_line("int col = ind / " + TN + ";")
-    self.gen_add_code_line("T h = static_cast<T>(0);")
-    self.gen_add_code_line("if (row < 6 && col < 6) {")
-    self.gen_add_code_line("    for (int b = 0; b < 6; ++b) h += s_Ji[6*b + row] * s_Q[b] * s_Ji[6*b + col]; }")
-    self.gen_add_code_line("else if (row == col) { h = s_Q[row]; }")
-    self.gen_add_code_line("if (ACCUMULATE) { s_hess[ind] += h; } else { s_hess[ind] = h; }")
-    self.gen_add_end_control_flow()
-    self.gen_add_sync()
+    # The two ordered Lie terms are symmetric only in combination. Contract
+    # one triangle into the dead J6 slots before adding to any caller data.
+    self.gen_add_code_line("T *s_curvature = &s_scratch[" + NV + "];")
     self.gen_add_code_line("if constexpr (!GAUSS_NEWTON) {", True)
     self.gen_add_serial_ops()
     self.gen_add_code_lines([
@@ -810,22 +801,35 @@ def gen_quadratic_state_cost_tangent(self):
         "    for (int r = 0; r < 6; ++r) acc += s_Ji[6*r + b] * s_Q[r] * s_eq[r]; s_g6[b] = acc; }",
         "// term 1: -J (dM) J through e — d2Integrate at (q_des, eq), contracted with grad_q.",
         "grid::grid_d2Integrate_block<T, false>(s_eq, s_T2);",
-        "for (int i = 0; i < 6; ++i) { for (int k = 0; k < 6; ++k) {",
+        "for (int i = 0; i < 6; ++i) { for (int k = 0; k <= i; ++k) {",
         "    T acc = static_cast<T>(0);",
         "    for (int b = 0; b < 6; ++b) for (int c = 0; c < 6; ++c) for (int m = 0; m < 6; ++m)",
         "        acc += s_g6[b] * s_T2[36*b + 6*c + m] * s_Ji[6*c + i] * s_Ji[6*m + k];",
-        "    s_hess[k*" + TN + " + i] -= acc; } }",
+        "    s_curvature[6*i + k] = -acc; } }",
         "// term 2 (guide §7.z2 chart slope): + grad_q . d2Integrate(q, 0) — N(0)=I but dN(0)!=0.",
         "T zero6[6] = {static_cast<T>(0), static_cast<T>(0), static_cast<T>(0), static_cast<T>(0), static_cast<T>(0), static_cast<T>(0)};",
         "grid::grid_d2Integrate_block<T, false>(zero6, s_T2);",
-        "for (int i = 0; i < 6; ++i) { for (int k = 0; k < 6; ++k) {",
+        "for (int i = 0; i < 6; ++i) { for (int k = 0; k <= i; ++k) {",
         "    T acc = static_cast<T>(0);",
         "    for (int b = 0; b < 6; ++b) acc += s_g6[b] * s_T2[36*b + 6*i + k];",
-        "    s_hess[k*" + TN + " + i] += acc; } }",
+        "    s_curvature[6*i + k] += acc; } }",
     ])
     self.gen_add_end_control_flow()
     self.gen_add_sync()
     self.gen_add_end_control_flow()
+    self.gen_add_parallel_loop("ind", str(tn * tn))
+    self.gen_add_code_line("int row = ind % " + TN + ";")
+    self.gen_add_code_line("int col = ind / " + TN + ";")
+    self.gen_add_code_line(GRAM_INDICES)
+    self.gen_add_code_line("T h = static_cast<T>(0);")
+    self.gen_add_code_line("if (row < 6 && col < 6) {")
+    self.gen_add_code_line("    for (int b = 0; b < 6; ++b) h += s_Ji[6*b + gram_i] * s_Q[b] * s_Ji[6*b + gram_j];")
+    self.gen_add_code_line("    if constexpr (!GAUSS_NEWTON) h += s_curvature[6*gram_i + gram_j];")
+    self.gen_add_code_line("}")
+    self.gen_add_code_line("else if (row == col) { h = s_Q[row]; }")
+    self.gen_add_code_line("if (ACCUMULATE) { s_hess[ind] += h; } else { s_hess[ind] = h; }")
+    self.gen_add_end_control_flow()
+    self.gen_add_sync()
     self.gen_add_end_function()
 
     # ---- fused ----
@@ -1023,6 +1027,37 @@ def _gen_raw_multi_target_evaluators(self, batch, suffix, name, count_sym, smem_
     self.gen_add_end_function()
 
 
+def _emit_geometric_hessian_store(self, nv, nx):
+    """Write the tangent block once, after any projection and frame change."""
+    self.gen_add_parallel_loop("ind", str(nx * nx))
+    self.gen_add_code_line(f"int row = ind % {nx}, col = ind / {nx};")
+    self.gen_add_code_line(GRAM_INDICES)
+    self.gen_add_code_line("T h = T(0);")
+    self.gen_add_code_line(f"if (gram_i < {nv}) {{", True)
+    if self.robot.floating_base:
+        self.gen_add_code_line("h = cost_detail::hessian<MUJOCO_OUTPUT>(gram_i, gram_j, s_q, contribution);")
+    else:
+        self.gen_add_code_line("h = contribution(gram_i, gram_j);")
+    self.gen_add_end_control_flow()
+    self.gen_add_code_line("if (ACCUMULATE) { s_hess[ind] += h; } else { s_hess[ind] = h; }")
+    self.gen_add_end_control_flow()
+    self.gen_add_sync()
+
+
+def _gen_end_effector_index_check(self, function):
+    """First statement of a template that takes the end-effector index EE: refuse at compile
+    time an index this header has no end effector for. EE selects one 6-row block of the pose
+    and of its Jacobian, so an index past the last block reads past both. It is the second
+    template argument, where a tier or a flag written by mistake is read as an index
+    (``ee_pos_cost_kernel<T, grid::TIER_LITE>`` was end effector 1). The count is the one the
+    emitters size their buffers with: one when a named target is baked, else one per leaf."""
+    count = 1 if getattr(self, "_ee_target_name", "") else self.robot.get_total_leaf_nodes()
+    valid = "0" if count == 1 else "0 to " + str(count - 1)
+    self.gen_add_code_line('static_assert(EE >= 0 && EE < ' + str(count) + ', "' + function + ': EE is the end-effector index, '
+                           + valid + ' in this header. The template arguments are ' + function
+                           + '<T, EE, ...>: a tier or a flag in the place of EE is read as an index.");')
+
+
 def gen_ee_pos_cost(self, with_d2ee = False):
     """ee_pos_cost family. p(q) = grid::end_effector_pose (rows 0..2 of the 6-pose);
     J_p = rows 0..2 of grid::end_effector_pose_gradient (layout
@@ -1083,6 +1118,7 @@ def gen_ee_pos_cost(self, with_d2ee = False):
     self.gen_add_code_line("__device__")
     self.gen_add_code_line("void ee_pos_cost(T *s_out, const T *s_q, const T *s_p_des, const T *s_W, "
                            "T *s_end_effector_pose, T *s_scratch, const grid::robotModel<T> *d_robotModel) {", True)
+    _gen_end_effector_index_check(self, "ee_pos_cost")
     # EE pose via the caller-scratch inner path (NOT the auto-allocating _device, whose
     # extern __shared__ would alias an outer kernel's arena). using namespace grid lets the
     # shared XmatsHom/load/inner emit helpers resolve unqualified (same pattern as plant_step_gradient_kernel).
@@ -1123,6 +1159,7 @@ def gen_ee_pos_cost(self, with_d2ee = False):
     self.gen_add_code_line("__device__")
     self.gen_add_code_line("void ee_pos_cost_gradient(T *s_grad, const T *s_q, const T *s_p_des, const T *s_W, "
                            "T *s_end_effector_pose, T *s_end_effector_pose_gradient, T *s_scratch, const grid::robotModel<T> *d_robotModel) {", True)
+    _gen_end_effector_index_check(self, "ee_pos_cost_gradient")
     # Caller-scratch INNER path: lay out the (shared) XmatsHom + temp + linalg arena from s_scratch,
     # load the local homogeneous transforms ONCE, then call end_effector_pose_inner (p) and
     # end_effector_pose_gradient_inner (J_p) -- both read the same const s_Xhom. using namespace grid
@@ -1139,14 +1176,21 @@ def gen_ee_pos_cost(self, with_d2ee = False):
                                                             updated_var_names = {"s_dXhom_name": "nullptr"})
     self.gen_add_sync()
     # grad_q[i] = sum_r J_p[r,i] * W[r] * (p_r - p_des_r)
+    self.gen_add_code_line("auto local_gradient = [=](int i) {")
+    self.gen_add_code_line("    T g = static_cast<T>(0);")
+    self.gen_add_code_line("    #pragma unroll")
+    self.gen_add_code_line("    for (int r = 0; r < 3; ++r) {")
+    self.gen_add_code_line("        T Jri = s_end_effector_pose_gradient[6*" + str(nv) + "*EE + 6*i + r];")
+    self.gen_add_code_line("        T e   = s_end_effector_pose[6*EE + r] - s_p_des[r];")
+    self.gen_add_code_line("        g += Jri * s_W[r] * e;")
+    self.gen_add_code_line("    }")
+    self.gen_add_code_line("    return g;")
+    self.gen_add_code_line("};")
     self.gen_add_parallel_loop("i", str(nv))
-    self.gen_add_code_line("T g = static_cast<T>(0);")
-    self.gen_add_code_line("#pragma unroll")
-    self.gen_add_code_line("for (int r = 0; r < 3; ++r) {")
-    self.gen_add_code_line("    T Jri = s_end_effector_pose_gradient[6*" + str(nv) + "*EE + 6*i + r];")
-    self.gen_add_code_line("    T e   = s_end_effector_pose[6*EE + r] - s_p_des[r];")
-    self.gen_add_code_line("    g += Jri * s_W[r] * e;")
-    self.gen_add_code_line("}")
+    if self.robot.floating_base:
+        self.gen_add_code_line("const T g = cost_detail::gradient<MUJOCO_OUTPUT, 0>(i, s_q, local_gradient);")
+    else:
+        self.gen_add_code_line("const T g = local_gradient(i);")
     self.gen_add_code_line("if (ACCUMULATE) { s_grad[i] += g; } else { s_grad[i] = g; }")
     self.gen_add_end_control_flow()
     self.gen_add_code_line("if (!ACCUMULATE) {", True)
@@ -1156,13 +1200,7 @@ def gen_ee_pos_cost(self, with_d2ee = False):
     self.gen_add_end_control_flow()
     self.gen_add_end_control_flow()
     if self.robot.floating_base:
-        # mjx output: the q-tangent block is at offset 0; its base-LINEAR 3 entries
-        # reframe as a covector grad_mjx[0:3] = R . grad_pin[0:3] (G·, G^{-T}=G).
-        # s_q is already xyzw (the kernel reorders the wxyz mjx quaternion once).
         self.gen_add_sync()
-        self.gen_add_code_line("if constexpr (MUJOCO_OUTPUT) {", True)
-        self.gen_mjx_base_rotate("s_grad", q_name="s_q")
-        self.gen_add_end_control_flow()
     self.gen_add_end_function()
 
     # ---- cost hessian: DEFAULT = full Newton (GN + residual-weighted analytic d2ee
@@ -1179,8 +1217,8 @@ def gen_ee_pos_cost(self, with_d2ee = False):
          "GAUSS_NEWTON=true keeps the ratified PSD choice H = J_p^T diag(W) J_p (curvature dropped); "
          "s_p_des, s_end_effector_pose and s_end_effector_pose_hessian may be nullptr in that case.",
          "PSD_CLAMP=true (opt-in, default false) eigen-clamps the NV x NV q-block to >= psd_reg_eps "
-         "(glass::eig_clamp) so the returned hessian is SPD and directly factorable even when the Newton "
-         "curvature is indefinite -- a guaranteed-PSD alternative to a caller-side rho schedule. Costs one "
+         "before reframing and adding this term. The floor applies only to this q-block, even at zero "
+         "weight. It does not guarantee that an accumulated sum is positive definite. Costs one "
          "block-cooperative Jacobi eigensolve; s_scratch must hold NV*NV + eig_clamp_scratch when set.",
          "Caller-scratch INNER: ONE XmatsHom load feeds the needed inners (GN: gradient_inner only, "
          "s_dXhom = nullptr; Newton: pose_inner for the residual + hessian_inner, which also fills "
@@ -1188,7 +1226,7 @@ def gen_ee_pos_cost(self, with_d2ee = False):
          "kernel's dynamic-smem arena.",
          "d2p layout: s_end_effector_pose_hessian[6*NV*NV*ee + r*NV*NV + vi*NV + vj] (pose row r, "
          "joint pair (vi, vj); tangent d/dv convention, position rows 0..2 symmetric in (vi, vj)).",
-         "Dense column-major NX x NX (NX = NUM_POS + NUM_VEL = " + str(nx) + "); only the top-left NUM_VEL x NUM_VEL q-block is non-zero.",
+         "Dense column-major NX x NX (NX = 2*NUM_VEL = " + str(nx) + "); only the top-left NUM_VEL x NUM_VEL q-block is non-zero.",
          "ACCUMULATE=false overwrites the whole NX x NX block; true adds the q-block into an existing hessian."],
         ["s_hess is the dense x-hessian output (size " + str(nx) + "*" + str(nx) + ", column-major)",
          "s_q / s_p_des / s_W / d_robotModel as above (s_p_des is unused under GAUSS_NEWTON)",
@@ -1204,6 +1242,7 @@ def gen_ee_pos_cost(self, with_d2ee = False):
     self.gen_add_code_line("void ee_pos_cost_hessian(T *s_hess, const T *s_q, const T *s_p_des, const T *s_W, "
                            "T *s_end_effector_pose, T *s_end_effector_pose_gradient, T *s_end_effector_pose_hessian, "
                            "T *s_scratch, const grid::robotModel<T> *d_robotModel, T psd_reg_eps = static_cast<T>(1e-6)) {", True)
+    _gen_end_effector_index_check(self, "ee_pos_cost_hessian")
     self.gen_add_code_line("using namespace grid;")
     if not with_d2ee:
         self.gen_add_code_line("static_assert(GAUSS_NEWTON, \"full-Newton ee_pos_cost_hessian requires 'end_effector_pose_hessian' in the algorithm set; pass GAUSS_NEWTON=true for the J_p^T W J_p approximation\");")
@@ -1215,8 +1254,10 @@ def gen_ee_pos_cost(self, with_d2ee = False):
         self.gen_add_code_line("if constexpr (!GAUSS_NEWTON) {", True)
         _ee_scratch_newton = max(self.gen_end_effector_pose_inner_temp_mem_size(_tgt),
                                  self.gen_end_effector_pose_hessian_inner_temp_mem_size(_tgt))
+        self.shared_arena_branch = "newton"     # ee_pos_cost_kernel passes GAUSS_NEWTON=true: not its arena
         self.gen_XmatsHom_helpers_temp_shared_memory_code(_ee_scratch_newton,
                                                           arena_base_expr = "s_scratch")
+        self.shared_arena_branch = None
         self.gen_load_update_XmatsHom_helpers_function_call()
         self.gen_end_effector_pose_inner_function_call(fixed_target_name = _tgt)
         self.gen_add_sync()
@@ -1236,62 +1277,42 @@ def gen_ee_pos_cost(self, with_d2ee = False):
     self.gen_add_sync()
     if with_d2ee:
         self.gen_add_end_control_flow()
-    # H[i,j] = sum_r J_p[r,i] W[r] J_p[r,j] (+ W[r] (p_r - p_des_r) d2p[r,i,j] under Newton),
-    # column-major over the full NX x NX block (zero outside the NUM_VEL x NUM_VEL q-block).
-    self.gen_add_parallel_loop("ind", str(nx * nx))
-    self.gen_add_code_line("int row = ind % " + str(nx) + ";")
-    self.gen_add_code_line("int col = ind / " + str(nx) + ";")
-    self.gen_add_code_line("T h = static_cast<T>(0);")
-    self.gen_add_code_line("if (row < " + str(nv) + " && col < " + str(nv) + ") {")
-    self.gen_add_code_line("    #pragma unroll")
-    self.gen_add_code_line("    for (int r = 0; r < 3; ++r) {")
-    self.gen_add_code_line("        T Jri = s_end_effector_pose_gradient[6*" + str(nv) + "*EE + 6*row + r];")
-    self.gen_add_code_line("        T Jrj = s_end_effector_pose_gradient[6*" + str(nv) + "*EE + 6*col + r];")
-    self.gen_add_code_line("        h += Jri * s_W[r] * Jrj;")
+    # The geometric inputs are in caller buffers. The inner arena is dead
+    # and can hold the isolated projection, as in the existing scratch contract.
+    self.gen_add_code_lines([
+        "auto local_hessian = [=](int i, int j) {",
+        "    T h = T(0);",
+        "    #pragma unroll",
+        "    for (int r = 0; r < 3; ++r) {",
+        f"        const T *J = s_end_effector_pose_gradient + {6*nv}*EE + r;",
+        "        h += J[6*i] * s_W[r] * J[6*j];",
+    ])
     if with_d2ee:
-        self.gen_add_code_line("        if constexpr (!GAUSS_NEWTON) {")
-        self.gen_add_code_line("            T e   = s_end_effector_pose[6*EE + r] - s_p_des[r];")
-        self.gen_add_code_line("            T Hij = s_end_effector_pose_hessian[6*" + str(nv * nv) + "*EE + r*" + str(nv * nv) + " + row*" + str(nv) + " + col];")
-        self.gen_add_code_line("            h += s_W[r] * e * Hij;")
-        self.gen_add_code_line("        }")
-    self.gen_add_code_line("    }")
-    self.gen_add_code_line("}")
-    self.gen_add_code_line("if (ACCUMULATE) { s_hess[ind] += h; } else { s_hess[ind] = h; }")
-    self.gen_add_end_control_flow()
-    # PSD projection (opt-in): floor the q-block eigenvalues at psd_reg_eps so a direct
-    # solver can factor the Newton hessian even where the residual-weighted curvature makes
-    # it indefinite. Applied in the pin output frame BEFORE the mjx congruence (G=blockdiag(R,I)
-    # is a congruence, which preserves PSD). The NV x NV q-block is column-major with stride NX
-    # inside s_hess, so gather it contiguous, eig_clamp in place, scatter back. The EE-inner
-    # arena (s_scratch) is dead here, so it doubles as the eig_clamp workspace
-    # (NV*NV gathered block + 2*NV*NV+2*NV+4 syev scratch); callers that set PSD_CLAMP=true must
-    # size s_scratch to at least that (>= END_EFFECTOR_POSE_HESSIAN inner need covers small robots).
+        self.gen_add_code_lines([
+            "        if constexpr (!GAUSS_NEWTON) {",
+            "            T e = s_end_effector_pose[6*EE + r] - s_p_des[r];",
+            f"            T Hij = s_end_effector_pose_hessian[{nv*nv}*(6*EE+r) + i*{nv} + j];",
+            "            h += s_W[r] * e * Hij;",
+            "        }",
+        ])
+    self.gen_add_code_lines(["    }", "    return h;", "};"])
     self.gen_add_code_line("if constexpr (PSD_CLAMP) {", True)
-    self.gen_add_sync()
-    self.gen_add_code_line("T *s_psd_qb = s_scratch; T *s_psd_eig = &s_scratch[" + str(nv * nv) + "];")
-    self.gen_add_parallel_loop("ind", str(nv * nv))
-    self.gen_add_code_line("int r = ind % " + str(nv) + "; int c = ind / " + str(nv) + ";")
-    self.gen_add_code_line("s_psd_qb[r + " + str(nv) + "*c] = s_hess[r + " + str(nx) + "*c];")
+    self.gen_add_parallel_loop("ind", str(nv*nv))
+    self.gen_add_code_line(f"int row = ind % {nv}, col = ind / {nv};")
+    self.gen_add_code_line(GRAM_INDICES)
+    self.gen_add_code_line("s_scratch[ind] = local_hessian(gram_i, gram_j);")
     self.gen_add_end_control_flow()
     self.gen_add_sync()
-    self.gen_add_code_line("glass::eig_clamp<T, " + str(nv) + ">(s_psd_qb, psd_reg_eps, s_psd_eig);")
-    self.gen_add_sync()
-    self.gen_add_parallel_loop("ind", str(nv * nv))
-    self.gen_add_code_line("int r = ind % " + str(nv) + "; int c = ind / " + str(nv) + ";")
-    self.gen_add_code_line("s_hess[r + " + str(nx) + "*c] = s_psd_qb[r + " + str(nv) + "*c];")
-    self.gen_add_end_control_flow()
+    self.gen_add_code_line(f"grid::glass::eig_clamp<T, {nv}>(s_scratch, psd_reg_eps, s_scratch + {nv*nv});")
     self.gen_add_sync()
     self.gen_add_end_control_flow()
-    if self.robot.floating_base:
-        # mjx output: the active q-block is at offset 0 of the NX x NX col-major
-        # hessian; congruence reframes its base-LINEAR rows/cols 0:3 (the zero qd
-        # rows/cols >= NV are untouched). NO frame-correction term in EITHER mode
-        # (exact in the pin convention; the mjx-frame Newton curvature correction
-        # is a follow-up). s_q is already xyzw (kernel reordered once).
-        self.gen_add_sync()
-        self.gen_add_code_line("if constexpr (MUJOCO_OUTPUT) {", True)
-        self.gen_mjx_congruence("s_hess", str(nx), q_name="s_q")
-        self.gen_add_end_control_flow()
+    self.gen_add_code_lines([
+        "auto contribution = [=](int i, int j) {",
+        f"    if constexpr (PSD_CLAMP) return s_scratch[i + {nv}*j];",
+        "    else return local_hessian(i, j);",
+        "};",
+    ])
+    _emit_geometric_hessian_store(self, nv, nx)
     self.gen_add_end_function()
 
 
@@ -1351,10 +1372,17 @@ def gen_com_cost(self):
     # J_com[r, vi] = s_A[r + 6*vi] / mass (the CoM Jacobian = top-3 rows of the CMM / mass).
     _emit_centroidal_caller_scratch(self)
     self.gen_add_code_line("T inv_m = static_cast<T>(1) / s_extra[0];")
+    self.gen_add_code_line("auto local_gradient = [=](int i) {")
+    self.gen_add_code_line("    T g = static_cast<T>(0);")
+    self.gen_add_code_line("    #pragma unroll")
+    self.gen_add_code_line("    for (int r = 0; r < 3; ++r) { T Jri = s_A[r + 6*i] * inv_m; T e = s_com[r] - s_p_des[r]; g += Jri * s_W[r] * e; }")
+    self.gen_add_code_line("    return g;")
+    self.gen_add_code_line("};")
     self.gen_add_parallel_loop("i", str(nv))
-    self.gen_add_code_line("T g = static_cast<T>(0);")
-    self.gen_add_code_line("#pragma unroll")
-    self.gen_add_code_line("for (int r = 0; r < 3; ++r) { T Jri = s_A[r + 6*i] * inv_m; T e = s_com[r] - s_p_des[r]; g += Jri * s_W[r] * e; }")
+    if self.robot.floating_base:
+        self.gen_add_code_line("const T g = cost_detail::gradient<MUJOCO_OUTPUT, 0>(i, s_q, local_gradient);")
+    else:
+        self.gen_add_code_line("const T g = local_gradient(i);")
     self.gen_add_code_line("if (ACCUMULATE) { s_grad[i] += g; } else { s_grad[i] = g; }")
     self.gen_add_end_control_flow()
     self.gen_add_code_line("if (!ACCUMULATE) {", True)
@@ -1364,12 +1392,7 @@ def gen_com_cost(self):
     self.gen_add_end_control_flow()
     self.gen_add_end_control_flow()
     if self.robot.floating_base:
-        # mjx output: the q-tangent block is at offset 0; reframe its base-LINEAR 3
-        # entries as a covector grad_mjx[0:3] = R . grad_pin[0:3]. s_q is xyzw (kernel).
         self.gen_add_sync()
-        self.gen_add_code_line("if constexpr (MUJOCO_OUTPUT) {", True)
-        self.gen_mjx_base_rotate("s_grad", q_name="s_q")
-        self.gen_add_end_control_flow()
     self.gen_add_end_function()
 
     # ---- GN hessian J_com^T W J_com over the q-block of x ----
@@ -1386,22 +1409,18 @@ def gen_com_cost(self):
     # Caller-scratch INNER: J_com[r, vi] = s_A[r + 6*vi] / mass (top-3 CMM rows / mass).
     _emit_centroidal_caller_scratch(self)
     self.gen_add_code_line("T inv_m = static_cast<T>(1) / s_extra[0];")
-    self.gen_add_parallel_loop("ind", str(nx * nx))
-    self.gen_add_code_line("int row = ind % " + str(nx) + "; int col = ind / " + str(nx) + ";")
-    self.gen_add_code_line("T h = static_cast<T>(0);")
-    self.gen_add_code_line("if (row < " + str(nv) + " && col < " + str(nv) + ") {")
-    self.gen_add_code_line("    #pragma unroll")
-    self.gen_add_code_line("    for (int r = 0; r < 3; ++r) { T Jri = s_A[r + 6*row] * inv_m; T Jrj = s_A[r + 6*col] * inv_m; h += Jri * s_W[r] * Jrj; }")
-    self.gen_add_code_line("}")
-    self.gen_add_code_line("if (ACCUMULATE) { s_hess[ind] += h; } else { s_hess[ind] = h; }")
-    self.gen_add_end_control_flow()
-    if self.robot.floating_base:
-        # mjx output: q-block at offset 0; congruence reframes base rows/cols 0:3
-        # of the NX x NX col-major hessian (zero qd rows/cols untouched). s_q xyzw.
-        self.gen_add_sync()
-        self.gen_add_code_line("if constexpr (MUJOCO_OUTPUT) {", True)
-        self.gen_mjx_congruence("s_hess", str(nx), q_name="s_q")
-        self.gen_add_end_control_flow()
+    self.gen_add_code_lines([
+        "auto contribution = [=](int i, int j) {",
+        "    T h = T(0);",
+        "    #pragma unroll",
+        "    for (int r = 0; r < 3; ++r) {",
+        "        T Ji = s_A[r + 6*i] * inv_m, Jj = s_A[r + 6*j] * inv_m;",
+        "        h += Ji * s_W[r] * Jj;",
+        "    }",
+        "    return h;",
+        "};",
+    ])
+    _emit_geometric_hessian_store(self, nv, nx)
     self.gen_add_end_function()
 
 
@@ -1457,8 +1476,9 @@ def gen_momentum_cost(self):
     self.gen_add_code_line("if (s_hess) {", True)
     self.gen_add_parallel_loop("ind", str(nx*nx))
     self.gen_add_code_line(f"int row = ind % {nx}; int col = ind / {nx};")
+    self.gen_add_code_line(GRAM_INDICES)
     self.gen_add_code_line("T h = static_cast<T>(0);")
-    self.gen_add_code_line("for (int r = 0; r < 6; ++r) h += s_Jh[r + 6*row] * s_W[r] * s_Jh[r + 6*col];")
+    self.gen_add_code_line("for (int r = 0; r < 6; ++r) h += s_Jh[r + 6*gram_i] * s_W[r] * s_Jh[r + 6*gram_j];")
     self.gen_add_code_line("if (ACCUMULATE) s_hess[ind] += h; else s_hess[ind] = h;")
     self.gen_add_end_control_flow()
     self.gen_add_end_control_flow()
@@ -1552,6 +1572,7 @@ def gen_tracking_cost_preset(self):
         "const T *s_qd_lower, const T *s_qd_upper, const T mu_qd, "
         "const T *s_u_lower, const T *s_u_upper, const T mu_u, "
         "T *s_end_effector_pose, T *s_scratch, const grid::robotModel<T> *d_robotModel) {", True)
+    _gen_end_effector_index_check(self, "tracking_cost")
     # Each term reuses s_scratch (EE arena, then tiny reduction buffers) and the
     # s_out[0] accumulator, so sync between every term. The first (EE) carries the
     # preset ACCUMULATE; the rest always add.
@@ -1597,6 +1618,7 @@ def gen_tracking_cost_preset(self):
         "const T *s_u_lower, const T *s_u_upper, const T mu_u, "
         "T *s_end_effector_pose, T *s_end_effector_pose_gradient, T *s_scratch, "
         "const grid::robotModel<T> *d_robotModel) {", True)
+    _gen_end_effector_index_check(self, "tracking_cost_gradient")
     self.gen_add_code_line("// ---- state-block gradient s_qk (NX) ----")
     self.gen_add_code_line("ee_pos_cost_gradient<T, EE, ACCUMULATE>(s_qk, s_x, s_ee_des, s_W, "
                            "s_end_effector_pose, s_end_effector_pose_gradient, s_scratch, d_robotModel);")
@@ -1642,6 +1664,7 @@ def gen_tracking_cost_preset(self):
         "const T *s_qd_lower, const T *s_qd_upper, const T mu_qd, "
         "const T *s_u_lower, const T *s_u_upper, const T mu_u, "
         "T *s_end_effector_pose_gradient, T *s_scratch, const grid::robotModel<T> *d_robotModel) {", True)
+    _gen_end_effector_index_check(self, "tracking_cost_hessian")
     self.gen_add_code_line("// ---- state-block GN hessian s_Qk (NX*NX) ----")
     # GAUSS_NEWTON=true pinned: tracking_cost_hessian is the solver-facing composite and
     # its consumers (GATO/MPCGPU rho schedules) rely on the PSD GN term; it also has no
@@ -1698,6 +1721,7 @@ def gen_tracking_cost_preset(self):
             "const T *s_u_lower, const T *s_u_upper, const T mu_u, "
             "const T fc_cost, const T *s_fc_ref, "
             "T *s_end_effector_pose, T *s_scratch, const grid::robotModel<T> *d_robotModel) {", True)
+        _gen_end_effector_index_check(self, "tracking_cost_fc")
         self.gen_add_code_line("tracking_cost<T, EE, ACCUMULATE>(s_out, s_x, s_u, s_x_des, s_u_des, s_ee_des, "
                                "s_Q, s_R, s_W, s_q_lower, s_q_upper, mu_q, s_qd_lower, s_qd_upper, mu_qd, "
                                "s_u_lower, s_u_upper, mu_u, s_end_effector_pose, s_scratch, d_robotModel);")
@@ -1730,6 +1754,7 @@ def gen_tracking_cost_preset(self):
             "const T fc_cost, const T *s_fc_ref, "
             "T *s_end_effector_pose, T *s_end_effector_pose_gradient, T *s_scratch, "
             "const grid::robotModel<T> *d_robotModel) {", True)
+        _gen_end_effector_index_check(self, "tracking_cost_gradient_fc")
         self.gen_add_code_line("tracking_cost_gradient<T, EE, ACCUMULATE>(s_qk, s_rk, s_x, s_u, s_x_des, s_u_des, s_ee_des, "
                                "s_Q, s_R, s_W, s_q_lower, s_q_upper, mu_q, s_qd_lower, s_qd_upper, mu_qd, "
                                "s_u_lower, s_u_upper, mu_u, s_end_effector_pose, s_end_effector_pose_gradient, s_scratch, d_robotModel);")
@@ -1759,6 +1784,7 @@ def gen_tracking_cost_preset(self):
             "const T fc_cost, "
             "T *s_R_nu_scratch, T *s_end_effector_pose_gradient, T *s_scratch, "
             "const grid::robotModel<T> *d_robotModel) {", True)
+        _gen_end_effector_index_check(self, "tracking_cost_hessian_fc")
         self.gen_add_code_line("// base composite: state block direct (honors ACCUMULATE), input block")
         self.gen_add_code_line("// into the NU-wide scratch — which must compose FRESH regardless (the")
         self.gen_add_code_line("// caller's ACCUMULATE is applied by the scatter below, not by the scratch).")
@@ -1933,11 +1959,47 @@ def gen_plant_barriers(self):
 # (wrapper_template.cu) allocates those device buffers and stages H<->D copies.
 # ---------------------------------------------------------------------------
 
+def declare_launch_size(self, kernel, size):
+    """Record the size expression the bindings launch a plant kernel with. The header launches
+    none of these kernels itself, so the generation-time gate (shared_memory_rules.guard_header)
+    holds each expression against the kernel's layout, for both scalar types."""
+    if not hasattr(self, "kernel_launch_sizes"):
+        self.kernel_launch_sizes = {}
+    self.kernel_launch_sizes[kernel] = size
+
+
+def gen_full_shared_launch_size(self, name, functions, base, without = ()):
+    """Emit ``<NAME>_DYNAMIC_SHARED_MEM_BYTES<T>()`` and ``<name>_check_shared_memory<T>()`` for a
+    kernel whose device functions own a full-shared arena.
+
+    ``functions`` are the device functions the kernel hands its dynamic block to, and ``base``
+    the pointer they carve it from (None: their own ``extern __shared__`` array). The size is
+    the largest arena those functions were emitted with (shared_arena_counts), so it follows
+    their layout. These kernels take no workspace and no tier: on a robot where the arena
+    exceeds the device limit the check refuses the launch."""
+    t_count, int_count = self.shared_arena_counts(functions, base, without)
+    constant = name.upper() + "_DYNAMIC_SHARED_MEM_BYTES"
+    declare_launch_size(self, name + "_kernel", "grid_plant::" + constant + "<T>()")
+    self.gen_add_code_lines([
+        "// The largest shared arena laid out by " + ", ".join(functions) + ", which " + name + "_kernel calls:",
+        "// full shared at every tier. It is NOT the tier-selected arena of a grid:: kernel.",
+        "template <typename T> __host__ __device__ constexpr size_t " + constant + "() {",
+        "    return grid::grid_shared_arena_bytes<T>(" + str(t_count) + ", " + str(int_count) + ");",
+        "}",
+        "template <typename T> __host__ inline cudaError_t " + name + "_check_shared_memory() {",
+        f'    return grid::grid_check_dynamic_shared_memory_bytes("{name} (full shared)", {constant}<T>());',
+        "}",
+    ])
+
+
 def gen_plant_step_kernel(self):
     """`plant_step_kernel` — one block/timestep, calls grid_plant::plant_step.
 
     Inputs/outputs are global; the device fn (-> grid::integrator_device) owns
-    the shared arena. Reuses grid::INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES.
+    the shared arena, which is the FULL-shared integrator layout at every tier.
+    The launch reserves PLANT_STEP_DYNAMIC_SHARED_MEM_BYTES, emitted here from the
+    counts integrator_device carved. It is not grid::INTEGRATOR_DYNAMIC_SHARED_MEM_BYTES:
+    that is the arena of integrator_kernel, which shrinks when the integrator spills.
 
     mjx (MuJoCo output-convention, floating-base only): MUJOCO_OUTPUT is threaded
     LAST. On the pin path (default) the kernel calls plant_step straight on the
@@ -1951,6 +2013,7 @@ def gen_plant_step_kernel(self):
     nx = self.robot.get_num_pos() + self.robot.get_num_vel()
     nv = self.robot.get_num_vel()
     mjx_kernel = self.robot.floating_base
+    gen_full_shared_launch_size(self, "plant_step", ["integrator_device"], None)
     self.gen_add_func_doc("plant_step kernel: x_{k+1} = integrator(x_k, u_k, dt) per timestep",
                           [],
                           ["d_x_kp1 is the next-state output (NUM_POS+NUM_VEL per timestep)",
@@ -1961,11 +2024,12 @@ def gen_plant_step_kernel(self):
                            "NUM_TIMESTEPS is the batch size"], None)
     # MUJOCO_OUTPUT (floating only): LAST template param so existing <T, IT> call
     # sites are unaffected; default false -> byte-identical pin codegen.
-    self.gen_add_code_line("template <typename T, grid::IntegratorType IT = grid::IntegratorType::EULER, bool MUJOCO_OUTPUT = false>")
+    self.gen_add_code_line("template <typename T, grid::IntegratorType IT = grid::IntegratorType::EULER, auto MUJOCO_OUTPUT = false>")
     self.gen_add_code_line("__global__")
     self.gen_add_code_line("void plant_step_kernel(T *d_x_kp1, const T *d_x, const T *d_u, "
                            "const int stride_x, const int stride_u, "
                            "const grid::robotModel<T> *d_robotModel, T *d_f_ext, const T gravity, const T dt, const int NUM_TIMESTEPS) {", True)
+    gen_kernel_argument_checks(self, "plant_step_kernel", ['T', 'IT', 'MUJOCO_OUTPUT'])
     if mjx_kernel:
         # Small static-smem state buffer for the in-place q-only input convert (the
         # integrator_device owns the separate dynamic RBD arena). On the pin path we
@@ -1980,24 +2044,24 @@ def gen_plant_step_kernel(self):
         # MuJoCo velocity step and the global-add position (until 2026-11-03 the
         # raw world-frame velocity was fed as the local one).
         self.gen_add_parallel_loop("ind", str(nx))
-        self.gen_add_code_line("s_x_mjx[ind] = d_x[k*stride_x + ind];")
+        self.gen_add_code_line("s_x_mjx[ind] = d_x[size_t(k)*stride_x + ind];")
         self.gen_add_end_control_flow()
         self.gen_add_parallel_loop("ind", str(self.robot.get_num_vel()))
-        self.gen_add_code_line("s_u_mjx[ind] = d_u[k*stride_u + ind];")
+        self.gen_add_code_line("s_u_mjx[ind] = d_u[size_t(k)*stride_u + ind];")
         self.gen_add_end_control_flow()
         self.gen_add_sync()
         self.gen_mjx_input_convert(q_name="s_x_mjx", qd_name="(s_x_mjx + " + str(nq) + ")", u_name="s_u_mjx")
-        self.gen_add_code_line("plant_step<T, IT, true>(&d_x_kp1[k*" + str(nx) + "], s_x_mjx, s_u_mjx, d_robotModel, sample_force, gravity, dt);")
+        self.gen_add_code_line("plant_step<T, IT, true>(&d_x_kp1[size_t(k)*" + str(nx) + "], s_x_mjx, s_u_mjx, d_robotModel, sample_force, gravity, dt);")
         self.gen_add_end_control_flow()
         self.gen_add_code_line("else {", True)
-        self.gen_add_code_line("plant_step<T, IT, false>(&d_x_kp1[k*" + str(nx) + "], &d_x[k*stride_x], &d_u[k*stride_u], d_robotModel, sample_force, gravity, dt);")
+        self.gen_add_code_line("plant_step<T, IT, false>(&d_x_kp1[size_t(k)*" + str(nx) + "], &d_x[size_t(k)*stride_x], &d_u[size_t(k)*stride_u], d_robotModel, sample_force, gravity, dt);")
         self.gen_add_end_control_flow()
         self.gen_add_sync()
         self.gen_add_end_control_flow()
     else:
         self.gen_add_parallel_loop("k", "NUM_TIMESTEPS", block_level=True)
         self.gen_add_code_line("T *sample_force = d_f_ext ? d_f_ext + static_cast<size_t>(k)*6*grid::NUM_BODIES : nullptr;")
-        self.gen_add_code_line("plant_step<T, IT>(&d_x_kp1[k*" + str(nx) + "], &d_x[k*stride_x], &d_u[k*stride_u], d_robotModel, sample_force, gravity, dt);")
+        self.gen_add_code_line("plant_step<T, IT>(&d_x_kp1[size_t(k)*" + str(nx) + "], &d_x[size_t(k)*stride_x], &d_u[size_t(k)*stride_u], d_robotModel, sample_force, gravity, dt);")
         self.gen_add_sync()
         self.gen_add_end_control_flow()
     self.gen_add_end_function()
@@ -2035,8 +2099,7 @@ def gen_plant_step_gradient_arena_carve_struct(self):
     carves — the struct's members ARE plant_step_gradient's caller-placed
     buffer arguments, so an external kernel can allocate
     PLANT_STEP_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>() bytes, carve(), and forward.
-    This surface does not spill. The tiered integrator kernel remains available
-    for models that cannot admit the full-shared plant layout."""
+    This surface does not spill. The tiered integrator has a separate size limit."""
     layout = _plant_step_gradient_layout(self)
     t_count = sum(count for _, count in layout.t_buffers) + layout.ximat_size + layout.temp_mem_size
     self.gen_add_code_lines([
@@ -2045,7 +2108,7 @@ def gen_plant_step_gradient_arena_carve_struct(self):
         "    return grid::grid_shared_arena_bytes<T>(" + str(t_count) + ", " + str(layout.topology_count) + ");",
         "}",
         "template <typename T> __host__ inline cudaError_t plant_step_gradient_check_shared_memory() {",
-        '    return grid::grid_check_dynamic_shared_memory_bytes("plant_step_gradient (full shared; use tiered integrator_gradient if unsupported)", PLANT_STEP_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>());',
+        '    return grid::grid_check_dynamic_shared_memory_bytes("plant_step_gradient (full shared)", PLANT_STEP_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>());',
         "}",
     ])
     self.gen_arena_carve_struct(
@@ -2074,6 +2137,7 @@ def gen_plant_step_gradient_kernel(self):
 
     x = [q (NUM_POS); qd (NUM_VEL)] (NON-const: the multi-stage RK path mutates
     q/qd across stages in smem); u = control torque (NUM_VEL)."""
+    declare_launch_size(self, "plant_step_gradient_kernel", "grid_plant::PLANT_STEP_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T>()")
     n = self.robot.get_num_vel()
     nx = self.robot.get_num_pos() + self.robot.get_num_vel()
     inner_temp_full = self.gen_integrator_gradient_inner_temp_mem_size()
@@ -2091,12 +2155,13 @@ def gen_plant_step_gradient_kernel(self):
     # the input convert + forwarded to plant_step_gradient (whose dAB epilogue is the
     # validated grid::integrator_gradient_device mjx transform).
     mjx_kernel = self.robot.floating_base
-    self.gen_add_code_line("template <typename T, grid::IntegratorType IT = grid::IntegratorType::EULER, bool MUJOCO_OUTPUT = false>")
+    self.gen_add_code_line("template <typename T, grid::IntegratorType IT = grid::IntegratorType::EULER, auto MUJOCO_OUTPUT = false>")
     self.gen_add_code_line("__global__")
     self.gen_add_code_line("__launch_bounds__(grid::MAX_PERF_LEVEL_THREADS)")
     self.gen_add_code_line("void plant_step_gradient_kernel(T *d_dAB, const T *d_x, const T *d_u, "
                            "const int stride_x, const int stride_u, "
                            "const grid::robotModel<T> *d_robotModel, T *d_f_ext, const T gravity, const T dt, const int NUM_TIMESTEPS) {", True)
+    gen_kernel_argument_checks(self, "plant_step_gradient_kernel", ['T', 'IT', 'MUJOCO_OUTPUT'])
     # The shared-arena machinery (grid_align_up / grid_arena_ptr / the *_BYTES
     # helpers) + IntegratorType / robotModel live in `namespace grid`; this
     # kernel is in the sibling `grid_plant`, so pull them into scope. The only
@@ -2114,10 +2179,10 @@ def gen_plant_step_gradient_kernel(self):
     self.gen_add_code_line("T *sample_force = d_f_ext ? d_f_ext + static_cast<size_t>(k)*6*grid::NUM_BODIES : nullptr;")
     # stage x (q;qd) + u into smem (plant_step_gradient mutates q/qd across stages).
     self.gen_add_parallel_loop("ind", str(nx))
-    self.gen_add_code_line("s_x[ind] = d_x[k*stride_x + ind];")
+    self.gen_add_code_line("s_x[ind] = d_x[size_t(k)*stride_x + ind];")
     self.gen_add_end_control_flow()
     self.gen_add_parallel_loop("ind", str(n))
-    self.gen_add_code_line("s_u[ind] = d_u[k*stride_u + ind];")
+    self.gen_add_code_line("s_u[ind] = d_u[size_t(k)*stride_u + ind];")
     self.gen_add_end_control_flow()
     self.gen_add_sync()
     # mjx input convert (GRADIENT family): quat wxyz->xyzw + base-linear velocity +
@@ -2136,7 +2201,7 @@ def gen_plant_step_gradient_kernel(self):
                            + "s_temp, nullptr, nullptr, d_robotModel, sample_force, gravity, dt);")
     self.gen_add_sync()
     self.gen_add_serial_ops()
-    self.gen_add_code_line("for (int ind = 0; ind < " + str(2 * n * 3 * n) + "; ++ind) d_dAB[k*" + str(2 * n * 3 * n) + " + ind] = s_dAB[ind];")
+    self.gen_add_code_line("for (int ind = 0; ind < " + str(2 * n * 3 * n) + "; ++ind) d_dAB[size_t(k)*" + str(2 * n * 3 * n) + " + ind] = s_dAB[ind];")
     self.gen_add_end_control_flow()
     self.gen_add_sync()
     self.gen_add_end_control_flow()
@@ -2291,10 +2356,10 @@ def _emit_plant_step_hessian_kernel_body_for_flags(self, n, nx, d2ab_count,
     self.gen_add_parallel_loop("k", "NUM_TIMESTEPS", block_level=True)
     self.gen_add_code_line("T *sample_force = d_f_ext ? d_f_ext + static_cast<size_t>(k)*6*grid::NUM_BODIES : nullptr;")
     self.gen_add_parallel_loop("ind", str(nx))
-    self.gen_add_code_line("s_x[ind] = d_x[k*stride_x + ind];")
+    self.gen_add_code_line("s_x[ind] = d_x[size_t(k)*stride_x + ind];")
     self.gen_add_end_control_flow()
     self.gen_add_parallel_loop("ind", str(n))
-    self.gen_add_code_line("s_u[ind] = d_u[k*stride_u + ind];")
+    self.gen_add_code_line("s_u[ind] = d_u[size_t(k)*stride_u + ind];")
     self.gen_add_end_control_flow()
     self.gen_add_sync()
     # mjx input convert (floating only): quat wxyz->xyzw + base-linear velocity + force
@@ -2346,7 +2411,7 @@ def _emit_plant_step_hessian_kernel_body_for_flags(self, n, nx, d2ab_count,
     # scratch slice, not the user's output array).
     src = "s_d2AB"
     self.gen_add_parallel_loop("ind", str(d2ab_count))
-    self.gen_add_code_line("d_d2AB[k*" + str(d2ab_count) + " + ind] = " + src + "[ind];")
+    self.gen_add_code_line("d_d2AB[size_t(k)*" + str(d2ab_count) + " + ind] = " + src + "[ind];")
     self.gen_add_end_control_flow()
     self.gen_add_sync()
     self.gen_add_end_control_flow()
@@ -2370,6 +2435,7 @@ def gen_plant_step_hessian_kernel(self):
     x = [q (NUM_POS); qd (NUM_VEL)]; u = control torque
     (NUM_VEL). d_d2AB is the (2*NUM_VEL x 3*NUM_VEL x 3*NUM_VEL) row-major output;
     d_workspace is the generated global spill workspace (nullptr at TIER_SHARED)."""
+    declare_launch_size(self, "plant_step_hessian_kernel", "grid_plant::INTEGRATOR_HESSIAN_DYNAMIC_SHARED_MEM_BYTES<T>()")
     n = self.robot.get_num_vel()
     nx = self.robot.get_num_pos() + self.robot.get_num_vel()
     nz = 3 * n
@@ -2407,12 +2473,13 @@ def gen_plant_step_hessian_kernel(self):
     # pin codegen. Threaded to the input convert + forwarded to plant_step_hessian
     # (whose d2AB epilogue is the validated grid::integrator_hessian_device mjx transform).
     self.gen_add_code_line("template <typename T, grid::IntegratorType IT = grid::IntegratorType::EULER, "
-                           "int RESOURCE_TIER = grid::GRID_DEFAULT_RESOURCE_TIER, bool MUJOCO_OUTPUT = false>")
+                           "auto RESOURCE_TIER = int(grid::GRID_DEFAULT_RESOURCE_TIER), auto MUJOCO_OUTPUT = false>")
     self.gen_add_code_line("__global__")
     self.gen_add_code_line("__launch_bounds__(grid::tier_max_threads<RESOURCE_TIER>())")
     self.gen_add_code_line("void plant_step_hessian_kernel(T *d_d2AB, unsigned char *d_workspace, const T *d_x, const T *d_u, "
                            "const int stride_x, const int stride_u, "
                            "const grid::robotModel<T> *d_robotModel, T *d_f_ext, const T gravity, const T dt, const int NUM_TIMESTEPS) {", True)
+    gen_kernel_argument_checks(self, "plant_step_hessian_kernel", ['T', 'IT', 'RESOURCE_TIER', 'MUJOCO_OUTPUT'])
     self.gen_add_code_line("using namespace grid;")
     picks = getattr(self, "plant_step_hessian_spill_tier_3way", (0, 0, 0))
 
@@ -2452,8 +2519,11 @@ def gen_com_cost_kernel(self):
     """`com_cost_kernel` — one block/timestep value+grad_x+GN-hess_x.
 
     Calls grid_plant::com_cost[_gradient/_hessian] (caller-scratch inners over
-    centroidal_inner). The kernel reserves grid::COM_DYNAMIC_SHARED_MEM_BYTES as a
-    dynamic-smem arena and passes it as the cost fns' s_scratch. Global in/out.
+    centroidal_inner). The kernel passes its dynamic-smem arena as the cost fns'
+    s_scratch, and they lay out the FULL-shared centroidal scratch from it. The launch
+    reserves COM_COST_DYNAMIC_SHARED_MEM_BYTES, emitted here from those layouts, not
+    grid::COM_DYNAMIC_SHARED_MEM_BYTES (the arena of com_kernel, which shrinks when
+    the centroidal Jacobian spills). Global in/out.
     Mirrors gen_ee_pos_cost_kernel (CoM position/Jacobian in place of EE)."""
     nq = self.robot.get_num_pos()
     nv = self.robot.get_num_vel()
@@ -2466,20 +2536,23 @@ def gen_com_cost_kernel(self):
                                "d_p_des desired CoM position (3 per timestep)",
                                "d_W per-axis weight (3 per timestep)",
                                "NUM_TIMESTEPS is the batch size"], None)
-    mjx_tmpl = ", bool MUJOCO_OUTPUT = false"
+    gen_full_shared_launch_size(self, "com_cost", ["com_cost", "com_cost_gradient", "com_cost_hessian"],
+                                "s_scratch")
+    mjx_tmpl = ", auto MUJOCO_OUTPUT = false"
     self.gen_add_code_line("template <typename T" + mjx_tmpl + ">")
     self.gen_add_code_line("__global__")
     self.gen_add_code_line("void com_cost_kernel(T *d_out, T *d_grad, T *d_hess, "
                            "const T *d_q, const T *d_p_des, const T *d_W, "
                            "const grid::robotModel<T> *d_robotModel, const int NUM_TIMESTEPS) {", True)
+    gen_kernel_argument_checks(self, "com_cost_kernel", ['T', 'MUJOCO_OUTPUT'])
     # Dynamic arena for the caller-scratch centroidal cost inners (the launch reserves
-    # COM_DYNAMIC_SHARED_MEM_BYTES); the cost fns lay their scratch out from it.
+    # COM_COST_DYNAMIC_SHARED_MEM_BYTES); the cost fns lay their scratch out from it.
     self.gen_add_code_line("extern __shared__ __align__(16) T s_com_arena[];")
     self.gen_add_parallel_loop("k", "NUM_TIMESTEPS", block_level=True)
-    self.gen_add_code_line("const T *s_q = &d_q[k*" + str(nq) + "]; const T *s_p_des = &d_p_des[k*3]; const T *s_W = &d_W[k*3];")
+    self.gen_add_code_line("const T *s_q = &d_q[size_t(k)*" + str(nq) + "]; const T *s_p_des = &d_p_des[size_t(k)*3]; const T *s_W = &d_W[size_t(k)*3];")
     if self.robot.floating_base:
         # mjx INPUT convert (q wxyz->xyzw) so the world-frame CoM/J_com are computed
-        # from the correct PIN base orientation; grad/hess epilogues reframe the output.
+        # from the correct PIN base orientation; cost helpers reframe their own contributions.
         self.gen_add_code_line("const T *s_q_use = s_q;")
         self.gen_add_code_line("if constexpr (MUJOCO_OUTPUT) {", True)
         bufs = _gen_cost_mjx_kernel_input(self, nq, convert_qd=False)
@@ -2492,9 +2565,9 @@ def gen_com_cost_kernel(self):
         gh_tmpl = ""
     self.gen_add_code_line("com_cost<T>(&d_out[k], " + qname + ", s_p_des, s_W, s_com_arena, d_robotModel);")
     self.gen_add_sync()
-    self.gen_add_code_line("com_cost_gradient<T" + gh_tmpl + ">(&d_grad[k*" + str(nx) + "], " + qname + ", s_p_des, s_W, s_com_arena, d_robotModel);")
+    self.gen_add_code_line("com_cost_gradient<T" + gh_tmpl + ">(&d_grad[size_t(k)*" + str(nx) + "], " + qname + ", s_p_des, s_W, s_com_arena, d_robotModel);")
     self.gen_add_sync()
-    self.gen_add_code_line("com_cost_hessian<T" + gh_tmpl + ">(&d_hess[k*" + str(nx*nx) + "], " + qname + ", s_W, s_com_arena, d_robotModel);")
+    self.gen_add_code_line("com_cost_hessian<T" + gh_tmpl + ">(&d_hess[size_t(k)*" + str(nx*nx) + "], " + qname + ", s_W, s_com_arena, d_robotModel);")
     self.gen_add_sync()
     self.gen_add_end_control_flow()
     self.gen_add_end_function()
@@ -2507,6 +2580,7 @@ def gen_momentum_cost_kernel(self):
     Reserves DCCRBA_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>() plus the kernel's
     static scratch; workspace uses the existing dccrba tier spill bands.
     Reads q + qd (the momentum h = A qd depends on qd)."""
+    declare_launch_size(self, "momentum_cost_kernel", "grid::DCCRBA_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()")
     nq = self.robot.get_num_pos()
     nv = self.robot.get_num_vel()
     nx = 2 * nv
@@ -2518,22 +2592,23 @@ def gen_momentum_cost_kernel(self):
                                "d_h_des desired centroidal momentum (6 per timestep)",
                                "d_W per-component weight (6 per timestep)",
                                "NUM_TIMESTEPS is the batch size"], None)
-    mjx_tmpl = ", bool MUJOCO_OUTPUT = false, int RESOURCE_TIER = grid::GRID_DEFAULT_RESOURCE_TIER"
+    mjx_tmpl = ", auto MUJOCO_OUTPUT = false, auto RESOURCE_TIER = int(grid::GRID_DEFAULT_RESOURCE_TIER)"
     self.gen_add_code_line("template <typename T" + mjx_tmpl + ">")
     self.gen_add_code_line("__global__")
     self.gen_add_code_line("void momentum_cost_kernel(T *d_out, T *d_grad, T *d_hess, unsigned char *d_workspace, "
                            "const T *d_q, const T *d_qd, const T *d_h_des, const T *d_W, "
                            "const grid::robotModel<T> *d_robotModel, const int NUM_TIMESTEPS) {", True)
+    gen_kernel_argument_checks(self, "momentum_cost_kernel", ['T', 'MUJOCO_OUTPUT', 'RESOURCE_TIER'])
     # Exact dccrba arena, with its output and sweep-J spill placements.
     self.gen_add_code_line("extern __shared__ __align__(16) T s_ccrba_arena[];")
     self.gen_add_parallel_loop("k", "NUM_TIMESTEPS", block_level=True)
-    self.gen_add_code_line("const T *s_q = &d_q[k*" + str(nq) + "]; const T *s_qd = &d_qd[k*" + str(nv) + "];")
-    self.gen_add_code_line("const T *s_h_des = &d_h_des[k*6]; const T *s_W = &d_W[k*6];")
+    self.gen_add_code_line("const T *s_q = &d_q[size_t(k)*" + str(nq) + "]; const T *s_qd = &d_qd[size_t(k)*" + str(nv) + "];")
+    self.gen_add_code_line("const T *s_h_des = &d_h_des[size_t(k)*6]; const T *s_W = &d_W[size_t(k)*6];")
     if self.robot.floating_base:
         # mjx INPUT convert: q wxyz->xyzw AND qd[0:3]=R^T qd[0:3] (mjx GLOBAL base
         # velocity -> pin LOCAL), so the centroidal momentum h = A qd is computed in
         # the pin frame (the cost VALUE + residual r = h - h_des need the pin h). The
-        # grad/hess qd-block epilogues then reframe the OUTPUT (gated MUJOCO_OUTPUT).
+        # the momentum helper reframes the residual Jacobian for MuJoCo output.
         self.gen_add_code_line("const T *s_q_use = s_q; const T *s_qd_use = s_qd;")
         self.gen_add_code_line("if constexpr (MUJOCO_OUTPUT) {", True)
         bufs = _gen_cost_mjx_kernel_input(self, nq, convert_qd=True)
@@ -2543,7 +2618,7 @@ def gen_momentum_cost_kernel(self):
     else:
         qn, qdn = "s_q", "s_qd"
     self.gen_add_code_line("unsigned char *slot = d_workspace ? d_workspace + grid::grid_workspace_slot()*grid::GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>() : nullptr;")
-    self.gen_add_code_line("momentum_cost_terms<T, false, MUJOCO_OUTPUT, RESOURCE_TIER>(&d_out[k], &d_grad[k*" + str(nx) + "], &d_hess[k*" + str(nx*nx) + "], " + qn + ", " + qdn + ", s_h_des, s_W, s_ccrba_arena, d_robotModel, slot);")
+    self.gen_add_code_line("momentum_cost_terms<T, false, MUJOCO_OUTPUT, RESOURCE_TIER>(&d_out[k], &d_grad[size_t(k)*" + str(nx) + "], &d_hess[size_t(k)*" + str(nx*nx) + "], " + qn + ", " + qdn + ", s_h_des, s_W, s_ccrba_arena, d_robotModel, slot);")
     self.gen_add_sync()
     self.gen_add_end_control_flow()
     self.gen_add_end_function()
@@ -2572,18 +2647,19 @@ def gen_quadratic_cost_kernel(self, which):
                                "d_" + var + " / d_" + des + " / d_" + w + " inputs (" + N + " per timestep)",
                                "NUM_TIMESTEPS is the batch size"], None)
     mjx = (which == "state" and self.robot.floating_base)
-    mjx_tmpl = ", bool MUJOCO_OUTPUT = false"
+    mjx_tmpl = ", auto MUJOCO_OUTPUT = false"
     self.gen_add_code_line("template <typename T" + mjx_tmpl + ">")
     self.gen_add_code_line("__global__")
     self.gen_add_code_line("void " + base + "_kernel(T *d_out, T *d_grad, T *d_hess, "
                            "const T *d_" + var + ", const T *d_" + des + ", const T *d_" + w + ", const int NUM_TIMESTEPS) {", True)
+    gen_kernel_argument_checks(self, base + "_kernel", ['T', 'MUJOCO_OUTPUT'])
     self.gen_add_code_line("__shared__ T s_scratch[" + N + "];")
     self.gen_add_parallel_loop("k", "NUM_TIMESTEPS", block_level=True)
     if mjx:
         # mjx INPUT convert: x's velocity block -> pin frame (value is convention-
-        # dependent), plus an xyzw config for the grad/hess output epilogues. The
+        # dependent), plus an xyzw config for the derivative frame change. The
         # q-block of x_use stays mjx (differenced vs the user's mjx x_des).
-        self.gen_add_code_line("const T *s_x = &d_x[k*" + N + "];")
+        self.gen_add_code_line("const T *s_x = &d_x[size_t(k)*" + N + "];")
         self.gen_add_code_line("const T *s_x_arg = s_x; const T *s_q_arg = s_x;")
         self.gen_add_code_line("if constexpr (MUJOCO_OUTPUT) {", True)
         bufs = _gen_state_cost_mjx_kernel_input(self, nq, nv)
@@ -2593,9 +2669,9 @@ def gen_quadratic_cost_kernel(self, which):
         xarg, qarg = "s_x_arg", ", s_q_arg"
     else:
         vgh_tmpl = ""
-        xarg, qarg = "&d_" + var + "[k*" + N + "]", ""
-    self.gen_add_code_line(base + "_value_grad_hess<T" + vgh_tmpl + ">(&d_out[k], &d_grad[k*" + N + "], &d_hess[k*" + str(size*size) + "], "
-                           + xarg + ", &d_" + des + "[k*" + N + "], &d_" + w + "[k*" + N + "], s_scratch" + qarg + ");")
+        xarg, qarg = "&d_" + var + "[size_t(k)*" + N + "]", ""
+    self.gen_add_code_line(base + "_value_grad_hess<T" + vgh_tmpl + ">(&d_out[k], &d_grad[size_t(k)*" + N + "], &d_hess[size_t(k)*" + str(size*size) + "], "
+                           + xarg + ", &d_" + des + "[size_t(k)*" + N + "], &d_" + w + "[size_t(k)*" + N + "], s_scratch" + qarg + ");")
     self.gen_add_sync()
     self.gen_add_end_control_flow()
     self.gen_add_end_function()
@@ -2609,8 +2685,9 @@ def gen_ee_pos_cost_kernel(self):
     end_effector_pose_gradient_inner). The kernel grabs the dynamic
     `extern __shared__` arena and threads it as s_scratch into all three (reused
     serially with a __syncthreads between). Global in/out; the launch reserves
-    grid::END_EFFECTOR_POSE_GRADIENT_DYNAMIC_SHARED_MEM_BYTES (the gradient arena
-    dominates the value arena).
+    EE_POS_COST_DYNAMIC_SHARED_MEM_BYTES, emitted here from the largest layout of the
+    three, not grid::END_EFFECTOR_POSE_GRADIENT_DYNAMIC_SHARED_MEM_BYTES (the arena of
+    the gradient kernel, which shrinks when its chain workspace spills).
     """
     nq = self.robot.get_num_pos()
     nv = self.robot.get_num_vel()
@@ -2630,23 +2707,28 @@ def gen_ee_pos_cost_kernel(self):
                                "d_W per-axis weight (3 per timestep)",
                                "d_end_effector_pose / d_end_effector_pose_gradient global scratch (6*NUM_EES / 6*NUM_VEL*NUM_EES per timestep)",
                                "NUM_TIMESTEPS is the batch size"], None)
-    mjx_tmpl = ", bool MUJOCO_OUTPUT = false"
+    # the kernel calls the Hessian with GAUSS_NEWTON=true, so the Newton branch's arena is not laid out
+    gen_full_shared_launch_size(self, "ee_pos_cost", ["ee_pos_cost", "ee_pos_cost_gradient", "ee_pos_cost_hessian"],
+                                "s_scratch", without = ("newton",))
+    mjx_tmpl = ", auto MUJOCO_OUTPUT = false"
     self.gen_add_code_line("template <typename T, int EE = 0" + mjx_tmpl + ">")
     self.gen_add_code_line("__global__")
     self.gen_add_code_line("void ee_pos_cost_kernel(T *d_out, T *d_grad, T *d_hess, "
                            "const T *d_q, const T *d_p_des, const T *d_W, T *d_end_effector_pose, T *d_end_effector_pose_gradient, "
                            "const grid::robotModel<T> *d_robotModel, const int NUM_TIMESTEPS) {", True)
+    gen_kernel_argument_checks(self, "ee_pos_cost_kernel", ['T', 'EE', 'MUJOCO_OUTPUT'])
+    _gen_end_effector_index_check(self, "ee_pos_cost_kernel")
     # Dynamic arena threaded as s_scratch into the caller-scratch cost inners (reused
     # serially across the value/gradient/hessian calls; the launch reserves the
     # gradient arena, which dominates). 16B aligned for the homogeneous-transform loads.
     self.gen_add_code_line("extern __shared__ __align__(16) T s_ee_arena[];")
     self.gen_add_parallel_loop("k", "NUM_TIMESTEPS", block_level=True)
-    self.gen_add_code_line("const T *s_q = &d_q[k*" + str(nq) + "]; const T *s_p_des = &d_p_des[k*3]; const T *s_W = &d_W[k*3];")
-    self.gen_add_code_line("T *s_end_effector_pose = &d_end_effector_pose[k*" + str(6*num_ees) + "]; T *s_end_effector_pose_gradient = &d_end_effector_pose_gradient[k*" + str(6*nv*num_ees) + "];")
+    self.gen_add_code_line("const T *s_q = &d_q[size_t(k)*" + str(nq) + "]; const T *s_p_des = &d_p_des[size_t(k)*3]; const T *s_W = &d_W[size_t(k)*3];")
+    self.gen_add_code_line("T *s_end_effector_pose = &d_end_effector_pose[size_t(k)*" + str(6*num_ees) + "]; T *s_end_effector_pose_gradient = &d_end_effector_pose_gradient[size_t(k)*" + str(6*nv*num_ees) + "];")
     if self.robot.floating_base:
         # mjx INPUT convert (q wxyz->xyzw) into a per-block buffer, so the world-frame
         # EE pose/Jacobian are computed from the correct PIN-frame base orientation;
-        # the grad/hess device epilogues then reframe the OUTPUT (gated MUJOCO_OUTPUT).
+        # the device helpers reframe their contributions when MUJOCO_OUTPUT is set.
         self.gen_add_code_line("const T *s_q_use = s_q;")
         self.gen_add_code_line("if constexpr (MUJOCO_OUTPUT) {", True)
         bufs = _gen_cost_mjx_kernel_input(self, nq, convert_qd=False)
@@ -2665,9 +2747,9 @@ def gen_ee_pos_cost_kernel(self):
         hess_tmpl = ", EE, false, true"
     self.gen_add_code_line("ee_pos_cost<T, EE>(&d_out[k], " + qname + ", s_p_des, s_W, s_end_effector_pose, s_ee_arena, d_robotModel);")
     self.gen_add_sync()
-    self.gen_add_code_line("ee_pos_cost_gradient<T" + gh_tmpl + ">(&d_grad[k*" + str(nx) + "], " + qname + ", s_p_des, s_W, s_end_effector_pose, s_end_effector_pose_gradient, s_ee_arena, d_robotModel);")
+    self.gen_add_code_line("ee_pos_cost_gradient<T" + gh_tmpl + ">(&d_grad[size_t(k)*" + str(nx) + "], " + qname + ", s_p_des, s_W, s_end_effector_pose, s_end_effector_pose_gradient, s_ee_arena, d_robotModel);")
     self.gen_add_sync()
-    self.gen_add_code_line("ee_pos_cost_hessian<T" + hess_tmpl + ">(&d_hess[k*" + str(nx*nx) + "], " + qname + ", s_p_des, s_W, s_end_effector_pose, s_end_effector_pose_gradient, nullptr, s_ee_arena, d_robotModel);")
+    self.gen_add_code_line("ee_pos_cost_hessian<T" + hess_tmpl + ">(&d_hess[size_t(k)*" + str(nx*nx) + "], " + qname + ", s_p_des, s_W, s_end_effector_pose, s_end_effector_pose_gradient, nullptr, s_ee_arena, d_robotModel);")
     self.gen_add_sync()
     self.gen_add_end_control_flow()
     self.gen_add_end_function()
@@ -2676,9 +2758,11 @@ def gen_ee_pos_cost_kernel(self):
 def gen_barrier_kernel(self, base, count, var_offset):
     """`<base>_kernel` — one block/timestep value+grad+hess-diag for a barrier.
 
-    `count` bounded DOFs, reading the var slice at `var_offset`. Grad/hess are
-    written into standalone packed buffers (offset 0) since the Python surface
-    returns the per-DOF gradient/hessian-diagonal directly.
+    `d_var`, `d_lower` and `d_upper` hold `count` entries a sample: the bounded
+    variable itself, not the packed state. `var_offset` is where the variable
+    sits in the packed state, the default of the device functions; the kernel
+    does not use it, because every read here is on a sample's own view.
+    The gradient and Hessian diagonal are returned per entry.
     """
     N = str(count)
     self.gen_add_func_doc(base + "_kernel: value + grad + hess-diagonal per timestep",
@@ -2699,15 +2783,16 @@ def gen_barrier_kernel(self, base, count, var_offset):
     self.gen_add_code_line("d_out[k] = static_cast<T>(0);")
     self.gen_add_end_control_flow()
     self.gen_add_sync()
-    self.gen_add_code_line("const T *s_var = &d_var[k*" + N + "]; const T *s_lo = &d_lower[k*" + N + "]; const T *s_hi = &d_upper[k*" + N + "];")
-    # value reads s_var[VAR_OFFSET + i]; we pass an offset-0 view, so call with VAR_OFFSET=0 semantics.
-    self.gen_add_code_line(base + "<T>(&d_out[k], s_var, s_lo, s_hi, mu, s_scratch);")
+    self.gen_add_code_line("const T *s_var = &d_var[size_t(k)*" + N + "]; const T *s_lo = &d_lower[size_t(k)*" + N + "]; const T *s_hi = &d_upper[size_t(k)*" + N + "];")
+    # The value function reads s_var[VAR_OFFSET .. VAR_OFFSET + COUNT) and its defaults are
+    # for the packed state [q; qd] (the velocity barrier defaults to VAR_OFFSET = NUM_POS).
+    # s_var is one sample of the caller's own array, so name both: the whole view, from 0.
+    self.gen_add_code_line(base + "<T, " + N + ", 0>(&d_out[k], s_var, s_lo, s_hi, mu, s_scratch);")
     self.gen_add_sync()
-    # grad/hess templates default VAR_OFFSET to the packed slice offset; we pass an
-    # offset-0 view of s_var and want offset-0 writes, so force both offsets to 0.
+    # The gradient and Hessian diagonal call the scalar helpers on the view directly.
     self.gen_add_parallel_loop("i", N)
-    self.gen_add_code_line("d_grad[k*" + N + " + i] = grid_plant_log_barrier_grad<T>(s_var[i], s_lo[i], s_hi[i], mu);")
-    self.gen_add_code_line("d_hess_diag[k*" + N + " + i] = grid_plant_log_barrier_hess<T>(s_var[i], s_lo[i], s_hi[i], mu);")
+    self.gen_add_code_line("d_grad[size_t(k)*" + N + " + i] = grid_plant_log_barrier_grad<T>(s_var[i], s_lo[i], s_hi[i], mu);")
+    self.gen_add_code_line("d_hess_diag[size_t(k)*" + N + " + i] = grid_plant_log_barrier_hess<T>(s_var[i], s_lo[i], s_hi[i], mu);")
     self.gen_add_end_control_flow()
     self.gen_add_sync()
     self.gen_add_end_control_flow()
@@ -2777,12 +2862,18 @@ def gen_grid_plant(self, algorithms):
     self.gen_add_code_line("")
     self.gen_add_func_doc("Plant namespace: cost / constraint / plant-step primitives composed over grid::")
     self.gen_add_code_line("namespace " + self.file_namespace + "_plant {", True)
+    # Resolve grid:: references inside this plant without a global alias.
+    if self.file_namespace != "grid":
+        self.gen_add_code_line(f"namespace grid = ::{self.file_namespace};")
     if self.robot.floating_base or self.robot.robot_has_spherical():
         # the one quaternion helper pair lives in the main namespace
         self.gen_add_code_line("using " + self.file_namespace + "::grid_quat_norm2;")
         self.gen_add_code_line("using " + self.file_namespace + "::grid_base_rotation;")
 
-    # Quadratic costs have no grid:: dep — always emit.
+    if self.robot.floating_base:
+        _emit_cost_frame_helpers(self)
+
+    # Quadratic costs are always available.
     self.gen_quadratic_state_cost()
     self.gen_quadratic_input_cost()
 
@@ -2794,6 +2885,7 @@ def gen_grid_plant(self, algorithms):
     if self.robot.floating_base:
         if getattr(self, "_lie_helpers_emitted", False) and not self.robot.robot_has_spherical():
             gen_quadratic_state_cost_tangent(self)
+            self.gen_add_code_line("inline constexpr int tangent_state_hessian_symmetry = 1;")
             self.gen_add_code_line("#define GRID_PLANT_HAS_TANGENT_STATE_COST 1")
             self._tangent_state_cost_emitted = True
         elif self.robot.robot_has_spherical():

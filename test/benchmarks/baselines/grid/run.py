@@ -591,7 +591,10 @@ PER_ALGO_SPECS: dict[str, dict] = {
     # GRID_RBD_WITH_MUJOCO (defined =1 in those headers, absent otherwise) so a fixed/mimic
     # header still compiles the bench with the mjx rows gated out. Key "<algo>_mjx" auto-
     # wires the attr: _attr_init_call emits grid::init_grid_kernel_attr_<algo>_mjx<float>().
-    # Pair each with its pin row for a clean mjx-vs-pin A/B.
+    # test/test_mujoco_flag_forwarding.py resolves every call to the kernel it launches.
+    # Compare each with its pin row, except the inverse dynamics gradient: only the kernel
+    # that takes an acceleration converts, so its row also does the acceleration's work,
+    # which the pin row (zero acceleration) skips.
     "idsva_so_world_frame_mjx": {
         "single_call":        "grid::idsva_so_world_frame_single_timing<float,grid::GRID_DATA_ALL,true>(hd_data,d_robotModel,nullptr,GRAVITY,SINGLE_CALL_ITERS_GLOBAL,dim3(1,1,1),dimms,streams)",
         "batch_with_mem":     "grid::idsva_so_world_frame<float,grid::GRID_DATA_ALL,true>(d,m,nullptr,GRAVITY,N,dim3(N,1,1),dimms,streams)",
@@ -609,9 +612,9 @@ PER_ALGO_SPECS: dict[str, dict] = {
         "shared_mem_skip": "FDSVA_SO_DYNAMIC_SHARED_MEM_BYTES",
     },
     "inverse_dynamics_gradient_mjx": {
-        "single_call":        "grid::inverse_dynamics_gradient_single_timing<float,false,true,grid::GRID_DATA_ALL,true>(hd_data,d_robotModel,nullptr,GRAVITY,SINGLE_CALL_ITERS_GLOBAL,dim3(1,1,1),dimms,streams)",
-        "batch_with_mem":     "grid::inverse_dynamics_gradient<float,false,true,grid::GRID_DATA_ALL,true>(d,m,nullptr,GRAVITY,N,dim3(N,1,1),dimms,streams)",
-        "batch_compute_only": "grid::inverse_dynamics_gradient_compute_only<float,false,true,grid::GRID_DATA_ALL,true>(d,m,nullptr,GRAVITY,N,dim3(N,1,1),dimms)",
+        "single_call":        "grid::inverse_dynamics_gradient_single_timing<float,true,true,grid::GRID_DATA_ALL,true>(hd_data,d_robotModel,nullptr,GRAVITY,SINGLE_CALL_ITERS_GLOBAL,dim3(1,1,1),dimms,streams)",
+        "batch_with_mem":     "grid::inverse_dynamics_gradient<float,true,true,grid::GRID_DATA_ALL,true>(d,m,nullptr,GRAVITY,N,dim3(N,1,1),dimms,streams)",
+        "batch_compute_only": "grid::inverse_dynamics_gradient_compute_only<float,true,true,grid::GRID_DATA_ALL,true>(d,m,nullptr,GRAVITY,N,dim3(N,1,1),dimms)",
         "batch_label": "INVERSE_DYNAMICS_GRADIENT(mjx)",
         "gate": "GRID_RBD_WITH_MUJOCO",
         "shared_mem_skip": "INVERSE_DYNAMICS_GRADIENT_DYNAMIC_SHARED_MEM_BYTES",

@@ -223,6 +223,8 @@ def record(out, minutes, author):
     for index, unit in enumerate(units):
         estimate = max(600, 1.3 * sum(costs.get(n, 600) for n in unit))
         if index and time.monotonic() - started + estimate > minutes * 60:
+            print(f'{len(units) - index} of {len(units) - 1} optional groups not run: '
+                  f'the next would exceed the {minutes}-minute budget', flush=True)
             break
         # Measured exact smoke, conservative optional/unknown classes. The
         # contributor reserve protects OS headroom, not a shared lab workload.
@@ -234,6 +236,8 @@ def record(out, minutes, author):
             if not index:
                 raise RuntimeError('insufficient memory for mandatory smoke: '
                                    f'{getattr(admission, "refusal", "admission refused")}')
+            print(f'{len(units) - index} of {len(units) - 1} optional groups not run: '
+                  f'{admission.refusal}', flush=True)
             break
         receipt = out / f'unit-{index:03d}.json'
         command = [sys.executable, '-m', 'pytest', '-q', '-m', 'gpu_proof',

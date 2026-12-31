@@ -981,13 +981,13 @@ def _emit_crba_kernel_body_for_flags(self, nq, nv, input_count, use_workspace_te
         # then compute in loop for timing
         self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
-        self.gen_anti_licm_input_reload("q_qd",str(input_count),feedback_from="M")
+        self.gen_anti_licm_input_reload("q_qd",str(input_count),feedback_from="M", feedback_count=nv*nv)
         # A.3 surgical lever: skip floating-base X[0] recompute (CRBA-safe).
         self.gen_load_update_XImats_helpers_function_call(skip_floating_base_X=True)
         self.gen_crba_inner_function_call(
             updated_var_names = (dict(d_workspace_name = "crba_d_workspace") if use_workspace_temp else None),
             temp_in_smem_expr = ("false" if use_workspace_temp else "true"))
-        self.gen_anti_licm_output_write("M")
+        self.gen_anti_licm_output_write("M", nv*nv)
         self.gen_add_end_control_flow()
         # save to global
         self.gen_kernel_save_result("M",str(nv*nv))
@@ -1066,7 +1066,6 @@ def gen_crba_host(self, mode = 0):
     # wrap function call in timing (if needed)
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"crba\", CRBA_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()));")
     if single_call_timing:
         self.gen_add_code_lines(func_call_code)
     else:

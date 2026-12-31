@@ -1,4 +1,5 @@
 """Receipt resource admission must not bypass memory or lose pending tests."""
+import json
 import sys
 from types import SimpleNamespace
 
@@ -27,6 +28,27 @@ def test_first_measurement_creates_missing_ledger_directory(tmp_path):
     assert loaded.predict_secs('cold') == 3
     loaded.record('cold', 50, secs=1)
     assert compile_sched.Ledger(path).predict_kb('cold', 100, 1) == 200
+
+
+def test_a_peak_that_cannot_be_stored_does_not_stop_the_pool(tmp_path, monkeypatch, capsys):
+    # A full or read-only volume under the ledger must not fail healthy builds.
+    ledger = compile_sched.Ledger(tmp_path/'compile_rss.json')
+    ledger.record('before', 200)
+    stored = ledger.path.read_text()
+    real = compile_sched.Path.write_text
+    def full(path, *args, **kwargs):
+        real(path, 'partial')
+        raise OSError(28, 'No space left on device')
+    monkeypatch.setattr(compile_sched.Path, 'write_text', full)
+    pool = compile_sched.RamScheduler(ledger, max_jobs=1, floor_kb=0)
+    jobs = [compile_sched.Job(name, [sys.executable, '-c', 'import time; time.sleep(.8)'], name, record_history=True)
+            for name in ('a', 'b')]
+    results = pool.run(jobs)
+    assert [results[name].rc for name in ('a', 'b')] == [0, 0]
+    assert ledger.data['a']['peak_kb'] > 0                       # still used by this run
+    assert ledger.path.read_text() == stored                     # the stored file is intact
+    assert [p.name for p in tmp_path.iterdir()] == ['compile_rss.json']
+    assert 'not stored' in capsys.readouterr().err
 
 
 @pytest.mark.parametrize('available', [0, 100, 119])
@@ -396,6 +418,41 @@ def test_resource_report_reads_meminfo_and_the_ledger_only(tmp_path, monkeypatch
     assert sorted(p for p in tmp_path.rglob('*')) == before
     monkeypatch.setattr(compile_sched, 'mem_available_kb', lambda: 30 * gib)
     assert 'would be refused now' in driver.resource_report()
+
+
+def test_resource_report_names_profiles_that_can_never_start_here(monkeypatch):
+    gib = 1024 * 1024
+    total = [16 * gib]
+    monkeypatch.setattr(compile_sched, 'mem_available_kb', lambda: 8 * gib)
+    monkeypatch.setattr(compile_sched, 'meminfo_kb', lambda field: {'MemTotal': total[0]}[field])
+    monkeypatch.setattr(driver.os, 'cpu_count', lambda: 8)
+    report = driver.resource_report()
+    assert ('serial and bounded-overlap cannot run here: their smallest job needs 21.8 GiB '
+            'with the reserve, this machine has 16.0 GiB in all') in report
+    assert 'a job charged that much can never be admitted here' in report
+    total[0] = 64 * gib
+    report = driver.resource_report()
+    assert 'cannot run here' not in report and 'never be admitted' not in report
+
+
+@pytest.mark.parametrize('never_fits', [False, True])
+def test_pause_message_does_not_advise_a_resume_that_cannot_help(tmp_path, capsys, never_fits):
+    driver.pause_for_resources(tmp_path, 'shard:x: refused', SimpleNamespace(never_fits=never_fits))
+    text = capsys.readouterr().out
+    assert 'shard:x: refused' in text and (tmp_path/'PAUSE').exists()
+    assert ('and resume' in text) is not never_fits
+    assert ('freeing memory will not help' in text) is never_fits
+    assert json.loads((tmp_path/'resource-blocked.json').read_text()) == {'reason': 'shard:x: refused'}
+
+
+@pytest.mark.parametrize('profile,total_gib,helps', [
+    ('serial', 16, False), ('bounded-overlap', 16, False), ('serial', 62, True), ('adaptive', 16, True)])
+def test_pressure_pause_on_a_machine_below_the_fixed_reserve(tmp_path, monkeypatch, capsys, profile, total_gib, helps):
+    # Below 14 GiB available these profiles stop before any job is charged.
+    monkeypatch.setenv('GRID_SPLIT_RESOURCE_PROFILE', profile)
+    monkeypatch.setattr(compile_sched, 'meminfo_kb', lambda field: total_gib * 1024 * 1024)
+    driver.pause_for_resources(tmp_path, 'live headroom below reserve', SimpleNamespace(never_fits=False))
+    assert ('and resume' in capsys.readouterr().out) is helps
 
 
 # --- adaptive profile --------------------------------------------------------

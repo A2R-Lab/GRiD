@@ -8,7 +8,7 @@ from grid_codegen.helpers._call_arguments import call_arguments, ordered_argumen
 from grid_codegen.kernel_sigs import HostSpec, kernel_definition
 from ..helpers._code_generation_helpers import ident_suffix
 from grid_codegen.helpers._code_generation_helpers import gen_launch_pair, gen_emit_host_result_transfer, _gen_mjx_build_R_lines, gen_workspace_repoint_line, host_mode_flags, host_std_func_params, wrap_host_single_call_timing
-from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
+from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper, gen_kernel_argument_checks, gen_mjx_refusals
 from grid_codegen.helpers._code_generation_helpers import host_q_compressed_input_transfer_lines
 from grid_codegen.helpers._expr_printer import expr_T
 
@@ -299,20 +299,21 @@ def gen_end_effector_pose_kernel(self, single_call_timing = False, fixed_target_
     else:
         #repurpose NUM_TIMESTEPS for number of timing reps
         self.gen_kernel_load_inputs("q",str(n))
-        # mjx input convert (quaternion only): see batch branch above. Reorder once
-        # before the rep loop so X[0] builds from the correct base orientation.
+        # then compute in loop for timing
+        self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
+        self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
+        self.gen_anti_licm_input_reload("q",str(n),feedback_from="end_effector_pose", feedback_count=6*num_ees)
+        # mjx input convert (quaternion only), as in the batch branch, on EVERY repetition:
+        # each one reloads the raw q (gen_anti_licm_input_reload), so a reorder ahead of
+        # the loop is undone before the first transform is built.
         if self.robot.floating_base:
             self.gen_add_code_line("if constexpr (MUJOCO_OUTPUT) {", True)
             self.gen_mjx_quat_reorder("s_q")
             self.gen_add_end_control_flow()
-        # then compute in loop for timing
-        self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
-        self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
-        self.gen_anti_licm_input_reload("q",str(n),feedback_from="end_effector_pose")
         # then load/update X and run the algo
         self.gen_load_update_XmatsHom_helpers_function_call()
         self.gen_end_effector_pose_inner_function_call(fixed_target_name = fixed_target_name)
-        self.gen_anti_licm_output_write("end_effector_pose")
+        self.gen_anti_licm_output_write("end_effector_pose", 6*num_ees)
         self.gen_add_end_control_flow()
         # save to global
         self.gen_kernel_save_result("end_effector_pose",str(6*num_ees))
@@ -360,8 +361,7 @@ def gen_end_effector_pose_host(self, mode = 0, fixed_target_name = ""):
     # wrap function call in timing (if needed)
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"end_effector_pose\", END_EFFECTOR_POSE_DYNAMIC_SHARED_MEM_BYTES<T>()));")
-    self.gen_add_code_lines(func_call_code)
+    self.gen_add_host_launch(func_call_code, single_call_timing)
     if not compute_only:
         # then transfer memory back
         gen_emit_host_result_transfer(self, "h_end_effector_pose", "d_end_effector_pose", "6*NUM_EES*", single_call_timing)
@@ -941,7 +941,7 @@ def _emit_eepose_grad_kernel_body_for_flags(self, n, num_ees, fixed_target_name,
         if use_workspace_dxhom:
             self.gen_add_code_line(gen_workspace_repoint_line("s_dXmatsHom", "GRID_END_EFFECTOR_POSE_GRADIENT_WORKSPACE_DXHOM_OFFSET_BYTES<T>()", batch_indexed=True, declare=True))
         if use_workspace_temp:
-            self.gen_add_code_line("T *s_end_effector_pose_gradient = &d_end_effector_pose_gradient[k*" + str(6*nv*num_ees) + "];")
+            self.gen_add_code_line("T *s_end_effector_pose_gradient = &d_end_effector_pose_gradient[size_t(k)*" + str(6*nv*num_ees) + "];")
             self.gen_add_code_line(gen_workspace_repoint_line("s_eegrad_temp", eegrad_temp_off, batch_indexed=True, declare=True))
             # Whole inner arena spilled -> smem s_temp is null. Repoint it at the
             # spilled workspace so the XmatsHom helper's sincos scratch is backed.
@@ -968,12 +968,6 @@ def _emit_eepose_grad_kernel_body_for_flags(self, n, num_ees, fixed_target_name,
         self.gen_add_end_control_flow()
     else:
         self.gen_kernel_load_inputs("q",str(n))
-        # mjx input convert (quaternion only): see batch branch. Reorder once before
-        # the rep loop so X[0] builds from the correct base orientation.
-        if mjx:
-            self.gen_add_code_line("if constexpr (MUJOCO_OUTPUT) {", True)
-            self.gen_mjx_quat_reorder("s_q")
-            self.gen_add_end_control_flow()
         if use_workspace_dxhom:
             self.gen_add_code_line(gen_workspace_repoint_line("s_dXmatsHom", "GRID_END_EFFECTOR_POSE_GRADIENT_WORKSPACE_DXHOM_OFFSET_BYTES<T>()", declare=True))
         if use_workspace_temp:
@@ -984,7 +978,14 @@ def _emit_eepose_grad_kernel_body_for_flags(self, n, num_ees, fixed_target_name,
         self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
         # TODO(licm-eepose-grad): sm_86-specific, deprioritized. See pre-Phase-3d note in git history.
-        self.gen_anti_licm_input_reload("q",str(n),feedback_from="end_effector_pose_gradient")
+        self.gen_anti_licm_input_reload("q",str(n),feedback_from="end_effector_pose_gradient", feedback_count=6*nv*num_ees)
+        # mjx input convert (quaternion only), as in the batch branch, on EVERY repetition:
+        # each one reloads the raw q (gen_anti_licm_input_reload), so a reorder ahead of
+        # the loop is undone before the first transform is built.
+        if mjx:
+            self.gen_add_code_line("if constexpr (MUJOCO_OUTPUT) {", True)
+            self.gen_mjx_quat_reorder("s_q")
+            self.gen_add_end_control_flow()
         self.gen_load_update_XmatsHom_helpers_function_call(include_gradients = False)
         updated = {"d_workspace_name": "s_eegrad_temp"} if use_workspace_temp else {}
         updated["s_dXhom_name"] = "nullptr"
@@ -995,7 +996,7 @@ def _emit_eepose_grad_kernel_body_for_flags(self, n, num_ees, fixed_target_name,
             self.gen_add_code_line("if constexpr (MUJOCO_OUTPUT) {", True)
             _emit_eepose_grad_mjx_reframe(self, "s_end_effector_pose_gradient", nv, num_ees)
             self.gen_add_end_control_flow()
-        self.gen_anti_licm_output_write("end_effector_pose_gradient")
+        self.gen_anti_licm_output_write("end_effector_pose_gradient", 6*nv*num_ees)
         self.gen_add_end_control_flow()
         if not use_workspace_temp:
             self.gen_kernel_save_result("end_effector_pose_gradient",str(6*nv*num_ees))
@@ -1078,7 +1079,6 @@ def gen_end_effector_pose_gradient_host(self, mode = 0, fixed_target_name = ""):
     # wrap function call in timing (if needed)
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"end_effector_pose_gradient\", END_EFFECTOR_POSE_GRADIENT_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()));")
     if not single_call_timing:
         self.gen_add_workspace_slot_count()
     workspace_bytes = "GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()" if single_call_timing else "GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()*static_cast<size_t>(_grid_ws_n)"
@@ -2474,9 +2474,9 @@ def _emit_d2ee_kernel_body_for_flags(self, n, num_ees, use_workspace_output,
             self.gen_add_end_control_flow()
         if use_workspace_output:
             self.gen_add_code_line("T *s_end_effector_pose_hessian = nullptr;  // inner repoints at d_workspace slice")
-            self.gen_add_code_line("T *s_end_effector_pose_gradient = &d_end_effector_pose_gradient[k*" + str(6*nv*num_ees) + "];")
+            self.gen_add_code_line("T *s_end_effector_pose_gradient = &d_end_effector_pose_gradient[size_t(k)*" + str(6*nv*num_ees) + "];")
             self.gen_add_code_line("// Use d_end_effector_pose_hessian directly as the spill target so the inner writes into the persistent output buffer (one allocation, no extra copy).")
-            self.gen_add_code_line("T *s_end_effector_pose_hessian_ws = &d_end_effector_pose_hessian[k*" + str(output_count) + "];")
+            self.gen_add_code_line("T *s_end_effector_pose_hessian_ws = &d_end_effector_pose_hessian[size_t(k)*" + str(output_count) + "];")
         else:
             self.gen_add_code_line("(void)d_workspace;")
         self.gen_add_code_line("// compute")
@@ -2521,7 +2521,7 @@ def _emit_d2ee_kernel_body_for_flags(self, n, num_ees, use_workspace_output,
             self.gen_add_code_line("(void)d_workspace;")
         self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
-        self.gen_anti_licm_input_reload("q",str(n),feedback_from="end_effector_pose_hessian")
+        self.gen_anti_licm_input_reload("q",str(n),feedback_from="end_effector_pose_hessian", feedback_count=output_count)
         self.gen_load_update_XmatsHom_helpers_function_call(include_gradients = False, include_hessians = False)
         updated = {"s_Xhom_name": "s_XmatsHom", "d_robotModel_name": "d_robotModel"}
         if use_workspace_output:
@@ -2529,7 +2529,7 @@ def _emit_d2ee_kernel_body_for_flags(self, n, num_ees, use_workspace_output,
         self.gen_end_effector_pose_hessian_inner_function_call(
             updated_var_names = updated, out_in_smem_expr = out_in_smem_expr,
             fixed_target_name = fixed_target_name)
-        self.gen_anti_licm_output_write("end_effector_pose_hessian")
+        self.gen_anti_licm_output_write("end_effector_pose_hessian", output_count, load_from_name=hess_buf)
         self.gen_add_end_control_flow()
         if not use_workspace_output:
             self.gen_kernel_save_result("end_effector_pose_hessian",str(output_count), sync=False)
@@ -2591,8 +2591,22 @@ def gen_end_effector_pose_hessian_host(self, mode = 0, fixed_target_name = ""):
     # (naming the tier positionally to reach the trailing flag). The pin Hessian +
     # bundled pose-gradient transform to the mjx convention under the flag. Default
     # false -> byte-identical pin codegen.
+    # Report both limits before a generic device error can hide the tier-specific remedy.
+    target_check = (
+        "if (END_EFFECTOR_POSE_HESSIAN_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>() > "
+        "GRID_CUDA_TARGET_SHARED_MEM_BYTES) {size_t grid_device_limit = 0; "
+        "(void)grid_get_max_dynamic_shared_memory_bytes(&grid_device_limit); fprintf(stderr,\"GRID "
+        "end_effector_pose_hessian needs %zu bytes of shared memory per block at this resource tier. This header "
+        "was generated for at most %d (GRID_CUDA_TARGET_SHARED_MEM_BYTES) and this device supports %zu. %s\\n\", "
+        "END_EFFECTOR_POSE_HESSIAN_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>(), GRID_CUDA_TARGET_SHARED_MEM_BYTES, "
+        "grid_device_limit, D2EE_OUT_IN_SMEM<RESOURCE_TIER>() ? \"This tier keeps the Hessian output in shared "
+        "memory; TIER_LITE and TIER_MINIMAL ask for less where this header moves it out.\" : \"This tier already "
+        "keeps the Hessian output out of shared memory, and the generator has no deeper placement for this kernel: "
+        "it runs only on a device that supports the request, from a header generated with a target at least that "
+        "large.\"); gpuErrchk(cudaErrorInvalidConfiguration); return;}"
+    )
     mjx_host = gen_host_wrapper(self, host, single_call_timing, compute_only,
-        kind_rule='kinematics')
+        kind_rule='kinematics', target_check=target_check)
     eeph_kernel_tmpl = ("end_effector_pose_hessian_kernel" + ident_suffix(fixed_target_name) +
                         ("<T, RESOURCE_TIER, MUJOCO_OUTPUT>" if mjx_host else "<T, RESOURCE_TIER>"))
     func_call_start = eeph_kernel_tmpl + "<<<block_dimms,thread_dimms,END_EFFECTOR_POSE_HESSIAN_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()>>>(hd_data->d_end_effector_pose_hessian,hd_data->d_end_effector_pose_gradient,hd_data->d_workspace,hd_data->d_q,stride_q,"
@@ -2617,8 +2631,6 @@ def gen_end_effector_pose_hessian_host(self, mode = 0, fixed_target_name = ""):
     # wrap function call in timing (if needed)
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("if (END_EFFECTOR_POSE_HESSIAN_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>() > GRID_CUDA_TARGET_SHARED_MEM_BYTES) {fprintf(stderr,\"GRID end_effector_pose_hessian shared-memory request %zu exceeds compile target %d; regenerate with a deeper Hessian spill fallback or a higher GRID_CUDA_TARGET_SHARED_MEM_BYTES.\\n\", END_EFFECTOR_POSE_HESSIAN_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>(), GRID_CUDA_TARGET_SHARED_MEM_BYTES); gpuErrchk(cudaErrorInvalidConfiguration);}")
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"end_effector_pose_hessian\", END_EFFECTOR_POSE_HESSIAN_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()));")
     # No L2 persistence: at LITE/MINIMAL the end_effector_pose_hessian spill target IS the output
     # buffer (d_end_effector_pose_hessian), which is written once and read once -- no benefit from
     # L2 pinning.
@@ -2630,9 +2642,9 @@ def gen_end_effector_pose_hessian_host(self, mode = 0, fixed_target_name = ""):
         # then transfer memory back
         self.gen_add_code_lines(["// finally transfer the result back", \
                                  "gpuErrchk(cudaMemcpy(hd_data->h_end_effector_pose_gradient,hd_data->d_end_effector_pose_gradient,6*NUM_EES*NUM_VEL*" + \
-                                    ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyDeviceToHost));",
+                                    ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyDeviceToHost));",
                                  "gpuErrchk(cudaMemcpy(hd_data->h_end_effector_pose_hessian,hd_data->d_end_effector_pose_hessian,6*NUM_EES*NUM_VEL*NUM_VEL*" + \
-                                    ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyDeviceToHost));",
+                                    ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyDeviceToHost));",
                                  "gpuErrchkKernel();"])
     # finally report out timing if requested
     if single_call_timing:
@@ -3061,12 +3073,15 @@ def gen_ee_pose_fk_batched_kernel(self):
     # the base quaternion is reordered (mjx wxyz -> pin xyzw) so XmatsHom builds X[0]
     # from the correct orientation. Default false -> byte-identical pin codegen.
     if self.robot.floating_base:
-        self.gen_add_code_line("template <typename T, bool USE_WARP = false, bool MUJOCO_OUTPUT = false>")
+        self.gen_add_code_line("template <typename T, bool USE_WARP = false, auto MUJOCO_OUTPUT = false>")
     else:
         self.gen_add_code_line("template <typename T, bool USE_WARP = false>")
     self.gen_add_code_line("__global__")
     self.gen_add_code_line("void ee_pose_fk_batched_kernel(T *d_pose7, const T *d_q, const int stride_q, "
                            "const robotModel<T> *d_robotModel, const int B, const int target_idx = " + str(default_ee) + ") {", True)
+    if self.robot.floating_base:
+        # This kernel has no tier: a tier written after USE_WARP was the flag.
+        gen_kernel_argument_checks(self, "ee_pose_fk_batched_kernel", ["T", "USE_WARP", "MUJOCO_OUTPUT"])
     # static shared per-block scratch (sizes are compile-time constants)
     self.gen_add_code_line("__shared__ T s_q[" + str(n) + "];")
     self.gen_add_code_line("__shared__ T s_XmatsHom[" + str(Xhom_size) + "];")
@@ -3083,7 +3098,7 @@ def gen_ee_pose_fk_batched_kernel(self):
         self.gen_add_code_line("int *s_topology_helpers = nullptr;")
     self.gen_add_code_line("for (int b = blockIdx.x; b < B; b += gridDim.x) {", True)
     # cooperative load of this sample's q
-    self.gen_add_code_line("for (int j = threadIdx.x; j < " + str(n) + "; j += blockDim.x) { s_q[j] = d_q[b*stride_q + j]; }")
+    self.gen_add_code_line("for (int j = threadIdx.x; j < " + str(n) + "; j += blockDim.x) { s_q[j] = d_q[size_t(b)*stride_q + j]; }")
     self.gen_add_sync()
     # mjx input convert (quaternion only): reorder the base quaternion wxyz->xyzw
     # before XmatsHom builds X[0]; the pose7 output (already wxyz) is frame-INVARIANT
@@ -3110,7 +3125,7 @@ def gen_ee_pose_fk_batched_kernel(self):
     self.gen_add_code_line("const T r00=X[0], r10=X[1], r20=X[2];")
     self.gen_add_code_line("const T r01=X[4], r11=X[5], r21=X[6];")
     self.gen_add_code_line("const T r02=X[8], r12=X[9], r22=X[10];")
-    self.gen_add_code_line("T* o = &d_pose7[b*7];")
+    self.gen_add_code_line("T* o = &d_pose7[size_t(b)*7];")
     self.gen_add_code_line("o[0]=X[12]; o[1]=X[13]; o[2]=X[14];")
     self.gen_add_code_line("// quaternion (w,x,y,z) from rotation (Shepperd's method)")
     self.gen_add_code_line("const T tr = r00 + r11 + r22;")
@@ -3150,21 +3165,27 @@ def gen_ee_pose_fk_batched_host(self):
          "target_idx selects the output frame (defaults to the leaf EE)",
          "stream is the CUDA stream"],
         None)
-    # MUJOCO_OUTPUT (floating only) host flag, LAST: forwarded to the kernel launch.
-    # Default false -> byte-identical pin codegen.
+    # MUJOCO_OUTPUT host flag, LAST, on every robot, so that one call is spelled the same for
+    # a fixed and a floating base as with the other wrappers (gen_host_wrapper_head). On a
+    # floating base it is forwarded to the kernel launch. On a fixed base the two conventions
+    # are the same numbers and the kernel has no such parameter: the flag changes nothing,
+    # unless a ball joint refuses it. This wrapper has no KIND and no tier, so a tier written
+    # last would be the flag: `auto` keeps the argument's type for the check.
     mjx_host = self.robot.floating_base
-    if mjx_host:
-        self.gen_add_code_line("template <typename T, bool USE_WARP = false, bool MUJOCO_OUTPUT = false>")
-    else:
-        self.gen_add_code_line("template <typename T, bool USE_WARP = false>")
+    self.gen_add_code_line("template <typename T, bool USE_WARP = false, auto MUJOCO_OUTPUT = false>")
     self.gen_add_code_line("__host__")
     self.gen_add_code_line("void ee_pose_fk_batched(T *d_pose7, const T *d_q, const int B, "
                            "const robotModel<T> *d_robotModel, const int threads = 32, "
                            "const int target_idx = " + str(default_ee) + ", cudaStream_t stream = (cudaStream_t)0) {", True)
+    self.gen_add_code_line('static_assert(grid_template_argument_is<decltype(MUJOCO_OUTPUT), bool>::value, "ee_pose_fk_batched: MUJOCO_OUTPUT takes '
+                           'true or false, and was given a value of another type. The template arguments are ee_pose_fk_batched<T, USE_WARP, MUJOCO_OUTPUT>.");')
+    gen_mjx_refusals(self, "ee_pose_fk_batched", "ee_pose_fk_batched")
     self.gen_add_code_line("const int stride_q = " + str(n) + ";")
     fkb_kernel_tmpl = "ee_pose_fk_batched_kernel<T, USE_WARP, MUJOCO_OUTPUT>" if mjx_host else "ee_pose_fk_batched_kernel<T, USE_WARP>"
-    self.gen_add_code_line(fkb_kernel_tmpl + "<<<B, threads, 0, stream>>>("
+    self.gen_add_code_line("const dim3 block_threads = grid_host_clamp_threads((const void*)&" + fkb_kernel_tmpl + ", dim3(threads, 1, 1));")
+    self.gen_add_code_line(fkb_kernel_tmpl + "<<<B, block_threads, 0, stream>>>("
                            "d_pose7, d_q, stride_q, d_robotModel, B, target_idx);")
+    self.gen_add_code_line("gpuErrchk(cudaPeekAtLastError()); // no sync: the caller owns the stream")
     self.gen_add_end_function()
     self.gen_add_code_line("#define GRID_HAS_FK_BATCHED 1")
 

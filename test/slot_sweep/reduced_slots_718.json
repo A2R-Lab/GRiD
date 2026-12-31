@@ -1,0 +1,4450 @@
+{
+ "schema": 1,
+ "batch": 8,
+ "slots": [
+  8,
+  3,
+  1
+ ],
+ "modes": [
+  "plain",
+  "memcheck"
+ ],
+ "case_count": 718,
+ "programs": {
+  "go2/float32/end_effector_pose": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "end_effector_pose",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "end_effector_pose": {
+     "elements": 192,
+     "pitch": 24,
+     "width": 24
+    }
+   },
+   "kernels": [
+    "end_effector_pose_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "go2/float32/end_effector_pose_gradient": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "end_effector_pose_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "end_effector_pose_gradient": {
+     "elements": 3456,
+     "pitch": 432,
+     "width": 432
+    }
+   },
+   "kernels": [
+    "end_effector_pose_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "end_effector_pose_gradient_kernel"
+   ]
+  },
+  "go2/float32/end_effector_pose_hessian": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "end_effector_pose_hessian",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "end_effector_pose_gradient": {
+     "elements": 3456,
+     "pitch": 432,
+     "width": 432
+    },
+    "end_effector_pose_hessian": {
+     "elements": 62208,
+     "pitch": 7776,
+     "width": 7776
+    }
+   },
+   "kernels": [
+    "end_effector_pose_hessian_kernel"
+   ],
+   "arena_kernels": [
+    "end_effector_pose_hessian_kernel"
+   ]
+  },
+  "go2/float32/inverse_dynamics": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "inverse_dynamics",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "c": {
+     "elements": 152,
+     "pitch": 19,
+     "width": 18
+    }
+   },
+   "kernels": [
+    "inverse_dynamics_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "go2/float32/inverse_dynamics_regressor": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "inverse_dynamics_regressor",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "Y": {
+     "elements": 18720,
+     "pitch": 2340,
+     "width": 2340
+    }
+   },
+   "kernels": [
+    "inverse_dynamics_regressor_kernel"
+   ],
+   "arena_kernels": [
+    "inverse_dynamics_regressor_kernel"
+   ]
+  },
+  "go2/float32/kinetic_energy_regressor": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "kinetic_energy_regressor",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "ke_regressor": {
+     "elements": 1040,
+     "pitch": 130,
+     "width": 130
+    }
+   },
+   "kernels": [
+    "kinetic_energy_regressor_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "go2/float32/potential_energy_regressor": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "potential_energy_regressor",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "pe_regressor": {
+     "elements": 1040,
+     "pitch": 130,
+     "width": 130
+    }
+   },
+   "kernels": [
+    "potential_energy_regressor_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "go2/float32/minv": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "minv",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "Minv": {
+     "elements": 2592,
+     "pitch": 324,
+     "width": 324
+    }
+   },
+   "kernels": [
+    "minv_kernel"
+   ],
+   "arena_kernels": [
+    "minv_kernel"
+   ]
+  },
+  "go2/float32/forward_dynamics": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "forward_dynamics",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "qdd": {
+     "elements": 152,
+     "pitch": 19,
+     "width": 18
+    }
+   },
+   "kernels": [
+    "forward_dynamics_kernel"
+   ],
+   "arena_kernels": [
+    "forward_dynamics_kernel"
+   ]
+  },
+  "go2/float32/forward_dynamics_parameter_gradient": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "forward_dynamics_parameter_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "dqdd_dpi": {
+     "elements": 18720,
+     "pitch": 2340,
+     "width": 2340
+    }
+   },
+   "kernels": [
+    "forward_dynamics_parameter_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "forward_dynamics_parameter_gradient_kernel"
+   ]
+  },
+  "go2/float32/inverse_dynamics_gradient": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "inverse_dynamics_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "dc_du": {
+     "elements": 5184,
+     "pitch": 648,
+     "width": 648
+    }
+   },
+   "kernels": [
+    "inverse_dynamics_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "inverse_dynamics_gradient_kernel"
+   ]
+  },
+  "go2/float32/inverse_dynamics_regressor_gradient": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "inverse_dynamics_regressor_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "dY_dx": {
+     "elements": 673920,
+     "pitch": 84240,
+     "width": 84240
+    }
+   },
+   "kernels": [
+    "inverse_dynamics_regressor_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "inverse_dynamics_regressor_gradient_kernel"
+   ]
+  },
+  "go2/float32/forward_dynamics_gradient": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "forward_dynamics_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "df_du": {
+     "elements": 5184,
+     "pitch": 648,
+     "width": 648
+    }
+   },
+   "kernels": [
+    "forward_dynamics_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "forward_dynamics_gradient_kernel"
+   ]
+  },
+  "go2/float32/f_ext_gradient": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "f_ext_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "dqdd_dfext": {
+     "elements": 11232,
+     "pitch": 1404,
+     "width": 1404
+    },
+    "dtau_dfext": {
+     "elements": 11232,
+     "pitch": 1404,
+     "width": 1404
+    }
+   },
+   "kernels": [
+    "f_ext_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "f_ext_gradient_kernel"
+   ]
+  },
+  "go2/float32/f_ext_gradient_dq": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "f_ext_gradient_dq",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "f_ext_gradient_dq": {
+     "elements": 202176,
+     "pitch": 25272,
+     "width": 25272
+    }
+   },
+   "kernels": [
+    "f_ext_gradient_dq_kernel"
+   ],
+   "arena_kernels": [
+    "f_ext_gradient_dq_kernel"
+   ]
+  },
+  "go2/float32/aba": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "aba",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "qdd": {
+     "elements": 152,
+     "pitch": 19,
+     "width": 18
+    }
+   },
+   "kernels": [
+    "aba_kernel"
+   ],
+   "arena_kernels": [
+    "aba_kernel"
+   ]
+  },
+  "go2/float32/crba": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "crba",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "M": {
+     "elements": 2592,
+     "pitch": 324,
+     "width": 324
+    }
+   },
+   "kernels": [
+    "crba_kernel"
+   ],
+   "arena_kernels": [
+    "crba_kernel"
+   ]
+  },
+  "go2/float32/integrator": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "integrator",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "x_kp1": {
+     "elements": 296,
+     "pitch": 37,
+     "width": 37
+    }
+   },
+   "kernels": [
+    "integrator_kernel"
+   ],
+   "arena_kernels": [
+    "integrator_kernel"
+   ]
+  },
+  "go2/float32/integrator_gradient": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "integrator_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "dAB": {
+     "elements": 17328,
+     "pitch": 1944,
+     "width": 1944
+    }
+   },
+   "kernels": [
+    "integrator_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "integrator_gradient_kernel"
+   ]
+  },
+  "go2/float32/integrator_with_gradient": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "integrator_with_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "dAB": {
+     "elements": 17328,
+     "pitch": 1944,
+     "width": 1944
+    },
+    "x_kp1": {
+     "elements": 296,
+     "pitch": 37,
+     "width": 37
+    }
+   },
+   "kernels": [
+    "integrator_with_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "integrator_with_gradient_kernel"
+   ]
+  },
+  "go2/float32/idsva_so_world_frame": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "idsva_so_world_frame",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "idsva_so": {
+     "elements": 186624,
+     "pitch": 23328,
+     "width": 23328
+    }
+   },
+   "kernels": [
+    "idsva_so_world_frame_kernel"
+   ],
+   "arena_kernels": [
+    "idsva_so_world_frame_kernel"
+   ]
+  },
+  "go2/float32/idsva_so": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "idsva_so",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "idsva_so": {
+     "elements": 186624,
+     "pitch": 23328,
+     "width": 23328
+    }
+   },
+   "kernels": [
+    "idsva_so_world_frame_kernel"
+   ],
+   "arena_kernels": [
+    "idsva_so_world_frame_kernel"
+   ]
+  },
+  "go2/float32/fdsva_so": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "fdsva_so",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "df2": {
+     "elements": 186624,
+     "pitch": 23328,
+     "width": 23328
+    }
+   },
+   "kernels": [
+    "fdsva_so_kernel"
+   ],
+   "arena_kernels": [
+    "fdsva_so_kernel"
+   ]
+  },
+  "go2/float32/generalized_gravity": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "generalized_gravity",
+   "cases": [
+    "pin/shared",
+    "mjx/shared"
+   ],
+   "outputs": {
+    "c": {
+     "elements": 144,
+     "pitch": 18,
+     "width": 18
+    }
+   },
+   "kernels": [
+    "generalized_gravity_kernel"
+   ],
+   "arena_kernels": [
+    "generalized_gravity_kernel"
+   ]
+  },
+  "go2/float32/nonlinear_effects": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "nonlinear_effects",
+   "cases": [
+    "pin/shared",
+    "mjx/shared"
+   ],
+   "outputs": {
+    "c": {
+     "elements": 144,
+     "pitch": 18,
+     "width": 18
+    }
+   },
+   "kernels": [
+    "nonlinear_effects_kernel"
+   ],
+   "arena_kernels": [
+    "nonlinear_effects_kernel"
+   ]
+  },
+  "go2/float32/com": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "com",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "com": {
+     "elements": 456,
+     "pitch": 57,
+     "width": 57
+    }
+   },
+   "kernels": [
+    "com_kernel"
+   ],
+   "arena_kernels": [
+    "com_kernel"
+   ]
+  },
+  "go2/float32/ccrba": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "ccrba",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "ccrba": {
+     "elements": 912,
+     "pitch": 114,
+     "width": 114
+    }
+   },
+   "kernels": [
+    "ccrba_kernel"
+   ],
+   "arena_kernels": [
+    "ccrba_kernel"
+   ]
+  },
+  "go2/float32/energy": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "energy",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "energy": {
+     "elements": 24,
+     "pitch": 3,
+     "width": 3
+    }
+   },
+   "kernels": [
+    "energy_kernel"
+   ],
+   "arena_kernels": [
+    "energy_kernel"
+   ]
+  },
+  "go2/float32/cmm_time_variation": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "cmm_time_variation",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "cmm_time_variation": {
+     "elements": 864,
+     "pitch": 108,
+     "width": 108
+    }
+   },
+   "kernels": [
+    "cmm_time_variation_kernel"
+   ],
+   "arena_kernels": [
+    "cmm_time_variation_kernel"
+   ]
+  },
+  "go2/float32/dccrba": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "dccrba",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "dccrba": {
+     "elements": 15552,
+     "pitch": 1944,
+     "width": 1944
+    }
+   },
+   "kernels": [
+    "dccrba_kernel"
+   ],
+   "arena_kernels": [
+    "dccrba_kernel"
+   ]
+  },
+  "go2/float32/coriolis_matrix": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "coriolis_matrix",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "coriolis": {
+     "elements": 2592,
+     "pitch": 324,
+     "width": 324
+    }
+   },
+   "kernels": [
+    "coriolis_matrix_kernel"
+   ],
+   "arena_kernels": [
+    "coriolis_matrix_kernel"
+   ]
+  },
+  "go2/float32/frame_jacobian": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "frame_jacobian",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "frame_jacobian": {
+     "elements": 864,
+     "pitch": 108,
+     "width": 108
+    }
+   },
+   "kernels": [
+    "frame_jacobian_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "go2/float32/frame_jacobian_dot": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "frame_jacobian_dot",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "frame_jacobian_dot": {
+     "elements": 864,
+     "pitch": 108,
+     "width": 108
+    }
+   },
+   "kernels": [
+    "frame_jacobian_dot_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "go2/float32/frame_velocity": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "frame_velocity",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "frame_velocity": {
+     "elements": 48,
+     "pitch": 6,
+     "width": 6
+    }
+   },
+   "kernels": [
+    "frame_velocity_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "go2/float32/frame_acceleration": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "frame_acceleration",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "frame_acceleration": {
+     "elements": 48,
+     "pitch": 6,
+     "width": 6
+    }
+   },
+   "kernels": [
+    "frame_acceleration_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "go2/float32/frame_velocity_gradient": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "frame_velocity_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "frame_velocity_gradient": {
+     "elements": 1728,
+     "pitch": 216,
+     "width": 216
+    }
+   },
+   "kernels": [
+    "frame_velocity_gradient_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "go2/float32/frame_acceleration_gradient": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "frame_acceleration_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "frame_acceleration_gradient": {
+     "elements": 2592,
+     "pitch": 324,
+     "width": 324
+    }
+   },
+   "kernels": [
+    "frame_acceleration_gradient_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "go2/float32/osc_inertia": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "osc_inertia",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "osc_inertia": {
+     "elements": 288,
+     "pitch": 36,
+     "width": 36
+    }
+   },
+   "kernels": [
+    "osc_inertia_kernel"
+   ],
+   "arena_kernels": [
+    "osc_inertia_kernel"
+   ]
+  },
+  "go2/float32/end_effector_pose_runtime": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "end_effector_pose_runtime",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "eePose": {
+     "elements": 48,
+     "pitch": 6,
+     "width": 6
+    }
+   },
+   "kernels": [
+    "end_effector_pose_runtime_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "go2/float32/end_effector_pose_gradient_runtime": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "end_effector_pose_gradient_runtime",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "eePoseGrad": {
+     "elements": 864,
+     "pitch": 108,
+     "width": 108
+    }
+   },
+   "kernels": [
+    "end_effector_pose_gradient_runtime_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "go2/float32/dynamics_core": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "dynamics_core",
+   "cases": [
+    "pin/shared"
+   ],
+   "outputs": {
+    "Minv": {
+     "elements": 2592,
+     "pitch": 324,
+     "width": 324
+    },
+    "c": {
+     "elements": 152,
+     "pitch": 19,
+     "width": 18
+    },
+    "qdd": {
+     "elements": 152,
+     "pitch": 19,
+     "width": 18
+    }
+   },
+   "kernels": [
+    "forward_dynamics_kernel",
+    "inverse_dynamics_kernel",
+    "minv_kernel"
+   ],
+   "arena_kernels": [
+    "forward_dynamics_kernel",
+    "minv_kernel"
+   ]
+  },
+  "go2/float32/id_minv_fd": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "id_minv_fd",
+   "cases": [
+    "pin/shared"
+   ],
+   "outputs": {
+    "Minv": {
+     "elements": 2592,
+     "pitch": 324,
+     "width": 324
+    },
+    "c": {
+     "elements": 152,
+     "pitch": 19,
+     "width": 18
+    },
+    "qdd": {
+     "elements": 152,
+     "pitch": 19,
+     "width": 18
+    }
+   },
+   "kernels": [
+    "forward_dynamics_kernel",
+    "inverse_dynamics_kernel",
+    "minv_kernel"
+   ],
+   "arena_kernels": [
+    "forward_dynamics_kernel",
+    "minv_kernel"
+   ]
+  },
+  "go2/float32/id_and_id_gradient": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "id_and_id_gradient",
+   "cases": [
+    "pin/shared"
+   ],
+   "outputs": {
+    "c": {
+     "elements": 152,
+     "pitch": 19,
+     "width": 18
+    },
+    "dc_du": {
+     "elements": 5184,
+     "pitch": 648,
+     "width": 648
+    }
+   },
+   "kernels": [
+    "inverse_dynamics_gradient_kernel",
+    "inverse_dynamics_kernel"
+   ],
+   "arena_kernels": [
+    "inverse_dynamics_gradient_kernel"
+   ]
+  },
+  "go2/float32/fd_and_fd_gradient": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "fd_and_fd_gradient",
+   "cases": [
+    "pin/shared"
+   ],
+   "outputs": {
+    "df_du": {
+     "elements": 5184,
+     "pitch": 648,
+     "width": 648
+    },
+    "qdd": {
+     "elements": 152,
+     "pitch": 19,
+     "width": 18
+    }
+   },
+   "kernels": [
+    "forward_dynamics_gradient_kernel",
+    "forward_dynamics_kernel"
+   ],
+   "arena_kernels": [
+    "forward_dynamics_gradient_kernel",
+    "forward_dynamics_kernel"
+   ]
+  },
+  "go2/float32/dynamics_gradients": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "dynamics_gradients",
+   "cases": [
+    "pin/shared"
+   ],
+   "outputs": {
+    "dc_du": {
+     "elements": 5184,
+     "pitch": 648,
+     "width": 648
+    },
+    "df_du": {
+     "elements": 5184,
+     "pitch": 648,
+     "width": 648
+    }
+   },
+   "kernels": [
+    "forward_dynamics_gradient_kernel",
+    "inverse_dynamics_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "forward_dynamics_gradient_kernel",
+    "inverse_dynamics_gradient_kernel"
+   ]
+  },
+  "go2/float32/all_dynamics": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "all_dynamics",
+   "cases": [
+    "pin/shared"
+   ],
+   "outputs": {
+    "M": {
+     "elements": 2592,
+     "pitch": 324,
+     "width": 324
+    },
+    "Minv": {
+     "elements": 2592,
+     "pitch": 324,
+     "width": 324
+    },
+    "c": {
+     "elements": 152,
+     "pitch": 19,
+     "width": 18
+    },
+    "dc_du": {
+     "elements": 5184,
+     "pitch": 648,
+     "width": 648
+    },
+    "df_du": {
+     "elements": 5184,
+     "pitch": 648,
+     "width": 648
+    },
+    "qdd": {
+     "elements": 152,
+     "pitch": 19,
+     "width": 18
+    }
+   },
+   "kernels": [
+    "aba_kernel",
+    "crba_kernel",
+    "forward_dynamics_gradient_kernel",
+    "forward_dynamics_kernel",
+    "inverse_dynamics_gradient_kernel",
+    "inverse_dynamics_kernel",
+    "minv_kernel"
+   ],
+   "arena_kernels": [
+    "aba_kernel",
+    "crba_kernel",
+    "forward_dynamics_gradient_kernel",
+    "forward_dynamics_kernel",
+    "inverse_dynamics_gradient_kernel",
+    "minv_kernel"
+   ]
+  },
+  "go2/float32/dynamics_only": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "dynamics_only",
+   "cases": [
+    "pin/shared"
+   ],
+   "outputs": {
+    "M": {
+     "elements": 2592,
+     "pitch": 324,
+     "width": 324
+    },
+    "Minv": {
+     "elements": 2592,
+     "pitch": 324,
+     "width": 324
+    },
+    "c": {
+     "elements": 152,
+     "pitch": 19,
+     "width": 18
+    },
+    "dc_du": {
+     "elements": 5184,
+     "pitch": 648,
+     "width": 648
+    },
+    "df_du": {
+     "elements": 5184,
+     "pitch": 648,
+     "width": 648
+    },
+    "qdd": {
+     "elements": 152,
+     "pitch": 19,
+     "width": 18
+    }
+   },
+   "kernels": [
+    "aba_kernel",
+    "crba_kernel",
+    "forward_dynamics_gradient_kernel",
+    "forward_dynamics_kernel",
+    "inverse_dynamics_gradient_kernel",
+    "inverse_dynamics_kernel",
+    "minv_kernel"
+   ],
+   "arena_kernels": [
+    "aba_kernel",
+    "crba_kernel",
+    "forward_dynamics_gradient_kernel",
+    "forward_dynamics_kernel",
+    "inverse_dynamics_gradient_kernel",
+    "minv_kernel"
+   ]
+  },
+  "go2/float32/kinematics_only": {
+   "robot": "go2",
+   "dtype": "float32",
+   "operation": "kinematics_only",
+   "cases": [
+    "pin/shared"
+   ],
+   "outputs": {
+    "end_effector_pose": {
+     "elements": 192,
+     "pitch": 24,
+     "width": 24
+    },
+    "end_effector_pose_gradient": {
+     "elements": 3456,
+     "pitch": 432,
+     "width": 432
+    },
+    "end_effector_pose_hessian": {
+     "elements": 62208,
+     "pitch": 7776,
+     "width": 7776
+    }
+   },
+   "kernels": [
+    "end_effector_pose_gradient_kernel",
+    "end_effector_pose_hessian_kernel",
+    "end_effector_pose_kernel"
+   ],
+   "arena_kernels": [
+    "end_effector_pose_gradient_kernel",
+    "end_effector_pose_hessian_kernel"
+   ]
+  },
+  "iiwa14/float32/end_effector_pose": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "end_effector_pose",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "end_effector_pose": {
+     "elements": 48,
+     "pitch": 6,
+     "width": 6
+    }
+   },
+   "kernels": [
+    "end_effector_pose_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "iiwa14/float32/end_effector_pose_gradient": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "end_effector_pose_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "end_effector_pose_gradient": {
+     "elements": 336,
+     "pitch": 42,
+     "width": 42
+    }
+   },
+   "kernels": [
+    "end_effector_pose_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "end_effector_pose_gradient_kernel"
+   ]
+  },
+  "iiwa14/float32/end_effector_pose_hessian": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "end_effector_pose_hessian",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "end_effector_pose_gradient": {
+     "elements": 336,
+     "pitch": 42,
+     "width": 42
+    },
+    "end_effector_pose_hessian": {
+     "elements": 2352,
+     "pitch": 294,
+     "width": 294
+    }
+   },
+   "kernels": [
+    "end_effector_pose_hessian_kernel"
+   ],
+   "arena_kernels": [
+    "end_effector_pose_hessian_kernel"
+   ]
+  },
+  "iiwa14/float32/inverse_dynamics": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "inverse_dynamics",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "c": {
+     "elements": 56,
+     "pitch": 7,
+     "width": 7
+    }
+   },
+   "kernels": [
+    "inverse_dynamics_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "iiwa14/float32/inverse_dynamics_regressor": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "inverse_dynamics_regressor",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "Y": {
+     "elements": 3920,
+     "pitch": 490,
+     "width": 490
+    }
+   },
+   "kernels": [
+    "inverse_dynamics_regressor_kernel"
+   ],
+   "arena_kernels": [
+    "inverse_dynamics_regressor_kernel"
+   ]
+  },
+  "iiwa14/float32/kinetic_energy_regressor": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "kinetic_energy_regressor",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "ke_regressor": {
+     "elements": 560,
+     "pitch": 70,
+     "width": 70
+    }
+   },
+   "kernels": [
+    "kinetic_energy_regressor_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "iiwa14/float32/potential_energy_regressor": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "potential_energy_regressor",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "pe_regressor": {
+     "elements": 560,
+     "pitch": 70,
+     "width": 70
+    }
+   },
+   "kernels": [
+    "potential_energy_regressor_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "iiwa14/float32/minv": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "minv",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "Minv": {
+     "elements": 392,
+     "pitch": 49,
+     "width": 49
+    }
+   },
+   "kernels": [
+    "minv_kernel"
+   ],
+   "arena_kernels": [
+    "minv_kernel"
+   ]
+  },
+  "iiwa14/float32/forward_dynamics": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "forward_dynamics",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "qdd": {
+     "elements": 56,
+     "pitch": 7,
+     "width": 7
+    }
+   },
+   "kernels": [
+    "forward_dynamics_kernel"
+   ],
+   "arena_kernels": [
+    "forward_dynamics_kernel"
+   ]
+  },
+  "iiwa14/float32/forward_dynamics_parameter_gradient": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "forward_dynamics_parameter_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "dqdd_dpi": {
+     "elements": 3920,
+     "pitch": 490,
+     "width": 490
+    }
+   },
+   "kernels": [
+    "forward_dynamics_parameter_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "forward_dynamics_parameter_gradient_kernel"
+   ]
+  },
+  "iiwa14/float32/inverse_dynamics_gradient": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "inverse_dynamics_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "dc_du": {
+     "elements": 784,
+     "pitch": 98,
+     "width": 98
+    }
+   },
+   "kernels": [
+    "inverse_dynamics_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "inverse_dynamics_gradient_kernel"
+   ]
+  },
+  "iiwa14/float32/inverse_dynamics_regressor_gradient": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "inverse_dynamics_regressor_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "dY_dx": {
+     "elements": 54880,
+     "pitch": 6860,
+     "width": 6860
+    }
+   },
+   "kernels": [
+    "inverse_dynamics_regressor_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "inverse_dynamics_regressor_gradient_kernel"
+   ]
+  },
+  "iiwa14/float32/forward_dynamics_gradient": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "forward_dynamics_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "df_du": {
+     "elements": 784,
+     "pitch": 98,
+     "width": 98
+    }
+   },
+   "kernels": [
+    "forward_dynamics_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "forward_dynamics_gradient_kernel"
+   ]
+  },
+  "iiwa14/float32/f_ext_gradient": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "f_ext_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "dqdd_dfext": {
+     "elements": 2352,
+     "pitch": 294,
+     "width": 294
+    },
+    "dtau_dfext": {
+     "elements": 2352,
+     "pitch": 294,
+     "width": 294
+    }
+   },
+   "kernels": [
+    "f_ext_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "f_ext_gradient_kernel"
+   ]
+  },
+  "iiwa14/float32/f_ext_gradient_dq": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "f_ext_gradient_dq",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "f_ext_gradient_dq": {
+     "elements": 16464,
+     "pitch": 2058,
+     "width": 2058
+    }
+   },
+   "kernels": [
+    "f_ext_gradient_dq_kernel"
+   ],
+   "arena_kernels": [
+    "f_ext_gradient_dq_kernel"
+   ]
+  },
+  "iiwa14/float32/aba": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "aba",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "qdd": {
+     "elements": 56,
+     "pitch": 7,
+     "width": 7
+    }
+   },
+   "kernels": [
+    "aba_kernel"
+   ],
+   "arena_kernels": [
+    "aba_kernel"
+   ]
+  },
+  "iiwa14/float32/crba": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "crba",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "M": {
+     "elements": 392,
+     "pitch": 49,
+     "width": 49
+    }
+   },
+   "kernels": [
+    "crba_kernel"
+   ],
+   "arena_kernels": [
+    "crba_kernel"
+   ]
+  },
+  "iiwa14/float32/integrator": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "integrator",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "x_kp1": {
+     "elements": 112,
+     "pitch": 14,
+     "width": 14
+    }
+   },
+   "kernels": [
+    "integrator_kernel"
+   ],
+   "arena_kernels": [
+    "integrator_kernel"
+   ]
+  },
+  "iiwa14/float32/integrator_gradient": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "integrator_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "dAB": {
+     "elements": 2352,
+     "pitch": 294,
+     "width": 294
+    }
+   },
+   "kernels": [
+    "integrator_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "integrator_gradient_kernel"
+   ]
+  },
+  "iiwa14/float32/integrator_with_gradient": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "integrator_with_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "dAB": {
+     "elements": 2352,
+     "pitch": 294,
+     "width": 294
+    },
+    "x_kp1": {
+     "elements": 112,
+     "pitch": 14,
+     "width": 14
+    }
+   },
+   "kernels": [
+    "integrator_with_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "integrator_with_gradient_kernel"
+   ]
+  },
+  "iiwa14/float32/idsva_so_body_frame": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "idsva_so_body_frame",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "idsva_so": {
+     "elements": 10976,
+     "pitch": 1372,
+     "width": 1372
+    }
+   },
+   "kernels": [
+    "idsva_so_body_frame_kernel"
+   ],
+   "arena_kernels": [
+    "idsva_so_body_frame_kernel"
+   ]
+  },
+  "iiwa14/float32/idsva_so": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "idsva_so",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "idsva_so": {
+     "elements": 10976,
+     "pitch": 1372,
+     "width": 1372
+    }
+   },
+   "kernels": [
+    "idsva_so_body_frame_kernel"
+   ],
+   "arena_kernels": [
+    "idsva_so_body_frame_kernel"
+   ]
+  },
+  "iiwa14/float32/fdsva_so": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "fdsva_so",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "df2": {
+     "elements": 10976,
+     "pitch": 1372,
+     "width": 1372
+    }
+   },
+   "kernels": [
+    "fdsva_so_kernel"
+   ],
+   "arena_kernels": [
+    "fdsva_so_kernel"
+   ]
+  },
+  "iiwa14/float32/generalized_gravity": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "generalized_gravity",
+   "cases": [
+    "pin/shared"
+   ],
+   "outputs": {
+    "c": {
+     "elements": 56,
+     "pitch": 7,
+     "width": 7
+    }
+   },
+   "kernels": [
+    "generalized_gravity_kernel"
+   ],
+   "arena_kernels": [
+    "generalized_gravity_kernel"
+   ]
+  },
+  "iiwa14/float32/nonlinear_effects": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "nonlinear_effects",
+   "cases": [
+    "pin/shared"
+   ],
+   "outputs": {
+    "c": {
+     "elements": 56,
+     "pitch": 7,
+     "width": 7
+    }
+   },
+   "kernels": [
+    "nonlinear_effects_kernel"
+   ],
+   "arena_kernels": [
+    "nonlinear_effects_kernel"
+   ]
+  },
+  "iiwa14/float32/com": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "com",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "com": {
+     "elements": 192,
+     "pitch": 24,
+     "width": 24
+    }
+   },
+   "kernels": [
+    "com_kernel"
+   ],
+   "arena_kernels": [
+    "com_kernel"
+   ]
+  },
+  "iiwa14/float32/ccrba": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "ccrba",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "ccrba": {
+     "elements": 384,
+     "pitch": 48,
+     "width": 48
+    }
+   },
+   "kernels": [
+    "ccrba_kernel"
+   ],
+   "arena_kernels": [
+    "ccrba_kernel"
+   ]
+  },
+  "iiwa14/float32/energy": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "energy",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "energy": {
+     "elements": 24,
+     "pitch": 3,
+     "width": 3
+    }
+   },
+   "kernels": [
+    "energy_kernel"
+   ],
+   "arena_kernels": [
+    "energy_kernel"
+   ]
+  },
+  "iiwa14/float32/cmm_time_variation": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "cmm_time_variation",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "cmm_time_variation": {
+     "elements": 336,
+     "pitch": 42,
+     "width": 42
+    }
+   },
+   "kernels": [
+    "cmm_time_variation_kernel"
+   ],
+   "arena_kernels": [
+    "cmm_time_variation_kernel"
+   ]
+  },
+  "iiwa14/float32/dccrba": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "dccrba",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "dccrba": {
+     "elements": 2352,
+     "pitch": 294,
+     "width": 294
+    }
+   },
+   "kernels": [
+    "dccrba_kernel"
+   ],
+   "arena_kernels": [
+    "dccrba_kernel"
+   ]
+  },
+  "iiwa14/float32/coriolis_matrix": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "coriolis_matrix",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "coriolis": {
+     "elements": 392,
+     "pitch": 49,
+     "width": 49
+    }
+   },
+   "kernels": [
+    "coriolis_matrix_kernel"
+   ],
+   "arena_kernels": [
+    "coriolis_matrix_kernel"
+   ]
+  },
+  "iiwa14/float32/frame_jacobian": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "frame_jacobian",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "frame_jacobian": {
+     "elements": 336,
+     "pitch": 42,
+     "width": 42
+    }
+   },
+   "kernels": [
+    "frame_jacobian_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "iiwa14/float32/frame_jacobian_dot": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "frame_jacobian_dot",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "frame_jacobian_dot": {
+     "elements": 336,
+     "pitch": 42,
+     "width": 42
+    }
+   },
+   "kernels": [
+    "frame_jacobian_dot_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "iiwa14/float32/frame_velocity": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "frame_velocity",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "frame_velocity": {
+     "elements": 48,
+     "pitch": 6,
+     "width": 6
+    }
+   },
+   "kernels": [
+    "frame_velocity_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "iiwa14/float32/frame_acceleration": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "frame_acceleration",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "frame_acceleration": {
+     "elements": 48,
+     "pitch": 6,
+     "width": 6
+    }
+   },
+   "kernels": [
+    "frame_acceleration_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "iiwa14/float32/frame_velocity_gradient": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "frame_velocity_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "frame_velocity_gradient": {
+     "elements": 672,
+     "pitch": 84,
+     "width": 84
+    }
+   },
+   "kernels": [
+    "frame_velocity_gradient_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "iiwa14/float32/frame_acceleration_gradient": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "frame_acceleration_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "frame_acceleration_gradient": {
+     "elements": 1008,
+     "pitch": 126,
+     "width": 126
+    }
+   },
+   "kernels": [
+    "frame_acceleration_gradient_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "iiwa14/float32/osc_inertia": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "osc_inertia",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "osc_inertia": {
+     "elements": 288,
+     "pitch": 36,
+     "width": 36
+    }
+   },
+   "kernels": [
+    "osc_inertia_kernel"
+   ],
+   "arena_kernels": [
+    "osc_inertia_kernel"
+   ]
+  },
+  "iiwa14/float32/end_effector_pose_runtime": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "end_effector_pose_runtime",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "eePose": {
+     "elements": 48,
+     "pitch": 6,
+     "width": 6
+    }
+   },
+   "kernels": [
+    "end_effector_pose_runtime_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "iiwa14/float32/end_effector_pose_gradient_runtime": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "end_effector_pose_gradient_runtime",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "eePoseGrad": {
+     "elements": 336,
+     "pitch": 42,
+     "width": 42
+    }
+   },
+   "kernels": [
+    "end_effector_pose_gradient_runtime_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "iiwa14/float32/dynamics_core": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "dynamics_core",
+   "cases": [
+    "pin/shared"
+   ],
+   "outputs": {
+    "Minv": {
+     "elements": 392,
+     "pitch": 49,
+     "width": 49
+    },
+    "c": {
+     "elements": 56,
+     "pitch": 7,
+     "width": 7
+    },
+    "qdd": {
+     "elements": 56,
+     "pitch": 7,
+     "width": 7
+    }
+   },
+   "kernels": [
+    "forward_dynamics_kernel",
+    "inverse_dynamics_kernel",
+    "minv_kernel"
+   ],
+   "arena_kernels": [
+    "forward_dynamics_kernel",
+    "minv_kernel"
+   ]
+  },
+  "iiwa14/float32/id_minv_fd": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "id_minv_fd",
+   "cases": [
+    "pin/shared"
+   ],
+   "outputs": {
+    "Minv": {
+     "elements": 392,
+     "pitch": 49,
+     "width": 49
+    },
+    "c": {
+     "elements": 56,
+     "pitch": 7,
+     "width": 7
+    },
+    "qdd": {
+     "elements": 56,
+     "pitch": 7,
+     "width": 7
+    }
+   },
+   "kernels": [
+    "forward_dynamics_kernel",
+    "inverse_dynamics_kernel",
+    "minv_kernel"
+   ],
+   "arena_kernels": [
+    "forward_dynamics_kernel",
+    "minv_kernel"
+   ]
+  },
+  "iiwa14/float32/id_and_id_gradient": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "id_and_id_gradient",
+   "cases": [
+    "pin/shared"
+   ],
+   "outputs": {
+    "c": {
+     "elements": 56,
+     "pitch": 7,
+     "width": 7
+    },
+    "dc_du": {
+     "elements": 784,
+     "pitch": 98,
+     "width": 98
+    }
+   },
+   "kernels": [
+    "inverse_dynamics_gradient_kernel",
+    "inverse_dynamics_kernel"
+   ],
+   "arena_kernels": [
+    "inverse_dynamics_gradient_kernel"
+   ]
+  },
+  "iiwa14/float32/fd_and_fd_gradient": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "fd_and_fd_gradient",
+   "cases": [
+    "pin/shared"
+   ],
+   "outputs": {
+    "df_du": {
+     "elements": 784,
+     "pitch": 98,
+     "width": 98
+    },
+    "qdd": {
+     "elements": 56,
+     "pitch": 7,
+     "width": 7
+    }
+   },
+   "kernels": [
+    "forward_dynamics_gradient_kernel",
+    "forward_dynamics_kernel"
+   ],
+   "arena_kernels": [
+    "forward_dynamics_gradient_kernel",
+    "forward_dynamics_kernel"
+   ]
+  },
+  "iiwa14/float32/dynamics_gradients": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "dynamics_gradients",
+   "cases": [
+    "pin/shared"
+   ],
+   "outputs": {
+    "dc_du": {
+     "elements": 784,
+     "pitch": 98,
+     "width": 98
+    },
+    "df_du": {
+     "elements": 784,
+     "pitch": 98,
+     "width": 98
+    }
+   },
+   "kernels": [
+    "forward_dynamics_gradient_kernel",
+    "inverse_dynamics_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "forward_dynamics_gradient_kernel",
+    "inverse_dynamics_gradient_kernel"
+   ]
+  },
+  "iiwa14/float32/all_dynamics": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "all_dynamics",
+   "cases": [
+    "pin/shared"
+   ],
+   "outputs": {
+    "M": {
+     "elements": 392,
+     "pitch": 49,
+     "width": 49
+    },
+    "Minv": {
+     "elements": 392,
+     "pitch": 49,
+     "width": 49
+    },
+    "c": {
+     "elements": 56,
+     "pitch": 7,
+     "width": 7
+    },
+    "dc_du": {
+     "elements": 784,
+     "pitch": 98,
+     "width": 98
+    },
+    "df_du": {
+     "elements": 784,
+     "pitch": 98,
+     "width": 98
+    },
+    "qdd": {
+     "elements": 56,
+     "pitch": 7,
+     "width": 7
+    }
+   },
+   "kernels": [
+    "aba_kernel",
+    "crba_kernel",
+    "forward_dynamics_gradient_kernel",
+    "forward_dynamics_kernel",
+    "inverse_dynamics_gradient_kernel",
+    "inverse_dynamics_kernel",
+    "minv_kernel"
+   ],
+   "arena_kernels": [
+    "aba_kernel",
+    "crba_kernel",
+    "forward_dynamics_gradient_kernel",
+    "forward_dynamics_kernel",
+    "inverse_dynamics_gradient_kernel",
+    "minv_kernel"
+   ]
+  },
+  "iiwa14/float32/dynamics_only": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "dynamics_only",
+   "cases": [
+    "pin/shared"
+   ],
+   "outputs": {
+    "M": {
+     "elements": 392,
+     "pitch": 49,
+     "width": 49
+    },
+    "Minv": {
+     "elements": 392,
+     "pitch": 49,
+     "width": 49
+    },
+    "c": {
+     "elements": 56,
+     "pitch": 7,
+     "width": 7
+    },
+    "dc_du": {
+     "elements": 784,
+     "pitch": 98,
+     "width": 98
+    },
+    "df_du": {
+     "elements": 784,
+     "pitch": 98,
+     "width": 98
+    },
+    "qdd": {
+     "elements": 56,
+     "pitch": 7,
+     "width": 7
+    }
+   },
+   "kernels": [
+    "aba_kernel",
+    "crba_kernel",
+    "forward_dynamics_gradient_kernel",
+    "forward_dynamics_kernel",
+    "inverse_dynamics_gradient_kernel",
+    "inverse_dynamics_kernel",
+    "minv_kernel"
+   ],
+   "arena_kernels": [
+    "aba_kernel",
+    "crba_kernel",
+    "forward_dynamics_gradient_kernel",
+    "forward_dynamics_kernel",
+    "inverse_dynamics_gradient_kernel",
+    "minv_kernel"
+   ]
+  },
+  "iiwa14/float32/kinematics_only": {
+   "robot": "iiwa14",
+   "dtype": "float32",
+   "operation": "kinematics_only",
+   "cases": [
+    "pin/shared"
+   ],
+   "outputs": {
+    "end_effector_pose": {
+     "elements": 48,
+     "pitch": 6,
+     "width": 6
+    },
+    "end_effector_pose_gradient": {
+     "elements": 336,
+     "pitch": 42,
+     "width": 42
+    },
+    "end_effector_pose_hessian": {
+     "elements": 2352,
+     "pitch": 294,
+     "width": 294
+    }
+   },
+   "kernels": [
+    "end_effector_pose_gradient_kernel",
+    "end_effector_pose_hessian_kernel",
+    "end_effector_pose_kernel"
+   ],
+   "arena_kernels": [
+    "end_effector_pose_gradient_kernel",
+    "end_effector_pose_hessian_kernel"
+   ]
+  },
+  "go2/float64/end_effector_pose": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "end_effector_pose",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "end_effector_pose": {
+     "elements": 192,
+     "pitch": 24,
+     "width": 24
+    }
+   },
+   "kernels": [
+    "end_effector_pose_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "go2/float64/end_effector_pose_gradient": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "end_effector_pose_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "end_effector_pose_gradient": {
+     "elements": 3456,
+     "pitch": 432,
+     "width": 432
+    }
+   },
+   "kernels": [
+    "end_effector_pose_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "end_effector_pose_gradient_kernel"
+   ]
+  },
+  "go2/float64/end_effector_pose_hessian": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "end_effector_pose_hessian",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "end_effector_pose_gradient": {
+     "elements": 3456,
+     "pitch": 432,
+     "width": 432
+    },
+    "end_effector_pose_hessian": {
+     "elements": 62208,
+     "pitch": 7776,
+     "width": 7776
+    }
+   },
+   "kernels": [
+    "end_effector_pose_hessian_kernel"
+   ],
+   "arena_kernels": [
+    "end_effector_pose_hessian_kernel"
+   ]
+  },
+  "go2/float64/inverse_dynamics": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "inverse_dynamics",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "c": {
+     "elements": 152,
+     "pitch": 19,
+     "width": 18
+    }
+   },
+   "kernels": [
+    "inverse_dynamics_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "go2/float64/inverse_dynamics_regressor": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "inverse_dynamics_regressor",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "Y": {
+     "elements": 18720,
+     "pitch": 2340,
+     "width": 2340
+    }
+   },
+   "kernels": [
+    "inverse_dynamics_regressor_kernel"
+   ],
+   "arena_kernels": [
+    "inverse_dynamics_regressor_kernel"
+   ]
+  },
+  "go2/float64/kinetic_energy_regressor": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "kinetic_energy_regressor",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "ke_regressor": {
+     "elements": 1040,
+     "pitch": 130,
+     "width": 130
+    }
+   },
+   "kernels": [
+    "kinetic_energy_regressor_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "go2/float64/potential_energy_regressor": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "potential_energy_regressor",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "pe_regressor": {
+     "elements": 1040,
+     "pitch": 130,
+     "width": 130
+    }
+   },
+   "kernels": [
+    "potential_energy_regressor_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "go2/float64/minv": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "minv",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "Minv": {
+     "elements": 2592,
+     "pitch": 324,
+     "width": 324
+    }
+   },
+   "kernels": [
+    "minv_kernel"
+   ],
+   "arena_kernels": [
+    "minv_kernel"
+   ]
+  },
+  "go2/float64/forward_dynamics": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "forward_dynamics",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "qdd": {
+     "elements": 152,
+     "pitch": 19,
+     "width": 18
+    }
+   },
+   "kernels": [
+    "forward_dynamics_kernel"
+   ],
+   "arena_kernels": [
+    "forward_dynamics_kernel"
+   ]
+  },
+  "go2/float64/forward_dynamics_parameter_gradient": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "forward_dynamics_parameter_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "dqdd_dpi": {
+     "elements": 18720,
+     "pitch": 2340,
+     "width": 2340
+    }
+   },
+   "kernels": [
+    "forward_dynamics_parameter_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "forward_dynamics_parameter_gradient_kernel"
+   ]
+  },
+  "go2/float64/inverse_dynamics_gradient": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "inverse_dynamics_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "dc_du": {
+     "elements": 5184,
+     "pitch": 648,
+     "width": 648
+    }
+   },
+   "kernels": [
+    "inverse_dynamics_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "inverse_dynamics_gradient_kernel"
+   ]
+  },
+  "go2/float64/inverse_dynamics_regressor_gradient": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "inverse_dynamics_regressor_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "dY_dx": {
+     "elements": 673920,
+     "pitch": 84240,
+     "width": 84240
+    }
+   },
+   "kernels": [
+    "inverse_dynamics_regressor_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "inverse_dynamics_regressor_gradient_kernel"
+   ]
+  },
+  "go2/float64/forward_dynamics_gradient": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "forward_dynamics_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "df_du": {
+     "elements": 5184,
+     "pitch": 648,
+     "width": 648
+    }
+   },
+   "kernels": [
+    "forward_dynamics_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "forward_dynamics_gradient_kernel"
+   ]
+  },
+  "go2/float64/f_ext_gradient": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "f_ext_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "dqdd_dfext": {
+     "elements": 11232,
+     "pitch": 1404,
+     "width": 1404
+    },
+    "dtau_dfext": {
+     "elements": 11232,
+     "pitch": 1404,
+     "width": 1404
+    }
+   },
+   "kernels": [
+    "f_ext_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "f_ext_gradient_kernel"
+   ]
+  },
+  "go2/float64/f_ext_gradient_dq": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "f_ext_gradient_dq",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "f_ext_gradient_dq": {
+     "elements": 202176,
+     "pitch": 25272,
+     "width": 25272
+    }
+   },
+   "kernels": [
+    "f_ext_gradient_dq_kernel"
+   ],
+   "arena_kernels": [
+    "f_ext_gradient_dq_kernel"
+   ]
+  },
+  "go2/float64/aba": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "aba",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "qdd": {
+     "elements": 152,
+     "pitch": 19,
+     "width": 18
+    }
+   },
+   "kernels": [
+    "aba_kernel"
+   ],
+   "arena_kernels": [
+    "aba_kernel"
+   ]
+  },
+  "go2/float64/crba": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "crba",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "M": {
+     "elements": 2592,
+     "pitch": 324,
+     "width": 324
+    }
+   },
+   "kernels": [
+    "crba_kernel"
+   ],
+   "arena_kernels": [
+    "crba_kernel"
+   ]
+  },
+  "go2/float64/integrator": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "integrator",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "x_kp1": {
+     "elements": 296,
+     "pitch": 37,
+     "width": 37
+    }
+   },
+   "kernels": [
+    "integrator_kernel"
+   ],
+   "arena_kernels": [
+    "integrator_kernel"
+   ]
+  },
+  "go2/float64/integrator_gradient": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "integrator_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "dAB": {
+     "elements": 17328,
+     "pitch": 1944,
+     "width": 1944
+    }
+   },
+   "kernels": [
+    "integrator_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "integrator_gradient_kernel"
+   ]
+  },
+  "go2/float64/integrator_with_gradient": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "integrator_with_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "dAB": {
+     "elements": 17328,
+     "pitch": 1944,
+     "width": 1944
+    },
+    "x_kp1": {
+     "elements": 296,
+     "pitch": 37,
+     "width": 37
+    }
+   },
+   "kernels": [
+    "integrator_with_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "integrator_with_gradient_kernel"
+   ]
+  },
+  "go2/float64/idsva_so_world_frame": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "idsva_so_world_frame",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "idsva_so": {
+     "elements": 186624,
+     "pitch": 23328,
+     "width": 23328
+    }
+   },
+   "kernels": [
+    "idsva_so_world_frame_kernel"
+   ],
+   "arena_kernels": [
+    "idsva_so_world_frame_kernel"
+   ]
+  },
+  "go2/float64/idsva_so": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "idsva_so",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "idsva_so": {
+     "elements": 186624,
+     "pitch": 23328,
+     "width": 23328
+    }
+   },
+   "kernels": [
+    "idsva_so_world_frame_kernel"
+   ],
+   "arena_kernels": [
+    "idsva_so_world_frame_kernel"
+   ]
+  },
+  "go2/float64/fdsva_so": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "fdsva_so",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "df2": {
+     "elements": 186624,
+     "pitch": 23328,
+     "width": 23328
+    }
+   },
+   "kernels": [
+    "fdsva_so_kernel"
+   ],
+   "arena_kernels": [
+    "fdsva_so_kernel"
+   ]
+  },
+  "go2/float64/generalized_gravity": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "generalized_gravity",
+   "cases": [
+    "pin/shared",
+    "mjx/shared"
+   ],
+   "outputs": {
+    "c": {
+     "elements": 144,
+     "pitch": 18,
+     "width": 18
+    }
+   },
+   "kernels": [
+    "generalized_gravity_kernel"
+   ],
+   "arena_kernels": [
+    "generalized_gravity_kernel"
+   ]
+  },
+  "go2/float64/nonlinear_effects": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "nonlinear_effects",
+   "cases": [
+    "pin/shared",
+    "mjx/shared"
+   ],
+   "outputs": {
+    "c": {
+     "elements": 144,
+     "pitch": 18,
+     "width": 18
+    }
+   },
+   "kernels": [
+    "nonlinear_effects_kernel"
+   ],
+   "arena_kernels": [
+    "nonlinear_effects_kernel"
+   ]
+  },
+  "go2/float64/com": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "com",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "com": {
+     "elements": 456,
+     "pitch": 57,
+     "width": 57
+    }
+   },
+   "kernels": [
+    "com_kernel"
+   ],
+   "arena_kernels": [
+    "com_kernel"
+   ]
+  },
+  "go2/float64/ccrba": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "ccrba",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "ccrba": {
+     "elements": 912,
+     "pitch": 114,
+     "width": 114
+    }
+   },
+   "kernels": [
+    "ccrba_kernel"
+   ],
+   "arena_kernels": [
+    "ccrba_kernel"
+   ]
+  },
+  "go2/float64/energy": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "energy",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "energy": {
+     "elements": 24,
+     "pitch": 3,
+     "width": 3
+    }
+   },
+   "kernels": [
+    "energy_kernel"
+   ],
+   "arena_kernels": [
+    "energy_kernel"
+   ]
+  },
+  "go2/float64/cmm_time_variation": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "cmm_time_variation",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "cmm_time_variation": {
+     "elements": 864,
+     "pitch": 108,
+     "width": 108
+    }
+   },
+   "kernels": [
+    "cmm_time_variation_kernel"
+   ],
+   "arena_kernels": [
+    "cmm_time_variation_kernel"
+   ]
+  },
+  "go2/float64/dccrba": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "dccrba",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "dccrba": {
+     "elements": 15552,
+     "pitch": 1944,
+     "width": 1944
+    }
+   },
+   "kernels": [
+    "dccrba_kernel"
+   ],
+   "arena_kernels": [
+    "dccrba_kernel"
+   ]
+  },
+  "go2/float64/coriolis_matrix": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "coriolis_matrix",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "coriolis": {
+     "elements": 2592,
+     "pitch": 324,
+     "width": 324
+    }
+   },
+   "kernels": [
+    "coriolis_matrix_kernel"
+   ],
+   "arena_kernels": [
+    "coriolis_matrix_kernel"
+   ]
+  },
+  "go2/float64/frame_jacobian": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "frame_jacobian",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "frame_jacobian": {
+     "elements": 864,
+     "pitch": 108,
+     "width": 108
+    }
+   },
+   "kernels": [
+    "frame_jacobian_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "go2/float64/frame_jacobian_dot": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "frame_jacobian_dot",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "frame_jacobian_dot": {
+     "elements": 864,
+     "pitch": 108,
+     "width": 108
+    }
+   },
+   "kernels": [
+    "frame_jacobian_dot_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "go2/float64/frame_velocity": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "frame_velocity",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "frame_velocity": {
+     "elements": 48,
+     "pitch": 6,
+     "width": 6
+    }
+   },
+   "kernels": [
+    "frame_velocity_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "go2/float64/frame_acceleration": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "frame_acceleration",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "frame_acceleration": {
+     "elements": 48,
+     "pitch": 6,
+     "width": 6
+    }
+   },
+   "kernels": [
+    "frame_acceleration_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "go2/float64/frame_velocity_gradient": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "frame_velocity_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "frame_velocity_gradient": {
+     "elements": 1728,
+     "pitch": 216,
+     "width": 216
+    }
+   },
+   "kernels": [
+    "frame_velocity_gradient_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "go2/float64/frame_acceleration_gradient": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "frame_acceleration_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "frame_acceleration_gradient": {
+     "elements": 2592,
+     "pitch": 324,
+     "width": 324
+    }
+   },
+   "kernels": [
+    "frame_acceleration_gradient_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "go2/float64/osc_inertia": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "osc_inertia",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "osc_inertia": {
+     "elements": 288,
+     "pitch": 36,
+     "width": 36
+    }
+   },
+   "kernels": [
+    "osc_inertia_kernel"
+   ],
+   "arena_kernels": [
+    "osc_inertia_kernel"
+   ]
+  },
+  "go2/float64/end_effector_pose_runtime": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "end_effector_pose_runtime",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "eePose": {
+     "elements": 48,
+     "pitch": 6,
+     "width": 6
+    }
+   },
+   "kernels": [
+    "end_effector_pose_runtime_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "go2/float64/end_effector_pose_gradient_runtime": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "end_effector_pose_gradient_runtime",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "eePoseGrad": {
+     "elements": 864,
+     "pitch": 108,
+     "width": 108
+    }
+   },
+   "kernels": [
+    "end_effector_pose_gradient_runtime_kernel"
+   ],
+   "arena_kernels": []
+  },
+  "go2/float64/dynamics_core": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "dynamics_core",
+   "cases": [
+    "pin/shared"
+   ],
+   "outputs": {
+    "Minv": {
+     "elements": 2592,
+     "pitch": 324,
+     "width": 324
+    },
+    "c": {
+     "elements": 152,
+     "pitch": 19,
+     "width": 18
+    },
+    "qdd": {
+     "elements": 152,
+     "pitch": 19,
+     "width": 18
+    }
+   },
+   "kernels": [
+    "forward_dynamics_kernel",
+    "inverse_dynamics_kernel",
+    "minv_kernel"
+   ],
+   "arena_kernels": [
+    "forward_dynamics_kernel",
+    "minv_kernel"
+   ]
+  },
+  "go2/float64/id_minv_fd": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "id_minv_fd",
+   "cases": [
+    "pin/shared"
+   ],
+   "outputs": {
+    "Minv": {
+     "elements": 2592,
+     "pitch": 324,
+     "width": 324
+    },
+    "c": {
+     "elements": 152,
+     "pitch": 19,
+     "width": 18
+    },
+    "qdd": {
+     "elements": 152,
+     "pitch": 19,
+     "width": 18
+    }
+   },
+   "kernels": [
+    "forward_dynamics_kernel",
+    "inverse_dynamics_kernel",
+    "minv_kernel"
+   ],
+   "arena_kernels": [
+    "forward_dynamics_kernel",
+    "minv_kernel"
+   ]
+  },
+  "go2/float64/id_and_id_gradient": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "id_and_id_gradient",
+   "cases": [
+    "pin/shared"
+   ],
+   "outputs": {
+    "c": {
+     "elements": 152,
+     "pitch": 19,
+     "width": 18
+    },
+    "dc_du": {
+     "elements": 5184,
+     "pitch": 648,
+     "width": 648
+    }
+   },
+   "kernels": [
+    "inverse_dynamics_gradient_kernel",
+    "inverse_dynamics_kernel"
+   ],
+   "arena_kernels": [
+    "inverse_dynamics_gradient_kernel"
+   ]
+  },
+  "go2/float64/fd_and_fd_gradient": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "fd_and_fd_gradient",
+   "cases": [
+    "pin/shared"
+   ],
+   "outputs": {
+    "df_du": {
+     "elements": 5184,
+     "pitch": 648,
+     "width": 648
+    },
+    "qdd": {
+     "elements": 152,
+     "pitch": 19,
+     "width": 18
+    }
+   },
+   "kernels": [
+    "forward_dynamics_gradient_kernel",
+    "forward_dynamics_kernel"
+   ],
+   "arena_kernels": [
+    "forward_dynamics_gradient_kernel",
+    "forward_dynamics_kernel"
+   ]
+  },
+  "go2/float64/dynamics_gradients": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "dynamics_gradients",
+   "cases": [
+    "pin/shared"
+   ],
+   "outputs": {
+    "dc_du": {
+     "elements": 5184,
+     "pitch": 648,
+     "width": 648
+    },
+    "df_du": {
+     "elements": 5184,
+     "pitch": 648,
+     "width": 648
+    }
+   },
+   "kernels": [
+    "forward_dynamics_gradient_kernel",
+    "inverse_dynamics_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "forward_dynamics_gradient_kernel",
+    "inverse_dynamics_gradient_kernel"
+   ]
+  },
+  "go2/float64/all_dynamics": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "all_dynamics",
+   "cases": [
+    "pin/shared"
+   ],
+   "outputs": {
+    "M": {
+     "elements": 2592,
+     "pitch": 324,
+     "width": 324
+    },
+    "Minv": {
+     "elements": 2592,
+     "pitch": 324,
+     "width": 324
+    },
+    "c": {
+     "elements": 152,
+     "pitch": 19,
+     "width": 18
+    },
+    "dc_du": {
+     "elements": 5184,
+     "pitch": 648,
+     "width": 648
+    },
+    "df_du": {
+     "elements": 5184,
+     "pitch": 648,
+     "width": 648
+    },
+    "qdd": {
+     "elements": 152,
+     "pitch": 19,
+     "width": 18
+    }
+   },
+   "kernels": [
+    "aba_kernel",
+    "crba_kernel",
+    "forward_dynamics_gradient_kernel",
+    "forward_dynamics_kernel",
+    "inverse_dynamics_gradient_kernel",
+    "inverse_dynamics_kernel",
+    "minv_kernel"
+   ],
+   "arena_kernels": [
+    "aba_kernel",
+    "crba_kernel",
+    "forward_dynamics_gradient_kernel",
+    "forward_dynamics_kernel",
+    "inverse_dynamics_gradient_kernel",
+    "minv_kernel"
+   ]
+  },
+  "go2/float64/dynamics_only": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "dynamics_only",
+   "cases": [
+    "pin/shared"
+   ],
+   "outputs": {
+    "M": {
+     "elements": 2592,
+     "pitch": 324,
+     "width": 324
+    },
+    "Minv": {
+     "elements": 2592,
+     "pitch": 324,
+     "width": 324
+    },
+    "c": {
+     "elements": 152,
+     "pitch": 19,
+     "width": 18
+    },
+    "dc_du": {
+     "elements": 5184,
+     "pitch": 648,
+     "width": 648
+    },
+    "df_du": {
+     "elements": 5184,
+     "pitch": 648,
+     "width": 648
+    },
+    "qdd": {
+     "elements": 152,
+     "pitch": 19,
+     "width": 18
+    }
+   },
+   "kernels": [
+    "aba_kernel",
+    "crba_kernel",
+    "forward_dynamics_gradient_kernel",
+    "forward_dynamics_kernel",
+    "inverse_dynamics_gradient_kernel",
+    "inverse_dynamics_kernel",
+    "minv_kernel"
+   ],
+   "arena_kernels": [
+    "aba_kernel",
+    "crba_kernel",
+    "forward_dynamics_gradient_kernel",
+    "forward_dynamics_kernel",
+    "inverse_dynamics_gradient_kernel",
+    "minv_kernel"
+   ]
+  },
+  "go2/float64/kinematics_only": {
+   "robot": "go2",
+   "dtype": "float64",
+   "operation": "kinematics_only",
+   "cases": [
+    "pin/shared"
+   ],
+   "outputs": {
+    "end_effector_pose": {
+     "elements": 192,
+     "pitch": 24,
+     "width": 24
+    },
+    "end_effector_pose_gradient": {
+     "elements": 3456,
+     "pitch": 432,
+     "width": 432
+    },
+    "end_effector_pose_hessian": {
+     "elements": 62208,
+     "pitch": 7776,
+     "width": 7776
+    }
+   },
+   "kernels": [
+    "end_effector_pose_gradient_kernel",
+    "end_effector_pose_hessian_kernel",
+    "end_effector_pose_kernel"
+   ],
+   "arena_kernels": [
+    "end_effector_pose_gradient_kernel",
+    "end_effector_pose_hessian_kernel"
+   ]
+  },
+  "g1/float32/aba": {
+   "robot": "g1",
+   "dtype": "float32",
+   "operation": "aba",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "qdd": {
+     "elements": 288,
+     "pitch": 36,
+     "width": 35
+    }
+   },
+   "kernels": [
+    "aba_kernel"
+   ],
+   "arena_kernels": [
+    "aba_kernel"
+   ]
+  },
+  "g1/float32/ccrba": {
+   "robot": "g1",
+   "dtype": "float32",
+   "operation": "ccrba",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "ccrba": {
+     "elements": 1728,
+     "pitch": 216,
+     "width": 216
+    }
+   },
+   "kernels": [
+    "ccrba_kernel"
+   ],
+   "arena_kernels": [
+    "ccrba_kernel"
+   ]
+  },
+  "g1/float32/cmm_time_variation": {
+   "robot": "g1",
+   "dtype": "float32",
+   "operation": "cmm_time_variation",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "cmm_time_variation": {
+     "elements": 1680,
+     "pitch": 210,
+     "width": 210
+    }
+   },
+   "kernels": [
+    "cmm_time_variation_kernel"
+   ],
+   "arena_kernels": [
+    "cmm_time_variation_kernel"
+   ]
+  },
+  "g1/float32/com": {
+   "robot": "g1",
+   "dtype": "float32",
+   "operation": "com",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "com": {
+     "elements": 864,
+     "pitch": 108,
+     "width": 108
+    }
+   },
+   "kernels": [
+    "com_kernel"
+   ],
+   "arena_kernels": [
+    "com_kernel"
+   ]
+  },
+  "g1/float32/coriolis_matrix": {
+   "robot": "g1",
+   "dtype": "float32",
+   "operation": "coriolis_matrix",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "coriolis": {
+     "elements": 9800,
+     "pitch": 1225,
+     "width": 1225
+    }
+   },
+   "kernels": [
+    "coriolis_matrix_kernel"
+   ],
+   "arena_kernels": [
+    "coriolis_matrix_kernel"
+   ]
+  },
+  "g1/float32/crba": {
+   "robot": "g1",
+   "dtype": "float32",
+   "operation": "crba",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "M": {
+     "elements": 9800,
+     "pitch": 1225,
+     "width": 1225
+    }
+   },
+   "kernels": [
+    "crba_kernel"
+   ],
+   "arena_kernels": [
+    "crba_kernel"
+   ]
+  },
+  "g1/float32/dccrba": {
+   "robot": "g1",
+   "dtype": "float32",
+   "operation": "dccrba",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "dccrba": {
+     "elements": 58800,
+     "pitch": 7350,
+     "width": 7350
+    }
+   },
+   "kernels": [
+    "dccrba_kernel"
+   ],
+   "arena_kernels": [
+    "dccrba_kernel"
+   ]
+  },
+  "g1/float32/end_effector_pose_gradient": {
+   "robot": "g1",
+   "dtype": "float32",
+   "operation": "end_effector_pose_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "end_effector_pose_gradient": {
+     "elements": 6720,
+     "pitch": 840,
+     "width": 840
+    }
+   },
+   "kernels": [
+    "end_effector_pose_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "end_effector_pose_gradient_kernel"
+   ]
+  },
+  "g1/float32/energy": {
+   "robot": "g1",
+   "dtype": "float32",
+   "operation": "energy",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "energy": {
+     "elements": 24,
+     "pitch": 3,
+     "width": 3
+    }
+   },
+   "kernels": [
+    "energy_kernel"
+   ],
+   "arena_kernels": [
+    "energy_kernel"
+   ]
+  },
+  "g1/float32/f_ext_gradient": {
+   "robot": "g1",
+   "dtype": "float32",
+   "operation": "f_ext_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "dqdd_dfext": {
+     "elements": 50400,
+     "pitch": 6300,
+     "width": 6300
+    },
+    "dtau_dfext": {
+     "elements": 50400,
+     "pitch": 6300,
+     "width": 6300
+    }
+   },
+   "kernels": [
+    "f_ext_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "f_ext_gradient_kernel"
+   ]
+  },
+  "g1/float32/forward_dynamics": {
+   "robot": "g1",
+   "dtype": "float32",
+   "operation": "forward_dynamics",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "qdd": {
+     "elements": 288,
+     "pitch": 36,
+     "width": 35
+    }
+   },
+   "kernels": [
+    "forward_dynamics_kernel"
+   ],
+   "arena_kernels": [
+    "forward_dynamics_kernel"
+   ]
+  },
+  "g1/float32/forward_dynamics_gradient": {
+   "robot": "g1",
+   "dtype": "float32",
+   "operation": "forward_dynamics_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "df_du": {
+     "elements": 19600,
+     "pitch": 2450,
+     "width": 2450
+    }
+   },
+   "kernels": [
+    "forward_dynamics_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "forward_dynamics_gradient_kernel"
+   ]
+  },
+  "g1/float32/forward_dynamics_parameter_gradient": {
+   "robot": "g1",
+   "dtype": "float32",
+   "operation": "forward_dynamics_parameter_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "dqdd_dpi": {
+     "elements": 84000,
+     "pitch": 10500,
+     "width": 10500
+    }
+   },
+   "kernels": [
+    "forward_dynamics_parameter_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "forward_dynamics_parameter_gradient_kernel"
+   ]
+  },
+  "g1/float32/integrator": {
+   "robot": "g1",
+   "dtype": "float32",
+   "operation": "integrator",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "x_kp1": {
+     "elements": 568,
+     "pitch": 71,
+     "width": 71
+    }
+   },
+   "kernels": [
+    "integrator_kernel"
+   ],
+   "arena_kernels": [
+    "integrator_kernel"
+   ]
+  },
+  "g1/float32/integrator_gradient": {
+   "robot": "g1",
+   "dtype": "float32",
+   "operation": "integrator_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "dAB": {
+     "elements": 62208,
+     "pitch": 7350,
+     "width": 7350
+    }
+   },
+   "kernels": [
+    "integrator_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "integrator_gradient_kernel"
+   ]
+  },
+  "g1/float32/integrator_with_gradient": {
+   "robot": "g1",
+   "dtype": "float32",
+   "operation": "integrator_with_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "dAB": {
+     "elements": 62208,
+     "pitch": 7350,
+     "width": 7350
+    },
+    "x_kp1": {
+     "elements": 568,
+     "pitch": 71,
+     "width": 71
+    }
+   },
+   "kernels": [
+    "integrator_with_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "integrator_with_gradient_kernel"
+   ]
+  },
+  "g1/float32/inverse_dynamics_gradient": {
+   "robot": "g1",
+   "dtype": "float32",
+   "operation": "inverse_dynamics_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "dc_du": {
+     "elements": 19600,
+     "pitch": 2450,
+     "width": 2450
+    }
+   },
+   "kernels": [
+    "inverse_dynamics_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "inverse_dynamics_gradient_kernel"
+   ]
+  },
+  "g1/float32/inverse_dynamics_regressor": {
+   "robot": "g1",
+   "dtype": "float32",
+   "operation": "inverse_dynamics_regressor",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "Y": {
+     "elements": 84000,
+     "pitch": 10500,
+     "width": 10500
+    }
+   },
+   "kernels": [
+    "inverse_dynamics_regressor_kernel"
+   ],
+   "arena_kernels": [
+    "inverse_dynamics_regressor_kernel"
+   ]
+  },
+  "g1/float32/inverse_dynamics_regressor_gradient": {
+   "robot": "g1",
+   "dtype": "float32",
+   "operation": "inverse_dynamics_regressor_gradient",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal"
+   ],
+   "outputs": {
+    "dY_dx": {
+     "elements": 5880000,
+     "pitch": 735000,
+     "width": 735000
+    }
+   },
+   "kernels": [
+    "inverse_dynamics_regressor_gradient_kernel"
+   ],
+   "arena_kernels": [
+    "inverse_dynamics_regressor_gradient_kernel"
+   ]
+  },
+  "g1/float32/minv": {
+   "robot": "g1",
+   "dtype": "float32",
+   "operation": "minv",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "Minv": {
+     "elements": 9800,
+     "pitch": 1225,
+     "width": 1225
+    }
+   },
+   "kernels": [
+    "minv_kernel"
+   ],
+   "arena_kernels": [
+    "minv_kernel"
+   ]
+  },
+  "g1/float32/osc_inertia": {
+   "robot": "g1",
+   "dtype": "float32",
+   "operation": "osc_inertia",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "osc_inertia": {
+     "elements": 288,
+     "pitch": 36,
+     "width": 36
+    }
+   },
+   "kernels": [
+    "osc_inertia_kernel"
+   ],
+   "arena_kernels": [
+    "osc_inertia_kernel"
+   ]
+  },
+  "g1/float32/idsva_so_world_frame": {
+   "robot": "g1",
+   "dtype": "float32",
+   "operation": "idsva_so_world_frame",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "idsva_so": {
+     "elements": 1372000,
+     "pitch": 171500,
+     "width": 171500
+    }
+   },
+   "kernels": [
+    "idsva_so_world_frame_kernel"
+   ],
+   "arena_kernels": [
+    "idsva_so_world_frame_kernel"
+   ]
+  },
+  "g1/float32/fdsva_so": {
+   "robot": "g1",
+   "dtype": "float32",
+   "operation": "fdsva_so",
+   "cases": [
+    "pin/shared",
+    "pin/lite",
+    "pin/minimal",
+    "mjx/shared",
+    "mjx/lite",
+    "mjx/minimal"
+   ],
+   "outputs": {
+    "df2": {
+     "elements": 1372000,
+     "pitch": 171500,
+     "width": 171500
+    }
+   },
+   "kernels": [
+    "fdsva_so_kernel"
+   ],
+   "arena_kernels": [
+    "fdsva_so_kernel"
+   ]
+  }
+ }
+}

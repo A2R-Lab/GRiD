@@ -10,7 +10,437 @@ Rigid Body Dynamics with Analytical Gradients*. That implementation is preserved
 in the archival [robot-acceleration/GRiD](https://github.com/robot-acceleration/GRiD)
 repository. Everything below describes the packaged A2R-Lab releases.
 
-## Unreleased
+## [0.7.8] — 2026-12-31
+
+**0.7.7 users should rebuild and recompute affected results.** Some calls
+could write outside their reserved memory. They could raise a CUDA error or
+silently affect that result or a later one in the same process. There is no
+reliable after-the-fact check. Rebuild registered robots, prepared artifacts
+and standalone headers with 0.7.8. Restart processes that loaded the old code.
+
+The first three rows come from comparing the reservations in generated
+headers with the space the kernels lay out. For the next two rows, CPU
+tests with guard regions also reproduced overwrites on smaller models.
+A device may refuse a launch before any write occurs.
+
+| Configuration | Calls to check |
+|---|---|
+| Floating g1, float64 | `plant_step` |
+| Fixed or floating h1_2, float64 | `plant_step`, `com_cost` |
+| Fixed or floating h2_plus, float32 or float64 | `plant_step`, `com_cost`, also `ee_pos_cost` in float64 |
+| `runtime_transform=True`, including h2_plus | `osc_inertia` at every tier, plus `idsva_so` and `fdsva_so` when scratch spills to workspace. On fixed Go2 in float64, `idsva_so` also wrote 528 bytes past an internal buffer. |
+| Fewer workspace slots than states, when integration scratch uses workspace | `integrator_gradient` and `integrator_with_gradient`, even at the shared tier on floating Go2 in float64 |
+| Large g1 batches | Address overflow can start at 2,783 states for the plant step Hessian, 2,922 for the regressor gradient, 9,741 for the force gradient and 12,523 for second derivatives. |
+
+**Other silent errors to recheck after upgrading**
+
+* Floating `g1` and `h2_plus` MuJoCo inverse dynamics gradients,
+  including automatic differentiation of inverse dynamics. The problem
+  can also affect other robots that place this scratch in workspace.
+* MuJoCo `frame_velocity_gradient` and `frame_acceleration_gradient`
+  on floating bases in 0.7.1 through 0.7.7.
+* `contact_fext` and `tool_fext` when there were fewer workspace slots
+  than states. Later states could retain old forces.
+* On `g1`, the plant step Hessian from 2,783 states, regressor gradient
+  from 2,922, force gradient from 9,741 and second derivatives from 12,523.
+  An address calculation could overflow.
+* `fk_batched` after an invalid launch, including requests above 1,024
+  threads. It could return the previous poses.
+
+**Reopening and replay.** A retained exception from a failed load calculation
+no longer keeps an updated default model alive after last close. PyTorch
+graph calls reject reordered capture buffers and views. Clone those inputs
+first. Replay copies do not retain autograd history.
+
+**Historical performance observation.** On an RTX 5090, the a8 candidate
+took 4.1% longer than 0.7.7 for Go2 FP64 contact force mapping at 1,024
+states with 256 threads forced. This observation applies only to that
+configuration and build.
+
+**Framework contexts.** Compiled JAX calls now refuse a closed context.
+Trace a fresh function with the current handle after last close or an
+arena reset. Recompute calls made after the last owner closed, which could silently use
+the original model. JAX and PyTorch dispatch to a concrete context and
+retain framework storage until the runtime releases it.
+
+**Concurrent NumPy calls.** In 0.7.1 through 0.7.7, calls overlapping
+`forward_dynamics_armature_gradient` could return another thread's result.
+Recompute both calls, including ordinary `forward_dynamics`, and world-load
+gradients taken during a model update. Native waits now release the
+interpreter lock. World-load compositions reject a model change before
+publishing a result. Pause submissions while updating parameters.
+Closing a handle through another name for the same loaded library now
+preserves its siblings' model state. If opening a handle reports that
+the runtime is closing, retry after the last owner finishes closing.
+
+A smaller workspace can result from low free device memory, a
+`GRID_WORKSPACE_TIMESTEP_SLOTS` setting or a `workspace_slots` argument.
+With corrected reservations some calls exceed device limits. For example,
+on h2_plus in float64 both `plant_step` and `integrator` exceed 101,376 bytes
+per block. Fixed h1_2 in float64 conservatively requests 138,080 bytes for
+`plant_step` and is refused at that limit. Use `integrator` for that
+state update. Changing the batch size or thread count cannot shrink a
+per-block reservation.
+
+**Python callers.** PyTorch host compositions now return the robot's dtype
+on the first tensor's device. This prevents truncation with integer inputs
+and extra rounding with mixed precision. Pass constant `dt`, `gravity` and
+`point` values where differentiation through them is unsupported. PyTorch
+now rejects live gradients there. Under a world load, pass velocities,
+controls and loads as tensors. Passing a list or tuple of tensors that
+carry gradients raises `NotImplementedError`. Use `torch.stack` to combine tensors before
+the call. Recheck gradients from earlier versions if those inputs depended
+on a variable you differentiated. For float64 JAX
+handles, enable x64 before registering or reloading the robot and keep it
+enabled during use, including for `armature_regressor` and pullbacks.
+Calling a float64 handle with x64 disabled raises `RuntimeError`.
+A batch of states requires one control row per state. Calls that silently
+broadcast a single control row or a single joint value under a shared
+world load now raise an error.
+
+**Other results to recheck on upgrade**
+
+- Recompute `joint_velocity_barrier` values from 0.5.0 through 0.7.7.
+  They used the wrong entries. Its gradient and Hessian were unaffected.
+- On floating MuJoCo handles, `fk_batched`,
+  `forward_dynamics_parameter_gradient`, `inverse_dynamics_wrt_params`
+  and `forward_dynamics_wrt_params` now honor the convention. Pass MuJoCo
+  coordinates and remove any manual conversion.
+- With `runtime_joint_dynamics=True`, damping and friction updates now
+  apply to every velocity slot, including ones that started at zero.
+- If a previously accepted URDF now raises `URDFParseError`, repair the
+  model and check for joints missing from the earlier build. On mimic
+  models, joint IDs include mimic joints. Earlier bounds checks could
+  reject valid IDs and accept invalid ones. Check IDs against the rebuilt
+  model before reusing saved calls.
+- `set_transform_params` validates six entries per body, even when the
+  configuration has a different width. Updates affect dynamics. End-effector
+  kinematics still use the original geometry.
+- PyTorch and JAX reject second differentiation where it would silently
+  give the wrong derivative. See the [differentiation guide](docs/source/user_guide/python/differentiation.rst).
+
+**Known float32 limits.** Rounding can affect `fdsva_so` and the step
+Hessian even on ordinary states. At low torque even first-order `forward_dynamics_gradient` can exceed the bound on floating robots. Near singular poses, `osc_inertia` can lose all
+useful digits. See the [measured limits](docs/source/api_reference/cuda_support_status.rst#known-limits)
+before relying on these quantities. Treat floating `h2_plus` as experimental in
+float32. In a CPU replay, the velocity derivative of `forward_dynamics`
+reached 1.4 times the strict bound in one of 16 states. GPU accuracy for
+this case remains unverified.
+
+**Scope of testing.** GPU checks used an RTX 5090, CUDA 13.2 and Python
+3.12. The older Orin receipt covers 0.7.0. A clean checker report alone
+does not establish coverage of every GRiD kernel in JAX or PyTorch.
+HJCD-IK checks used freshly compiled solvers for Fetch, Panda and iiwa14.
+The bundled solver and GATO were outside that check.
+
+**Model lifetime.** A saved exception from a rejected NumPy operation,
+failed graph capture or invalid replay input could keep a modified default
+model alive after the last handle and graph were released. Those paths
+now release temporary references. Live graphs and pinned arrays still
+retain their default model.
+
+**Generated code.** Non-exiting C++ wrappers keep errors per host thread
+and stop before copying results back after a failed input transfer,
+launch or kernel synchronization.
+Call `grid_consume_last_error()` on the calling thread after each wrapper
+call to check the first error since the last read. The internal
+`idsva_so_body_frame_inner` helper no longer takes a separate fourth
+template argument for the backward totals. Its scratch must stay together.
+Small floating models now reserve space for all matrices in the MuJoCo
+forward-dynamics Hessian conversion.
+
+**Migrating force inputs.** With `output_convention="mujoco"`, `tool_fext`
+and `contact_fext` now take MuJoCo positions and return world-frame
+`xfrc_applied` rows at the centres of mass. Build with `inverse_dynamics`
+as well as the appropriate tool or contact option. If you converted the
+old link-frame result explicitly, remove that conversion. Leaving it in
+place can silently apply the wrong load.
+
+```python
+# 0.7.7 workaround with an attached tool and a MuJoCo handle
+rows = h.tool_fext(q_standard, wrench)
+a = h.forward_dynamics(qpos, qvel, u, f_ext=rows, wrench_convention="grid_link_origin")
+
+# 0.7.8 with the same tool and handle convention
+rows = h.tool_fext(qpos, wrench)
+a = h.forward_dynamics(qpos, qvel, u, f_ext=rows)
+```
+
+Remove any `link_wrench_to_xfrc` around those outputs too. Recompute rows
+at each new position. A position derivative holds the supplied rows fixed in
+their own frame, so derivatives can differ between conventions even when
+the applied forces agree at that position. Existing callers supplying their
+own link-frame loads can still specify `wrench_convention="grid_link_origin"`.
+
+For frame methods, omit `target_jid` or use `None` for the generated
+default. An explicit `target_jid=-1` now raises an error.
+
+- Fixed a crash in `inverse_dynamics_gradient` and `forward_dynamics_gradient`
+  for floating robots with very few bodies at `TIER_MINIMAL`. A loop over bodies
+  ran five steps too far and read past shared memory. It is reproduced with one
+  and two bodies. Regenerate headers and rebuild.
+- Fixed repeated error reports in builds with `GRID_GPUERRCHK_NO_EXIT`, which
+  the Python bindings use. After one failed launch or copy, every later call on
+  that thread reported the same error again. Default C++ builds exit at the
+  first error and are not affected. A failed upload or reset of `f_ext` is now
+  reported by the call it belongs to, not by the next one. Regenerate headers
+  and rebuild.
+
+- Fixed `fk_batched` with more than 1024 threads per block, set through
+  `set_threads_per_block`. The GPU refused the launch and the call returned the
+  previous call's poses with no error; later NumPy calls on that thread then
+  raised. Default settings were correct. The launcher, `ee_pose_fk_batched` in
+  C++, now limits the count to what the kernel allows and checks the launch,
+  like the other launchers. Versions 0.5.0 to 0.7.7 have the unchecked launch.
+  **Behaviour change:** in a default C++ build a refused launch now prints the
+  error and exits the process; with `GRID_GPUERRCHK_NO_EXIT` it is recorded for
+  `grid_consume_last_error()`. As in the other launchers, a CUDA error left
+  pending by other code on the same thread also trips the check. Regenerate
+  headers and rebuild.
+- Fixed C++ wrappers that accepted `MUJOCO_OUTPUT=true` on a floating base and
+  returned Pinocchio-convention numbers. Now each one either converts or does
+  not compile, and the error names the call to use. `inverse_dynamics` and
+  `inverse_dynamics_gradient` need `USE_QDD_FLAG=true` with the acceleration in
+  `h_qdd`; zeros there mean a zero `qacc`. `forward_dynamics_gradient` needs
+  `USE_QDD_MINV_FLAG=false`. Most `*_single_timing` wrappers, and every wrapper
+  of a robot with a ball joint, refuse the flag. The timing kernels of the two
+  gradients now convert their inputs too. Python calls only use the forms that
+  convert. Regenerate headers and rebuild.
+- **C++ template order of the host wrappers (behaviour change).** Every host
+  wrapper now takes `MUJOCO_OUTPUT` between `KIND` and `RESOURCE_TIER`, on every
+  robot: `wrapper<T, ..., KIND, MUJOCO_OUTPUT, RESOURCE_TIER>`. Through 0.7.7 a
+  wrapper without MuJoCo kernels left the flag out. That was every wrapper of a
+  fixed base. On a floating base it was `f_ext_gradient`, `f_ext_gradient_dq`,
+  `inverse_dynamics_regressor_gradient`, `forward_dynamics_armature_gradient`
+  and the multi-target positions; also `inverse_dynamics_gradient`,
+  `forward_dynamics_gradient`, `idsva_so` and `fdsva_so` for a robot with a
+  mimic joint or a skew joint axis, and `inverse_dynamics_gradient` for one with
+  a ball joint. On those, `wrapper<..., KIND, true>` set `RESOURCE_TIER` to 1
+  and returned Pinocchio-convention numbers from `TIER_LITE` with no error. Now
+  the flag does not compile where no kernel converts, and the error names the
+  wrapper. On a fixed base without a ball joint it is accepted and changes
+  nothing, as `output_convention="mujoco"` does in Python. An integer in the
+  flag's place and a Boolean in the tier's place no longer compile, and a tier
+  must be an `int`. **Migration:** a call that passes a tier to one of those
+  wrappers adds `false` before it: `wrapper<..., KIND, tier>` becomes
+  `wrapper<..., KIND, false, tier>`. Python calls are unaffected. Regenerate
+  headers and rebuild. `ee_pose_fk_batched<T, USE_WARP, MUJOCO_OUTPUT>` has no
+  `KIND` and no tier; it now has the flag on a fixed base too, where it changes
+  nothing.
+- **Kernels launched directly (behaviour change).** A `*_kernel` template
+  instantiated with `MUJOCO_OUTPUT=true` now returns the MuJoCo convention or
+  does not compile. Through 0.7.7 the overloads without `qdd`, most
+  `_single_timing` kernels, the gradient and second-order kernels of a robot
+  with a mimic joint, and every kernel of a robot with a ball joint accepted the
+  flag and returned the Pinocchio convention, or a conversion of the root only.
+  The error is the first statement of the kernel and names the launch to use.
+  `init_grid_kernel_attrs` registers only the MuJoCo kernels that convert on the
+  robot. The kernel order is not the host order: most kernels are
+  `kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>`. The `grid_plant` kernels and
+  `ee_pose_fk_batched_kernel` have their own orders and now check the type of
+  both arguments: `momentum_cost_kernel<T, grid::TIER_LITE>` used to be the
+  MuJoCo convention at the default tier and no longer compiles. In the other
+  kernels a Boolean in the tier's place still compiles (`kernel<T, true>` is
+  `TIER_LITE` with the Pinocchio convention); write the arguments in the
+  kernel's order. No kernel's device code changes. Regenerate headers and
+  rebuild.
+- **Compiled robots and prepared consumer artifacts from 0.7.7 and earlier are
+  refused and need one rebuild.** They keep the code they were compiled with,
+  including the integrator gradient and force map defects fixed below, and GRiD
+  cannot tell from a binary whether it uses them. `load_artifact` raises
+  `ArtifactIncompatibleError` and `get_robot` raises `StaleRobotError` before
+  anything is loaded. Call `register_robot` again, or rebuild the artifact from
+  its original inputs, then restart every process that loaded the old build.
+  Nothing in the store is deleted. Private 0.7.8 builds made before
+  `workspace-slots-5` also need a rebuild. Non-exiting C++ builds of 0.7.7 and
+  earlier private candidates could copy stale results after a failed launch.
+  Some private builds also suppressed a later successful call after an unread error.
+
+  - Without a compiler, build the store with 0.7.8 on another machine for the
+    same GPU architecture, copy the whole directory over, then upgrade.
+  - If others still use 0.7.7 with the same store, give 0.7.8 its own
+    (`cache_dir=` or `GRID_RBD_CACHE_DIR`), or copy the store first. A rebuild
+    points the name at the new build, which 0.7.7 then refuses. To go back,
+    use 0.7.7 with its own store or the copy.
+
+- A consumer store written by 0.6.0 can be rebuilt in place. Since 0.7.0 the
+  build failed on the old `manifest.json`, possibly after compiling everything.
+  The first build now keeps that file as `manifest.schema-1.json` and starts a
+  new one. Old entries stay where they are and are still refused. A manifest
+  that is damaged or from a newer version stops the build before it compiles.
+
+- `get_robot` and `register_robot` check the compiled library before loading
+  it. A `robot.so` that was cut short or copied from another build could crash
+  the process or return wrong numbers. `get_robot` now raises `StaleRobotError`
+  and `register_robot` rebuilds. Each lookup reads the library once, about 3 to
+  5 MB for a typical robot and 41 MB for the largest build we have.
+
+- `get_robot`, `build_plan` and `register_robot` refuse a library and
+  `meta.json` copied together from another store entry. Before, the two agreed
+  with each other and could load under the wrong robot name. `meta.json` now
+  names the content key of its entry, and a lookup by name compares
+  `manifest.json` with the entry. A store moved or copied as a whole directory
+  is accepted as before, and one build can still be registered under several
+  names. Entries written by a development build of 0.7.8 are refused once;
+  `register_robot` relinks them from the cached objects.
+
+- `load_artifact` and `build_artifact` do the same for prepared consumer
+  artifacts. A complete entry copied from another robot or build is refused on
+  load, planned as stale and replaced by an ordinary `build_artifact`; before,
+  it loaded under the wrong name and an ordinary build reused it. Consumer
+  entries written by a development build of 0.7.8 are refused once, and an
+  ordinary `build_artifact` replaces them: it links again from the cached
+  objects where the generated header is unchanged and compiles again where it
+  is not. A build holds the consumer's lock from publication to
+  registration, so a named load during a rebuild in place waits instead of
+  failing.
+
+- `ConsumerArtifact.compiled` is true when nvcc only linked, for example to
+  replace a missing library from cached objects. It was false before, although
+  it is documented as "nvcc ran in this call".
+
+- A closed handle can no longer create a fresh context, including after an
+  explicit context reports an error during teardown. Open a new handle first.
+- PyTorch graph calls check every input's shape, dtype and device before
+  copying. A mismatched input raises `ValueError` instead of broadcasting
+  or casting into the fixed replay buffers.
+
+- Clearer messages. A closed handle raises `RuntimeError: Cannot use a closed
+  robot handle` on NumPy, JAX and PyTorch. It used to raise `AttributeError:
+  'NoneType' object has no attribute ...`; code that caught `AttributeError` for
+  this case must catch `RuntimeError`. When context creation cannot allocate
+  device memory, the NumPy error says so and points to the `grid_rbd context
+  create:` line on stderr, instead of naming a kernel sync. The hint after a
+  refused launch names `set_threads_per_block(n)`; `set_threads_for` was never a
+  public method. The build notice gives the path of `robot.build.log` while the
+  build runs. `load_robot` explains a missing URDF file as `register_robot`
+  does. A wrong `ee_joint_names` entry is reported under that name, not as a
+  cost frame. A launch that the GPU refuses is explained for what it is: error 2
+  from a NumPy call names both stages, context creation and the kernel launch,
+  with the stderr line that tells them apart, and says that the block size does
+  not change what a launch reserves. A shared-memory request above the device
+  limit reports the request and device capacity when available. `plant_step_gradient`
+  (`rc=209`) no longer suggests a thread count or a tier, which its kernel does
+  not have, and suggests `integrator_gradient` if its tier fits. The pose Hessian's refusal prints
+  the request, the header's target and the device limit on one line and no
+  longer suggests a deeper fallback that does not exist.
+
+- Fixed direct C++ cost accumulation with MuJoCo output. Raw state,
+  end-effector position and center-of-mass costs now rotate only the new
+  derivatives. Previously even zero weights could rotate earlier terms.
+  The optional end-effector eigenvalue floor now applies to the new term
+  alone in both conventions. Regenerate headers and rebuild to pick up the fix.
+
+- Fixed `handle.mujoco.inverse_dynamics_gradient` on floating `g1` and
+  `h2_plus`. With the shipped launch profiles, NumPy, Torch and JAX returned a
+  gradient that was wrong by about ten times its largest entry, without an
+  error. Torch and JAX gradients of `handle.mujoco.inverse_dynamics` were wrong
+  for the same reason. The mass matrix in that kernel got a null scratch pointer
+  whenever the scratch is in the workspace instead of shared memory. That
+  depends on the robot, the tier and the precision, so a large robot of your own
+  can be affected at the default tier too. In C++, with `MUJOCO_OUTPUT=true`,
+  `TIER_MINIMAL` was wrong on every floating robot. In `float`, `TIER_LITE` was
+  also wrong on `g1`, and every tier on `h2_plus`. In `double`, every tier was
+  wrong on `g1` and `TIER_LITE` on `baxter`; `fetch` at `TIER_LITE` stopped with
+  an illegal memory access. Versions 0.5.0 to 0.7.7 are affected.
+  On 0.7.7 the same call with an all-zero `f_ext` is right, if the robot was
+  built with `crba` and `inverse_dynamics`. Regenerate headers, and register
+  the robot again.
+
+- Fixed `frame_velocity_gradient` and `frame_acceleration_gradient` with MuJoCo
+  output on a floating base, in C++, NumPy, Torch and JAX. The `d/dq` block of
+  both, and the `d/dqd` block of the acceleration, were not the derivative with
+  `qvel` and `qacc` held fixed. The error could be as large as the block itself.
+  `d/dqdd` and Pinocchio output were right. Versions 0.7.1 to 0.7.7 are
+  affected. Regenerate headers, and register the robot again.
+
+- Generated cost Hessians evaluate both triangles of weighted Jacobian
+  products in the same order. This removes roundoff skew that could reject
+  a valid floating-base state cost. Regenerate headers and rebuild cached
+  artifacts to pick up the change. Expect last-bit differences on fixed arms
+  too. Check the generated tangent-state marker before relying on symmetry.
+
+- Updated the bundled GLASS headers to `5313b4b` for the opt-in
+  `glass::pcg_checked` solver. Generated plant code now compiles when a
+  consumer includes the top-level `glass.cuh` before a vendored `grid.cuh`.
+
+- Fixed `forward_dynamics_gradient` with `USE_QDD_MINV_FLAG`, the C++ option
+  that takes the acceleration and inverse mass matrix from the caller. On a
+  floating base the kernel stepped through the matrices with too large a
+  stride. Every state after the first read values from the wrong place, and
+  the last states of a full batch also read past the end of the buffer, so
+  their gradients were wrong. At a tier that spills the matrix to the workspace, the
+  kernel copied the input through an unset pointer. Versions 0.5.0 to 0.7.7
+  have both errors. The Python handles do not use this option. Regenerate
+  headers and rebuild.
+
+- Fixed the `*_single_timing` kernels, which are only used for benchmarking.
+  They read and wrote a fixed 1,024 element window of the output, past the end
+  of a small buffer, read values they had never written and could overflow to
+  NaN. Some returned a result with a few overwritten entries. Batched kernels
+  are unchanged. Regenerate headers, rebuild benchmarks and measure single-call
+  times again.
+
+- Sized the optional armature gradient output in 64 bits. Past 2,115,748
+  states on g1 the 32-bit product overflowed, and the requested buffer could
+  be far too small. Only builds that select
+  `forward_dynamics_armature_gradient` are affected.
+
+- Fixed memory corruption in `integrator_gradient` and
+  `integrator_with_gradient` when their scratch is in workspace. When the
+  workspace held fewer slots than the batch had states, both wrote past its
+  end. The outputs were usually still right, so nothing reported it. Versions
+  0.5.0 to 0.7.7 are affected, including the bundled launch profiles that
+  select these tiers. Regenerate standalone headers and rebuild registered
+  robots. The generator now rejects a kernel that addresses the workspace by
+  state.
+
+- Fixed wrong forces from `contact_fext` and `tool_fext` when the workspace has
+  fewer slots than the batch has states. Only the first states were computed
+  and the others kept old values, at every resource tier. Slots are fewer when
+  the workspace does not fit in device memory or when a context asks for
+  fewer. Versions 0.5.0 to 0.7.7 are affected. Rebuild registered robots.
+
+- A build that allocates for `fdsva_so` alone (`emit_alloc_gating`) now
+  reserves the scratch of the `idsva_so` it runs inside. Small fixed-base arms
+  were short at the minimal tier.
+
+- Batch positions and counts are 64 bits wide before they multiply a per-state
+  size. On g1 the plant step Hessian, the regressor gradient, the force
+  gradient and the second derivatives used a wrong address from 2,783, 2,922,
+  9,741 and 12,523 states. The JAX and PyTorch copies of the second derivatives
+  had the same limit.
+
+- Fixed device arena sizes in standalone headers.
+  - Kinematics-only arenas now hold the scratch that the lower memory tiers
+    use, and the packed position and velocity inputs of the centroidal and
+    energy calls. These arenas grow. An arena for all data keeps its size.
+  - The opt-in armature gradient output is now part of
+    `gridData_device_bytes` and is allocated before the workspace is fitted.
+    An exact-size pool was refused before.
+  - Builds that allocate for a single operation (`emit_alloc_gating`) now get
+    the full scratch for CRBA, the Coriolis matrix, the forward dynamics
+    gradient, multiple targets and the regressor gradient.
+  - Target and collision geometry can be generated without selecting a pose
+    algorithm.
+
+  Most generated headers change, so cached builds are rebuilt.
+
+- Direct C++ host wrappers launch at most as many blocks as the workspace has
+  slots, for any grid in x and y. Previously
+  `forward_dynamics_armature_gradient` capped x only, so a grid with y above 1
+  on a workspace fitted to few slots could write past its scratch, and very
+  large shapes wrapped the block count in every wrapper. A grid with z above 1,
+  or a `_single_timing` call with more than one block, now fails with
+  `cudaErrorInvalidConfiguration` before any launch. Python calls are
+  unaffected. Regenerate standalone headers to pick up the fix.
+
+- Python bindings: a failed launch or copy now fails the call it belongs to and
+  only that call. In JAX and in the Torch ops without a stamp check, a failed
+  copy of the result returned the previous values as a success. In NumPy one
+  failure made every later call on that thread raise. CUDA errors of 100 and
+  above at sync are named correctly; they were reported as a different launch
+  error. Rebuild cached artifacts.
 
 ## [0.7.7] — 2026-12-19
 
@@ -1146,6 +1576,7 @@ update on top of that, organised here by theme:
 - Closed kinematic loops are unsupported.
 - No Windows, macOS, Jetson or precompiled-robot wheels.
 
+[0.7.8]: https://github.com/A2R-Lab/GRiD/compare/v0.7.7...v0.7.8
 [0.7.7]: https://github.com/A2R-Lab/GRiD/compare/v0.7.6...v0.7.7
 [0.7.6]: https://github.com/A2R-Lab/GRiD/compare/v0.7.5...v0.7.6
 [0.7.5]: https://github.com/A2R-Lab/GRiD/compare/v0.7.4...v0.7.5

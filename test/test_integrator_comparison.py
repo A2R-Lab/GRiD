@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from test.cuda_equivalents.test_cuda_integrator_equivalence import _assert_close_scaled
+from test.cuda_equivalents.integrator_helpers import _assert_close_scaled
 from test.cuda_equivalents.test_cuda_second_order_fallback import _assert_allclose_with_optional_norm_guard
 
 

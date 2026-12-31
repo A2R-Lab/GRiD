@@ -10,9 +10,12 @@ def gen_add_gpu_err(self):
     # Sticky first-error slot + accessors. Emitted in BOTH modes so embedders can
     # always compile against grid_last_error()/grid_consume_last_error(); in the
     # default (fail-fast) mode the slot simply never becomes nonzero because
-    # gpuAssert exits first. `inline` + function-local static = one process-wide
+    # gpuAssert exits first. `inline` + function-local static = one per-thread
     # copy across the per-algo TU split (ODR), same reason gpuAssert is inline.
-    self.gen_add_code_line("__host__ inline cudaError_t* grid_last_error_slot(){ static cudaError_t e = cudaSuccess; return &e; }")
+    self.gen_add_code_line("__host__ inline cudaError_t* grid_last_error_slot(){ static thread_local cudaError_t e = cudaSuccess; return &e; }")
+    # The slot retains the first unread error. A wrapper must also notice a
+    # fresh failure when that slot is already occupied, even by the same code.
+    self.gen_add_code_line("__host__ inline unsigned &grid_error_count(){ static thread_local unsigned n = 0; return n; }")
     self.gen_add_code_line("__host__ inline cudaError_t grid_last_error(){ return *grid_last_error_slot(); }")
     self.gen_add_code_line("__host__ inline cudaError_t grid_consume_last_error(){ cudaError_t e = *grid_last_error_slot(); *grid_last_error_slot() = cudaSuccess; return e; }")
     # Default mode is FAIL-FAST (exit) — every direct consumer (bench runners,
@@ -21,8 +24,7 @@ def gen_add_gpu_err(self):
     # .so kills the host interpreter with no traceback) opt in with
     # -DGRID_GPUERRCHK_NO_EXIT: gpuAssert then records the FIRST error in the
     # sticky slot and returns; the caller checks grid_consume_last_error() at its
-    # ABI boundary. Not atomic — concurrent host threads may race the first-error
-    # pick, but never lose error-ness (slot only moves away from cudaSuccess).
+    # ABI boundary on the calling thread. Other contexts must not consume it.
     self.gen_add_code_line("__host__")
     # `inline` is required so the per-algo TU split (multiple .o files all
     # including grid.cuh) doesn't trip ODR multiple-definition errors at link.
@@ -31,7 +33,11 @@ def gen_add_gpu_err(self):
     # note that below we need to escape the \n and "" to get it to print to a string or file correctly
     self.gen_add_code_line("fprintf(stderr,\"GPUassert: %s %s %d\\n\", cudaGetErrorString(code), file, line);")
     self.gen_add_code_line("#ifdef GRID_GPUERRCHK_NO_EXIT")
+    self.gen_add_code_line("if (abort) { ++grid_error_count(); }")
     self.gen_add_code_line("if (abort && *grid_last_error_slot() == cudaSuccess){ *grid_last_error_slot() = code; }")
+    # The runtime also keeps `code` until it is read, and the next launch check would report
+    # it again on a healthy call. Only this error is cleared: another one is not ours.
+    self.gen_add_code_line("if (cudaPeekAtLastError() == code){ cudaGetLastError(); }")
     self.gen_add_code_line("#else")
     self.gen_add_code_line("if (abort){cudaDeviceReset(); exit(code);}")
     self.gen_add_code_line("#endif")

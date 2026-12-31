@@ -63,15 +63,16 @@ def test_input_block_is_three_num_pos_slots(tmp_path, robot_id, base_mode):
     num_pos, num_vel = c["NUM_POS"], c["NUM_VEL"]
 
     # NUM_JOINTS is the POSITION-space count; the device allocation and the host
-    # malloc are written as `3*NUM_JOINTS*NUM_TIMESTEPS`, while kernels stride by
+    # malloc are written as `3*NUM_JOINTS*size_t(NUM_TIMESTEPS)`, while kernels stride by
     # Q_QD_U_STRIDE. If these two ever diverge the buffer is under-allocated and
     # every timestep past the first runs off the end of it.
     assert c["NUM_JOINTS"] == num_pos, "NUM_JOINTS must equal NUM_POS (alloc uses 3*NUM_JOINTS)"
     assert c["Q_QD_U_STRIDE"] == 3 * num_pos, (
         f"input stride must be 3*NUM_POS ({3*num_pos}), got {c['Q_QD_U_STRIDE']} — this is a "
         "PUBLISHED ABI; changing it breaks every consumer packing h_q_qd_u")
-    assert "3*NUM_JOINTS*NUM_TIMESTEPS*sizeof(T)" in header, (
-        "d_q_qd_u/h_q_qd_u allocation no longer sized 3*NUM_JOINTS per timestep")
+    size = "3*NUM_JOINTS*size_t(NUM_TIMESTEPS)*sizeof(T)"
+    for alloc in (f"&hd_data->d_q_qd_u, {size})", f"hd_data->h_q_qd_u = (T *)GRID_HOST_ALLOC(grid_host_alloc<T>({size})"):
+        assert alloc in header, f"input buffer no longer sized 3*NUM_JOINTS per timestep: {alloc}"
 
     slices = _slices(header)
     assert slices, "no s_qd/s_u/s_qdd slice lines found — did the input plumbing change?"

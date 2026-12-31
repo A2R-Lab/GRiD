@@ -140,12 +140,7 @@ JAX and torch handles
 ``JaxRobotHandle`` (``grid_rbd.jax``) and ``TorchRobotHandle``
 (``grid_rbd.torch``) expose framework-native value, explicit derivative,
 integrator and selected plant methods. They are not exact mirrors:
-``fk_batched`` is NumPy-only; ``capture`` is
-PyTorch-only. ``plant_step_hessian`` and the other derivative methods that
-the NumPy handle composes on the host run through that handle on concrete
-arrays. Supported differentiable operations use ``custom_vjp`` /
-``autograd.Function``; explicit Hessian outputs do not imply support for
-nested higher-order autodiff. Their modules import ``jax`` / ``torch`` at load time, so they are
+:ref:`python-backend-interfaces` lists the differences. Their modules import ``jax`` / ``torch`` at load time, so they are
 documented in the guided tour (:doc:`../user_guide/python/robot_handle`)
 rather than autodoc'd here; the docstrings in
 ``bindings/grid_rbd/jax/__init__.py`` and ``bindings/grid_rbd/torch/__init__.py``

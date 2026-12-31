@@ -34,6 +34,65 @@ ceiling, capped by batch, as separate variants with equal repeats. There is no
 tuning sweep or timing-based choice. Warning labels remain visible in
 the aggregation contract; this bounded slice uses strict policy.
 
+### Pose Hessians
+
+Select `--robots iiwa14 go2 --operations end_effector_pose_hessian` with
+`--batches 16 64 256 --backends grid_cuda cusadi2_pin cusadi2_jax`. The plain
+Pinocchio worker has no matching analytical Hessian. The independent reference
+uses central differences of Pinocchio pose gradients and symmetrizes them.
+Every backend returns one dense C-order row shaped as (6, nv, nv). The first
+axis is world xyz, roll, pitch and yaw. The last two axes differentiate the
+pose along the same local tangent retraction. For floating roots its
+translation includes the mixed angular and linear term. Both optional
+front ends differentiate the second-order expansion at zero. The GRiD path
+calls the generated compute-only function and includes its completion fence.
+
+### Optional cuSADi2 front ends
+
+Set `CUSADI2_PYTHON` to an interpreter with a clean editable cuSADi2 checkout at
+`433b3e9f441ef3ad315e4cfb49a30a4fca811cc2`, JAX, MuJoCo and CasADi. For the
+Pinocchio front end also set `PIN_CASADI_PYTHON` to an interpreter with
+`pinocchio.casadi` and a compatible CasADi. Both are optional and run in separate
+processes outside GRiD's Python environment. Use a clean CUDA compiler environment.
+This command previews a correctness check. To run it, add `--execute` and a fresh
+`--output` directory while holding the shared correctness reservation.
+
+```bash
+.venv/bin/python -m test.benchmarks.release.collect --stage consumers \
+  --robots g1 --operations forward_dynamics end_effector_pose \
+  --backends grid_cuda pinocchio_plain cusadi2_pin cusadi2_jax \
+  --batches 256 1024 4096 16384 --correctness-only
+```
+
+The g1 pilot supports these two operations. Batches 4096 and 16384 are
+exploratory. Keep both front ends separate across the whole matrix. The FP32
+level kernels include any coordinate conversion in the plan. The host call
+includes upload, evaluation and download. The device call takes device buffers
+and waits for the result. Compare only like dense boundaries. Leave launch
+settings at the shipped defaults and label any separate tuning experiment.
+
+Every backend follows the same strict accuracy gate. A complete numerical
+rejection excludes that cell, leaves the other cells available and returns
+a nonzero exit code. A failed setup, abort or partial result marks that
+worker's planned rows as errors and suppresses all ratios in the report.
+Independent workers still run unless a timeout stops the campaign. Check
+`campaign_complete`, `validation_rejected`, `repeat_status`, `repeat_reasons`
+and the raw worker files. Correctness runs collect no timing samples.
+
+| Implementation | Compiler and conversion notes for results tables |
+|---|---|
+| GRiD CUDA | Shipped flags from `kernel_bridge_flags`. The bridge reports actual threads for mirrored launches and requested threads for generated host calls. |
+| cuSADi2 | FP32 with `-O3` and no `--use_fast_math`. See `bridge_flags`, `bridge_compiler` and `bridge_toolchains` on each row. |
+
+Report both cuSADi2 counts. `dense_instructions` includes conversion to
+the common convention. `native_instructions` counts a companion CasADi
+graph with normalized inputs already in the backend's convention. Both
+keep the same output dimensions and derivative order. The count difference
+measures symbolic instructions only. A permutation can be free in this
+count while affecting memory access on the GPU. Neither count measures
+elapsed conversion time.
+
+
 Dry planning (no build, GPU use or timing):
 
 ```bash
@@ -50,12 +109,15 @@ no timing samples and is never comparison or release evidence:
 ```
 
 Timing needs separate approval and an isolated window. A new `--output` directory
-is required. `--repeats 3` is the default for both backends. Every native CUDA
-return is checked; errors abort the campaign without publishing ratios. Bridge
+is required. `--repeats 3` is the default across backends. Bridge
 identities include compiler-resolved header dependencies, flags and compiler.
 Runtime fixture hashes remain in the validation/contract metadata and do not
-invalidate compiled code. Every batch uses the largest requested GRiD capacity,
-so there is one compiled artifact per robot/operation and a constant arena size.
+invalidate compiled code. Batches through 4096 share the largest capacity
+requested in that range. Batch 16384 has its own worker group on every
+backend. Use each job's `batches` in the plan to identify its rows.
+GRiD registers the requested operation and reads the workspace size from
+the bridge arena. Reading the wrapper device profile here would allocate
+a second arena that the consumer never uses.
 The CUDA toolkit follows `find_nvcc()` and the host compiler honors `CXX`.
 The worker defaults to 100 iterations, matching the core stage. No receipt cache
 or correctness evidence is reused by this stage.
@@ -269,10 +331,10 @@ directory and choose which version to retain. Do not merge duplicate repeats.
   the NumPy wrapper's result before any timing is kept. No Python is in the loop.
   The bridge registers only the timed operation's kernels through the generated
   `init_grid_kernel_attr_<op>_checked` twin, never the header's aggregate
-  `init_grid`, so one cell compiles one kernel family. It covers every operation
-  except the end-effector pose Hessian, so the table figure carries a
-  kernel-level GRiD bar next to each competitor and the speedup heatmaps can
-  compare kernel launch against resident library calls.
+  `init_grid`, so one cell compiles one kernel family. The bridge also covers
+  the end-effector pose Hessian. The separate dense consumer path now
+  supports this operation for a single named target. A legacy host-call
+  result cannot stand in for a packed consumer measurement.
 - Full-call wall time includes host inputs, necessary H2D copies, evaluation,
   synchronization, and all selected outputs copied to host. Resident wall
   time includes ordinary API dispatch and synchronization. Input generation,
@@ -313,7 +375,12 @@ directory and choose which version to retain. Do not merge duplicate repeats.
   standard Pinocchio API only (no codegen class, no simulator output).
 - Each GRiD capture records the fitted `workspace_slots`: a value below the
   batch means the kernels grid-stride with fewer blocks in flight (still
-  correct); B=1024 cells should be read with that column.
+  correct). In the dense consumer report, `workspace_by_repeat` lists repeat
+  IDs and fitted slots. Read `workspace_limited` alongside each ratio. For
+  example, g1 at batch 16,384 fits fewer slots on the 32 GB RTX 5090.
+  Missing, invalid or differing counts prevent pooling and suppress the ratio.
+  GRiD uses its shipped `-prec-div=false -prec-sqrt=false -ftz=true` options.
+  The cuSADi2 bridge uses none of those flags.
 - Default arithmetic is fp32. JAX matrix products use `highest` precision
   (no reduced-precision TF32 default), x64 is disabled, and BARD TF32 is disabled.
   Pinocchio codegen uses `-O3`, without `-Ofast`, and nine significant digits
@@ -403,7 +470,6 @@ discrepancy is caused solely by rounding.
   like every other non-analytical Hessian: the transport would need the
   Hessian of the Euler-to-tangent map and the cell would no longer be
   like-for-like.
-- The GRiD CUDA host-call bridge lacks the end-effector pose Hessian.
 - Nonanalytical Hessian approaches are excluded from this study, not labeled
   unsupported. Collision data and protocols remain deferred.
 

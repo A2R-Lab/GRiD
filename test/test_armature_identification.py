@@ -51,10 +51,13 @@ def test_sensitivity_is_one_admitted_native_operation():
     from grid_codegen import wrapper_body_gen
     source = wrapper_body_gen.gen_body(ABI_SPECS["forward_dynamics_armature_gradient"])
     assert source.count("GRID_RBD_CTX_OR_RETURN(ctx_id)") == 1
-    assert source.count("grid::forward_dynamics_armature_gradient<T") == 1
+    # One call, spelled once for each side of the signature switch: a floating robot's
+    # template has MUJOCO_OUTPUT before the tier.
+    assert source.count("#if defined(GRID_RBD_SIG_MJX_FORWARD_DYNAMICS_ARMATURE_GRADIENT)") == 1
+    assert source.count("grid::forward_dynamics_armature_gradient<T") == 2
     assert "grid::minv<" not in source and "grid::forward_dynamics<" not in source
     assert "apply_f_ext(g_ctx, f_ext, batch)" in source
-    assert "reset_f_ext(g_ctx, f_ext, batch)" in source
+    assert "reset_f_ext(g_ctx, f_ext, batch, e)" in source
 
 
 def test_collective_size_does_not_shrink_with_kernel_spill(tmp_path):

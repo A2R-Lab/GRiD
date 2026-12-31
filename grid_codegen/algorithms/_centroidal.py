@@ -188,9 +188,9 @@ def _emit_id_bias_kernel_body(self, gravity_only, single_call_timing, mjx_kernel
         if use_qdd:
             _zero_qdd()
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
-        self.gen_anti_licm_input_reload("q_qd", str(input_count), feedback_from="out")
+        self.gen_anti_licm_input_reload("q_qd", str(input_count), feedback_from="out", feedback_count=nv)
         _compute("nullptr" if gravity_only else "d_f_ext")
-        self.gen_anti_licm_output_write("out")
+        self.gen_anti_licm_output_write("out", nv)
         self.gen_add_end_control_flow()
         self.gen_kernel_save_result("out", str(nv))
 
@@ -249,7 +249,6 @@ def gen_id_bias_host(self, gravity_only, mode=0):
     func_call_code = [func_call_mem, func_call_mem2, "gpuErrchkKernel();"]
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"" + name + "\", " + macro + "));")
     if single_call_timing:
         self.gen_add_code_lines(func_call_code)
     else:
@@ -832,9 +831,9 @@ def _gen_kin_centroidal_kernel(self, name, out_size, has_qd, has_gravity, single
         self.gen_kernel_load_inputs(in_name, str(input_count))
         _repoint(in_loop=False)
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
-        self.gen_anti_licm_input_reload(in_name, str(input_count), feedback_from="out")
+        self.gen_anti_licm_input_reload(in_name, str(input_count), feedback_from="out", feedback_count=out_size)
         _compute()
-        self.gen_anti_licm_output_write("out")
+        self.gen_anti_licm_output_write("out", out_size)
         self.gen_add_end_control_flow()
         self.gen_kernel_save_result("out", str(out_size))
     self.gen_add_end_function()
@@ -887,7 +886,6 @@ def _gen_kin_centroidal_host(self, name, out_buf, out_size, has_qd, has_gravity,
     ws_bytes = ("GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()" if single_call_timing
                 else "GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()*static_cast<size_t>(_grid_ws_n)")
     self.gen_add_code_line("if (!" + name.upper() + "_J_IN_SMEM<RESOURCE_TIER>() && hd_data->d_workspace != nullptr) {gpuErrchk(grid_begin_l2_persisting(0, hd_data->d_workspace, " + ws_bytes + "));}")
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"" + name + "\", " + macro + "));")
     if single_call_timing:
         self.gen_add_code_lines(func_call_code)
     else:
@@ -896,7 +894,7 @@ def _gen_kin_centroidal_host(self, name, out_buf, out_size, has_qd, has_gravity,
         self.gen_add_code_lines([
             "// finally transfer the result back",
             "gpuErrchk(cudaMemcpy(hd_data->h" + out_buf[1:] + ",hd_data->" + out_buf + "," + str(out_size) + "*" +
-            ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyDeviceToHost));",
+            ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyDeviceToHost));",
             "gpuErrchkKernel();"])
     if single_call_timing:
         from ..algo_registry import single_call_printf_line

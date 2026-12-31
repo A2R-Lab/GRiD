@@ -143,7 +143,16 @@ the default list has all seven. The NumPy calls are::
    Lambda = h.osc_inertia(q)  # (B, 6, 6), baked leaf-EE / LWA target
 
 The JAX and PyTorch handles have the same seven methods with the same
-arguments, forward only. ``h.osc_inertia`` takes no target or frame
+arguments, forward only.
+
+.. note::
+
+   In MuJoCo coordinates on a floating base ``frame_jacobian_dot`` returns the
+   standard matrix with its columns reframed. It is not the time derivative of
+   the MuJoCo-convention Jacobian, and ``a = J qacc + J̇ qvel`` does not hold with
+   it (:ref:`mujoco-outputs-that-are-not-derivatives`).
+
+``h.osc_inertia`` takes no target or frame
 argument; its CUDA device function does. Do not use an undamped
 operational-space inverse at a singular task configuration.
 

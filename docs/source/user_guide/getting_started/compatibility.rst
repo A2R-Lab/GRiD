@@ -39,9 +39,10 @@ hardware used for benchmarking.
 The Jetson AGX Orin receipt is tied to the 0.7.0 source. It does not attest
 anything added since, including armature, the planar base and the
 single-precision changes of 0.7.2. It documents the architecture and does not
-gate CI. The Xavier ran the header-only example and has no receipt: JetPack 5
-ships CUDA 11.4 and Python 3.8, below the floors of the generator and the
-bindings.
+gate CI. The Xavier ran header-only code and has no receipt. JetPack 5 ships
+CUDA 11.4 and Python 3.8. The generator and bindings need Python 3.10.
+The Xavier check covered a fused iiwa14 header generated elsewhere.
+Full headers can use ``__maxnreg__``, which that toolkit cannot compile.
 
 .. list-table::
    :header-rows: 1
@@ -92,9 +93,15 @@ bindings.
      - Ubuntu 20.04, Linux 5.10.104-tegra, aarch64
      - header-only CUDA: the fused control step example, built against an
        iiwa14 header generated on the x86-64 machine, compiled with nvcc 11.4
-       for sm_72 and validated fused against layered; the generator, the
+       for sm_72 and validated fused against layered. In 0.7.6, float32
+       inverse dynamics of iiwa14 agreed with the reference in six
+       comparisons (worst relative error 2.7e-7). The generator, the
        bindings and the test suite do not install on this Python
      - 2026-10-16
+
+The host compiler was g++ 13.3 on the RTX 5090 machine and on the Orin. The
+0.7.7 wheel also passed the clean-install check on the RTX 5090 with jax
+0.12.1, torch 2.11.0+cu128 and numpy 2.5.5.
 
 ``nvcc`` compiles the generated kernels and the per-robot library. The torch
 wheel and the jax plugin carry their own CUDA runtime libraries and do not use
@@ -102,7 +109,7 @@ wheel and the jax plugin carry their own CUDA runtime libraries and do not use
 |primary-driver| does.
 
 Untested on x86-64: a ``jax[cuda13]`` plugin, a torch wheel other than cu128,
-a CUDA 12 toolkit, and CPython 3.10, 3.11 or 3.13 on a GPU. The CI wheel builds
+a CUDA 12 toolkit, a host compiler other than g++ 13.3, and CPython 3.10, 3.11 or 3.13 on a GPU. The CI wheel builds
 for those three Python versions and the CPU test lane on 3.10 and 3.13 run on
 CPU only. The Orin receipt is the one run of ``jax-cuda13-plugin`` and a cu130
 torch wheel, on aarch64.
@@ -153,6 +160,10 @@ Known limitations
        ``algorithm_list=`` and ``enable_mujoco_kernels=False`` when compile
        time or memory matters.
      - :ref:`Build times <robot-build-costs>`
+   * - Launch limits
+     - Some kernels on go2, g1, h1_2 and h2_plus exceed the shared memory
+       available per block on an RTX 5090. The support matrix gives examples.
+     - :doc:`../../api_reference/cuda_support_status`
    * - Runtime geometry
      - Runtime transform updates reach the dynamics, not the baked
        kinematics.
@@ -187,15 +198,27 @@ Native interface stability
   functions. Host code reads the same placements through the constexpr
   ``joint`` and ``frame`` record accessors.
 
-Sanitizer diagnostics with JAX
-------------------------------
+.. _sanitizer-diagnostics-with-jax:
 
-A process that initializes the JAX CUDA backend under NVIDIA Compute Sanitizer
-reports one CUDA API warning during JAX's device-allocator query
-(``cuDeviceGetAttribute``: fabric handle support requires IMEX channels) and,
-for a standalone JAX reduction, a selective device-code recompilation notice.
-Both come from JAX 0.11 with the CUDA 13 toolchain and reproduce in a process
-that imports no GRiD. The numerical results are correct, and the NumPy and
-PyTorch handles pass the same sanitizer with zero errors. The sanitizer exit
-code of a JAX-initialized process is therefore nonzero; we record this as an
-accepted limitation.
+Sanitizer diagnostics with JAX and PyTorch
+------------------------------------------
+
+NVIDIA Compute Sanitizer can report a CUDA API warning about selective
+device-code recompilation when JAX or PyTorch first uses the GPU. Some
+JAX installations also report a fabric-handle warning about IMEX channels.
+We reproduced these warnings without GRiD using a JAX reduction or a
+PyTorch tensor allocation.
+
+In small float32 checks on an RTX 5090 with CUDA 13.2, NumPy passed
+padded memory checking on iiwa14 and Go2. The JAX and PyTorch calls met
+their numerical checks, but the sanitizer returned a nonzero status in
+both processes on cold starts (exit 86). Warm repeats returned zero.
+Framework memory pools can hide writes beyond an individual tensor. The checks included seven value operations
+on two robots and backward passes for inverse dynamics, forward dynamics
+and ABA with JAX 0.10.0 and PyTorch 2.12.0.dev20260408+cu128. Reproducing
+a warning without GRiD does not establish that the checker instrumented
+GRiD's kernels. These results provide numerical evidence only.
+
+Keep the full report and check the same operation without GRiD in the
+same environment. A nonzero result leaves the memory check unresolved.
+Investigate any invalid access or additional diagnostic separately.

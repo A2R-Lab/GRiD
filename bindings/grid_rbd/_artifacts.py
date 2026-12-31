@@ -14,11 +14,20 @@ consumer:
     <cache_dir>/consumers/<consumer>/bykey/<input_key>      pointer from the request to the content
     <cache_dir>/consumers/<consumer>/objects/               per-unit objects, keyed by their inputs
     <cache_dir>/consumers/<consumer>/manifest.json          name -> content key, under a lock
+                              .../manifest.schema-<n>.json  an older GRiD's list, kept by the first build
 
 The identity covers the URDF bytes, the codegen options, the codegen tree, the consumer's
 sources and headers by content, the defines and flags, the toolchain, the CUDA architecture
 and the package version; a pointer is honoured only when the identity recorded beside the
-artifact equals the current one. `load_artifact` returns a prepared artifact without a
+artifact equals the current one. An entry's meta.json names the content key it was published
+under, and every lookup compares it with the key that led there: a complete entry copied
+from another robot or build agrees with itself, not with its address. The key is never a
+path or a name, so a store moved or copied whole stays valid, and so do two names for one
+entry. A build has the request as well, and reuses an entry only when the request leads to
+it again: the key computed from the stored header and the request's compile inputs is the
+entry's, the record states those inputs, and after generation the header generated is the
+one stored. The artifact itself is known by the digest in its record; nothing tells that it
+was compiled from that header. `load_artifact` returns a prepared artifact without a
 toolchain, refusing one recorded for incompatible numerics, architecture or key schema. The caller loads the
 artifact itself (dlopen, ctypes, its own binding); GRiD never binds the consumer's symbols.
 """
@@ -27,8 +36,12 @@ from __future__ import annotations
 from ._cache_events import record_cache_event
 
 import concurrent.futures
+import contextlib
 import fcntl
+import functools
 import hashlib
+import inspect
+import itertools
 import json
 import logging
 import os
@@ -45,16 +58,16 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from . import _cache
-from ._cache import (_KEY_SCHEMA, _arch_loadable, _sweep_dead_staging_dirs, canonical_options,
-                     default_cache_dir, detect_cuda_arch, effective_cuda_archs, keymap_lookup,
-                     keymap_record, package_version, read_build_inputs, stale_hit_reasons,
-                     write_build_inputs)
-from ._compile import _model_code_options, _nvcc_default_flags, _build_jobs, find_nvcc, generate_grid_cuh
-from ._store import entry_metadata, publish_entry, publish_object, staging_dir
+from ._cache import (_KEY_SCHEMA, UNREADABLE, _arch_loadable, _sweep_dead_staging_dirs, canonical_options,
+                     default_cache_dir, detect_cuda_arch, effective_cuda_archs, entry_fault, entry_metadata,
+                     keymap_lookup, write_pointer as keymap_record, package_version, publish_entry, read_build_inputs,
+                     stale_hit_reasons, write_build_inputs)
+from ._compile import _model_code_options, _model_inputs, _nvcc_default_flags, _build_jobs, find_nvcc, generate_grid_cuh
+from ._store import REBUILD_HELP, atomic_write_text, publish_object, staging_dir
 from ._consumer_toolchain import resolve_consumer_toolchain
 from ._consumer_dependencies import discover_dependencies
 from ._model_artifact import (check_expected_id, file_digest, record_model_association,
-                              validate_model_association)
+                              validate_model_association, validate_recorded_descriptor)
 
 _log = logging.getLogger("grid_rbd")
 
@@ -76,7 +89,55 @@ class ArtifactNotFoundError(ConsumerArtifactError, KeyError):
 
 
 class ArtifactIncompatibleError(ConsumerArtifactError):
-    """The recorded artifact cannot be loaded here (another device or key schema)."""
+    """The recorded artifact cannot be loaded here (another device or key schema). `reasons`
+    holds why, one sentence each, as `list_artifacts(compatibility=True)` reports them."""
+    reasons: tuple[str, ...] = ()
+    _unreadable = False     # the entry's files could not be read at all: nothing is known about it
+
+
+def _refusal(reason: str, reasons: Sequence[str] | None = None) -> ArtifactIncompatibleError:
+    error = ArtifactIncompatibleError(f"{reason}. Rebuild it with build_artifact. {REBUILD_HELP}")
+    error.reasons = (reason,) if reasons is None else tuple(reasons)
+    return error
+
+
+def _store_faults(operation):
+    """A failure of the cache directory itself is an artifact error that names the artifact,
+    the path and what to do: something else stands where the store, its lock, its list or
+    an entry belongs, or the directory cannot be read or written. A consumer that catches
+    `ConsumerArtifactError` must not be passed a bare OSError for it. Failures to read the
+    caller's own files (the URDF, the sources) are the caller's and stay as they are."""
+    @functools.wraps(operation)
+    def call(*args, **kwargs):
+        try:
+            return operation(*args, **kwargs)
+        except ConsumerArtifactError as exc:
+            # An error about the consumer's list as a whole also says which artifact it was met for.
+            given = inspect.signature(operation).bind_partial(*args, **kwargs).arguments
+            if isinstance(given.get("name"), str) and repr(given["name"]) not in str(exc) and exc.args:
+                exc.args = (f"{exc.args[0]} (Met for artifact {given['name']!r} of {given.get('consumer')!r}.)", *exc.args[1:])
+            raise
+        except OSError as exc:
+            given = inspect.signature(operation).bind_partial(*args, **kwargs).arguments
+            consumer, name, cache_dir = given.get("consumer"), given.get("name"), given.get("cache_dir")
+            cache_root = str(Path(cache_dir).expanduser() if cache_dir else default_cache_dir())
+            inside = [f for f in (exc.filename, exc.filename2) if isinstance(f, (str, os.PathLike))
+                      and os.path.abspath(os.fspath(f)).startswith(os.path.abspath(cache_root))]
+            if isinstance(exc, ConsumerArtifactError) or not inside:
+                raise
+            what = f"artifact {name!r} of {consumer!r}" if isinstance(name, str) else f"the artifacts of {consumer!r}"
+            raise ConsumerArtifactError(
+                f"the cache directory {cache_root} cannot be used for {what}: {type(exc).__name__}: "
+                f"{exc.strerror or exc} at {inside[0]}. It must be a directory this user can read and, to build, "
+                "write, with nothing else in the place of the store, its list and its lock. Remove what is in the "
+                "way or use another cache_dir=; build_artifact(force_rebuild=True) replaces a damaged entry.") from exc
+    return call
+
+
+def _unloadable(consumer: str, name: str, reasons: Sequence[str]) -> ArtifactIncompatibleError:
+    """The refusal of one artifact for these reasons. Every refusal names the artifact and its
+    consumer: a caller that loads several must be able to tell which to build again."""
+    return _refusal(f"artifact {name!r} of {consumer!r} cannot be loaded here: " + "; ".join(reasons), reasons)
 
 
 @dataclass(frozen=True)
@@ -90,7 +151,7 @@ class ConsumerArtifact:
     input_key: str | None
     cuda_arch: int
     meta: dict[str, Any]
-    compiled: bool        # nvcc ran in this call (False: reused or loaded)
+    compiled: bool        # nvcc compiled or linked in this call (False: reused or loaded)
 
     @property
     def model_descriptor(self):
@@ -98,7 +159,7 @@ class ConsumerArtifact:
         try:
             return validate_model_association(self.store_dir, self.meta, self.path.name)
         except ValueError as exc:
-            raise ArtifactIncompatibleError(str(exc)) from exc
+            raise _unloadable(self.consumer, self.name, [str(exc)]) from exc
 
 
 # ─── paths ──────────────────────────────────────────────────────────────────
@@ -132,6 +193,35 @@ def _glass_include_dirs() -> list[Path]:
     from grid_codegen.resources import resource_path
     root = Path(resource_path("GLASS"))
     return [root, root / "src"]
+
+
+def _package_include_dirs() -> list[tuple[str, Path]]:
+    """The include directories GRiD itself puts on every consumer compile, each with the name
+    the keys and the dependency record know it by. Where they are is where this grid_rbd is
+    installed, which says nothing about what is compiled: the same wheel in another
+    environment ships the same bytes. What a unit includes from them is in its dependency
+    record digest by digest, so the keys follow the content and not the installation."""
+    glass, glass_src = _glass_include_dirs()
+    return [("@grid_codegen/collision", _collision_include_dir()), ("@GLASS/src", glass_src), ("@GLASS", glass)]
+
+
+def _installation_neutral(dependencies: dict[str, Any]) -> dict[str, Any]:
+    """The dependency capture with every header GRiD ships named by `_package_include_dirs`
+    instead of by its path here, as the generated header already is. The digests are
+    untouched. A header of the consumer, or one found in another directory under the name of
+    a shipped one, keeps its path."""
+    roots = [(name, root) for name, path in _package_include_dirs() for root in {str(path), str(Path(path).resolve())}]
+
+    def neutral(path: Any) -> Any:
+        for name, root in roots:
+            if isinstance(path, str) and (path == root or path.startswith(root + "/")):
+                return name + path[len(root):]
+        return path
+
+    units = {unit: sorted(({**row, "path": neutral(row.get("path")), "resolved_path": neutral(row.get("resolved_path"))}
+                           for row in rows), key=lambda row: str(row["path"]))
+             for unit, rows in dependencies["units"].items()}
+    return {**dependencies, "units": units}
 
 
 def artifact_identity(cuda_arch: int) -> dict[str, Any]:
@@ -184,11 +274,24 @@ def _validate_python_exports(path: Path, python_extension: bool) -> None:
                          "pass python_extension=True for a Python extension and False for a native library")
 
 
+def _collision_xml(text: str, name) -> ET.Element:
+    """The model for the collision readers, which need every namespace prefix declared."""
+    from URDFParser import URDFParseError
+    from URDFParser.wellformed import check_well_formed
+    check_well_formed(text, name)
+    try:
+        return ET.fromstring(text)
+    except ET.ParseError as exc:
+        raise URDFParseError(f"URDF '{name}' cannot be used with collision geometry: {exc}. The "
+                             "collision readers accept no undeclared prefix, no blank before "
+                             "<?xml and no '--' in a comment.") from exc
+
+
 def _collision_mesh_identity(urdf_path: Path) -> list[dict[str, str]]:
     """Resolve with the spherizer's rules before considering a fast cache hit."""
     from grid_codegen.algorithms._spherize import _resolve_mesh_path
     dependencies = []
-    for link in ET.parse(urdf_path).getroot().findall("link"):
+    for link in _collision_xml(Path(urdf_path).read_text(), urdf_path).findall("link"):
         for mesh in link.findall("collision/geometry/mesh"):
             filename = mesh.get("filename", "")
             resolved = _resolve_mesh_path(filename, str(urdf_path.parent))
@@ -238,7 +341,8 @@ def _code_options(urdf_path: Path, cuda_arch: int, *, floating_base, ee_joint_na
                   assume_unit_quaternions: bool = False, planar_base: bool = False) -> dict[str, Any]:
     if dtype not in ("float32", "float64"):
         raise ValueError(f"dtype must be 'float32' or 'float64', got {dtype!r}")
-    opts = _model_code_options(Path(urdf_path).read_bytes(), locals(), launch_profile=launch_config_profile)
+    opts = _model_code_options(Path(urdf_path).read_bytes(), launch_profile=launch_config_profile,
+                               **_model_inputs(locals()))
     opts["cuda_arch"] = int(cuda_arch)
     if contact_frames:
         opts["contact_frames"] = [str(n) for n in contact_frames]
@@ -316,12 +420,14 @@ def _hash_build_context(h, python_abi, toolchain, dependencies) -> None:
 
 
 def _hash_compile_flags(h, compile_cmd: list[str], gen_dir: Path) -> None:
-    """Every nvcc argument except the staging directory's own paths, whose content is hashed."""
+    """Every nvcc argument except the staging directory's own paths, whose content is hashed.
+    GRiD's own include directories enter by name, in their place in the order."""
     src = str(gen_dir)
+    shipped = {f"-I{path}": f"-I{name}" for name, path in _package_include_dirs()}
     for a in compile_cmd[1:]:
         if a == f"-I{src}" or a.startswith(src + "/"):
             continue
-        h.update(a.encode() + b"\0")
+        h.update(shipped.get(a, a).encode() + b"\0")
 
 
 def _content_key(gen_dir: Path, sources: list[Path], headers: list[Path], compile_cmd: list[str],
@@ -362,15 +468,19 @@ def _unit_object_key(unit: Path, gen_dir: Path, headers: list[Path], compile_cmd
 
 
 # ─── the compile half ─────────────────────────────────────────────────────────
+def _device_flags(cuda_arch: int) -> list[str]:
+    """The devices a unit is compiled for: the request's, and those of GRID_RBD_CUDA_ARCHS."""
+    archs = effective_cuda_archs(cuda_arch)
+    return [f"-gencode=arch=compute_{a},code=sm_{a}" for a in (archs if archs is not None else [cuda_arch])]
+
+
 def _compile_command(gen_dir: Path, cuda_arch: int, include_dirs: list[Path], defines: list[str],
                      toolchain) -> list[str]:
     """The nvcc command of every consumer unit; the toolchain carries the consumer's extra
     flags, the host compiler selection and the symbol isolation flags."""
     nvcc = find_nvcc()
-    archs = effective_cuda_archs(cuda_arch)
-    gencode_archs = archs if archs is not None else [cuda_arch]
     cmd = [nvcc] + toolchain.prepend + _nvcc_default_flags()
-    cmd += [f"-gencode=arch=compute_{a},code=sm_{a}" for a in gencode_archs]
+    cmd += _device_flags(cuda_arch)
     cmd.append(f"-I{gen_dir}")
     cmd.append(f"-I{_collision_include_dir()}")
     for d in _glass_include_dirs():
@@ -474,37 +584,161 @@ def _abi_disagreement(meta: dict[str, Any], recorded: dict[str, Any] | None,
     return None
 
 
+def _binding_reasons(content_key: str, meta: dict[str, Any]) -> list[str]:
+    """Why the record of an entry is not the one published under `content_key`: [] = it is.
+    The descriptor, header and artifact of another robot's entry agree with each other, so
+    the record names the key of its entry. A key, not a path or an artifact name: a store
+    moved or copied whole still agrees, and so do two names registered for one entry."""
+    bound = meta.get("content_key")
+    if not isinstance(bound, str):
+        # Without the key, an entry from before it was recorded cannot be told from a copy.
+        return ["content_key: the record (meta.json) does not say which store entry the artifact was "
+                "built for (written by an earlier grid_rbd)"]
+    if bound != content_key:
+        return ["content_key: the artifact and its record (meta.json) were built for another store entry "
+                "(copied from a different robot or build)"]
+    return []
+
+
+def _stated_reasons(meta: dict[str, Any], stated: dict[str, Any], reason: str) -> list[str]:
+    """Why the record of an entry does not state these inputs: [] = it states every one. The
+    comparison is of canonical JSON, which is how the record holds them."""
+    differing = sorted(k for k, v in stated.items()
+                       if k not in meta or canonical_options(meta[k]) != canonical_options(v))
+    return [reason.format(", ".join(differing))] if differing else []
+
+
+def _registration_reasons(registered: dict[str, Any], meta: dict[str, Any]) -> list[str]:
+    """Why the entry is not the build the manifest registered under a name: [] = the same
+    descriptor, header and artifact. The manifest sits outside the entry, so this also
+    refuses a copied entry whose record was edited to name its new place."""
+    if canonical_options(registered.get("model_association")) != canonical_options(meta.get("model_association")):
+        return ["model_association: the entry is not the build that was registered under this name (it was "
+                "replaced or copied in afterwards; building the name again binds it to the entry)"]
+    return []
+
+
 def _manifest_path(root: Path) -> Path:
     return root / "manifest.json"
 
 
-def _load_manifest(root: Path) -> dict[str, Any]:
-    path = _manifest_path(root)
-    if not path.exists():
-        return {"artifact_schema": ARTIFACT_SCHEMA, "artifacts": {}}
-    data = json.loads(path.read_text())
-    if data.get("artifact_schema") != ARTIFACT_SCHEMA:
-        raise ConsumerArtifactError(
-            f"{path} was written with artifact schema {data.get('artifact_schema')!r}; this grid_rbd expects "
-            f"{ARTIFACT_SCHEMA}. Point cache_dir= at a fresh directory and build the artifacts again.")
-    return data
+def _json_kind(value: Any) -> str:
+    """What a JSON document holds there, in words for a message."""
+    if isinstance(value, bool):
+        return str(value).lower()
+    return {type(None): "null", list: "a list", str: "a string", dict: "a record"}.get(type(value), "a number")
 
 
-def _manifest_register(root: Path, name: str, content_key: str, meta: dict[str, Any]) -> None:
-    root.mkdir(parents=True, exist_ok=True)
-    with (root / "manifest.lock").open("a+") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+def _listed_entry(root: Path, consumer: str, name: str, entry: Any) -> tuple[Path, str]:
+    """The store entry and the artifact file a list entry names. A list is written by
+    `build_artifact` only, but it is a file: an entry of any other shape is refused by name,
+    with the way to replace it, before a field of it becomes a path."""
+    where = f"the list entry for artifact {name!r} of {consumer!r}"
+    if not isinstance(entry, dict):
+        raise _refusal(f"{where} is malformed: {_manifest_path(root)} holds {_json_kind(entry)} there, not a record")
+    key = entry.get("content_key")
+    if not isinstance(key, str) or not _NAME_RE.fullmatch(key) or len(key) > 128:
+        raise _refusal(f"{where} names no content key")
+    artifact_name = entry.get("artifact", "artifact.so")
+    if not isinstance(artifact_name, str) or not _NAME_RE.fullmatch(artifact_name) or len(artifact_name) > 255:
+        raise _refusal(f"{where} names no artifact file (it holds {str(artifact_name)[:80]!r} in {_manifest_path(root)})")
+    return root / "store" / key, artifact_name
+
+
+@contextlib.contextmanager
+def _manifest_lock(root: Path, *, shared: bool = False):
+    """The consumer's lock: around every change of the list, and from the publication of an
+    entry to its registration. A reader takes it shared, and only to look a second time."""
+    if shared:
+        stream = (root / "manifest.lock").open("r")    # a prepared store may be read-only
+    else:
+        root.mkdir(parents=True, exist_ok=True)
+        stream = (root / "manifest.lock").open("a+")
+    with stream as lock:
         try:
-            manifest = _load_manifest(root)
-            manifest["artifacts"][name] = {"content_key": content_key, **meta}
-            tmp = _manifest_path(root).with_suffix(f".json.{os.getpid()}.tmp")
-            tmp.write_text(json.dumps(manifest, indent=2, sort_keys=True))
-            tmp.replace(_manifest_path(root))
+            fcntl.flock(lock.fileno(), fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+        except OSError as exc:
+            if shared:
+                raise       # the reader goes on without the second look
+            raise ConsumerArtifactError(
+                f"the lock {root / 'manifest.lock'} of the consumer's store cannot be taken ({exc}). Building "
+                "needs a cache directory on a filesystem with file locks; use another cache_dir=.") from exc
+        try:
+            yield
         finally:
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
+def _load_manifest(root: Path, *, for_build: bool = False) -> dict[str, Any]:
+    """The consumer's list. A build may start a current one in place of an older schema's
+    (_manifest_register keeps that file). Everything else refuses it."""
+    path = _manifest_path(root)
+    if not os.path.lexists(path):
+        return {"artifact_schema": ARTIFACT_SCHEMA, "artifacts": {}}
+    try:
+        data = json.loads(path.read_text())
+    except UNREADABLE as exc:
+        raise ConsumerArtifactError(
+            f"{path} is damaged and cannot be read ({type(exc).__name__}: {str(exc)[:200]}). Nothing was "
+            "changed; restore that file or remove it, or use a separate cache_dir=. After removing it, "
+            "build_artifact lists each artifact again without compiling.") from exc
+    schema = data.get("artifact_schema") if isinstance(data, dict) else None
+    if type(schema) is int and 1 <= schema < ARTIFACT_SCHEMA:
+        if for_build:
+            return {"artifact_schema": ARTIFACT_SCHEMA, "artifacts": {}}
+        raise ConsumerArtifactError(
+            f"{path} was written with artifact schema {schema} by an older grid_rbd; this one expects "
+            f"{ARTIFACT_SCHEMA}. Build the artifacts again; the old list and entries are kept. {REBUILD_HELP}")
+    if schema is None or not _schema_ok(data) or not isinstance(data.get("artifacts"), dict):
+        raise ConsumerArtifactError(
+            f"{path} is damaged or from a newer grid_rbd (artifact schema {schema!r}, expected {ARTIFACT_SCHEMA}). "
+            "Nothing was changed; use a separate cache_dir= or restore that file.")
+    return data
+
+
+def _keep_older_manifest(path: Path) -> None:
+    """Copy an older schema's list to manifest.schema-<n>.json. The caller holds the lock and
+    replaces `path` afterwards, so an interruption leaves the old list in force. A kept file
+    is never overwritten: a different list takes the next free number."""
+    data = path.read_bytes()
+    stem = f"manifest.schema-{json.loads(data)['artifact_schema']}"
+    for n in itertools.count(1):
+        kept = path.with_name(f"{stem}.json" if n == 1 else f"{stem}.{n}.json")
+        if not kept.exists():
+            atomic_write_text(kept, data.decode())
+            _log.info("grid_rbd: kept the older artifact list as %s", kept)
+            return
+        if kept.read_bytes() == data:
+            return
+
+
+def _manifest_register(root: Path, name: str, content_key: str, meta: dict[str, Any], *,
+                       locked: bool = False) -> None:
+    """Bind `name` to the entry. `locked`: the caller holds `_manifest_lock(root)`."""
+    path = _manifest_path(root)
+    with contextlib.nullcontext() if locked else _manifest_lock(root):
+        manifest = _load_manifest(root, for_build=True)
+        if path.exists() and not _schema_ok(json.loads(path.read_text())):
+            _keep_older_manifest(path)
+        manifest["artifacts"][name] = {**meta, "content_key": content_key}
+        # One content key holds one artifact, and two links of it can differ in bytes. After a
+        # rebuild in place every name bound to the key must record the build that is there:
+        # the other names, and this one when another builder published after this build.
+        try:
+            current = json.loads((root / "store" / content_key / "meta.json").read_text()).get("model_association")
+        except (OSError, ValueError, AttributeError):
+            current = None
+        if current is not None:
+            for registered in manifest["artifacts"].values():
+                if isinstance(registered, dict) and registered.get("content_key") == content_key:
+                    registered["model_association"] = current
+        tmp = path.with_suffix(f".json.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(manifest, indent=2, sort_keys=True))
+        tmp.replace(path)
+
+
 # ─── public operations ───────────────────────────────────────────────────────
+@_store_faults
 def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
                    sources: Sequence[str | Path],
                    headers: Sequence[str | Path] = (),
@@ -640,6 +874,31 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
     identity["python_abi"] = python_abi
     input_key = _input_key(urdf_bytes, code_options, srcs, hdrs, incs, defs, xflags, lflags, artifact_name, identity)
     store = root / "store"
+    # What the record of an entry states about its request. The content key hashes every
+    # input in `built_from`, so each request that reaches an entry states the same ones and
+    # a record that states others is another build's: the consumer's files, defines and link
+    # flags, the flags every unit is compiled with as the toolchain resolved them (the
+    # caller's extra flags among them), the kernel flags all GRiD builds share and the devices
+    # (GRID_NVCC_FP_FLAGS and GRID_RBD_CUDA_ARCHS change these two), the host compiler, and
+    # nvcc and GLASS by the tag the key carries. `requested` reaches the key only through the
+    # generated header: two requests can differ there and share an entry.
+    built_from = {"artifact": artifact_name, "sources": {p.name: file_digest(p) for p in srcs},
+                  "source_paths": [str(p) for p in srcs], "headers": {p.name: file_digest(p) for p in hdrs},
+                  "include_dirs": [str(d) for d in incs], "defines": defs, "link_flags": lflags,
+                  "compile_flags": toolchain.compile_flags(), "consumer_toolchain": toolchain.identity,
+                  "toolchain_tag": _toolchain_tag(),
+                  "kernel_flags": _nvcc_default_flags(), "device_flags": _device_flags(cuda_arch)}
+    requested = {"urdf_sha256": hashlib.sha256(urdf_bytes).hexdigest(), "code_options": code_options}
+    sampled = exclude_always_overlapping or overlap_named_poses is not None or overlap_margin_m is not None
+
+    def key_of(header_dir: Path, compile_cmd: list[str], dependencies, sphere_overlap) -> str:
+        """The content key of this request compiled against the header in `header_dir`."""
+        key = _content_key(header_dir, srcs, hdrs, compile_cmd, lflags, artifact_name, python_abi=python_abi,
+                           toolchain=toolchain.identity, dependencies=dependencies)
+        return _cache.overlap_content_key(key, sphere_overlap, exclude_always_overlapping) if sampled else key
+
+    def dependencies_of(header_dir: Path, units: list[Path], compile_cmd: list[str]):
+        return _installation_neutral(discover_dependencies(header_dir, units, compile_cmd, toolchain))
 
     def check_inputs_unchanged():
         toolchain.environment()
@@ -657,12 +916,20 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
             raise RuntimeError("consumer build inputs changed during generation or compilation; "
                                "no artifact published; retry with immutable inputs")
 
+    checked: dict[str, Any] = {}     # the record `_entry_state` last found nothing against
+
     def _entry_state(entry_dir: Path) -> list[str]:
+        checked.pop("meta", None)
         meta = entry_metadata(entry_dir, artifact_name)
         if meta is None:
             return ["entry incomplete (artifact or meta.json missing)"]
         if not _schema_ok(meta):
             return ['artifact_schema: incompatible metadata; rebuild artifact']
+        if meta.get("numerics") != _cache._NUMERICS:
+            return ["numerics: metadata is from an incompatible numerical version; rebuild artifact"]
+        bound = _binding_reasons(entry_dir.name, meta)
+        if bound:
+            return bound
         try:
             validate_model_association(entry_dir, meta, artifact_name, expected_descriptor_id)
         except ValueError as exc:
@@ -677,11 +944,30 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
         if stale:
             return stale
         command = _compile_command(entry_dir, cuda_arch, incs, defs, toolchain)
-        current = discover_dependencies(entry_dir, srcs, command, toolchain)
+        current = dependencies_of(entry_dir, srcs, command)
         check_inputs_unchanged()
         if meta.get("dependencies") != current:
             return ["dependencies: selected files or contents changed (or no capture recorded)"]
-        return []
+        # The record agrees with the files beside it and names this entry. That is also true of
+        # another entry copied here whose record was edited to name its new place. So the
+        # record must state this request's build inputs, and the key is computed again from
+        # the header that is stored: with those inputs it must be this entry's.
+        other_build = _stated_reasons(meta, built_from, "build inputs: the record (meta.json) is of a build with "
+                                                        "other {} (copied from another build)")
+        if other_build:
+            return other_build
+        try:
+            stored = key_of(entry_dir, command, current, meta.get("sphere_overlap"))
+        except OSError as exc:
+            return [f"grid.cuh: the entry changed while it was checked ({exc})"]
+        if stored != entry_dir.name:
+            return ["grid.cuh: the stored header is not the one this entry's key was computed from for this "
+                    "request (the entry was copied from another robot or build, or its header was replaced)"]
+        reasons = _stated_reasons(meta, requested, "request: the entry was built for another {}; generating the "
+                                                   "header again decides whether it is the same code")
+        if not reasons:
+            checked["meta"] = meta
+        return reasons
 
     if plan_only:
         mapped = keymap_lookup(root, input_key)
@@ -697,33 +983,48 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
             "would": "load" if (mapped and stale == []) else "generate+compile (the content key decides whether compilation is needed)",
         }
 
+    # The result must be registrable: find out before compiling, not after.
+    _load_manifest(root, for_build=True)
     if not force_rebuild:
         mapped = keymap_lookup(root, input_key)
         if mapped:
             entry_dir = store / mapped
             stale = _entry_state(entry_dir)
             if not stale:
-                meta = json.loads((entry_dir / "meta.json").read_text())
-                validate_model_association(entry_dir, meta, artifact_name, expected_descriptor_id)
-                _manifest_register(root, name, mapped, meta)
-                record_cache_event("consumer", "hit")
-                return ConsumerArtifact(consumer, name, entry_dir / artifact_name, entry_dir / "grid.cuh",
-                                        entry_dir, mapped, input_key, cuda_arch, meta, False)
+                # Another process may rebuild this entry in place at any moment. It does so
+                # under the consumer's lock and holds it until the list names its build, so
+                # behind that lock the entry stands still: what is returned and registered is
+                # the record that was checked, with the files it describes.
+                with _manifest_lock(root):
+                    meta = entry_metadata(entry_dir, artifact_name)
+                    if meta != checked["meta"]:
+                        stale = ["the entry was replaced by another build while it was checked"]
+                    else:
+                        try:
+                            validate_model_association(entry_dir, meta, artifact_name, expected_descriptor_id)
+                        except ValueError as exc:
+                            stale = [str(exc)]
+                    if not stale:
+                        _manifest_register(root, name, mapped, meta, locked=True)
+                        record_cache_event("consumer", "hit")
+                        return ConsumerArtifact(consumer, name, entry_dir / artifact_name, entry_dir / "grid.cuh",
+                                                entry_dir, mapped, input_key, cuda_arch, meta, False)
             _log.info("grid_rbd: artifact pointer for %s/%s rejected (%s); regenerating", consumer, name, "; ".join(stale))
 
     store.mkdir(parents=True, exist_ok=True)
     _sweep_dead_staging_dirs(store)
     gen_dir = staging_dir(store, input_key)
-    compiled = False
+    compiled = published = False
+    publication = contextlib.ExitStack()
     try:
         generated = generate_grid_cuh(urdf_p, code_options, gen_dir / "grid.cuh") or {}
         check_inputs_unchanged()
         compile_cmd = _compile_command(gen_dir, cuda_arch, incs, defs, toolchain)
-        dependencies = discover_dependencies(gen_dir, srcs, compile_cmd, toolchain)
+        dependencies = dependencies_of(gen_dir, srcs, compile_cmd)
 
         def check_build_inputs():
             check_inputs_unchanged()
-            if discover_dependencies(gen_dir, srcs, compile_cmd, toolchain) != dependencies:
+            if dependencies_of(gen_dir, srcs, compile_cmd) != dependencies:
                 raise RuntimeError("consumer dependencies changed during build; no artifact published; "
                                    "retry with immutable inputs")
 
@@ -731,41 +1032,60 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
             # Check the unit being exposed, not every unrelated unit around each
             # compile. Whole-build checks still bracket final publication.
             check_inputs_unchanged()
-            current = discover_dependencies(gen_dir, [unit], compile_cmd, toolchain)
+            current = dependencies_of(gen_dir, [unit], compile_cmd)
             if current["units"][str(unit)] != dependencies["units"][str(unit)]:
                 raise RuntimeError("consumer dependencies changed during unit compilation; "
                                    "retry with immutable inputs")
 
         check_build_inputs()
-        content_key = _content_key(gen_dir, srcs, hdrs, compile_cmd, lflags, artifact_name,
-                                   python_abi=python_abi, toolchain=toolchain.identity,
-                                   dependencies=dependencies)
-        if exclude_always_overlapping or overlap_named_poses is not None or overlap_margin_m is not None:
-            content_key = _cache.overlap_content_key(content_key, generated["sphere_overlap"],
-                                                     exclude_always_overlapping)
+        content_key = key_of(gen_dir, compile_cmd, dependencies, generated["sphere_overlap"] if sampled else None)
+        generated_header = file_digest(gen_dir / "grid.cuh")
         entry_dir = store / content_key
-        cached_meta = entry_metadata(entry_dir, artifact_name)
-        recorded = read_build_inputs(entry_dir) if cached_meta is not None else None
-        # A sidecar can be damaged independently of the content-addressed binary.
-        # Do not return a hit that load_artifact would reject, or relabel an
-        # incompatible declaration. Rebuild and replace under the publication lock.
-        replace = force_rebuild
-        if cached_meta is not None:
-            replace = replace or _abi_disagreement(cached_meta, recorded, python_extension, python_abi) is not None
-            replace = replace or cached_meta.get("dependencies") != dependencies
-            replace = replace or cached_meta.get("sphere_overlap") != generated.get("sphere_overlap")
-            replace = replace or not _schema_ok(cached_meta) or recorded is None or (
-                not _schema_ok(recorded) or recorded.get("key_schema") != _KEY_SCHEMA
-                or recorded.get("numerics") != _cache._NUMERICS)
+
+        def unusable(found: dict[str, Any]) -> bool:
+            """Whether the complete entry found under the content key must be replaced.
+            A sidecar can be damaged independently of the content-addressed binary, and a
+            whole entry can be another build's. Do not return a hit that load_artifact
+            would reject, or relabel an incompatible declaration or another robot."""
+            recorded = read_build_inputs(entry_dir)
+            if (_abi_disagreement(found, recorded, python_extension, python_abi) is not None
+                    or found.get("dependencies") != dependencies
+                    or found.get("sphere_overlap") != generated.get("sphere_overlap")
+                    or not _schema_ok(found) or recorded is None or not _schema_ok(recorded)
+                    or recorded.get("key_schema") != _KEY_SCHEMA
+                    or recorded.get("numerics") != _cache._NUMERICS
+                    or found.get("numerics") != _cache._NUMERICS
+                    or type(recorded.get("cuda_arch")) is not int or not _arch_loadable(recorded, int(cuda_arch))
+                    or _binding_reasons(content_key, found)
+                    or _stated_reasons(found, built_from, "{}")):
+                return True
+            # The header this request generates is the one the key was computed from. The
+            # record must name it; the association check below reads the stored header.
+            association = found.get("model_association")
+            if not isinstance(association, dict) or association.get("header_sha256") != generated_header:
+                return True
             try:
-                validate_model_association(entry_dir, cached_meta, artifact_name, expected_descriptor_id)
+                validate_model_association(entry_dir, found, artifact_name, expected_descriptor_id)
             except ValueError:
-                replace = True
+                return True
+            return False
+
+        cached_meta = entry_metadata(entry_dir, artifact_name)
+        # Rebuild and replace an unusable entry under the publication lock.
+        replace = force_rebuild or (cached_meta is not None and unusable(cached_meta))
+        meta = None
         if cached_meta is not None and not replace:
-            record_cache_event("consumer", "hit")
             check_build_inputs()
-            meta = cached_meta
-        else:
+            # As on the pointer: the record that is returned is read behind the lock under
+            # which a rebuild in place replaces an entry, where it stands still.
+            publication.enter_context(_manifest_lock(root))
+            found = entry_metadata(entry_dir, artifact_name)
+            if found is not None and not unusable(found):
+                meta, published = found, True
+                record_cache_event("consumer", "hit")
+            else:
+                publication.close()     # replaced meanwhile by something this request cannot use: build
+        if meta is None:
             record_cache_event("consumer", "bypass" if force_rebuild else "miss")
             _log.info("grid_rbd: building consumer artifact %s/%s (%d unit(s))", consumer, name, len(srcs))
             t0 = time.monotonic()
@@ -774,20 +1094,14 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
                             python_abi=python_abi, toolchain=toolchain, dependencies=dependencies)
             _validate_python_exports(gen_dir / artifact_name, python_extension)
             check_build_inputs()
-            compiled = record["compiled_units"] > 0
+            compiled = True   # nvcc linked, even when every unit came from the object cache
             meta = {
-                "consumer": consumer, "name": name, "artifact": artifact_name,
-                "urdf": str(urdf_p), "urdf_sha256": hashlib.sha256(urdf_bytes).hexdigest(),
-                "sources": {p.name: file_digest(p) for p in srcs},
-                "source_paths": [str(p) for p in srcs],
-                "headers": {p.name: file_digest(p) for p in hdrs},
-                "include_dirs": [str(d) for d in incs], "defines": defs,
-                "extra_flags": xflags, "link_flags": lflags,
+                **built_from, **requested,
+                "consumer": consumer, "name": name, "urdf": str(urdf_p), "extra_flags": xflags,
                 "python_extension": python_extension, "python_abi": python_abi,
-                "consumer_toolchain": toolchain.identity,
-                "dependencies": dependencies,
-                "code_options": code_options, "cuda_arch": int(cuda_arch),
+                "dependencies": dependencies, "cuda_arch": int(cuda_arch),
                 "grid_rbd": package_version(), "artifact_schema": ARTIFACT_SCHEMA,
+                "numerics": _cache._NUMERICS, "content_key": content_key,
                 "build_seconds": round(time.monotonic() - t0, 1), "build": record,
                 "model_association": record_model_association(gen_dir, artifact_name),
             }
@@ -799,17 +1113,40 @@ def build_artifact(consumer: str, name: str, urdf_path: str | Path, *,
             (gen_dir / "meta.json").write_text(json.dumps(meta, indent=2, sort_keys=True))
             write_build_inputs(gen_dir, identity)
             check_build_inputs()
+            # From here to the registration the list is locked: a named load that meets the
+            # replaced entry before the list names it waits there instead of refusing it.
+            publication.enter_context(_manifest_lock(root))
+            published = True
+            if not force_rebuild:
+                # What is in the entry now decides, not what was there before the compile:
+                # keep a repair another builder published meanwhile, displace a copy.
+                found = entry_metadata(entry_dir, artifact_name)
+                replace = found is not None and unusable(found)
             meta = publish_entry(gen_dir, entry_dir, artifact_name, force=replace)
+            if (gen_dir / "meta.json").exists() and unusable(meta):
+                # The entry adopted appeared after that look and is not this build.
+                meta = publish_entry(gen_dir, entry_dir, artifact_name, force=True)
         check_inputs_unchanged()
-        validate_model_association(entry_dir, meta, artifact_name, expected_descriptor_id)
+        try:
+            validate_model_association(entry_dir, meta, artifact_name, expected_descriptor_id)
+            replaced = _binding_reasons(content_key, meta)
+        except ValueError as exc:
+            replaced = [str(exc)]
+        if replaced:
+            # Not reachable while every writer takes the consumer's lock; an older grid_rbd does not.
+            raise ConsumerArtifactError(f"the store entry {entry_dir} for artifact {name!r} of {consumer!r} was "
+                                        f"replaced while it was built ({'; '.join(replaced)}). Build it again with "
+                                        f"build_artifact. {REBUILD_HELP}")
+        keymap_record(root, input_key, content_key)
+        _manifest_register(root, name, content_key, meta, locked=published)
     finally:
+        publication.close()
         shutil.rmtree(gen_dir, ignore_errors=True)
-    keymap_record(root, input_key, content_key)
-    _manifest_register(root, name, content_key, meta)
     return ConsumerArtifact(consumer, name, entry_dir / artifact_name, entry_dir / "grid.cuh",
                             entry_dir, content_key, input_key, cuda_arch, meta, compiled)
 
 
+@_store_faults
 def load_artifact(consumer: str, name: str, cache_dir: str | Path | None = None,
                   cuda_arch: int | None = None, *, expected_descriptor_id: str | None = None) -> ConsumerArtifact:
     """The prepared artifact `name` of `consumer`, without a toolchain: the manifest names it,
@@ -821,55 +1158,199 @@ def load_artifact(consumer: str, name: str, cache_dir: str | Path | None = None,
     check_expected_id(expected_descriptor_id)
     cache_root = Path(cache_dir).expanduser() if cache_dir else default_cache_dir()
     root = consumer_root(cache_root, consumer)
-    entry = _load_manifest(root)["artifacts"].get(name) if _manifest_path(root).exists() else None
-    if entry is None:
-        raise ArtifactNotFoundError(f"no artifact {name!r} for consumer {consumer!r} under {cache_root}")
-    entry_dir = root / "store" / entry["content_key"]
-    artifact_name = entry.get("artifact", "artifact.so")
-    meta = entry_metadata(entry_dir, artifact_name)
+    probed: list[int] = []
+
+    def device() -> int:
+        # Asked once for both looks, and only when there are records to compare it with:
+        # detecting the device starts nvidia-smi.
+        if not probed:
+            probed.append(detect_cuda_arch() if cuda_arch is None else cuda_arch)
+        return probed[0]
+
+    try:
+        return _load_registered(root, cache_root, consumer, name, device, expected_descriptor_id)
+    except ArtifactIncompatibleError as refusal:
+        refused = refusal
+    # A build that replaces an entry holds the consumer's lock until the list names the new
+    # one. Look once more behind it: what is refused then is the store, not a rebuild in flight.
+    behind = contextlib.ExitStack()
+    try:
+        behind.enter_context(_manifest_lock(root, shared=True))
+    except OSError:
+        # Nothing to wait behind: no build has locked this store (a prepared copy without the
+        # file), or it cannot be locked here. The refusal stands.
+        raise refused from None
+    with behind:
+        return _load_registered(root, cache_root, consumer, name, device, expected_descriptor_id)
+
+
+def _load_registered(root: Path, cache_root: Path, consumer: str, name: str, device,
+                     expected_descriptor_id: str | None) -> ConsumerArtifact:
+    listed = _load_manifest(root)["artifacts"] if _manifest_path(root).exists() else {}
+    if name not in listed:
+        older = "".join(f"; {p.name} there is an older grid_rbd's list, whose artifacts need a rebuild"
+                        for p in sorted(root.glob("manifest.schema-*.json"))[:1])
+        raise ArtifactNotFoundError(f"no artifact {name!r} for consumer {consumer!r} under {cache_root}{older}. "
+                                    "Build it with build_artifact.")
+    entry = listed[name]
+    entry_dir, artifact_name, meta, recorded = _checked_records(root, consumer, name, entry, device)
+    try:
+        validate_model_association(entry_dir, meta, artifact_name, expected_descriptor_id)
+    except ValueError as exc:
+        raise _unloadable(consumer, name, [str(exc)]) from exc
+    # The files agree with the record. The record must be the one registered under the name.
+    _check_registration(consumer, name, entry, meta)
+    return ConsumerArtifact(consumer, name, entry_dir / artifact_name, entry_dir / "grid.cuh", entry_dir,
+                            entry["content_key"], None, recorded["cuda_arch"], meta, False)
+
+
+def _check_registration(consumer: str, name: str, entry: dict[str, Any], meta: dict[str, Any]) -> None:
+    reasons = _registration_reasons(entry, meta)
+    if reasons:
+        raise _unloadable(consumer, name, reasons)
+
+
+def _checked_records(root: Path, consumer: str, name: str, entry: Any, device) -> tuple[Path, str, dict, dict]:
+    """What a named load checks before it reads the header and the artifact: the list entry,
+    that the entry's files are there, and what its two records say about the Python ABI, the
+    numerical version, the schemas, the device and the key the record was published under.
+    `device()` gives the compute capability to compare with (0 or None: the recorded one is
+    trusted); it is called only when there are records to compare it with. Returns the entry,
+    its artifact file name and both records, or raises the refusal. The load and
+    `list_artifacts(compatibility=True)` share it, so they cannot disagree on these."""
+    entry_dir, artifact_name = _listed_entry(root, consumer, name, entry)
+    try:
+        meta = entry_metadata(entry_dir, artifact_name)
+        recorded = None if meta is None else read_build_inputs(entry_dir)
+    except OSError as exc:
+        # Not a statement about the entry: its files cannot be read here at all.
+        refusal = ArtifactIncompatibleError(
+            f"artifact {name!r} of {consumer!r} cannot be read at {entry_dir} ({type(exc).__name__}: {exc}). Make "
+            "the store readable for this user, or replace the entry with build_artifact(force_rebuild=True). "
+            + REBUILD_HELP)
+        refusal.reasons, refusal._unreadable = (f"the entry's records cannot be read ({type(exc).__name__}: {exc})",), True
+        raise refusal from exc
     if meta is None:
-        raise ArtifactIncompatibleError(f"artifact {name!r} of {consumer!r} is incomplete at {entry_dir}")
-    recorded = read_build_inputs(entry_dir)
+        raise _refusal(f"artifact {name!r} of {consumer!r} is incomplete at {entry_dir}: "
+                       + entry_fault(entry_dir, artifact_name))
     if recorded is None:
-        raise ArtifactIncompatibleError(f"artifact {name!r} of {consumer!r} predates the identity record")
-    if cuda_arch is None:
-        cuda_arch = detect_cuda_arch()
+        raise _refusal(f"artifact {name!r} of {consumer!r} predates the identity record "
+                       f"(no readable {_cache.BUILD_INPUTS_FILE} at {entry_dir})")
+    cuda_arch = device()
     reasons = []
     if "python_abi" not in recorded:
-        reasons.append("python_abi: no extension declaration recorded; rebuild the artifact")
+        reasons.append("python_abi: no extension declaration recorded")
     else:
         abi = recorded["python_abi"]
         if (abi is not None and not isinstance(abi, dict)) or (
                 meta.get("python_extension") is not (abi is not None)) or (
                 "python_abi" not in meta or meta["python_abi"] != abi):
-            reasons.append("python_abi: metadata and identity declarations disagree; rebuild the artifact")
+            reasons.append("python_abi: metadata and identity declarations disagree")
         elif abi is not None and abi != _python_abi_identity():
             reasons.append(f"python_abi: recorded {abi!r} != current {_python_abi_identity()!r}")
-    if recorded.get("numerics") != _cache._NUMERICS:
-        reasons.append("numerics: incompatible or missing version, rebuild with build_artifact")
+    if recorded.get("numerics") != _cache._NUMERICS or meta.get("numerics") != _cache._NUMERICS:
+        reasons.append("numerics: incompatible or missing version")
     if recorded.get("key_schema") != _KEY_SCHEMA:
         reasons.append(f"key_schema: recorded {recorded.get('key_schema')!r} != current {_KEY_SCHEMA!r}")
     if not _schema_ok(recorded):
         reasons.append(f"artifact_schema: recorded {recorded.get('artifact_schema')!r} != current {ARTIFACT_SCHEMA!r}")
     if not _schema_ok(meta):
-        reasons.append('artifact_schema: metadata is incompatible; rebuild artifact')
-    if cuda_arch and not _arch_loadable(recorded, int(cuda_arch)):
+        reasons.append('artifact_schema: metadata is incompatible')
+    if type(recorded.get("cuda_arch")) is not int:
+        reasons.append(f"cuda_arch: the identity record names no device (it holds {recorded.get('cuda_arch')!r})")
+    elif cuda_arch and not _arch_loadable(recorded, int(cuda_arch)):
         reasons.append(f"cuda_arch: recorded {recorded.get('cuda_arch')!r} (archs {recorded.get('cuda_archs')!r}) != current {cuda_arch!r}")
+    # Older versions first, so their refusal names the version. Then the record against the
+    # entry's address, before the artifact itself is read.
+    reasons = reasons or _binding_reasons(entry["content_key"], meta)
     if reasons:
-        raise ArtifactIncompatibleError(f"artifact {name!r} of {consumer!r} cannot be loaded here: " + "; ".join(reasons))
+        raise _unloadable(consumer, name, reasons)
+    return entry_dir, artifact_name, meta, recorded
+
+
+# The checks of a named load that read records only, in the load's order. `cuda_arch` joins them
+# when a device is given. The load also reads the header and the artifact; a listing never does.
+RECORD_CHECKS = ("list_entry", "entry_files", "identity_record", "python_abi", "numerics", "key_schema",
+                 "artifact_schema", "content_key", "model_descriptor", "registration")
+
+
+def _compatibility(root: Path, consumer: str, name: str, entry: Any, cuda_arch: int | None) -> dict[str, Any]:
+    """One list entry's verdict from the records alone: the checks of a named load, in its
+    order, without the ones that read the header and the artifact."""
     try:
-        validate_model_association(entry_dir, meta, artifact_name, expected_descriptor_id)
-    except ValueError as exc:
-        raise ArtifactIncompatibleError(str(exc)) from exc
-    return ConsumerArtifact(consumer, name, entry_dir / artifact_name, entry_dir / "grid.cuh", entry_dir,
-                            entry["content_key"], None, int(recorded.get("cuda_arch", cuda_arch or 0)), meta, False)
+        entry_dir, _, meta, _ = _checked_records(root, consumer, name, entry, lambda: cuda_arch)
+        try:
+            validate_recorded_descriptor(entry_dir, meta)
+        except ValueError as exc:
+            raise _unloadable(consumer, name, [str(exc)]) from exc
+        _check_registration(consumer, name, entry, meta)
+    except ArtifactIncompatibleError as refusal:
+        return {"verdict": "unchecked" if refusal._unreadable else "incompatible", "reasons": list(refusal.reasons)}
+    except UNREADABLE as exc:      # nothing a record can hold may take the other entries' verdicts with it
+        return {"verdict": "unchecked", "reasons": [f"the entry's records cannot be read ({type(exc).__name__}: {str(exc)[:200]})"]}
+    return {"verdict": "compatible", "reasons": [],
+            "checked": [*RECORD_CHECKS, *(["cuda_arch"] if cuda_arch else [])],
+            "not_checked": [*([] if cuda_arch else ["cuda_arch"]), "file_contents"]}
 
 
-def list_artifacts(consumer: str, cache_dir: str | Path | None = None) -> list[dict[str, Any]]:
-    """Every artifact the consumer's manifest names, with its metadata."""
+@_store_faults
+def list_artifacts(consumer: str, cache_dir: str | Path | None = None, *, compatibility: bool = False,
+                   cuda_arch: int | None = None) -> list[dict[str, Any]]:
+    """Every artifact the consumer's manifest names, with its metadata. Entries that are not
+    records are an `ArtifactIncompatibleError` naming them; `build_artifact` under such a name
+    replaces its entry.
+
+    `compatibility=True` adds a `"compatibility"` record to each entry, from the records in the
+    store alone (the list, `meta.json`, `build_inputs.json`, `model_descriptor.json`). Nothing is
+    loaded, no file's contents are hashed and no device is probed. Its `"verdict"` is one of
+
+    - `"incompatible"`: `load_artifact` would refuse the entry; `"reasons"` holds the refusal's
+      reasons. A malformed list entry is reported this way instead of raising.
+    - `"compatible"`: every check performed passed. `"checked"` names them (`RECORD_CHECKS`,
+      and `"cuda_arch"` when one is given) and `"not_checked"` names what a load checks
+      besides: `"cuda_arch"` unless given, and always `"file_contents"`, the digests of the
+      header and the artifact. It is not a promise that `load_artifact` succeeds or that the
+      artifact runs on the device.
+    - `"unchecked"`: the entry's records could not be read (`"reasons"` says why), so nothing
+      is known about it.
+
+    The checks are the ones `load_artifact` makes, in its order. `cuda_arch` (for example 120)
+    is compared with the recorded device only when given, and is accepted only together with
+    `compatibility=True`. As a named load does, a listing that finds an incompatible entry looks
+    once more behind the lock a build holds while it replaces an entry."""
     _check_name(consumer, "consumer")
+    if type(compatibility) is not bool:
+        raise TypeError("compatibility must be a bool")
+    if cuda_arch is not None and (type(cuda_arch) is not int or cuda_arch <= 0 or not compatibility):
+        raise ValueError("cuda_arch must be a compute capability such as 120, given with compatibility=True")
     cache_root = Path(cache_dir).expanduser() if cache_dir else default_cache_dir()
     root = consumer_root(cache_root, consumer)
     if not _manifest_path(root).exists():
         return []
-    return [{"name": n, **e} for n, e in _load_manifest(root)["artifacts"].items()]
+    if compatibility:
+        def judged():
+            return [{"name": n, **({k: v for k, v in e.items() if k != "name"} if isinstance(e, dict) else {}),
+                     "compatibility": _compatibility(root, consumer, n, e, cuda_arch)}
+                    for n, e in _load_manifest(root)["artifacts"].items()]
+
+        found = judged()
+        if all(a["compatibility"]["verdict"] != "incompatible" for a in found):
+            return found
+        behind = contextlib.ExitStack()
+        try:
+            behind.enter_context(_manifest_lock(root, shared=True))
+        except OSError:
+            return found        # no lock to wait behind (see load_artifact): the verdicts stand
+        with behind:
+            return judged()
+    listed = _load_manifest(root)["artifacts"]
+    malformed = [n for n, e in listed.items() if not isinstance(e, dict)]
+    if len(malformed) == 1:
+        _listed_entry(root, consumer, malformed[0], listed[malformed[0]])
+    if malformed:
+        raise ArtifactIncompatibleError(
+            f"the list entries for artifacts {', '.join(map(repr, malformed))} of {consumer!r} are malformed: "
+            f"{_manifest_path(root)} holds no record for them. Rebuild them with build_artifact. {REBUILD_HELP}")
+    # The name is the one the list registers the entry under. An entry's record keeps the name
+    # of the build that wrote it, which is another one for a second name bound to the entry.
+    return [{"name": n, **{k: v for k, v in e.items() if k != "name"}} for n, e in listed.items()]

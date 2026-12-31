@@ -200,18 +200,19 @@ def gen_end_effector_pose_runtime_kernel(self, single_call_timing=False):
         self.gen_add_end_control_flow()
     else:
         self.gen_kernel_load_inputs("q", str(n))
-        # mjx input convert (quaternion only): see batch branch above. Reorder once
-        # before the rep loop so X[0] builds from the correct base orientation.
+        self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
+        self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
+        self.gen_anti_licm_input_reload("q", str(n), feedback_from="eePose", feedback_count=6)
+        # mjx input convert (quaternion only), as in the batch branch, on EVERY repetition:
+        # each one reloads the raw q (gen_anti_licm_input_reload), so a reorder ahead of
+        # the loop is undone before the first transform is built.
         if mjx:
             self.gen_add_code_line("if constexpr (MUJOCO_OUTPUT) {", True)
             self.gen_mjx_quat_reorder("s_q")
             self.gen_add_end_control_flow()
-        self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
-        self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
-        self.gen_anti_licm_input_reload("q", str(n), feedback_from="eePose")
         self.gen_load_update_XmatsHom_helpers_function_call()
         self.gen_add_code_line("end_effector_pose_runtime_inner<T>(s_eePose, target_jid, s_Xtool, s_q, s_XmatsHom, d_robotModel, s_temp);")
-        self.gen_anti_licm_output_write("eePose")
+        self.gen_anti_licm_output_write("eePose", 6)
         self.gen_add_end_control_flow()
         self.gen_kernel_save_result("eePose", "6")
     self.gen_add_end_function()
@@ -262,12 +263,11 @@ def _gen_runtime_host(self, base_name, out_field, out_count, single_call_timing=
     func_call_code = [func_call_mem_adjust, func_call_mem_adjust2, "gpuErrchkKernel();"]
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"" + base_name + "\", " + smem + "));")
-    self.gen_add_code_lines(func_call_code)
+    self.gen_add_host_launch(func_call_code, single_call_timing)
     if not compute_only:
         self.gen_add_code_lines(["// finally transfer the result back",
                                  "gpuErrchk(cudaMemcpy(hd_data->h_" + out_field + ",hd_data->d_" + out_field + "," + out_count + "*" +
-                                    ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyDeviceToHost));",
+                                    ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyDeviceToHost));",
                                  "gpuErrchkKernel();"])
     if single_call_timing:
         from ..algo_registry import single_call_printf_line
@@ -511,15 +511,16 @@ def gen_end_effector_pose_gradient_runtime_kernel(self, single_call_timing=False
         self.gen_add_end_control_flow()
     else:
         self.gen_kernel_load_inputs("q", str(n))
-        # mjx input convert (quaternion only): see batch branch. Reorder once before
-        # the rep loop so X[0] builds from the correct base orientation.
+        self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
+        self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
+        self.gen_anti_licm_input_reload("q", str(n), feedback_from="eePoseGrad", feedback_count=6 * nv)
+        # mjx input convert (quaternion only), as in the batch branch, on EVERY repetition:
+        # each one reloads the raw q (gen_anti_licm_input_reload), so a reorder ahead of
+        # the loop is undone before the first transform is built.
         if mjx:
             self.gen_add_code_line("if constexpr (MUJOCO_OUTPUT) {", True)
             self.gen_mjx_quat_reorder("s_q")
             self.gen_add_end_control_flow()
-        self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
-        self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
-        self.gen_anti_licm_input_reload("q", str(n), feedback_from="eePoseGrad")
         self.gen_load_update_XmatsHom_helpers_function_call()
         self.gen_add_code_line("end_effector_pose_gradient_runtime_inner<T>(s_eePoseGrad, target_jid, s_Xtool, s_q, s_XmatsHom, d_robotModel, s_temp);")
         # mjx output: column reframe J G^{-1} (base-linear cols . R^T) per ee block.
@@ -527,7 +528,7 @@ def gen_end_effector_pose_gradient_runtime_kernel(self, single_call_timing=False
             self.gen_add_code_line("if constexpr (MUJOCO_OUTPUT) {", True)
             self.gen_mjx_column_reframe("s_eePoseGrad", 6, nv)
             self.gen_add_end_control_flow()
-        self.gen_anti_licm_output_write("eePoseGrad")
+        self.gen_anti_licm_output_write("eePoseGrad", 6 * nv)
         self.gen_add_end_control_flow()
         self.gen_kernel_save_result("eePoseGrad", str(6 * nv))
     self.gen_add_end_function()

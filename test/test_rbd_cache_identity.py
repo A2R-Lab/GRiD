@@ -354,6 +354,22 @@ def test_build_plan_is_read_only_and_tracks_the_cache(stubs):
     assert (stubs.generate_calls, stubs.compile_calls) == (1, 1)
 
 
+def test_deployed_store_without_file_lock_support(stubs, monkeypatch):
+    import errno
+    import fcntl
+
+    _, so, _ = _warm(stubs)
+
+    def unavailable(fd, operation):
+        raise OSError(errno.ENOLCK, "locks unavailable")
+
+    monkeypatch.setattr(fcntl, "flock", unavailable)
+    assert _warm(stubs, plan_only=True)["cached"]
+    assert _get(stubs, monkeypatch).so_path == str(so)
+    with pytest.raises(OSError, match="locks unavailable"):
+        _warm(stubs)
+
+
 def test_precompile_numpy_builds_without_a_handle(stubs, monkeypatch):
     def _no_handle(*a, **k):
         raise AssertionError("precompile(backends=['numpy']) must not construct a RobotHandle")
@@ -716,7 +732,7 @@ def test_registration_uses_one_sdk_snapshot_and_named_load_needs_none(stubs, mon
     assert _get(stubs, monkeypatch).so_path == str(so)
 
 
-@pytest.mark.parametrize("value", [None, "older", True])
+@pytest.mark.parametrize("value", [None, "older", True, "lie-series-1", "workspace-slots-1", "workspace-slots-2", "workspace-slots-3", "workspace-slots-4"])
 def test_stale_numerics_refused_before_loading_and_repaired(stubs, monkeypatch, value):
     key, so, _ = _warm(stubs)
     sidecar = so.parent / _cache.BUILD_INPUTS_FILE
@@ -748,3 +764,353 @@ def test_changed_numerics_invalidates_wrapper_without_a_toolchain_on_load(stubs,
     assert not _warm(stubs, plan_only=True)["cached"]
     assert _warm(stubs)[0] != key
     assert so.exists() and stubs.compile_calls == 2
+
+
+def test_force_plan_distinguishes_available_artifact_from_requested_rebuild(stubs):
+    key, _, _ = _warm(stubs)
+    plan = _warm(stubs, plan_only=True, force_rebuild=True)
+    assert plan["cached"] and plan["content_key"] == key
+    assert plan["would"] == "generate+compile (force_rebuild=True)"
+    assert (stubs.generate_calls, stubs.compile_calls) == (1, 1)
+    _warm(stubs, force_rebuild=True)
+    assert (stubs.generate_calls, stubs.compile_calls) == (2, 2)
+
+
+@pytest.mark.parametrize("missing", ["robot.so", "meta.json"])
+def test_plan_and_warm_agree_on_incomplete_pointer(stubs, missing):
+    _, so, _ = _warm(stubs)
+    (so.parent / missing).unlink()
+    plan = _warm(stubs, plan_only=True)
+    assert not plan["cached"] and "entry incomplete" in plan["stale_reasons"][0]
+    assert stubs.generate_calls == 1
+    _warm(stubs)
+    assert stubs.generate_calls == 2
+    assert _warm(stubs, plan_only=True)["cached"]
+
+
+# ─── the library is checked against its record before it is loaded ───────────
+
+def _damage(so, how):
+    record = so.parent / "meta.json"
+    if how == "swapped":
+        so.write_bytes(b"\x7fELF-from another entry")
+    elif how == "cut":
+        so.write_bytes(so.read_bytes()[:4])
+    elif how == "empty":
+        so.write_bytes(b"")
+    elif how == "no digest":
+        record.write_text(json.dumps({k: v for k, v in json.loads(record.read_text()).items() if k != "library_sha256"}))
+    elif how == "no record":
+        record.unlink()
+    elif how == "older pair":  # library and meta.json of an older build that already recorded digests
+        so.write_bytes(b"\x7fELF-older")
+        record.write_text(json.dumps({**json.loads(record.read_text()), "numerics": "workspace-slots-1",
+                                      "library_sha256": _cache.library_sha256(so)}))
+    elif how == "unbound":  # an entry written before the record named its store entry
+        record.write_text(json.dumps({k: v for k, v in json.loads(record.read_text()).items() if k != "content_key"}))
+    elif how == "other entry":  # a current library and meta.json that agree with each other, from another entry
+        so.write_bytes(b"\x7fELF-other robot")
+        record.write_text(json.dumps({**json.loads(record.read_text()), "content_key": "0" * 64, "NUM_JOINTS": 19,
+                                      "library_sha256": _cache.library_sha256(so)}))
+
+
+@pytest.mark.parametrize("backend", ["numpy", "jax", "torch"])
+@pytest.mark.parametrize("how", ["swapped", "cut", "empty", "no digest", "no record", "older pair", "unbound", "other entry"])
+def test_library_that_does_not_match_its_record_is_refused_and_rebuilt(stubs, monkeypatch, how, backend):
+    from importlib import import_module
+    opened = []
+
+    def handle(name, so_path, entry):
+        assert Path(so_path).read_bytes() == b"\x7fELF-stub", "opened a library that does not match its record"
+        opened.append(so_path)
+        return _HandleStub(name, so_path, entry)
+
+    monkeypatch.setattr(grid_rbd, "RobotHandle", handle)
+    monkeypatch.setattr(grid_rbd, "detect_cuda_arch", lambda: ARCH)
+    if backend != "numpy":
+        framework = import_module(f"grid_rbd.{backend}")
+        monkeypatch.setattr(framework, f"_require_{backend}", lambda: None)
+        monkeypatch.setattr(framework, "_from_base", lambda base, convention: base)
+    opts = dict(cache_dir=stubs.cache_dir, backend=backend)
+    register = lambda: grid_rbd.register_robot("probe", urdf_string=URDF, cuda_arch=ARCH, **opts)
+    so = Path(register().so_path)
+    _damage(so, how)
+    opened.clear()
+    with pytest.raises(grid_rbd.StaleRobotError, match="robot.so.*register_robot") as exc:
+        grid_rbd.get_robot("probe", **opts)
+    assert len(exc.value.reasons) == 1 and not opened
+    assert not _warm(stubs, plan_only=True)["cached"]
+    assert register().so_path == str(so) and stubs.compile_calls == 2
+    assert grid_rbd.get_robot("probe", **opts).so_path == str(so)
+    assert register().so_path == str(so) and stubs.compile_calls == 2
+
+
+@pytest.mark.parametrize("how", ["swapped", "older pair", "unbound", "other entry"])
+def test_damaged_library_is_rebuilt_when_only_the_content_key_finds_it(stubs, monkeypatch, how):
+    """A codegen edit with identical output reaches the entry without the fast pointer."""
+    key, so, _ = _warm(stubs)
+    _damage(so, how)
+    monkeypatch.setattr(_cache, "_codegen_source_hash", lambda: "edited-tree")
+    assert _warm(stubs)[0] == key and stubs.compile_calls == 2
+    assert so.read_bytes() == b"\x7fELF-stub"
+
+
+def test_library_digest_is_recorded_once_and_leaves_the_keys_alone(stubs):
+    import hashlib
+    key, so, meta = _warm(stubs)
+    digest = hashlib.sha256(so.read_bytes()).hexdigest()
+    assert meta["library_sha256"] == json.loads((so.parent / "meta.json").read_text())["library_sha256"] == digest
+    assert _cache.manifest_lookup(stubs.cache_dir, "probe")["library_sha256"] == digest
+    assert "library_sha256" not in json.loads((so.parent / _cache.BUILD_INPUTS_FILE).read_text())
+
+
+# ─── the library and its record are bound to the store entry they sit in ─────
+
+OTHER_URDF = "<robot name='other_probe'><link name='base'/><link name='tip'/></robot>"
+UNBOUND = "robot.so: its record (meta.json) does not say which store entry it was built for (written by an earlier grid_rbd)"
+ANOTHER_ENTRY = "robot.so: it and its record (meta.json) were built for another store entry (copied from a different robot or build)"
+ANOTHER_BUILD = ("robot.so: it is not the build that was registered under this name (the store entry was replaced or "
+                 "copied in afterwards; registering the name again binds it to the entry)")
+
+
+def _two_robots(stubs):
+    """An arm and a larger robot in one store, with different sources, libraries and sizes."""
+    arm = _warm(stubs, "arm")
+    stubs.emitted, stubs.library, stubs.joints = "// grid.cuh of the other robot\n", b"\x7fELF-other robot", 19
+    other = grid_rbd.warm_robot("other", urdf_string=OTHER_URDF, cache_dir=stubs.cache_dir, cuda_arch=ARCH)
+    stubs.emitted, stubs.library, stubs.joints = "// grid.cuh v1\n", b"\x7fELF-stub", 1
+    assert arm[0] != other[0] and (stubs.generate_calls, stubs.compile_calls) == (2, 2)
+    return arm, other
+
+
+def _copy_in(source, target, what):
+    import shutil
+    names = ["robot.so", "meta.json"] if what == "pair" else [p.name for p in source.iterdir() if p.is_file()]
+    for name in names:
+        shutil.copyfile(source / name, target / name)
+
+
+def test_record_names_its_store_entry_and_the_keys_stay_the_same(stubs):
+    key, so, meta = _warm(stubs)
+    assert so.parent.name == key == meta["content_key"] == json.loads((so.parent / "meta.json").read_text())["content_key"]
+    assert _cache.manifest_lookup(stubs.cache_dir, "probe")["content_key"] == key
+    assert "content_key" not in json.loads((so.parent / _cache.BUILD_INPUTS_FILE).read_text())
+    assert _cache.library_reasons(so.parent) == []
+
+
+@pytest.mark.parametrize("what", ["pair", "whole entry"])
+def test_library_and_record_of_another_robot_are_refused_at_lookup_plan_and_reuse(stubs, monkeypatch, what):
+    """Review finding 3: both files copied together agree with each other, so only the entry can tell."""
+    (key, so, _), (_, other_so, _) = _two_robots(stubs)
+    opened = []
+
+    def handle(name, so_path, entry):
+        expected = {"arm": b"\x7fELF-stub", "other": b"\x7fELF-other robot"}[name]
+        assert Path(so_path).read_bytes() == expected, "opened the library of another robot"
+        opened.append(so_path)
+        return _HandleStub(name, so_path, entry)
+
+    monkeypatch.setattr(grid_rbd, "RobotHandle", handle)
+    monkeypatch.setattr(grid_rbd, "detect_cuda_arch", lambda: ARCH)
+    get = lambda: grid_rbd.get_robot("arm", cache_dir=stubs.cache_dir)
+    # 1. named lookup
+    _copy_in(other_so.parent, so.parent, what)
+    assert json.loads((so.parent / "meta.json").read_text())["NUM_JOINTS"] == 19
+    with pytest.raises(grid_rbd.StaleRobotError, match="robot.so.*register_robot") as exc:
+        get()
+    assert exc.value.reasons == [ANOTHER_ENTRY] and not opened
+    assert all(word in str(exc.value) for word in ("another store entry", "nvcc", "copied here"))
+    # 2. the plan, and registration through the fast pointer
+    plan = _warm(stubs, "arm", plan_only=True)
+    assert not plan["cached"] and plan["content_key"] is None and plan["stale_reasons"] == [ANOTHER_ENTRY]
+    assert (stubs.generate_calls, stubs.compile_calls) == (2, 2)
+    assert _warm(stubs, "arm")[:2] == (key, so) and (stubs.generate_calls, stubs.compile_calls) == (3, 3)
+    assert so.read_bytes() == b"\x7fELF-stub" and get().entry["NUM_JOINTS"] == 1
+    # 3. reuse when only the content key finds the entry
+    _copy_in(other_so.parent, so.parent, what)
+    monkeypatch.setattr(_cache, "_codegen_source_hash", lambda: "edited-tree")
+    assert _warm(stubs, "arm")[:2] == (key, so) and (stubs.generate_calls, stubs.compile_calls) == (4, 4)
+    assert so.read_bytes() == b"\x7fELF-stub" and get().entry["NUM_JOINTS"] == 1
+    # the other robot was never touched
+    assert grid_rbd.get_robot("other", cache_dir=stubs.cache_dir).entry["NUM_JOINTS"] == 19
+    assert other_so.read_bytes() == b"\x7fELF-other robot"
+
+
+def test_pair_relabelled_for_the_entry_is_still_refused_by_the_registration(stubs, monkeypatch):
+    """The manifest keeps the digest outside the entry, so editing the copied record is not enough for a named lookup."""
+    (key, so, _), (_, other_so, _) = _two_robots(stubs)
+    _copy_in(other_so.parent, so.parent, "pair")
+    record = so.parent / "meta.json"
+    record.write_text(json.dumps(dict(json.loads(record.read_text()), content_key=key)))
+    # The entry was proved for its request with the arm's library: that alone refuses the pair now.
+    assert "not the library this entry was proved with" in _cache.library_reasons(so.parent)[0]
+    with pytest.raises(grid_rbd.StaleRobotError, match="robot.so.*register_robot"):
+        _get(stubs, monkeypatch, "arm")
+    # An entry written before proofs has none, and there the manifest is what refuses it.
+    import shutil
+    shutil.rmtree(so.parent / "requests")
+    assert _cache.library_reasons(so.parent) == []
+    with pytest.raises(grid_rbd.StaleRobotError, match="robot.so.*register_robot") as exc:
+        _get(stubs, monkeypatch, "arm")
+    assert exc.value.reasons == [ANOTHER_BUILD]
+    assert "force_rebuild=True" in str(exc.value)
+    assert _get(stubs, monkeypatch, "other").so_path == str(other_so)
+    _warm(stubs, "arm", force_rebuild=True)
+    assert so.read_bytes() == b"\x7fELF-stub"
+    assert _get(stubs, monkeypatch, "arm").entry["NUM_JOINTS"] == 1
+
+
+@pytest.mark.parametrize("relocate", ["copy", "move"])
+def test_relocated_store_is_accepted_without_recompiling(stubs, monkeypatch, tmp_path, relocate):
+    """A prepared store is shipped as a directory: nothing in it may depend on where it sits."""
+    import shutil
+    key, so, _ = _warm(stubs)
+    _warm(stubs, "twin")
+    counts = (stubs.generate_calls, stubs.compile_calls)
+    original, stubs.cache_dir = stubs.cache_dir, tmp_path / "elsewhere" / "store-copy"
+    stubs.cache_dir.parent.mkdir()
+    (shutil.copytree if relocate == "copy" else shutil.move)(original, stubs.cache_dir)
+    moved = _cache.store_dir(stubs.cache_dir, key) / "robot.so"
+    assert moved != so and _cache.library_reasons(moved.parent) == []
+    with monkeypatch.context() as runtime:
+        runtime.setattr(_cache, "build_identity", lambda *_: pytest.fail("build on lookup"))
+        assert _get(stubs, runtime).so_path == _get(stubs, runtime, "twin").so_path == str(moved)
+    plan = _warm(stubs, plan_only=True)
+    assert plan["cached"] and plan["content_key"] == key and plan["stale_reasons"] == []
+    assert _warm(stubs)[:2] == (key, moved)
+    assert (stubs.generate_calls, stubs.compile_calls) == counts
+
+
+def test_same_content_under_two_names_survives_a_rebuild_under_one_of_them(stubs, monkeypatch):
+    """Two compiles of one content key differ in bytes, so a rebuild in place must not strand the other name."""
+    key, so, _ = _warm(stubs, "first")
+    assert _warm(stubs, "second")[:2] == (key, so) and stubs.compile_calls == 1
+    assert _get(stubs, monkeypatch, "first").so_path == _get(stubs, monkeypatch, "second").so_path == str(so)
+    stubs.library = b"\x7fELF-stub, compiled again"
+    assert _warm(stubs, "first", force_rebuild=True)[:2] == (key, so) and stubs.compile_calls == 2
+    digest = _cache.library_sha256(so)
+    for name in ("first", "second"):
+        assert _cache.manifest_lookup(stubs.cache_dir, name)["library_sha256"] == digest
+        assert _get(stubs, monkeypatch, name).so_path == str(so)
+    assert _warm(stubs, "second")[:2] == (key, so) and stubs.compile_calls == 2
+
+
+def test_registration_records_the_build_on_disk_when_a_concurrent_rebuild_won(stubs, monkeypatch):
+    """Two processes replace one entry; the first to publish registers last, with the digest of its own lost build."""
+    key, so, lost = _warm(stubs)
+    stubs.library = b"\x7fELF-stub, the build that won"
+    _warm(stubs, "winner", force_rebuild=True)
+    _cache.manifest_register(stubs.cache_dir, "probe", key, lost)
+    digest = _cache.library_sha256(so)
+    assert lost["library_sha256"] != digest
+    for name in ("probe", "winner"):
+        assert _cache.manifest_lookup(stubs.cache_dir, name)["library_sha256"] == digest
+        assert _get(stubs, monkeypatch, name).so_path == str(so)
+
+
+def test_concurrent_rebuilds_of_one_content_leave_every_name_loadable(stubs, monkeypatch):
+    """Every rebuild publishes different bytes. Whichever lands last is what both names must record."""
+    from concurrent.futures import ThreadPoolExecutor
+    from itertools import count
+    serial, original = count(), stubs.compile_sources
+
+    def compile_sources(gen_dir, meta, *args, **kwargs):
+        out = original(gen_dir, meta, *args, **kwargs)
+        (Path(gen_dir) / "robot.so").write_bytes(b"\x7fELF-stub, build %d" % next(serial))
+        return out
+
+    monkeypatch.setattr(grid_rbd, "compile_sources", compile_sources)
+    key, so, _ = _warm(stubs, "first")
+    assert _warm(stubs, "second")[:2] == (key, so)
+    for _ in range(5):
+        with ThreadPoolExecutor(4) as pool:
+            results = list(pool.map(lambda name: _warm(stubs, name, force_rebuild=True), ["first", "second"] * 2))
+        assert {result[:2] for result in results} == {(key, so)}
+        digest = _cache.library_sha256(so)
+        for name in ("first", "second"):
+            assert _cache.manifest_lookup(stubs.cache_dir, name)["library_sha256"] == digest
+            assert _get(stubs, monkeypatch, name).so_path == str(so)
+    assert stubs.compile_calls == 21
+
+
+@pytest.mark.parametrize("how", ["unbound", "other entry", "swapped"])
+def test_repair_that_landed_during_the_compile_is_adopted_not_displaced(stubs, monkeypatch, how):
+    """Two processes find the same unusable entry. The second to publish must keep the first one's repair:
+    displacing it again changes the bytes under a library that may already be loaded by path."""
+    from concurrent.futures import ThreadPoolExecutor
+    from itertools import count
+    key, so, _ = _warm(stubs)
+    _damage(so, how)
+    serial, original = count(), stubs.compile_sources
+    both_compiling, first_done = threading.Barrier(2), threading.Event()
+
+    def compile_sources(gen_dir, meta, *args, **kwargs):
+        out, mine = original(gen_dir, meta, *args, **kwargs), next(serial)
+        (Path(gen_dir) / "robot.so").write_bytes(b"\x7fELF-stub, repair %d" % mine)
+        both_compiling.wait(timeout=10)
+        if mine:
+            assert first_done.wait(timeout=10)
+        return out
+
+    def warm(_):
+        try:
+            return _warm(stubs)
+        finally:
+            first_done.set()
+
+    monkeypatch.setattr(grid_rbd, "compile_sources", compile_sources)
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(warm, range(2)))
+    assert stubs.compile_calls == 3 and so.read_bytes() == b"\x7fELF-stub, repair 0"
+    assert {result[2]["library_sha256"] for result in results} == {_cache.library_sha256(so)}
+    assert _get(stubs, monkeypatch).so_path == str(so)
+
+
+def test_registration_of_another_build_is_refused_on_named_lookup_and_bound_again_without_compiling(stubs, monkeypatch, tmp_path):
+    """A store entry copied in over a manifest from another build of the same content: sound, but not what was registered."""
+    import shutil
+    key, so, _ = _warm(stubs)
+    here, stubs.cache_dir, stubs.library = stubs.cache_dir, tmp_path / "another machine", b"\x7fELF-stub, built elsewhere"
+    other_key, other_so, _ = _warm(stubs)       # the same request built there: the same key, other bytes
+    stubs.cache_dir, stubs.library = here, b"\x7fELF-stub"
+    assert other_key == key and (stubs.generate_calls, stubs.compile_calls) == (2, 2)
+    shutil.rmtree(so.parent)
+    shutil.copytree(other_so.parent, so.parent)     # the whole entry, with its record and the proof of its request
+    with pytest.raises(grid_rbd.StaleRobotError, match="robot.so.*register_robot") as exc:
+        _get(stubs, monkeypatch)
+    assert exc.value.reasons == [ANOTHER_BUILD]
+    assert "force_rebuild=True" in str(exc.value)
+    assert _warm(stubs, plan_only=True)["cached"]
+    assert _warm(stubs)[:2] == (key, so) and (stubs.generate_calls, stubs.compile_calls) == (2, 2)
+    assert _get(stubs, monkeypatch).so_path == str(so) and so.read_bytes() == b"\x7fELF-stub, built elsewhere"
+
+
+def test_library_replaced_in_an_entry_with_its_digest_rewritten_is_refused_and_rebuilt(stubs, monkeypatch):
+    """Not a copied entry: one file put into this one, and the record edited to agree with it. The
+    entry was proved for its request with another library, so it is rebuilt, not bound again."""
+    key, so, _ = _warm(stubs)
+    so.write_bytes(b"\x7fELF-stub, from somewhere")
+    record = so.parent / "meta.json"
+    record.write_text(json.dumps(dict(json.loads(record.read_text()), library_sha256=_cache.library_sha256(so))))
+    with pytest.raises(grid_rbd.StaleRobotError, match="robot.so.*register_robot") as exc:
+        _get(stubs, monkeypatch)
+    assert "not the library this entry was proved with" in exc.value.reasons[0]
+    assert not _warm(stubs, plan_only=True)["cached"]
+    assert _warm(stubs)[:2] == (key, so) and (stubs.generate_calls, stubs.compile_calls) == (2, 2)
+    assert so.read_bytes() == b"\x7fELF-stub" and _get(stubs, monkeypatch).so_path == str(so)
+
+
+def test_entry_from_before_the_binding_is_refused_with_the_reason_and_rebuilt_once(stubs, monkeypatch):
+    key, so, _ = _warm(stubs)
+    _warm(stubs, "twin")
+    _damage(so, "unbound")
+    assert _cache.load_incompat_reasons(so.parent, _cache.load_identity(ARCH)) == []
+    for name in ("probe", "twin"):
+        with pytest.raises(grid_rbd.StaleRobotError, match="robot.so.*register_robot") as exc:
+            _get(stubs, monkeypatch, name)
+        assert exc.value.reasons == [UNBOUND]
+    plan = _warm(stubs, plan_only=True)
+    assert not plan["cached"] and plan["stale_reasons"] == [UNBOUND]
+    assert _warm(stubs)[:2] == (key, so) and stubs.compile_calls == 2
+    assert _get(stubs, monkeypatch).so_path == _get(stubs, monkeypatch, "twin").so_path == str(so)
+    assert _warm(stubs, "twin")[:2] == (key, so) and stubs.compile_calls == 2

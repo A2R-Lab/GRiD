@@ -123,9 +123,9 @@ acceleration.
 
 Each cost returns its value ``(B,)``, its gradient and its Hessian. A finite
 log-barrier bound requires a strictly interior input; an infinite bound
-contributes no term. On quaternion models, the position-tracking derivatives
-are tangent blocks embedded in ``NX``-sized outputs, and the momentum cost
-uses the compact ``2*NV`` layout.
+contributes no term. On quaternion models, end-effector position, center of
+mass and momentum use the compact ``2*NV`` layout. The raw state cost retains
+``NQ + NV`` coordinates.
 
 The momentum cost uses the residual ``r = A(q)*qd - h_des`` and the full
 residual Jacobian ``J = [(dA/dq)*qd | A]`` from ``dccrba``. Its gradient is
@@ -133,6 +133,20 @@ residual Jacobian ``J = [(dA/dq)*qd | A]`` from ``dccrba``. Its gradient is
 curvature of the residual, so it is not the exact Hessian at a nonzero
 residual. In the MuJoCo convention the derivatives include the configuration
 dependence of the velocity-frame conversion.
+
+For direct C++ calls with ``ACCUMULATE=true``, initialize the gradient and
+Hessian in the requested output frame. Raw state, center-of-mass and
+end-effector position costs transform only their own contribution before
+adding it. The joint barrier functions have no ``ACCUMULATE`` parameter and
+always add to their output. With ``MUJOCO_OUTPUT=true``, the base translation starts at
+``NQ`` in the raw state's velocity block and at zero in the geometric costs.
+
+For ``ee_pos_cost_hessian``, ``PSD_CLAMP=true`` floors the eigenvalues of the
+new configuration block before frame conversion and addition. A positive
+floor can contribute even at zero weight. To project a sum, accumulate with
+the clamp off and project the completed block separately. MuJoCo output
+applies a change of basis to the Pinocchio Hessian. It does not differentiate
+the change of basis itself.
 
 What the step computes
 ----------------------
@@ -170,6 +184,18 @@ Every cost term is an activation ``a`` applied per entry to a residual ``r``
 with Jacobian ``J``: value ``sum_i a(r_i)``, gradient ``J^T a'(r)`` and
 Gauss-Newton Hessian ``J^T diag(a''(r)) J``. The activation functions are
 ``activation_value``, ``activation_slope`` and ``activation_curvature``.
+
+Both triangles of a weighted Jacobian product read operands in the same
+order. For finite results, the generated ``quadratic_state_cost_tangent_hessian``
+returns bitwise symmetric Gauss–Newton and full Newton matrices.
+``ACCUMULATE=true`` adds the same increment to each paired entry, preserving
+any difference in the incoming entries subject to rounding. This guarantee
+excludes moving-frame derivatives, separate output conversions and projections.
+
+Check ``grid_plant::tangent_state_hessian_symmetry == 1`` in a regenerated
+header or ``artifact.meta["model_association"].get("tangent_state_hessian_symmetry") == 1``
+on a validated consumer artifact. If the marker is absent, keep any downstream
+symmetry check. Installing a newer wheel leaves existing binaries unchanged.
 
 .. list-table:: Activations (``GRID_PLANT_ACTIVATION_*``)
    :header-rows: 1

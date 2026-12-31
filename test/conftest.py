@@ -28,6 +28,8 @@ import subprocess
 
 import pytest
 
+from tools.loaded_origin import MixedInstallation, require_one_installation
+
 # XLA's default allocator PREALLOCATES 75% of GPU memory at first backend init
 # (24.6 GiB on a 32 GiB card, measured 2026-08-27) — with torch's caching
 # allocator on top that was the "accumulation SIGABRT" abort class (~28.0 GiB
@@ -70,6 +72,28 @@ def _box_is_capable() -> bool:
                 capable = False
         _box_is_capable._cached = capable
     return _box_is_capable._cached
+
+
+def pytest_configure(config):
+    """Refuse a session that takes GRiD from two places, and say in the header where it comes from.
+
+    pytest puts this checkout first on its own path, so an installed wheel or another checkout can
+    supply grid_rbd while grid_codegen comes from here. A mix that is meant is declared as
+    GRID_TEST_DECLARED_ORIGINS=grid_assets=/path/to/checkout (more entries separated by a colon)."""
+    entries = [e for e in os.environ.get("GRID_TEST_DECLARED_ORIGINS", "").split(os.pathsep) if e]
+    for entry in entries:
+        name, _, place = entry.partition("=")
+        if not name or not place:
+            raise pytest.UsageError(f"GRID_TEST_DECLARED_ORIGINS has the entry {entry!r}. Each entry is a package and the "
+                                    "folder it is meant to come from, as in grid_assets=/path/to/checkout")
+    try:
+        config._grid_origins = require_one_installation(dict(e.split("=", 1) for e in entries))
+    except MixedInstallation as error:
+        raise pytest.UsageError(str(error)) from None
+
+
+def pytest_report_header(config):
+    return config._grid_origins
 
 
 def pytest_collection_modifyitems(config, items):

@@ -64,9 +64,9 @@ from pathlib import Path
 from typing import Any
 
 import grid_rbd as _grid_rbd
-from grid_rbd._handle import RobotHandle, SecondOrderID, SecondOrderFD, _integrator_code
+from grid_rbd._handle import RobotHandle, SecondOrderID, SecondOrderFD, _check_params_shape, _integrator_code
 from .._out_transform import apply_out_layout
-from .._surface_common import BaseDelegateMixin, MujocoDerivativeViewMixin, MujocoViewBase, _external_force_rows, _registered_artifact
+from .._surface_common import BaseDelegateMixin, MujocoDerivativeViewMixin, MujocoParameterViewMixin, MujocoViewBase, _external_force_rows, _registered_artifact
 
 # 2026-11-03: the MuJoCo-convention integrator_gradient twin's velocity rows
 # (d qd_{k+1} / dq, d qd_{k+1} / dqd) disagree with finite differences of the
@@ -140,24 +140,43 @@ def _live_gradient_input(args=(), kwargs=None):
     """The position (an index into ``args`` or a key of ``kwargs``) of the first
     tensor input that is part of a differentiated computation, or None.
 
-    An input counts only when grad mode is enabled and it requires a gradient.
-    Under ``torch.no_grad()`` nothing is recorded, so nothing counts: that is
-    the documented way to take a value alone. Every refusal of a path with no
-    backward pass asks this one question."""
+    Reverse mode respects no_grad. Forward-mode tangents remain live
+    even inside that context and must not be lost in a scalar or host copy."""
     import torch
-    if not torch.is_grad_enabled():
-        return None
+    reverse = torch.is_grad_enabled()
+
+    def live(value, position):
+        # Lists of scalar tensors lose their tangents when converted to arrays.
+        if isinstance(value, (list, tuple)):
+            return any(live(item, position) for item in value)
+        if not torch.is_tensor(value):
+            return False
+        if torch.autograd.forward_ad.unpack_dual(value).tangent is not None:
+            raise NotImplementedError(
+                f"Forward-mode differentiation through input {position!r} is unsupported. "
+                "Pass the primal tensor without its tangent.")
+        return reverse and value.requires_grad
+
     for position, value in (*enumerate(args), *(kwargs or {}).items()):
-        if torch.is_tensor(value) and value.requires_grad:
+        if live(value, position):
             return position
     return None
 
 
+def _check_constants(**values):
+    """These inputs become ordinary scalars or NumPy buffers outside autograd."""
+    if not any(isinstance(x, (list, tuple)) or hasattr(x, "requires_grad") for x in values.values()):
+        return
+    key = _live_gradient_input(kwargs=values)
+    if key is not None:
+        raise NotImplementedError(
+            f"{key} has no backward pass. Detach it or evaluate under torch.no_grad().")
+
+
 def _refuse_gradient(name, fn, args, kwargs):
     """Raise when a forward-only method is called inside a differentiated
-    computation: grad mode enabled and a tensor input that requires a gradient.
-    ``args`` are the arguments after ``self``. Nothing is refused under
-    ``torch.no_grad()`` or on detached inputs."""
+    computation. Reverse mode respects ``torch.no_grad()``, but live forward
+    tangents still require a refusal. ``args`` excludes ``self``."""
     position = _live_gradient_input(args, kwargs)
     if position is None:
         return
@@ -303,6 +322,78 @@ class _CtxOps:
         return _call
 
 
+def _batch_params(params, q, num_bodies):
+    """One inertial parameter vector for the whole batch, ``(W,)`` or ``(1, W)``,
+    as ``(B, W)`` rows. Autograd sums the rows of the gradient back onto it, which
+    is the gradient of the shared vector. Any other shape is left for the check."""
+    if q.ndim != 2:
+        raise RuntimeError(f"q must be a 2D tensor (batch, positions), got {tuple(q.shape)}")
+    shape = tuple(getattr(params, "shape", ()))
+    shared = len(shape) == 1 or (len(shape) == 2 and shape[0] == 1)
+    if shared and shape[-1] == 10 * num_bodies and hasattr(params, "expand"):
+        return params.expand(q.shape[0], shape[-1])
+    return params
+
+
+_SECOND_DIFFERENTIATION = (
+    "{name}: the torch handle provides first derivatives only. Differentiating this gradient again with "
+    "respect to an input of the operator needs the derivative of its analytic gradient kernel. Autograd "
+    "cannot take it and would treat the kernel result as a constant, which gives a wrong number. Use the "
+    "explicit second-order methods (idsva_so, fdsva_so, end_effector_pose_hessian, plant_step_hessian) or "
+    "finite differences of the first gradient. The first gradient and its derivative in the cotangent "
+    "alone (torch.autograd.functional.jvp) are unaffected.")
+
+
+def _first_order_only(name, backward, depends):
+    """Guard the backward of one autograd Function against a second differentiation.
+
+    A backward contracts the cotangent with the result of a gradient kernel,
+    and that result has no graph. Under ``create_graph=True`` autograd would
+    differentiate the backward as if the kernel result did not depend on the
+    operator's inputs. The guard adds to each gradient a zero that depends on
+    the inputs its kernel factor was evaluated at and raises when it is
+    differentiated. A second differentiation that needs the derivative of a
+    kernel result therefore raises instead of dropping a term; one that does
+    not is untouched and exact: in the cotangent alone, or in an input the
+    operator is affine in (``u`` of forward dynamics, ``qdd`` of inverse
+    dynamics, a link-frame load) while the configuration is data. For
+    ``forward_dynamics_wrt_params`` the inertial parameters must be data too:
+    they enter the inverse mass.
+    ``torch.autograd.function.once_differentiable`` does not do this: its error
+    node hangs on a new leaf, which ``torch.autograd.grad(..., inputs=...)``
+    never reaches.
+
+    ``depends(ctx)`` gives, for each gradient the backward returns, the tensors
+    its kernel factor depends on. An ordinary backward (grad mode off) is
+    returned untouched."""
+    import torch
+
+    class _FirstOrderOnly(torch.autograd.Function):
+        @staticmethod
+        def forward(ctx, like, *inputs):
+            return like.new_zeros(())
+
+        @staticmethod
+        def backward(ctx, ct):
+            raise NotImplementedError(_SECOND_DIFFERENTIATION.format(name=name))
+
+    def guarded(ctx, *cotangents):
+        grads = backward(ctx, *cotangents)
+        if not torch.is_grad_enabled():
+            return grads
+        single = not isinstance(grads, tuple)
+        out = []
+        for grad, inputs in zip((grads,) if single else grads, depends(ctx), strict=True):
+            tied = [t for t in inputs if t.requires_grad]
+            if grad is not None and tied:
+                grad = grad + _FirstOrderOnly.apply(grad.detach(), *tied)
+            out.append(grad)
+        return out[0] if single else tuple(out)
+
+    guarded._first_order_only = True
+    return guarded
+
+
 def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_id_fn=lambda: 0,
                    load_jacobian=None):
     import torch
@@ -354,6 +445,7 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
         class NativeVjp(torch.autograd.Function):
             @staticmethod
             def forward(ctx, *args):
+                ctx.operator_inputs = {n: a for n, a in zip(names, args, strict=True) if isinstance(a, torch.Tensor)}
                 values = dict(zip(names, args, strict=True))
                 if recipe.param_grad_op and native == "inverse_dynamics":
                     values["qdd"] = None  # bias linearization
@@ -368,7 +460,30 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
                 ctx.save_for_backward(*saved)
                 return result
 
-        NativeVjp.backward = staticmethod(lambda ctx, ct: backward(ctx, ct, wanted(ctx)))
+        def depends(ctx):
+            """Per returned gradient, the inputs its kernel factor was evaluated at."""
+            inputs = ctx.operator_inputs
+            everything, configuration = list(inputs.values()), [inputs["q"]]
+            # Minv and the parameter gradient of the forward form are functions of the inertial
+            # parameters too. The operator reads the library's table, not ``params``, so nothing
+            # else ties them to it. Twice in ``params`` is refused with them: the part autograd
+            # can give (Gauss-Newton) is the second derivative of the linearization, not of the
+            # dynamics. The inverse form is linear in the parameters and needs none of this.
+            model = [inputs["params"]] if "params" in inputs and recipe.u_via_minv else []
+            rows = []
+            for n in names:
+                if (n == "u" and recipe.u_via_minv) or (n == "qdd" and recipe.qdd_via_mass):
+                    rows.append(configuration + model)   # ct Minv(q; params); ct M(q)
+                elif n == "f_ext" and (recipe.f_ext_via == "output" or recipe.u_via_minv):
+                    rows.append(configuration + model)   # ct J(q)^T; ct Minv(q; params) J(q)^T
+                elif n == "params":
+                    rows.append([t for k, t in inputs.items() if k != "params"] + model)
+                else:
+                    rows.append(everything)
+            return rows
+
+        NativeVjp.backward = staticmethod(_first_order_only(
+            key, lambda ctx, ct: backward(ctx, ct, wanted(ctx)), depends))
         return NativeVjp
 
     def dynamics_vjp(key):
@@ -421,9 +536,10 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
         # the grad op's qdd slot and the regressor.
         g = vjp_backward(ABI_SPECS["inverse_dynamics_wrt_params"].vjp, grad_c, {
             "grad": lambda: apply_out_layout(
-                ops.inverse_dynamics_gradient(q, qd, ctx.gravity, None, ctx.f_ext, stamp_expect=stamp),
+                _op("inverse_dynamics_gradient")(q, qd, ctx.gravity, None, ctx.f_ext, stamp_expect=stamp),
                 ("grad_concat",), None, nv=nv),
-            "param_grad": lambda: ops.inverse_dynamics_regressor(
+            # Zero acceleration in the coordinates of the call, as in the forward.
+            "param_grad": lambda: _op("inverse_dynamics_regressor")(
                 q, qd, torch.zeros_like(qd), ctx.gravity, stamp_expect=stamp).reshape(q.shape[0], nv, -1),
             "load": lambda: load_jacobian("inverse_dynamics_wrt_params", q, stamp=stamp),
         }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout, wanted=wanted)
@@ -433,16 +549,29 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
 
     def forward_dynamics_wrt_params_backward(ctx, grad_qdd, wanted):
         q, qd, u, stamp = ctx.saved_tensors
+
+        def minv():
+            return apply_out_layout(
+                _op("minv")(q, stamp_expect=stamp), ("minv",), None, nv=nv, mjx=mujoco,
+                eye=torch.eye(nv, dtype=q.dtype, device=q.device))
+
+        def param_grad():
+            if not mujoco:
+                return _op("forward_dynamics_parameter_gradient")(
+                    q, qd, u, ctx.gravity, ctx.f_ext, stamp_expect=stamp).reshape(q.shape[0], nv, -1)
+            # The parameter gradient has no MuJoCo kernel: -Minv Y(qpos, qvel, qacc)
+            # from the twins that exist, qacc being the forward dynamics of the call.
+            qacc = _op("forward_dynamics")(q, qd, u, ctx.gravity, ctx.f_ext)
+            regressor = _op("inverse_dynamics_regressor")(
+                q, qd, qacc, ctx.gravity, stamp_expect=stamp).reshape(q.shape[0], nv, -1)
+            return -(minv()[:, :, :, None] * regressor[:, None, :, :]).sum(-2)
+
         g = vjp_backward(ABI_SPECS["forward_dynamics_wrt_params"].vjp, grad_qdd, {
             "grad": lambda: apply_out_layout(
-                ops.forward_dynamics_gradient(q, qd, u, ctx.gravity, ctx.f_ext, stamp_expect=stamp),
+                _op("forward_dynamics_gradient")(q, qd, u, ctx.gravity, ctx.f_ext, stamp_expect=stamp),
                 ("grad_concat",), None, nv=nv),
-            # wrt_params is pin-only (mjx omits it) → always the pin symmetrize.
-            "minv": lambda: apply_out_layout(
-                ops.minv(q, stamp_expect=stamp), ("minv",), None, nv=nv,
-                eye=torch.eye(nv, dtype=q.dtype, device=q.device)),
-            "param_grad": lambda: ops.forward_dynamics_parameter_gradient(
-                q, qd, u, ctx.gravity, ctx.f_ext, stamp_expect=stamp).reshape(q.shape[0], nv, -1),
+            "minv": minv,
+            "param_grad": param_grad,
             "load": lambda: load_jacobian("forward_dynamics_wrt_params", q, stamp=stamp),
         }, nv=nv, nq=q.shape[1], q=q, mjx=mujoco, configuration_layout=configuration_layout, wanted=wanted)
         return g["q"], g["qd"], g["u"], g["params"], None, g["f_ext"]
@@ -481,16 +610,21 @@ def _make_autograd(ns, nv, mujoco=False, nee=0, configuration_layout=None, ctx_i
 
     fns = {"inverse_dynamics": InverseDynamicsFn, "fd": FDFn, "aba": AbaFn,
            "integrator": IntegratorFn, "ee_pose": EndEffectorPoseFn}
-    if not mujoco:
-        # sysID (inverse/forward_dynamics_wrt_params) has NO _mujoco kernel; omit
-        # in mjx mode so a caller hitting it gets a clean KeyError, not a
-        # missing-symbol crash.
-        fns["id_wrt_params"] = IDWrtParamsFn
-        fns["fd_wrt_params"] = FDWrtParamsFn
+    # The same closures serve both conventions: the bias and its regressor have
+    # MuJoCo twins, and the forward form composes its parameter gradient from twins.
+    fns["id_wrt_params"] = IDWrtParamsFn
+    fns["fd_wrt_params"] = FDWrtParamsFn
     return fns
 
 
 # ─── CUDA-Graphs callable ───────────────────────────────────────────────────
+
+
+def _storage_span(tensor):
+    # A DLPack view may start inside another storage with a different base.
+    storage = tensor.untyped_storage()
+    start = storage.data_ptr()
+    return start, start + storage.nbytes()
 
 
 class GraphCallable:
@@ -522,7 +656,7 @@ class GraphCallable:
         import threading
         import torch
         self._torch = torch
-        self.static_in = [t.clone() for t in example_inputs]
+        self.static_in = [t.detach().clone() for t in example_inputs]
         self._kwargs = kwargs
         # codex R5 (2026-09-24): a captured graph bypasses the native entry-point
         # guards, so every replay is bracketed by a replay ADMISSION on the
@@ -532,28 +666,33 @@ class GraphCallable:
         # the context cannot be finalized under a live graph. Replays are
         # serialized per graph (one lock covers copy-in + replay).
         self._handle = handle
-        self._runner = handle._base._runner if handle is not None else None
-        self._ctx_id = int(handle.ctx_id) if handle is not None else 0
-        self._lock = threading.Lock()
-        v0 = int(handle.model_version) if handle is not None else 0
-        # 1. WARMUP off-graph: forces grid_rbd_init (>48KB smem opt-in) + first
-        #    allocs. These device-global registrations are illegal during capture.
-        s = torch.cuda.Stream()
-        s.wait_stream(torch.cuda.current_stream())
-        with torch.cuda.stream(s):
-            for _ in range(3):
-                out = op(*self.static_in, **kwargs)
-        torch.cuda.current_stream().wait_stream(s)
-        torch.cuda.synchronize()
-        # 2. CAPTURE: only the memcpy-repack + kernel launch + memcpy-out remain,
-        #    all stream-ordered / capturable.
-        self.graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(self.graph):
-            self.static_out = op(*self.static_in, **kwargs)
-        self._op = op
-        if handle is not None and int(handle.model_version) != v0:
-            raise RuntimeError("model mutated during capture; capture again")
-        self._version = v0
+        # A failed capture must not leave a partially built graph owning the
+        # default runner through the exception traceback.
+        try:
+            self._runner = handle._base._runner if handle is not None else None
+            self._ctx_id = handle._base._dispatch_id() if handle is not None else 0
+            self._lock = threading.Lock()
+            v0 = int(handle.model_version) if handle is not None else 0
+            # 1. WARMUP off-graph: forces grid_rbd_init (>48KB smem opt-in) + first
+            #    allocs. These device-global registrations are illegal during capture.
+            s = torch.cuda.Stream()
+            s.wait_stream(torch.cuda.current_stream())
+            with torch.cuda.stream(s):
+                for _ in range(3):
+                    out = op(*self.static_in, **kwargs)
+            torch.cuda.current_stream().wait_stream(s)
+            torch.cuda.synchronize()
+            # 2. CAPTURE: only the memcpy-repack + kernel launch + memcpy-out remain,
+            #    all stream-ordered / capturable.
+            self.graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(self.graph):
+                self.static_out = op(*self.static_in, **kwargs)
+            self._op = op
+            if handle is not None and int(handle.model_version) != v0:
+                raise RuntimeError("model mutated during capture; capture again")
+            self._version = v0
+        finally:
+            del self
 
     def _replay_admitted(self):
         if self._runner is None:
@@ -588,24 +727,46 @@ class GraphCallable:
             return host
 
     def __call__(self, *inputs):
-        if len(inputs) != len(self.static_in):
-            raise ValueError(f"expected {len(self.static_in)} inputs, got {len(inputs)}")
-        with self._lock:
-            # Fused copy-in: one dispatcher hop for all inputs (falls back to a
-            # per-tensor loop on torch builds without _foreach_copy_).
-            foreach = getattr(self._torch, "_foreach_copy_", None)
-            if foreach is not None:
-                foreach(self.static_in, list(inputs))
-            else:
-                for dst, src in zip(self.static_in, inputs):
-                    dst.copy_(src)
-            return self._replay_admitted()
+        try:
+            if len(inputs) != len(self.static_in):
+                raise ValueError(f"expected {len(self.static_in)} inputs, got {len(inputs)}")
+            with self._lock:
+                # copy_ accepts broadcasts and casts. Check all inputs before changing any.
+                for i, (src, dst) in enumerate(zip(inputs, self.static_in)):
+                    if (not self._torch.is_tensor(src) or src.shape != dst.shape
+                            or src.dtype != dst.dtype or src.device != dst.device):
+                        raise ValueError(f"graph input {i} must match {tuple(dst.shape)}, {dst.dtype}, {dst.device}")
+                # A permutation or view of the capture buffers can overwrite a later source.
+                buffers = [_storage_span(t) for t in self.static_in]
+                for i, (src, dst) in enumerate(zip(inputs, self.static_in)):
+                    if src is dst:
+                        continue
+                    start, stop = _storage_span(src)
+                    if any(start < hi and lo < stop for lo, hi in buffers):
+                        raise ValueError(f"graph input {i} must not alias a capture buffer, clone it first")
+                # Reject an already stale graph before copying. Admission below checks
+                # again in case of a concurrent update during the copies.
+                if self._runner is not None and self._runner.ctx_version(self._ctx_id) != self._version:
+                    raise RuntimeError("model changed since capture, capture again")
+                with self._torch.no_grad():
+                    # Fused copy-in: one dispatcher hop for all inputs (falls back to a
+                    # per-tensor loop on torch builds without _foreach_copy_).
+                    foreach = getattr(self._torch, "_foreach_copy_", None)
+                    if foreach is not None:
+                        foreach(self.static_in, list(inputs))
+                    else:
+                        for dst, src in zip(self.static_in, inputs):
+                            dst.copy_(src)
+                return self._replay_admitted()
+        finally:
+            # A saved input error must not keep a discarded graph alive.
+            del self
 
 
 # ─── mjx view ────────────────────────────────────────────────────────────────
 
 
-class _TorchMujocoView(MujocoDerivativeViewMixin, MujocoViewBase):
+class _TorchMujocoView(MujocoDerivativeViewMixin, MujocoParameterViewMixin, MujocoViewBase):
     """MuJoCo-native, autograd-aware view over a :class:`TorchRobotHandle`
     (``handle.mujoco``). Method surface shared with the jax view via
     grid_rbd._surface_common; the differentiable methods (inverse_dynamics/
@@ -625,7 +786,7 @@ class TorchRobotHandle(BaseDelegateMixin):
     def _direct_call(self, key, convention, *inputs, gravity=None, frame=None, shape_output=False):
         from grid_codegen.abi_specs import ABI_SPECS
         from .._handle import _resolve_frame_args
-        scalars = _resolve_frame_args(self._base._meta, *frame) if frame is not None else ()
+        scalars = _resolve_frame_args(self._base._meta, *frame, self._base.num_bodies) if frame is not None else ()
         if ABI_SPECS[key].takes_gravity:
             scalars += (float(gravity),)
         raw = self._op(convention, key)(*inputs, *scalars)
@@ -638,7 +799,7 @@ class TorchRobotHandle(BaseDelegateMixin):
         self._so_path = Path(so_path)
         self._ns = _load_ops(self._so_path, cache_key)
         import torch
-        self._ops = _CtxOps(getattr(torch.ops, self._ns), lambda: self._base.ctx_id)
+        self._ops = _CtxOps(getattr(torch.ops, self._ns), self._base._dispatch_id)
         # Per-convention registry of autograd Functions, built lazily. mjx mode
         # binds every op to its _mujoco variant (floating-base only).
         self._fns_cache: dict[str, dict] = {}
@@ -648,14 +809,6 @@ class TorchRobotHandle(BaseDelegateMixin):
         self._mjx_view = None
 
     # ─── runtime context (W04-B B1) ─────────────────────────────────────
-    @property
-    def ctx_id(self) -> int:
-        return self._base.ctx_id
-
-    @property
-    def device_profile(self) -> dict:
-        return self._base.device_profile
-
     @property
     def model_version(self) -> int:
         """See :py:attr:`grid_rbd.RobotHandle.model_version`. Every autograd
@@ -672,11 +825,9 @@ class TorchRobotHandle(BaseDelegateMixin):
         return type(self)(self._base.context(workspace_slots=workspace_slots), self._cache_key,
                           str(self._so_path), output_convention=self.output_convention)
 
-    def _shape_out(self, key, raw, *, mjx: bool = False):
+    def _inertia_eye(self, raw):
         import torch
-        from .._out_transform import shape_out_for
-        return shape_out_for(key, raw, nq=self.nq, nv=self.nv, nee=self.num_ees, nb=int(self.nb),
-                             mjx=mjx, make_eye=lambda: torch.eye(self.nv, dtype=raw.dtype, device=raw.device))
+        return torch.eye(self.nv, dtype=raw.dtype, device=raw.device)
 
     def _fns_for(self, convention):
         """Per-convention autograd Function registry (lazily built + cached).
@@ -693,7 +844,7 @@ class TorchRobotHandle(BaseDelegateMixin):
             cache[conv] = _make_autograd(self._ns, self._base.num_vel,
                                          mujoco=self._mjx_active(conv), nee=self._base.num_ees,
                                          configuration_layout=self._base.configuration_layout,
-                                         ctx_id_fn=lambda: self._base.ctx_id,
+                                         ctx_id_fn=self._base._dispatch_id,
                                          load_jacobian=self._link_force_jacobian)
         return cache[conv]
 
@@ -745,19 +896,26 @@ class TorchRobotHandle(BaseDelegateMixin):
 
     # ─── differentiable algorithms ───────────────────────────────────────
 
-    def _concrete(self, key, *arrays):
+    def _concrete(self, key, *arrays, point=None):
         torch = _require_torch()
-        tensors = [None if a is None else torch.as_tensor(a) for a in arrays]
-        if _live_gradient_input(tensors) is not None:
+        _check_constants(point=point)
+        if _live_gradient_input(arrays) is not None:
             raise NotImplementedError(
                 f"{key} is composed on the host from several kernels under this load, as on the numpy "
                 "handle, so it has no backward pass: detach the inputs or call it under torch.no_grad(). "
                 "The value methods "
                 "(inverse_dynamics, forward_dynamics, aba, integrator, plant_step) are autograd-aware.")
-        return [None if t is None else t.detach().cpu().numpy() for t in tensors]
+        return [None if t is None else torch.as_tensor(t).detach().cpu().numpy() for t in arrays]
+
+    def _host_result(self, value, like):
+        torch = _require_torch()
+        return torch.as_tensor(value, dtype=getattr(torch, self.dtype), device=like.device).contiguous()
 
     def _surface_array(self, value, like):
         torch = _require_torch()
+        if isinstance(value, (list, tuple)) and _live_gradient_input((value,)) is not None:
+            raise NotImplementedError(
+                "A sequence of tensors would lose gradients. Use torch.stack to pass one tensor.")
         return torch.as_tensor(value, dtype=like.dtype, device=like.device).contiguous()
 
     # ─── world-fixed load: this surface's operators (see BaseDelegateMixin) ──
@@ -768,8 +926,7 @@ class TorchRobotHandle(BaseDelegateMixin):
         return q.contiguous()
 
     def _world_rows(self, q, xfrc):
-        torch = _require_torch()
-        return self._prep_f_ext(q, torch.as_tensor(xfrc, dtype=q.dtype, device=q.device))
+        return self._prep_f_ext(q, self._surface_array(xfrc, q))
 
     def _world_points(self, q, point):
         torch = _require_torch()
@@ -835,16 +992,21 @@ class TorchRobotHandle(BaseDelegateMixin):
                 stamp = torch.zeros(1, dtype=torch.int32, device=q.device)
                 jacobian = handle._world_form("world_wrench_jacobian", q, None, points, stamp_out=stamp)
                 ctx.points = points
+                ctx.operator_inputs = (q, rows)
                 ctx.save_for_backward(q, rows, jacobian, stamp)
                 return _contract(rows, jacobian.transpose(1, 2))
 
-            @staticmethod
-            def backward(ctx, ct):
-                q, rows, jacobian, stamp = ctx.saved_tensors
-                g = _contract(ct, handle._world_form("world_wrench_gradient", q, rows, ctx.points, stamp=stamp))
-                if nq != nv:
-                    g = _configuration_cotangent(g, q, mjx=False, layout=layout)
-                return g, _contract(ct, jacobian), None
+        def backward(ctx, ct):
+            q, rows, jacobian, stamp = ctx.saved_tensors
+            g = _contract(ct, handle._world_form("world_wrench_gradient", q, rows, ctx.points, stamp=stamp))
+            if nq != nv:
+                g = _configuration_cotangent(g, q, mjx=False, layout=layout)
+            return g, _contract(ct, jacobian), None
+
+        # The configuration gradient is ct C(q, rows); the gradient in the rows is ct G(q).
+        WorldForce.backward = staticmethod(_first_order_only(
+            "a world-fixed load (wrench_convention='mujoco_world_com')", backward,
+            lambda ctx: (list(ctx.operator_inputs), [ctx.operator_inputs[0]], [])))
 
         self._world_force_cache = WorldForce
         return WorldForce
@@ -903,6 +1065,7 @@ class TorchRobotHandle(BaseDelegateMixin):
         ``tau_ext = G(q) xfrc`` (:py:meth:`world_wrench_jacobian`), so the call traces
         and differentiates to first order with the load held fixed in the world, in
         ``q``, ``qd`` and the load itself. A floating base needs the MuJoCo kernel twins."""
+        _check_constants(gravity=gravity, point=point)
         if self._world_load("inverse_dynamics", f_ext, wrench_convention, _convention, point):
             return self._world_value("inverse_dynamics", (q, qd, qdd), gravity, f_ext, point, _convention)
         f_ext = self._prep_f_ext(q, f_ext)
@@ -922,6 +1085,7 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         ``wrench_convention``: layout of ``f_ext`` on the MuJoCo interfaces, as in
         :py:meth:`inverse_dynamics` (world-fixed ``xfrc_applied`` rows by default there)."""
+        _check_constants(gravity=gravity, point=point)
         if self._world_load("forward_dynamics", f_ext, wrench_convention, _convention, point):
             return self._world_value("forward_dynamics", (q, qd, u), gravity, f_ext, point, _convention)
         f_ext = self._prep_f_ext(q, f_ext)
@@ -939,13 +1103,15 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         ``wrench_convention``: layout of ``f_ext`` on the MuJoCo interfaces, as in
         :py:meth:`inverse_dynamics` (world-fixed ``xfrc_applied`` rows by default there)."""
+        _check_constants(gravity=gravity, point=point)
         if self._world_load("aba", f_ext, wrench_convention, _convention, point):
             return self._world_value("aba", (q, qd, u), gravity, f_ext, point, _convention)
         f_ext = self._prep_f_ext(q, f_ext)
         self._refuse_mjx_f_ext("aba", f_ext, _convention)
         return self._fns_for(_convention)["aba"].apply(q, qd, u, float(gravity), f_ext)
 
-    def inverse_dynamics_wrt_params(self, q, qd, params, *, gravity: float = -9.81, f_ext=None, wrench_convention=None):
+    def inverse_dynamics_wrt_params(self, q, qd, params, *, gravity: float = -9.81, f_ext=None, wrench_convention=None,
+                                    _convention=None):
         """Inverse-dynamics bias c = ID(q, qd, qdd=0) (B, NV), differentiable wrt
         the per-link inertial parameters ``params`` (π) AND ``q``/``qd``.
 
@@ -956,12 +1122,23 @@ class TorchRobotHandle(BaseDelegateMixin):
         exists so ``torch.autograd`` flows the analytic ``∂c/∂π = Y(q,qd,qdd=0)``
         (regressor) to ``params`` — the outer-loop system-ID gradient.
         ``q``/``qd`` gradients are unchanged. Mirrors the JAX
-        ``inverse_dynamics_wrt_params`` custom_vjp."""
-        self._refuse_world_wrench("inverse_dynamics_wrt_params", f_ext, wrench_convention, None)
-        f_ext = self._prep_f_ext(q, f_ext)
-        return self._fns["id_wrt_params"].apply(q, qd, params, float(gravity), f_ext)
+        ``inverse_dynamics_wrt_params`` custom_vjp.
 
-    def forward_dynamics_wrt_params(self, q, qd, u, params, *, gravity: float = -9.81, f_ext=None, wrench_convention=None):
+        With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
+        MuJoCo-convention, the value is :py:meth:`inverse_dynamics` at zero MuJoCo
+        acceleration and every gradient is in MuJoCo coordinates. A load is not
+        accepted there."""
+        _check_constants(gravity=gravity)
+        convention = self._resolve_convention(_convention)
+        self._refuse_world_wrench("inverse_dynamics_wrt_params", f_ext, wrench_convention, convention)
+        params = _batch_params(params, q, self.num_bodies)
+        _check_params_shape("inverse_dynamics_wrt_params", q.shape, getattr(params, "shape", ()), self.num_bodies)
+        f_ext = self._prep_f_ext(q, f_ext)
+        self._refuse_mjx_f_ext("inverse_dynamics", f_ext, convention)
+        return self._fns_for(convention)["id_wrt_params"].apply(q, qd, params, float(gravity), f_ext)
+
+    def forward_dynamics_wrt_params(self, q, qd, u, params, *, gravity: float = -9.81, f_ext=None, wrench_convention=None,
+                                    _convention=None):
         """Forward dynamics qdd = FD(q, qd, u) (B, NV), differentiable wrt the
         per-link inertial parameters ``params`` (π) AND ``q``/``qd``/``u``.
 
@@ -970,10 +1147,19 @@ class TorchRobotHandle(BaseDelegateMixin):
         flows the analytic ``∂qdd/∂π = -M⁻¹·Y`` (the
         ``forward_dynamics_parameter_gradient`` kernel) to ``params``.
         ``q``/``qd``/``u`` gradients are unchanged. Mirrors the JAX
-        ``forward_dynamics_wrt_params`` custom_vjp."""
-        self._refuse_world_wrench("forward_dynamics_wrt_params", f_ext, wrench_convention, None)
+        ``forward_dynamics_wrt_params`` custom_vjp.
+
+        With ``output_convention="mujoco"`` (floating base) ``q``/``qd``/``u`` are
+        MuJoCo-convention, the value is :py:meth:`forward_dynamics` there and every
+        gradient is in MuJoCo coordinates. A load is not accepted there."""
+        _check_constants(gravity=gravity)
+        convention = self._resolve_convention(_convention)
+        self._refuse_world_wrench("forward_dynamics_wrt_params", f_ext, wrench_convention, convention)
+        params = _batch_params(params, q, self.num_bodies)
+        _check_params_shape("forward_dynamics_wrt_params", q.shape, getattr(params, "shape", ()), self.num_bodies)
         f_ext = self._prep_f_ext(q, f_ext)
-        return self._fns["fd_wrt_params"].apply(q, qd, u, params, float(gravity), f_ext)
+        self._refuse_mjx_f_ext("forward_dynamics", f_ext, convention)
+        return self._fns_for(convention)["fd_wrt_params"].apply(q, qd, u, params, float(gravity), f_ext)
 
     def integrator(self, q, qd, u, dt, *, integrator_type: str = "euler", gravity: float = -9.81,
                    f_ext=None, wrench_convention=None, point=None, _convention=None):
@@ -990,6 +1176,7 @@ class TorchRobotHandle(BaseDelegateMixin):
         stage configuration, on the device, and the step is differentiable to first
         order with the load held fixed in the world (a multistage scheme on scalar
         joints only)."""
+        _check_constants(dt=dt, gravity=gravity, point=point)
         if self._world_load("integrator", f_ext, wrench_convention, _convention, point):
             return self._world_step("integrator", q, qd, u, dt, integrator_type, gravity, f_ext, point, _convention)
         self._refuse_mjx_f_ext("integrator", f_ext, _convention)
@@ -1050,6 +1237,7 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention and the returned bias matches MuJoCo's ``qfrc_bias``."""
+        _check_constants(gravity=gravity, point=point)
         if self._world_load("nonlinear_effects", f_ext, wrench_convention, _convention, point):
             if _live_gradient_input((q, qd)) is not None:
                 # The bias kernel has no backward pass and the applied force has one:
@@ -1107,24 +1295,26 @@ class TorchRobotHandle(BaseDelegateMixin):
         """Centroidal-momentum-matrix time variation Ȧ = dA(q(t))/dt, shape
         ``(B, 6, NV)`` = ``Σ_i (∂A/∂q_i)·qd_i``.
 
-        With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
-        MuJoCo-convention and Ȧ has its columns reframed (computed in-kernel)."""
+        On a floating base the MuJoCo interface returns ``Ȧ G⁻¹``, omitting
+        the rate of the coordinate transform. For the full time derivative
+        of ``ccrba``, contract the last axis of ``dccrba`` with ``qvel``."""
         return self._direct_call(
             "cmm_time_variation", _convention, q, qd, shape_output=True)
 
     def coriolis_matrix(self, q, qd, *, _convention=None):
-        """Coriolis matrix C(q,qd). Returns ``(B, NV, NV)`` row-major, with
-        ``C·qd + g(q) = nonlinear_effects(q, qd)`` (gravity unused by C; the
-        kwarg mirrors the host wrapper signature).
+        """Coriolis matrix C(q, qd), shape ``(B, NV, NV)``, row-major.
 
-        With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
-        MuJoCo-convention and the returned ``C`` is the mjx-frame Coriolis matrix."""
+        In standard coordinates ``C·qd + g(q) = nonlinear_effects(q, qd)``.
+        On a floating base the MuJoCo interface returns ``G C Gᵀ``, omitting
+        the rate of the coordinate transform. When the base turns, call
+        ``nonlinear_effects`` directly for the bias."""
         return self._direct_call(
             "coriolis_matrix", _convention, q, qd, shape_output=True)
 
     def kinetic_energy_regressor(self, q, qd, *, _convention=None):
         """Kinetic-energy regressor y_KE, length ``10*num_bodies``, with
-        ``KE = y_KE · π``. Returns ``(B, 10*num_bodies)`` (gravity unused).
+        ``KE = y_KE · π + 0.5 * sum(armature * qd**2)``. The regressor
+        excludes the separate armature term.
 
         With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
         MuJoCo-convention; the regressor is frame-INVARIANT (inputs converted in-kernel)."""
@@ -1161,8 +1351,9 @@ class TorchRobotHandle(BaseDelegateMixin):
         ``target_jid`` / ``reference_frame`` are runtime int op args (default:
         leaf-EE joint / ``LOCAL_WORLD_ALIGNED``); see :py:meth:`frame_jacobian`.
 
-        With ``output_convention="mujoco"`` (floating base) ``q``/``qd`` are
-        MuJoCo-convention and Jdot is column-reframed (mjx frame)."""
+        On a floating base the MuJoCo interface returns ``J̇ G⁻¹``, omitting
+        the rate of the coordinate transform. When the base turns, use
+        ``frame_acceleration`` directly for acceleration."""
         return self._direct_call(
             "frame_jacobian_dot", _convention, q, qd, frame=(target_jid, reference_frame), shape_output=True)
 
@@ -1218,7 +1409,11 @@ class TorchRobotHandle(BaseDelegateMixin):
         the leaf-EE frame (LWA). Returns ``(B, 6, 6)``.
 
         With ``output_convention="mujoco"`` the MuJoCo ``q`` is reordered before the
-        kinematics build (Lambda is otherwise frame-INVARIANT)."""
+        kinematics build (Lambda is otherwise frame-INVARIANT).
+
+        Near singular poses, float32 rounding can amplify inversion errors.
+        See the known limits on the CUDA support page.
+        """
         return self._direct_call(
             "osc_inertia", _convention, q, shape_output=True)
 
@@ -1346,7 +1541,11 @@ class TorchRobotHandle(BaseDelegateMixin):
         mjx-convention Jacobian.
 
         ``wrench_convention``: layout of ``f_ext`` on the MuJoCo interfaces, as in
-        :py:meth:`inverse_dynamics_gradient`."""
+        :py:meth:`inverse_dynamics_gradient`.
+
+        On lightly loaded floating robots, float32 rounding can exceed
+        the gradient error bound. See the CUDA support page's known limits.
+        """
         if self._world_load("forward_dynamics_gradient", f_ext, wrench_convention, _convention, point):
             return self._world_delegate(
                 "forward_dynamics_gradient", (q, qd, u), f_ext,
@@ -1375,12 +1574,22 @@ class TorchRobotHandle(BaseDelegateMixin):
         return self._op(_convention, "inverse_dynamics_regressor")(
             q, qd, qdd, float(gravity)).reshape(-1, nv, npar)
 
-    def forward_dynamics_parameter_gradient(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, wrench_convention=None):
+    def forward_dynamics_parameter_gradient(self, q, qd, u, *, gravity: float = -9.81, f_ext=None, wrench_convention=None,
+                                            _convention=None):
         """FD inertial-parameter gradient ∂qdd/∂π = -M⁻¹·Y. Returns
-        (B, NV, 10*num_bodies), row-major (NV, 10*NB) per sample."""
-        self._refuse_world_wrench("forward_dynamics_parameter_gradient", f_ext, wrench_convention, None)
+        (B, NV, 10*num_bodies), row-major (NV, 10*NB) per sample.
+
+        With ``output_convention="mujoco"`` (floating base) ``q``/``qd``/``u`` are
+        MuJoCo-convention and the rows are those of ``qacc``: the base-linear rows
+        are in the world frame. A load is not accepted there."""
+        convention = self._resolve_convention(_convention)
+        self._refuse_world_wrench("forward_dynamics_parameter_gradient", f_ext, wrench_convention, convention)
+        if self._mjx_active(convention):
+            self._refuse_mjx_f_ext("forward_dynamics", f_ext, convention)
+            return self._parameter_gradient_mujoco(q, qd, u, gravity, convention)
+        op = _resolve_core_op(self._ops, "forward_dynamics_parameter_gradient")
         return self._shape_out("forward_dynamics_parameter_gradient",
-                               self._ops.forward_dynamics_parameter_gradient(q, qd, u, float(gravity), self._prep_f_ext(q, f_ext)))
+                               op(q, qd, u, float(gravity), self._prep_f_ext(q, f_ext)))
 
     def armature_regressor(self, qdd):
         """Compact diag(qdd) S on the input device; differentiable in qdd."""
@@ -1399,7 +1608,7 @@ class TorchRobotHandle(BaseDelegateMixin):
         f_ext = self._prep_f_ext(q, f_ext)
         if self._mjx_active(None):
             raise NotImplementedError("armature sensitivity requires pinocchio convention")
-        flat = self._ops.forward_dynamics_armature_gradient(q, qd, u, float(gravity), f_ext)
+        flat = _resolve_core_op(self._ops, "forward_dynamics_armature_gradient")(q, qd, u, float(gravity), f_ext)
         return flat.reshape(flat.shape[0], self.num_vel, self.num_armature_params)
 
     def idsva_so(self, q, qd, qdd=None, *, gravity: float = -9.81, f_ext=None, wrench_convention=None, point=None, _convention=None):
@@ -1431,7 +1640,11 @@ class TorchRobotHandle(BaseDelegateMixin):
         of 4 tensors each (B, NV, NV, NV) (a plain tuple, positional-compatible).
 
         With ``output_convention="mujoco"`` (floating base) all four tensors are in
-        the mjx convention."""
+        the mjx convention.
+
+        In float32, accumulated rounding can exceed the second derivative error bound.
+        See the known limits on the CUDA support page.
+        """
         if self._world_load("fdsva_so", f_ext, wrench_convention, _convention, point):
             return self._world_delegate(
                 "fdsva_so", (q, qd, u), f_ext,
@@ -1517,6 +1730,7 @@ class TorchRobotHandle(BaseDelegateMixin):
 
         ``wrench_convention``: layout of ``f_ext`` on the MuJoCo interfaces, as in
         :py:meth:`integrator`."""
+        _check_constants(dt=dt, gravity=gravity, point=point)
         if self._world_load("plant_step", f_ext, wrench_convention, _convention, point):
             x = self._world_q(x)
             nq = self.num_joints
@@ -1552,7 +1766,12 @@ class TorchRobotHandle(BaseDelegateMixin):
         without a load, for Euler and semi-implicit Euler. Computed by the numpy handle
         on concrete arrays and returned as an array of this surface: it has no
         derivative rule here, and a traced or gradient-carrying call raises.
-        See :py:meth:`grid_rbd.RobotHandle.plant_step_hessian`."""
+        See :py:meth:`grid_rbd.RobotHandle.plant_step_hessian`.
+
+        In float32, accumulated rounding can exceed the second derivative error bound.
+        See the known limits on the CUDA support page.
+        """
+        _check_constants(dt=dt, gravity=gravity, point=point)
         return self._plant_step_hessian(x, u, dt, integrator_type, gravity, f_ext, wrench_convention, point, _convention)
 
     def ee_pos_cost(self, q, p_des, W, *, _convention=None):
@@ -1597,7 +1816,7 @@ class TorchRobotHandle(BaseDelegateMixin):
         dynamic-smem opt-in (grid_rbd_init) before capture.
 
         Returns a :py:class:`GraphCallable` — call it with new inputs (same
-        shapes) to ``.copy_()`` + ``.replay()``, or use ``.static_in`` /
+        shapes, dtypes and devices) to ``.copy_()`` + ``.replay()``, or use ``.static_in`` /
         ``.replay()`` directly.
         """
         op = getattr(self, method)

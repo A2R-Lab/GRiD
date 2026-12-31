@@ -13,9 +13,12 @@ the launch profile in ``grid_assets/launch_configs/<robot>/<gpu>.json`` (see
 Tiers
 -----
 
-Every generated ``__global__`` kernel and every inline-callable ``_device`` or
-``_inner`` function takes a template parameter ``int RESOURCE_TIER``, default
-``TIER_SHARED``. The tier selects a launch bound, a shared-memory footprint
+The kernels of the dynamics, kinematics and integration operations take a
+template parameter ``int RESOURCE_TIER``, default ``TIER_SHARED``. A host
+wrapper takes it last (:ref:`host-wrapper-template-arguments`). The cost,
+barrier, wrench and regressor kernels have no tier
+(:ref:`inline-cuda-entry-points`), and an ``_inner`` function takes a
+placement flag instead (below). The tier selects a launch bound, a shared-memory footprint
 and a register limit, so that a GRiD routine fits the resource budget of the
 kernel that calls it.
 
@@ -48,6 +51,150 @@ The register cap follows from ``regs_per_thread * max_threads <= 65536`` on
 sm_120. A tighter launch bound lets the compiler use more registers per
 thread. ``__launch_bounds__`` limits the maximum block size only; it does not
 fix the launch.
+
+.. _host-wrapper-template-arguments:
+
+Template arguments of a host wrapper
+------------------------------------
+
+A host wrapper (``grid::inverse_dynamics``, ``grid::idsva_so`` and the like,
+with their ``_compute_only`` and ``_single_timing`` forms) takes its template
+arguments in one order:
+
+.. code-block:: text
+
+   wrapper<T, [flags of the operation], [USE_COMPRESSED_MEM], KIND, MUJOCO_OUTPUT, [RESOURCE_TIER]>
+
+``KIND`` is the ``gridDataKind`` of the ``gridData`` passed in. The order is
+the same for every robot, fixed or floating, so one source file serves both.
+The aggregate wrappers (``all_dynamics``, ``kinematics_only`` and the like)
+stop at ``KIND``. Every argument after ``T`` has a default, so most calls stop
+early:
+
+.. code-block:: cuda
+
+   grid::inverse_dynamics_gradient<float>(d, m, nullptr, g, N, blocks, threads, streams);
+   // the MuJoCo convention, default tier
+   grid::inverse_dynamics_gradient<float, true, false, grid::GRID_DATA_ALL, true>(d, m, nullptr, g, N, blocks, threads, streams);
+   // the Pinocchio convention at TIER_LITE: the flag comes before the tier
+   grid::inverse_dynamics_gradient<float, true, false, grid::GRID_DATA_ALL, false, grid::TIER_LITE>(d, m, nullptr, g, N, blocks, threads, streams);
+
+What ``MUJOCO_OUTPUT=true`` does depends on the robot:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Robot
+     - ``MUJOCO_OUTPUT=true``
+   * - Floating base, no mimic joint, skew joint axis or ball joint
+     - The MuJoCo kernels. ``f_ext_gradient``, ``f_ext_gradient_dq``,
+       ``inverse_dynamics_regressor_gradient``,
+       ``forward_dynamics_armature_gradient`` and the multi-target positions
+       have none and do not compile with the flag. Nor do some flag
+       combinations (``inverse_dynamics`` and its gradient need
+       ``USE_QDD_FLAG=true``) and some ``_single_timing`` forms.
+   * - Floating base with a mimic joint or a skew joint axis
+     - As above, and the first- and second-order dynamics gradients
+       (``inverse_dynamics_gradient``, ``forward_dynamics_gradient``,
+       ``idsva_so``, ``fdsva_so``) do not compile with the flag.
+   * - Any base with a ball joint
+     - Does not compile: no kernel reorders the quaternion of a ball joint.
+   * - Fixed base without a ball joint
+     - Accepted, and the same kernels run. The two conventions differ in the
+       free root and in ball joints only, so the numbers are the same, as with
+       ``output_convention="mujoco"`` on the Python handles.
+
+Where the flag does not compile, the ``static_assert`` names the wrapper and
+the supported call.
+
+.. note::
+
+   Before 0.7.8 a wrapper without MuJoCo kernels left the flag out of its
+   template: every wrapper of a fixed base, and on a floating base the ones
+   listed above. There the tier followed ``KIND`` directly, and the ``true``
+   of ``wrapper<..., KIND, true>`` was read as ``RESOURCE_TIER`` 1
+   (``TIER_LITE``): the call returned the Pinocchio convention without an
+   error. A call that passes a tier to such a wrapper now needs the flag
+   before it: ``wrapper<..., KIND, tier>`` becomes
+   ``wrapper<..., KIND, false, tier>``. The old spelling does not compile.
+
+A wrapper also checks the type of these two arguments, because C++ converts a
+Boolean to a tier and a tier to a Boolean without a diagnostic. An integer in
+the flag's place, such as ``wrapper<..., KIND, grid::TIER_LITE>``, and a
+Boolean in the tier's place do not compile. The ``static_assert`` gives the
+wrapper's argument list. A tier is an ``int``: ``0``, ``grid::TIER_LITE`` and
+``grid::launch_cfg<grid::GRID_ALGO_*>::TIER`` are accepted, ``1u`` and ``1L``
+are not.
+
+``ee_pose_fk_batched`` writes poses straight to a device buffer and has neither
+``KIND`` nor a tier: it is ``ee_pose_fk_batched<T, USE_WARP, MUJOCO_OUTPUT>`` on
+every robot, with the same rule for the flag and the same check of its type.
+
+Template arguments of a kernel
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The kernels have another order than the host wrappers. A kernel takes the
+tier first and the flag last: ``*_kernel<T, RESOURCE_TIER, MUJOCO_OUTPUT>``,
+with ``IntegratorType IT`` after ``T`` in the integrator kernels. The cost
+and step kernels of ``grid_plant`` and ``ee_pose_fk_batched_kernel`` each
+have their own list, given where they are defined in the header: most have
+no tier, and ``momentum_cost_kernel<T, MUJOCO_OUTPUT, RESOURCE_TIER>`` takes
+the flag before it. Those kernels check the type of the two arguments as the
+wrappers do, so a tier written in the flag's place
+(``momentum_cost_kernel<T, grid::TIER_LITE>``) and a Boolean in the tier's do
+not compile. In the other kernels both parameters are a plain ``int`` and
+``bool`` and there is no such check: ``kernel<T, true>`` is ``TIER_LITE`` with
+the Pinocchio convention. Write the two arguments in the kernel's order.
+
+A program that launches a kernel itself, or registers it with
+``cudaFuncSetAttribute``, gets the same rule as through the wrapper:
+``MUJOCO_OUTPUT=true`` returns the MuJoCo convention or does not compile.
+
+.. list-table:: ``MUJOCO_OUTPUT=true`` on a kernel
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Kernel
+     - Result
+   * - Floating base, a kernel with a conversion
+     - The MuJoCo kernel.
+   * - Floating base, a kernel that declares the flag without a conversion
+     - Does not compile. These are the overloads of
+       ``inverse_dynamics_kernel`` and ``inverse_dynamics_gradient_kernel``
+       without ``d_qdd``, the overload of ``forward_dynamics_gradient_kernel``
+       that is given ``d_qdd`` and ``d_Minv``, the ``_single_timing`` kernels
+       whose wrappers refuse the flag, and for a robot with a mimic joint the
+       kernels of ``inverse_dynamics_gradient``, ``forward_dynamics_gradient``,
+       ``idsva_so_world_frame`` and ``fdsva_so``.
+   * - A robot with a ball joint, floating or fixed
+     - Does not compile, in every kernel that declares the flag.
+   * - Fixed base without a ball joint
+     - Accepted, and it is the same kernel: nothing in it depends on the flag.
+   * - ``grid_plant::quadratic_input_cost_kernel``
+     - Accepted on every robot. The cost of an input is the same numbers in
+       both conventions.
+   * - A kernel whose template has no ``MUJOCO_OUTPUT``
+     - A third argument is a compile error. ``f_ext_gradient``,
+       ``f_ext_gradient_dq``, ``inverse_dynamics_regressor_gradient``,
+       ``forward_dynamics_armature_gradient`` and the multi-target kernels
+       are ``*_kernel<T, RESOURCE_TIER>``. ``xfrc_to_link_wrench_kernel``, the
+       ``world_wrench_*`` kernels and the joint-barrier kernels are
+       ``*_kernel<T>``.
+
+The ``static_assert`` is the first statement of the kernel and names it. A
+launch that passes ``false``, or leaves the flag out, compiles as before.
+``init_grid_kernel_attrs`` registers the MuJoCo kernels that convert on the
+robot and no other. ``init_grid_kernel_attr_<algorithm>_mjx`` exists for
+every algorithm with a MuJoCo kernel on some robot, and asking for one that
+this robot does not have is the same compile error.
+
+.. note::
+
+   Through 0.7.7, and in the first 0.7.8 development builds, the kernels of
+   the second row and the kernels of a robot with a ball joint compiled with
+   ``true``. Most were the Pinocchio kernel under another name, and with a
+   ball joint a kernel reordered the quaternion of the root only.
 
 .. _memory-hierarchy-shared-versus-global-spills-and-l2-pinning:
 
@@ -121,11 +268,10 @@ robot such as h1_2 maps the lower tiers to deeper levels. The generated
 robot you generated.
 
 Pinning the workspace in persisting L2 cache is off by default
-(``GRID_CUDA_ENABLE_L2_PERSISTING`` is ``0``). In a controlled comparison on
-an RTX 5090 it never helped and slowed 17 of 51 cells, by up to 23 %. Build
-with ``-DGRID_CUDA_ENABLE_L2_PERSISTING=1`` to enable it if your GPU or
-workload measures otherwise. The experiment is recorded in
-:ref:`the design principles <design-l2-pinning>`.
+(``GRID_CUDA_ENABLE_L2_PERSISTING`` is ``0``), because it did not help in our
+comparison (:ref:`the design principles <design-l2-pinning>`). Build with
+``-DGRID_CUDA_ENABLE_L2_PERSISTING=1`` to enable it if your GPU or workload
+measures otherwise.
 
 Block-wide parallelism in the inners
 ------------------------------------
@@ -218,31 +364,54 @@ To call an inner inline:
    everything in shared memory.
 #. Call ``<algo>_inner<T, placement>(..., s_temp, d_workspace, ...)``.
 
+.. _inline-cuda-entry-points:
+
 Inline-CUDA entry points
 ------------------------
 
-Every ``*_kernel<T, RESOURCE_TIER>`` takes the tier. The following device
-functions take the tier or a placement and a caller-provided
-``T *d_workspace``:
+A kernel does not take its template arguments in the order of its host
+wrapper, and the kernels do not all take the same ones. Read the template line
+of a kernel in the interface list at the top of the generated header before
+you launch it yourself.
 
-* ``fdsva_so_contract<T, SCRATCH_IN_SMEM>(s_df2, s_idsva_so, s_Minv,
-  s_df_du, s_XImats, s_temp, d_workspace, gravity)``. The 4·nv³ scratch is in
+.. list-table::
+   :header-rows: 1
+   :widths: 42 58
+
+   * - Template line
+     - Kernels
+   * - ``<T, RESOURCE_TIER, MUJOCO_OUTPUT>``
+     - Most kernels of the dynamics and kinematics operations.
+   * - ``<T, IT, RESOURCE_TIER, MUJOCO_OUTPUT>``
+     - The integrator kernels and ``grid_plant::plant_step_hessian_kernel``.
+       ``IT`` is the ``IntegratorType``.
+   * - ``<T, RESOURCE_TIER>``
+     - ``f_ext_gradient_kernel``, ``f_ext_gradient_dq_kernel`` and
+       ``inverse_dynamics_regressor_gradient_kernel``.
+   * - ``<T, MUJOCO_OUTPUT, RESOURCE_TIER>``
+     - ``grid_plant::momentum_cost_kernel``: the flag comes first.
+   * - No tier
+     - The other cost kernels, the barrier, wrench, regressor and
+       parameter-gradient kernels, ``plant_step_kernel``,
+       ``plant_step_gradient_kernel`` and ``ee_pose_fk_batched_kernel``.
+
+The following device
+functions take the tier or a placement and a caller-provided
+``T *d_workspace``. Their full argument lists are in the same interface list.
+Where a function takes both, ``d_f_ext`` precedes ``gravity``.
+
+* ``fdsva_so_contract<T, SCRATCH_IN_SMEM>``. The 4·nv³ scratch is in
   ``s_temp`` or in ``d_workspace``.
-* ``forward_dynamics_gradient_device<T, RESOURCE_TIER>(s_df_du,
-  s_q, s_qd, [s_qdd, s_Minv | s_u], d_robotModel, gravity,
-  d_workspace)``. The whole ``s_temp`` arena follows the tier.
-* ``inverse_dynamics_gradient_device<T, RESOURCE_TIER>(s_dc_du,
-  s_q, s_qd, [s_qdd], d_robotModel, gravity, d_workspace)``. The whole
-  ``s_temp`` arena follows the tier.
-* ``end_effector_pose_hessian_device<T, RESOURCE_TIER>
-  (s_d2eePos, s_deePos, s_q, d_robotModel, d_workspace)``. The
-  ``s_d2eeTemp`` slot (the 2*16*num_ees*n² part) follows the tier; the rest
-  stays in shared memory at every tier.
-* ``idsva_so_device<T, RESOURCE_TIER>(s_idsva_so, s_q, s_qd, s_qdd,
-  d_robotModel, gravity, d_workspace)``. It calls the world-frame inner for a
-  floating base, for any robot with a spherical joint and for a fixed base
-  with ``nv >= NV_FIXED_WORLD_THRESHOLD`` (20), and the body-frame inner
-  otherwise, selected at generation time (:ref:`dynamics-idsva`). The inner scratch follows the tier.
+* ``forward_dynamics_gradient_device<T, SCRATCH_IN_SMEM, USE_DA_DF_SPILL>`` and
+  ``inverse_dynamics_gradient_device<T, SCRATCH_IN_SMEM, USE_DA_DF_SPILL>``.
+  The whole ``s_temp`` arena follows ``SCRATCH_IN_SMEM``. ``USE_DA_DF_SPILL``
+  moves only the acceleration and force derivative bands, to ``d_temp_spill``.
+* ``end_effector_pose_hessian_device<T, RESOURCE_TIER>``. The part of its
+  scratch that grows with ``num_ees*n²`` follows the tier. The rest stays in
+  shared memory at every tier.
+* ``idsva_so_device<T, RESOURCE_TIER>``. It calls the world-frame or the
+  body-frame inner, selected at generation time (:ref:`dynamics-idsva`). The
+  inner scratch follows the tier.
 
 Example::
 
@@ -258,7 +427,7 @@ Example::
        // bytes of workspace (4 * NV^3 * sizeof(T) in that case).
 
        grid::fdsva_so_contract<T, in_smem>(
-           s_df2, s_idsva_so, s_Minv, s_df_du, s_XImats,
+           s_df2, s_idsva_so, s_Minv, s_df_du, s_XImats, s_topology_helpers,
            /* s_temp */ s_grid_temp,   // unused when in_smem is false
            /* d_workspace */ workspace, // global mem
            gravity);

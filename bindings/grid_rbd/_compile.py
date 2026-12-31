@@ -18,7 +18,7 @@ attached.
 """
 from __future__ import annotations
 
-from ._cache_events import record_cache_event
+from ._cache_events import record_cache_event, record_wrapper_units
 
 import contextlib
 import importlib.resources
@@ -72,30 +72,35 @@ def _launch_config_options(urdf_bytes: bytes, floating_base: bool, cuda_arch: in
     return options
 
 
-def _model_code_options(urdf_bytes, arguments, *, launch_profile):
-    """Common header inputs after each caller has resolved its own defaults.
-
-    Read only fields declared by BuildOptions and the explicit options below.
-    Indexing is intentional: a missing parameter must fail before a cache hit.
-    """
+def _model_inputs(arguments):
+    """Project public parameters once. Exclude user names, paths and runtime state."""
     from dataclasses import fields
     from grid_codegen.build_options import BuildOptions
-    from ._cache import has_quaternion_coordinates
 
     model = BuildOptions(**{f.name: arguments[f.name] for f in fields(BuildOptions)})
+    return dict(model=model, **{k: arguments[k] for k in (
+        "ee_joint_names", "dtype", "cost_frames", "assume_unit_quaternions",
+        "cuda_arch", "launch_config_robot")})
+
+
+def _model_code_options(urdf_bytes, *, model, ee_joint_names, dtype, cost_frames,
+                        assume_unit_quaternions, cuda_arch, launch_config_robot, launch_profile):
+    """Common header inputs after each caller has resolved its own defaults."""
+    from ._cache import has_quaternion_coordinates
+
     opts = model.code_options()
-    opts["ee_joint_names"] = list(arguments["ee_joint_names"] or ())
-    if arguments["dtype"] == "float64":
+    opts["ee_joint_names"] = list(ee_joint_names or ())
+    if dtype == "float64":
         opts["dtype"] = "float64"
-    if arguments["cost_frames"]:
-        opts["cost_frames"] = [str(n) for n in arguments["cost_frames"]]
-    if arguments["assume_unit_quaternions"] and has_quaternion_coordinates(urdf_bytes, model.floating_base):
+    if cost_frames:
+        opts["cost_frames"] = [str(n) for n in cost_frames]
+    if assume_unit_quaternions and has_quaternion_coordinates(urdf_bytes, model.floating_base):
         opts["assume_unit_quaternions"] = True
     if launch_profile is not None:
         opts["launch_config_profile"] = str(launch_profile)
     opts.update(_launch_config_options(
-        urdf_bytes, model.floating_base, arguments["cuda_arch"], opts.get("launch_config_profile", "ffi"),
-        override=arguments["launch_config_robot"], planar_base=model.planar_base))
+        urdf_bytes, model.floating_base, cuda_arch, opts.get("launch_config_profile", "ffi"),
+        override=launch_config_robot, planar_base=model.planar_base))
     return opts
 
 
@@ -161,12 +166,13 @@ def _built_surfaces(header: Path) -> dict[str, bool]:
     return built
 
 
-def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path) -> dict:
+def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path, observe=None) -> dict:
     """Run URDFParser + GRiDCodeGenerator to produce grid.cuh at out_path.
 
     `options` carries the codegen-affecting knobs (floating_base, EE names,
     shared-mem target, linalg backend, etc.). Cosmetic options (cache_dir,
     force_rebuild) are filtered out by the caller before this is invoked.
+    ``observe`` receives the generator after the header is written (`_memory`).
     """
     # Ensure the GRiD submodules are importable. For editable installs, add
     # the repo root to sys.path so URDFParser / GRiDCodeGenerator resolve.
@@ -373,6 +379,9 @@ def generate_grid_cuh(urdf_path: Path, options: dict[str, Any], out_path: Path) 
         raise RuntimeError(
             f"GRiDCodeGenerator.gen_all_code() did not produce {out_path}"
         )
+
+    if observe is not None:
+        observe(cg)
 
     # Capture per-robot constants so the Python side doesn't have to dlopen
     # the .so just to read NUM_JOINTS / NUM_VEL / NUM_EES.
@@ -844,6 +853,21 @@ def _unit_object_key(unit: Path, source_dir: Path, compile_cmd: list[str], *, ho
     return h.hexdigest()
 
 
+def _build_hint(log: str, *, rc: int = 0, linking: bool = False) -> str:
+    if "No space left on device" in log:
+        return "Free space in the cache and temporary directory, then retry to reuse completed objects."
+    if "Unsupported gpu architecture" in log:
+        return "Use a CUDA toolkit that supports the requested GPU architecture."
+    if "unsupported GNU version" in log:
+        return "Select a host compiler supported by this CUDA toolkit."
+    if (rc in (-9, 137) or re.search(r"\bsignal 9\b", log) or "Killed" in log
+            or "out of memory" in log.lower() or "internal compiler error" in log.lower()):
+        return "Try fewer parallel units (GRID_RBD_BUILD_JOBS=1) or a smaller algorithm_list."
+    if linking:
+        return "Check the linker log below. For a damaged cached object, retry with force_rebuild=True."
+    return "Check the build log below."
+
+
 def _build_units(cmd: list[str], source_dir: Path, out_so: Path, arch: str,
                  core_flags: list[str] | None = None,
                  object_cache_dir: Path | None = None,
@@ -909,7 +933,7 @@ def _build_units(cmd: list[str], source_dir: Path, out_so: Path, arch: str,
                   + (" (+ " + " ".join(core_flags) + " for the core unit)" if core_flags else "") + "\n")
         log.write("$ " + " ".join([nvcc, "--shared", "-o", str(out_so), "<units>.o"] + link_flags) + "\n\n")
 
-    def one(unit: Path) -> tuple[Path, int, float, str]:
+    def one(unit: Path) -> tuple[Path, int, bool, str]:
         ucmd = compile_cmd + (list(core_flags or []) if unit.stem == "wrapper_core" else []) \
             + _split_compile_flags(unit.stem)
         cached = None
@@ -924,7 +948,7 @@ def _build_units(cmd: list[str], source_dir: Path, out_so: Path, arch: str,
                 os.utime(cached)   # a hit is a use: keeps it out of _prune_object_cache
                 with lock, log_path.open("a") as log:
                     log.write(f"[{unit.stem}] cached {cached.name}\n")
-                return cached, 0, 0.0, ""
+                return cached, 0, False, ""
         record_cache_event("wrapper-object", "miss" if cached is not None and reuse_objects else "bypass")
         obj = build_dir / (unit.stem + ".o")
         ulog = build_dir / (unit.stem + ".log")
@@ -940,7 +964,7 @@ def _build_units(cmd: list[str], source_dir: Path, out_so: Path, arch: str,
             # publish atomically (another build may be producing the same key)
             publish_object(obj, cached)
             obj = cached
-        return obj, r.returncode, secs, ulog.read_text()
+        return obj, r.returncode, True, ulog.read_text()
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as ex:
         results = list(ex.map(one, units))
@@ -948,8 +972,7 @@ def _build_units(cmd: list[str], source_dir: Path, out_so: Path, arch: str,
     if failed:
         obj, rc, out = failed[0]
         raise RuntimeError(f"The CUDA compiler failed (nvcc exit {rc}) while building the {obj.stem} part of this robot's library. "
-                f"Its output follows; an internal compiler error or out-of-memory usually means the build needs fewer "
-                f"parallel units (GRID_RBD_BUILD_JOBS=1) or a smaller algorithm_list.\n{out}")
+                           f"{_build_hint(out, rc=rc)}\n{out}")
     objs = [str(obj) for obj, _, _, _ in results]
     link = [nvcc, "--shared", "-o", str(out_so)] + objs + link_flags
     t0 = time.monotonic()
@@ -959,12 +982,14 @@ def _build_units(cmd: list[str], source_dir: Path, out_so: Path, arch: str,
         r = subprocess.run(link, stdout=log, stderr=subprocess.STDOUT)
         log.write(f"[link] rc={r.returncode} {time.monotonic() - t0:.1f}s\n")
     if r.returncode != 0:
-        raise RuntimeError(f"The CUDA linker failed (nvcc exit {r.returncode}) while producing this robot's library. The build log "
-            f"follows; retry with force_rebuild=True to recompile every unit.\n" + log_path.read_text())
+        log = log_path.read_text()
+        raise RuntimeError(f"The CUDA linker failed (nvcc exit {r.returncode}) while producing this robot's library. "
+                           f"{_build_hint(log, rc=r.returncode, linking=True)}\n{log}")
     for obj in objs:   # uncached objects: keep the store entry lean
         if object_cache_dir is None or Path(obj).parent != object_cache_dir:
             Path(obj).unlink(missing_ok=True)
-    compiled = sum(1 for _, _, secs, _ in results if secs > 0)
+    compiled = sum(built for _, _, built, _ in results)
+    record_wrapper_units(compiled, len(units) - compiled)
     _log.info("grid_rbd: built %s from %d units (%d compiled, %d from the object cache; build log: %s)",
               out_so.name, len(units), compiled, len(units) - compiled, log_path)
     if object_cache_dir is not None:

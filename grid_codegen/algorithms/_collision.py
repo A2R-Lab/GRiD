@@ -22,6 +22,7 @@ from pathlib import Path
 
 import warnings
 
+from ._cost_hessian import GRAM_INDICES
 import numpy as np
 
 
@@ -757,6 +758,15 @@ def _emit_self_collision_rows(self, fine, nv):
     self.gen_add_end_function()
 
 
+def _open_collision_namespace(self):
+    # Keep the robot alias local. The shared geometry primitives always live
+    # in ::grid_collision, even when the per-model code lives elsewhere.
+    self.gen_add_code_line("namespace " + self.file_namespace + "_collision {", True)
+    if self.file_namespace != "grid":
+        self.gen_add_code_line(f"namespace grid = ::{self.file_namespace};")
+        self.gen_add_code_line("using namespace ::grid_collision;")
+
+
 def gen_collision_namespace(self, tiers):
     """Emit the sibling `namespace grid_collision { ... }` block (model = gen_grid_plant).
 
@@ -799,7 +809,7 @@ def gen_collision_namespace(self, tiers):
                           "grid::multi_target_position + the static SDF geometry header")
     # consumers (and the warp runner) pick the config_free signature by tier count at preprocess time
     self.gen_add_code_line("#define GRID_COLLISION_NUM_TIERS " + str(len(tiers)))
-    self.gen_add_code_line("namespace " + self.file_namespace + "_collision {", True)
+    _open_collision_namespace(self)
     # Bring the tier enum into scope so GRID_DEFAULT_RESOURCE_TIER (a macro expanding to a
     # bare TIER_* name defined in namespace grid) resolves inside this sibling namespace,
     # incl. a -DGRID_DEFAULT_RESOURCE_TIER=TIER_LITE/MINIMAL override.
@@ -1222,9 +1232,10 @@ def gen_collision_namespace(self, tiers):
     self.gen_add_code_line("collision_distance_gradient<T, RESOURCE_TIER>(s_dist, s_ddist, s_q, d_robotModel, env, s_sphere_pos, s_sphere_r, s_normal, s_pos_grad, d_workspace);")
     self.gen_add_parallel_loop("ind", str(nv * nv))
     self.gen_add_code_line("int row = ind % " + str(nv) + "; int col = ind / " + str(nv) + ";")
+    self.gen_add_code_line(GRAM_INDICES)
     self.gen_add_code_line("T h = static_cast<T>(0);")
     self.gen_add_code_line("for (int i = 0; i < NUM_COLLISION_SPHERES; ++i) {", True)
-    self.gen_add_code_line("if ((margin - s_dist[i]) > static_cast<T>(0)) h += weight * s_ddist[i*" + str(nv) + " + row] * s_ddist[i*" + str(nv) + " + col];")
+    self.gen_add_code_line("if ((margin - s_dist[i]) > static_cast<T>(0)) h += weight * s_ddist[i*" + str(nv) + " + gram_i] * s_ddist[i*" + str(nv) + " + gram_j];")
     self.gen_add_end_control_flow()
     self.gen_add_code_line("if (ACCUMULATE) { s_hess[ind] += h; } else { s_hess[ind] = h; }")
     self.gen_add_end_control_flow()
@@ -1391,7 +1402,7 @@ def _gen_collision_namespace_capsule(self, tiers):
     self.gen_add_code_line('#include "grid_collision_geometry.cuh"  // SDF primitives (grid_collision::)')
     self.gen_add_func_doc("Collision namespace (NATIVE capsule rows): baked row data + config_free composed over "
                           "grid::multi_target_position + the static SDF geometry header")
-    self.gen_add_code_line("namespace " + self.file_namespace + "_collision {", True)
+    _open_collision_namespace(self)
     self.gen_add_code_line("using " + self.file_namespace + "::TIER_SHARED; using " +
                            self.file_namespace + "::TIER_LITE; using " + self.file_namespace + "::TIER_MINIMAL;")
     if len(tiers) > 1:
@@ -1729,9 +1740,10 @@ def _gen_collision_namespace_capsule(self, tiers):
     self.gen_add_code_line("collision_distance_gradient<T, RESOURCE_TIER>(s_dist, s_ddist, s_q, d_robotModel, env, s_seg_pos, s_row_r, s_normal, s_t, s_pos_grad, d_workspace);")
     self.gen_add_parallel_loop("ind", str(nv * nv))
     self.gen_add_code_line("int row = ind % " + str(nv) + "; int col = ind / " + str(nv) + ";")
+    self.gen_add_code_line(GRAM_INDICES)
     self.gen_add_code_line("T h = static_cast<T>(0);")
     self.gen_add_code_line("for (int i = 0; i < NUM_COLLISION_ROWS; ++i) {", True)
-    self.gen_add_code_line("if ((margin - s_dist[i]) > static_cast<T>(0)) h += weight * s_ddist[i*" + str(nv) + " + row] * s_ddist[i*" + str(nv) + " + col];")
+    self.gen_add_code_line("if ((margin - s_dist[i]) > static_cast<T>(0)) h += weight * s_ddist[i*" + str(nv) + " + gram_i] * s_ddist[i*" + str(nv) + " + gram_j];")
     self.gen_add_end_control_flow()
     self.gen_add_code_line("if (ACCUMULATE) { s_hess[ind] += h; } else { s_hess[ind] = h; }")
     self.gen_add_end_control_flow()

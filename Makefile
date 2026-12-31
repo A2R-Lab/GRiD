@@ -12,7 +12,7 @@
 PY := .venv/bin/python
 RECEIPT_BUDGET ?= 30
 
-.PHONY: help gen gen-check build test-cpu test-examples test-notebooks test-gpu test-fp64 receipt-refresh receipt-pr verify verify-all release-check clean-pycache
+.PHONY: help gen gen-check build test-cpu test-mujoco-kernel test-examples test-notebooks test-gpu test-fp64 receipt-refresh receipt-pr verify verify-all release-check clean-pycache
 
 help:
 	@echo "GRiD targets:"
@@ -21,6 +21,7 @@ help:
 	@echo "  build           gen + rebuild the grid-rbd package (_core pybind module) via pip install -e ."
 	@echo "  test-cpu        the CPU-only lane (same file list as CI: drift gates, partition logic, packaging)"
 	@echo "  test-gpu        full GPU pass via the crash-isolated split driver (hours; quiet box!)"
+	@echo "  test-mujoco-kernel  native MuJoCo kernels on floating Go2 (GPU, outside the signed receipt)"
 	@echo "  test-fp64       the fp64 alpha lane (-m fp64_alpha); outside the signed receipt; GPU + nvcc"
 	@echo "  receipt-refresh re-run ONLY the stale receipt shards and re-sign gpu-proof.json"
 	@echo "  verify          verify the committed gpu-proof.json against the everyday policy (the CI gate)"
@@ -63,6 +64,9 @@ CPU_TESTS = \
 
 test-cpu:
 	$(PY) -m pytest -q $(CPU_TESTS) $(if $(GRID_CPU_JUNIT),--junitxml="$(GRID_CPU_JUNIT)" --durations=25)
+
+test-mujoco-kernel:
+	$(PY) -m pytest -q bindings/tests/test_mujoco_kernel.py
 
 # The example lanes (GPU): every script in a fresh process, then every notebook in a fresh kernel.
 test-examples:

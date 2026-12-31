@@ -61,22 +61,26 @@ def gen_inverse_dynamics_joint_dynamics_bias(self):
     """Emit the gated joint-local damping + Coulomb friction bias into s_c.
 
     tau += damping*qd + friction*sign(qd), per joint, folded into its v-slot.
-    EMITTED ONLY when USE_JOINT_DYNAMICS is enabled AND the robot declares
-    nonzero damping/friction (both decided at codegen time). With the flag off
-    (the DEFAULT) this is a pure no-op, so EVERY robot — damped or not — stays
-    byte-identical to the historical emit and consistent with the bare-Pinocchio
-    CUDA-equivalence oracle (pin.rnea/pin.aba ignore model.damping/friction).
+    A baked build emits it ONLY when USE_JOINT_DYNAMICS is enabled AND the robot
+    declares nonzero damping/friction (both decided at codegen time), and only for
+    the slots whose value is nonzero. With the flag off (the DEFAULT) this is a
+    pure no-op, so EVERY robot — damped or not — stays byte-identical to the
+    historical emit and consistent with the bare-Pinocchio CUDA-equivalence oracle
+    (pin.rnea/pin.aba ignore model.damping/friction).
+    A runtime_joint_dynamics build emits it for EVERY velocity slot, damping and
+    friction both, reading the mutable table (_jd_runtime).
     Runs serially (thread 0): correctness-first for the rare opt-in robots.
     """
-    if not getattr(self, "USE_JOINT_DYNAMICS", False):
-        return
-    if not (self.robot.robot_has_joint_damping() or self.robot.robot_has_joint_friction()):
-        return
+    RUNTIME = self._jd_runtime()
+    if not RUNTIME:
+        if not getattr(self, "USE_JOINT_DYNAMICS", False):
+            return
+        if not (self.robot.robot_has_joint_damping() or self.robot.robot_has_joint_friction()):
+            return
     HAS_DAMP = self.robot.robot_has_joint_damping()
     HAS_FRIC = self.robot.robot_has_joint_friction()
     HAS_MIMIC = self.robot_has_mimic_joints()
     fb = self.robot.floating_base
-    RUNTIME = getattr(self, "runtime_joint_dynamics", False)
     TANH = self._jd_tanh_active()
     w_vslot = self.get_friction_width_baked() if TANH else None
     self.gen_add_code_line("//")
@@ -96,24 +100,29 @@ def gen_inverse_dynamics_joint_dynamics_bias(self):
         # this is bit-identical to the literal path until set_joint_dynamics is called.
         nv = self.robot.get_num_vel()
         b_vslot, f_vslot = self._joint_dynamics_folded_by_vslot()
+        # EVERY slot is read, for damping and for friction: set_joint_dynamics_params
+        # can write a value where the URDF has none. A slot's URDF-nonzero terms stay
+        # in one statement of the baked shape, so an untouched table reproduces the
+        # baked build bit for bit; the other terms follow in a statement of their own,
+        # which adds an exact zero until the table is written.
         for vs in range(nv):
             b = b_vslot[vs]; fr = f_vslot[vs]
-            if b == 0.0 and fr == 0.0:
-                continue
             qd = "s_qd[" + str(vs) + "]"
-            terms = []
-            if b != 0.0:
-                terms.append("d_robotModel->d_joint_dynamics_params[" + str(vs) + "] * " + qd)
-            if fr != 0.0 and TANH:
+            damping_term = "d_robotModel->d_joint_dynamics_params[" + str(vs) + "] * " + qd
+            if TANH:
                 # smooth model: f*tanh(qd/w) with f and w read from the table rows.
-                terms.append("d_robotModel->d_joint_dynamics_params[" + str(nv + vs)
-                             + "] * tanh(" + qd + " / d_robotModel->d_joint_dynamics_params[" + str(2 * nv + vs) + "])")
-            elif fr != 0.0:
+                friction_term = ("d_robotModel->d_joint_dynamics_params[" + str(nv + vs)
+                                 + "] * tanh(" + qd + " / d_robotModel->d_joint_dynamics_params[" + str(2 * nv + vs) + "])")
+            else:
                 # exact sign matching np.sign (0 at qd==0): (qd>0) - (qd<0).
-                terms.append("d_robotModel->d_joint_dynamics_params[" + str(nv + vs)
-                             + "] * static_cast<T>((" + qd + " > static_cast<T>(0)) - ("
-                             + qd + " < static_cast<T>(0)))")
-            self.gen_add_code_line("s_c[" + str(vs) + "] += " + " + ".join(terms) + ";")
+                friction_term = ("d_robotModel->d_joint_dynamics_params[" + str(nv + vs)
+                                 + "] * static_cast<T>((" + qd + " > static_cast<T>(0)) - ("
+                                 + qd + " < static_cast<T>(0)))")
+            baked = ([damping_term] if b != 0.0 else []) + ([friction_term] if fr != 0.0 else [])
+            rest = ([damping_term] if b == 0.0 else []) + ([friction_term] if fr == 0.0 else [])
+            for terms in (baked, rest):
+                if terms:
+                    self.gen_add_code_line("s_c[" + str(vs) + "] += " + " + ".join(terms) + ";")
     else:
         for jid in range(self.robot.get_num_joints()):
             b = float(self.robot.get_damping_by_id(jid)) if HAS_DAMP else 0.0
@@ -1038,13 +1047,14 @@ def gen_inverse_dynamics_kernel(self, use_qdd_input = False, single_call_timing 
         # then compute in loop for timing
         self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
         self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
+        nv = self.robot.get_num_vel()  # the save copies NUM_POS elements, the inner writes NUM_VEL
         if use_qdd_input:
-            self.gen_anti_licm_input_reload("q_qd",str(2*n),"qdd",str(n),feedback_from="c")
+            self.gen_anti_licm_input_reload("q_qd",str(2*n),"qdd",str(n),feedback_from="c", feedback_count=nv)
         else:
-            self.gen_anti_licm_input_reload("q_qd",str(2*n),feedback_from="c")
+            self.gen_anti_licm_input_reload("q_qd",str(2*n),feedback_from="c", feedback_count=nv)
         self.gen_load_update_XImats_helpers_function_call()
         self.gen_inverse_dynamics_inner_function_call(compute_c,use_qdd_input)
-        self.gen_anti_licm_output_write("c")
+        self.gen_anti_licm_output_write("c", nv)
         self.gen_add_end_control_flow()
         # save to global
         self.gen_kernel_save_result("c",str(n))
@@ -1062,10 +1072,14 @@ def gen_inverse_dynamics_host(self, mode = 0):
     self.gen_add_func_doc("Compute the RNEA (Recursive Newton-Euler Algorithm)",\
                           func_notes,func_params,None)
     # MUJOCO_OUTPUT (floating only) host template flag: forwarded to the with-qdd
-    # kernel launch (the only mjx-capable overload). Added LAST so existing
-    # positional template args are unaffected; default false -> byte-identical.
+    # kernel launch (the only mjx-capable overload) and refused without USE_QDD_FLAG.
+    # The other kernel is specialised to a zero Pinocchio acceleration, and a zero
+    # qacc is -omega x v in that frame. Added LAST so existing positional template
+    # args are unaffected.
     mjx_host = gen_host_wrapper(self, host, single_call_timing, compute_only,
-        extra_tparams='bool USE_QDD_FLAG = false, ')
+        extra_tparams='bool USE_QDD_FLAG = false, ', mujoco_needs=("USE_QDD_FLAG",
+            "MUJOCO_OUTPUT needs USE_QDD_FLAG=true and the acceleration in h_qdd (d_qdd for _compute_only). "
+            "Zeros there are a zero qacc, which is not a zero Pinocchio acceleration. nonlinear_effects<...> takes none."))
     func_call_start = "inverse_dynamics_kernel<T, RESOURCE_TIER><<<block_dimms,thread_dimms,INVERSE_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T>()>>>(hd_data->d_c,hd_data->d_q_qd,stride_q_qd,"
     # the with-qdd launch is the mjx-capable overload: forward MUJOCO_OUTPUT (and
     # the caller-chosen tier, which it must name positionally to reach the trailing flag).
@@ -1079,7 +1093,7 @@ def gen_inverse_dynamics_host(self, mode = 0):
         # start code with memory transfer
         self.gen_add_code_lines(host_q_qd_input_transfer_lines(single_call_timing) + \
                                 ["if (USE_QDD_FLAG) {gpuErrchk(cudaMemcpyAsync(hd_data->d_qdd,hd_data->h_qdd,NUM_JOINTS*" + \
-                                    ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[1]));}", \
+                                    ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[1]));}", \
                                  "gpuErrchkKernel();"])
     else:
         self.gen_add_code_line("int stride_q_qd = USE_COMPRESSED_MEM ? 2*NUM_JOINTS: 3*NUM_JOINTS;")
@@ -1096,8 +1110,7 @@ def gen_inverse_dynamics_host(self, mode = 0):
     # wrap function call in timing (if needed)
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"inverse_dynamics\", INVERSE_DYNAMICS_DYNAMIC_SHARED_MEM_BYTES<T>()));")
-    self.gen_add_code_lines(func_call_code)
+    self.gen_add_host_launch(func_call_code, single_call_timing)
     if not compute_only:
         # then transfer memory back
         gen_emit_host_result_transfer(self, "h_c", "d_c", "NUM_JOINTS*", single_call_timing)

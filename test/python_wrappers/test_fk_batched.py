@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import shutil
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -224,6 +225,53 @@ def test_fk_batched_variant_invariant_to_block_threads(use_warp):
             f"size: threads={n} differs from threads={thread_counts[0]} by {d:.2e} "
             f"(the variant must use only thread-0 / warp-0 regardless of block size)"
         )
+
+
+def _on_its_own_thread(run):
+    """CUDA keeps its last error per host thread: a failure here must not reach other tests."""
+    with ThreadPoolExecutor(1) as pool:
+        return pool.submit(run).result()
+
+
+@pytest.mark.parametrize("use_warp", [False, True], ids=["thread", "warp"])
+def test_fk_batched_above_the_device_thread_limit(use_warp):
+    """The setter accepts any count and every launch limits it to what the kernel allows.
+    Batched FK did not: the launch was refused and the previous call's poses came back."""
+    handle = _register("iiwa14", "iiwa14.urdf")
+    first, second = np.random.default_rng(17).uniform(-2.5, 2.5, size=(2, _B, handle.num_joints)).astype(np.float32)
+
+    def run():
+        try:
+            handle.set_threads_per_block(0)
+            want = np.array(handle.fk_batched(second, use_warp=use_warp))
+            for threads in (1025, 2000):
+                stale = np.array(handle.fk_batched(first, use_warp=use_warp))
+                assert not np.array_equal(stale, want)
+                handle.set_threads_per_block(threads)
+                np.testing.assert_array_equal(handle.fk_batched(second, use_warp=use_warp), want)
+                handle.set_threads_per_block(0)
+        finally:
+            handle.set_threads_per_block(0)
+
+    _on_its_own_thread(run)
+
+
+def test_calls_after_an_over_wide_fk_batched_still_work():
+    """The refused launch also left its error behind, and later healthy calls raised rc=101."""
+    handle = _register("iiwa14", "iiwa14.urdf")
+    q = np.random.default_rng(19).uniform(-2.5, 2.5, size=(_B, handle.num_joints)).astype(np.float32)
+
+    def run():
+        want = np.array(handle.end_effector_pose(q))
+        handle.set_threads_per_block(2000)
+        try:
+            handle.fk_batched(q)
+        finally:
+            handle.set_threads_per_block(0)
+        for _ in range(3):
+            np.testing.assert_array_equal(handle.end_effector_pose(q), want)
+
+    _on_its_own_thread(run)
 
 
 def test_fk_batched_layout_distinct_per_sample():

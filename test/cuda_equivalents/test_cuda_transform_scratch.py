@@ -5,7 +5,6 @@ residue, independent oracles and optimized strict sanitizer runs. This covers
 serial, branched/floating and mimic topologies, not just the original pose case.
 """
 from grid_codegen.nvcc_flags import kernel_flags
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -16,6 +15,7 @@ from grid_assets import robot_urdf
 from test.cuda_equivalents.model_codegen import generator_for, parse_from_source
 from test.cuda_equivalents.cuda_harness import _detect_cuda_arch
 from test.cuda_equivalents.executable_cache import cached_nvcc_executable
+from test.cuda_equivalents.sanitizer import clean_summary, sanitizer_command
 
 pytestmark = [pytest.mark.cuda_equivalence, pytest.mark.robot_smoke]
 
@@ -47,23 +47,19 @@ def test_adjacent_transform_scratch(tmp_path,name,floating,scalar):
         ref.frame_jacobian(q64,robot.get_joint_by_id(target).get_name()).ravel(order='F'),
         ref.potential_energy_regressor(q64,gravity=float(dtype(-9.81))).ravel()]
     expected=np.tile(expected,16//np.dtype(dtype).itemsize)
-    sanitizer=shutil.which('compute-sanitizer')
-    assert sanitizer,'CUDA acceptance requires compute-sanitizer on the capable box'
     baseline=None
     for tool,threads in [(None,1),(None,17),(None,32),(None,128),
                           ('racecheck',17),('memcheck',17),('synccheck',17)]:
         label=f'{tool or "run"}-{threads}'
         output=tmp_path/f'{label}.bin'
         cmd=[str(exe),str(tmp_path/'input.bin'),str(output),str(threads)]
-        if tool:cmd=[sanitizer,'--tool',tool,'--error-exitcode','86']+cmd
+        if tool:cmd=sanitizer_command(tool)+cmd
         ran=subprocess.run(cmd,capture_output=True,text=True)
         log=ran.stdout+ran.stderr
         (tmp_path/f'{label}.log').write_text(log)
         assert ran.returncode==0,log
         if tool:
-            summary=('RACECHECK SUMMARY: 0 hazards displayed (0 errors, 0 warnings)'
-                     if tool=='racecheck' else 'ERROR SUMMARY: 0 errors')
-            assert summary in log,log
+            assert clean_summary(tool) in log,log
         actual=np.fromfile(output,dtype)
         np.testing.assert_allclose(actual,expected,rtol=2e-5 if scalar=='float' else 1e-9,
                                    atol=2e-5 if scalar=='float' else 1e-9)

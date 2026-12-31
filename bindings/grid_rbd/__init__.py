@@ -21,6 +21,7 @@ from ._cache_events import record_cache_event
 
 import hashlib
 import inspect
+import json
 import logging
 import os
 import time
@@ -41,6 +42,8 @@ from ._cache import (
     _untracked_compiler_environment,
     keymap_lookup,
     keymap_record,
+    library_reasons,
+    library_sha256,
     load_incompat_reasons,
     list_registered as _list_registered,
     manifest_lookup,
@@ -50,8 +53,11 @@ from ._cache import (
     store_dir,
     write_build_inputs,
 )
-from ._compile import _model_code_options, compile_sources, generate_sources
-from ._store import entry_metadata, publish_entry, staging_dir
+from ._compile import _model_code_options, _model_inputs, compile_sources, generate_sources
+from ._store import REBUILD_HELP, atomic_write_text, staging_dir
+# The readers that take a damaged record, or something else in an entry's place, for a miss
+# (they wrap _store's; _store.py itself is part of every robot's key and stays as it is).
+from ._cache import entry_metadata, publish_entry
 from ._handle import RobotHandle, SecondOrderID, SecondOrderFD
 from ._model import describe_model
 
@@ -73,8 +79,10 @@ except Exception:  # pragma: no cover - only hit when not installed
 class StaleRobotError(RuntimeError):
     """Raised by get_robot() when the manifest names a build this grid_rbd
     cannot soundly load (built with incompatible numerics / wrapper / framework ABI / GPU
-    arch, or before the build-identity record existed). The fix is a
-    rebuild through register_robot or precompile. A numerical correction
+    arch, or before the build-identity record existed), a library that does
+    not match its recorded digest, or a library and record that were built for
+    another store entry or are not the build registered under the name. The fix
+    is a rebuild from the authoritative URDF in a fresh store. A numerical correction
     invalidates the compiled objects as well as the linked library."""
 
     def __init__(self, name: str, reasons: list[str]):
@@ -87,11 +95,13 @@ class StaleRobotError(RuntimeError):
             for reason in reasons
         ]
         super().__init__(
-            f"The cached build of robot {name!r} was made by a different grid_rbd "
-            f"setup and cannot be loaded here: "
+            f"The cached build of robot {name!r} was made by a different grid_rbd setup "
+            f"or is damaged, and cannot be loaded here: "
             f"{'; '.join(details)}. Rebuild it with "
             f"grid_rbd.register_robot(name={name!r}, urdf_path=...) or "
-            f"grid_rbd.precompile(...)."
+            f"grid_rbd.precompile(...) in a fresh store. For a damaged or mismatched "
+            f"entry, use the original URDF and build options with force_rebuild=True "
+            f"when registering again. {REBUILD_HELP}"
         )
 
 
@@ -329,11 +339,9 @@ def register_robot(
         ``transform_params``. Calibration / kinematic-error injection without a
         recompile. Re-keys the cache.
     runtime_joint_dynamics : bool, optional
-        Like ``runtime_inertia`` but for per-joint damping/friction: emits a
-        mutable ``[damping(nv) || friction(nv)]`` table + host mutator and the
-        handle gains ``set_joint_dynamics_params``. Composes with
-        ``use_joint_dynamics`` (which bakes the URDF values as the initial
-        table). Re-keys the cache.
+        Enable ``set_joint_dynamics`` for every velocity slot. Damping and
+        friction start at their URDF values if ``use_joint_dynamics`` is
+        enabled, otherwise at zero. Re-keys the cache.
     runtime_armature : bool, optional
         Opt into a context-owned table initialized from ``armature``. Explicit
         ``set_armature`` updates do not compile; new contexts use the artifact's
@@ -368,9 +376,9 @@ def register_robot(
         URDF. With the default None, MuJoCo registration enables joint dynamics
         and Pinocchio registration disables them. A later convention switch only
         changes coordinates. Explicit True or False overrides the build default.
-        When True the bias is emitted only for robots that declare
-        nonzero damping/friction; it re-keys the cache (the damped .so coexists with
-        the baked no-op one). Match against ``RBDReference(..., use_joint_dynamics=True)``.
+        With ``runtime_joint_dynamics=True`` you can set damping and friction
+        even when the URDF omits them. Match the URDF values against
+        ``RBDReference(..., use_joint_dynamics=True)``.
     friction_model : str, optional
         The velocity shape of the Coulomb term under ``use_joint_dynamics``.
         ``"sign"`` (default) applies ``friction*sign(qd)``, whose derivatives are
@@ -515,7 +523,8 @@ def _build_notice_start(name: str, meta: dict, gen_dir: Path, cache_dir: Path,
         reuse = f"The result is cached under {cache_dir} for every later run"
     _notice(f"grid_rbd: compiling the dynamics of {name!r} ({nv} velocity DOF) — {build} "
             f"of {units} units on up to {_build_jobs()} cores, {size}. "
-            f"{reuse}. See robot.build.log in the cache entry for progress.")
+            f"{reuse}. Each finished unit adds a line to {gen_dir / 'robot.build.log'}; that file moves "
+            f"into the cache entry when the build succeeds and is removed if it fails.")
 
 
 def _build_notice_end(name: str, secs: float, cache_dir: Path, untracked_inputs: tuple[str, ...]) -> None:
@@ -617,7 +626,7 @@ def warm_robot(
     # Only options that affect generated code go into the cache key.
     if enable_tool:
         runtime_inertia = True
-    code_options = _model_code_options(urdf_bytes, locals(), launch_profile="ffi")
+    code_options = _model_code_options(urdf_bytes, launch_profile="ffi", **_model_inputs(locals()))
     code_options["max_batch"] = int(max_batch_size)
     if enable_tool:
         code_options["enable_contact_runtime"] = True
@@ -626,15 +635,17 @@ def warm_robot(
     from grid_codegen.sphere_overlap_policy import overlap_input_identity, overlap_options
     sampling = overlap_options(exclude_always_overlapping, overlap_named_poses, overlap_margin_m)
     if collision or sampling:
-        from ._artifacts import _collision_mesh_identity
-        import xml.etree.ElementTree as ET
-        if urdf_p is None and ET.fromstring(urdf_bytes).find(".//collision/geometry/mesh") is not None:
+        from ._artifacts import _collision_mesh_identity, _collision_xml
+        if urdf_p is None and _collision_xml(urdf_string, "urdf_string").find(".//collision/geometry/mesh") is not None:
             raise ValueError("pass urdf_path to resolve and hash collision mesh inputs")
         code_options["collision"] = True
         code_options["collision_res"] = float(collision_res)
         code_options["collision_meshes"] = _collision_mesh_identity(urdf_p) if urdf_p else []
         code_options["sphere_overlap_inputs"] = overlap_input_identity()
         code_options.update(sampling)
+    if plan_only == "options":
+        # Internal (_memory): the build identity below imports the frameworks and runs nvcc.
+        return {"cuda_arch": cuda_arch, "code_options": code_options}
     if not plan_only and not code_options.get("launch_config"):
         _warn_if_no_ffi_autotune(name, floating_base)
     import shutil as _shutil
@@ -648,21 +659,39 @@ def warm_robot(
     identity = build_identity(cuda_arch)
     input_key = compute_cache_key(urdf_bytes, code_options, cuda_arch, identity=identity)
     untracked_inputs = _untracked_compiler_environment()
+    # Plans and registration must reach the same decision on an incomplete
+    # entry or a toolchain change. Neither path can trust the pointer alone.
+    mapped = entry_dir = mapped_meta = stale = None
+
+    def source_reasons(entry):
+        # Why the entry is not this request's: its stored sources must hash to its key and its
+        # record must describe them. A copied entry whose record was edited passes library_reasons.
+        return _cache.source_reasons(entry, code_options, cuda_arch, max_batch_size, identity=identity,
+                                     overlap_exclude=exclude_always_overlapping if sampling else None)
+
+    if untracked_inputs:
+        stale = [f"untracked compiler environment: {', '.join(untracked_inputs)}"]
+    elif not force_rebuild or plan_only:
+        mapped = keymap_lookup(cache_dir, input_key)
+        if mapped:
+            entry_dir = store_dir(cache_dir, mapped)
+            # Publication moves the previous entry aside before installing
+            # its replacement. Inspect one generation throughout this lookup.
+            with _cache.entry_lock(entry_dir, read_only=bool(plan_only)):
+                mapped_meta = entry_metadata(entry_dir, "robot.so")
+                # A pointer file is a hint. The entry it leads to must hold the proof that this
+                # request was generated and led there, or the sources are generated again.
+                stale = (stale_hit_reasons(entry_dir, identity) or library_reasons(entry_dir) or source_reasons(entry_dir)
+                         or _cache.request_reasons(entry_dir, input_key)
+                         if mapped_meta is not None
+                         else ["entry incomplete (robot.so or meta.json missing)"])
+    cached = mapped_meta is not None and not stale
     if plan_only:
-        # W10: everything a build would use, and whether it is already there —
-        # without generating, compiling, dlopen-ing or touching the device.
-        mapped = None if untracked_inputs else keymap_lookup(cache_dir, input_key)
-        entry_dir = store_dir(cache_dir, mapped) if mapped else None
-        stale = ([f"untracked compiler environment: {', '.join(untracked_inputs)}"]
-                 if untracked_inputs else None)
-        if entry_dir is not None:
-            stale = ([] if entry_metadata(entry_dir, "robot.so") is not None
-                     else ["entry incomplete (robot.so or meta.json missing)"])
-            stale = stale or stale_hit_reasons(entry_dir, identity)
-        cached = bool(mapped) and stale == []
         would = "load" if cached else "generate+compile (content key decides whether nvcc runs)"
         if untracked_inputs:
             would = "generate+compile (untracked compiler environment)"
+        elif force_rebuild:
+            would = "generate+compile (force_rebuild=True)"
         return {
             "name": name,
             "cache_dir": str(cache_dir),
@@ -686,23 +715,12 @@ def warm_robot(
         manifest_register(cache_dir, name, key, meta)
         return key, so_path, meta
 
-    if not (force_rebuild or untracked_inputs):
-        mapped = keymap_lookup(cache_dir, input_key)
-        if mapped:
-            entry_dir = store_dir(cache_dir, mapped)
-            so_path = entry_dir / "robot.so"
-            # Audit W05: a pointer is honoured only when the entry is whole AND
-            # its recorded build identity equals ours — never hand back a .so
-            # built by another toolchain / GLASS content / key schema.
-            meta = entry_metadata(entry_dir, "robot.so")
-            stale = ([] if meta is not None
-                     else ["entry incomplete (robot.so or meta.json missing)"])
-            stale = stale or stale_hit_reasons(entry_dir, identity)
-            if not stale:
-                record_cache_event("wrapper", "hit")
-                return bind_registration(mapped, so_path, meta)
-            _log.info("grid_rbd: cache pointer for %s rejected (%s); regenerating",
-                      name, "; ".join(stale))
+    if cached:
+        record_cache_event("wrapper", "hit")
+        return bind_registration(mapped, entry_dir / "robot.so", mapped_meta)
+    if mapped:
+        _log.info("grid_rbd: cache pointer for %s rejected (%s); regenerating",
+                  name, "; ".join(stale))
 
     # Generate sources into a private staging dir, then content-address them.
     _sweep_dead_staging_dirs(cache_dir / "store")
@@ -739,11 +757,17 @@ def warm_robot(
             content_key = hashlib.sha256((content_key + uuid.uuid4().hex).encode()).hexdigest()
         entry_dir = store_dir(cache_dir, content_key)
         so_path = entry_dir / "robot.so"
-        cached_meta = entry_metadata(entry_dir, "robot.so")
-        # A damaged or legacy record must never be relabelled as current.
+
+        def unusable():
+            return bool(load_incompat_reasons(entry_dir, identity) or library_reasons(entry_dir)
+                        or source_reasons(entry_dir))
+
+        # A damaged library, a damaged or legacy record, or another robot's entry must never be relabelled as current.
         replace = force_rebuild or bool(untracked_inputs)
-        if cached_meta is not None and load_incompat_reasons(entry_dir, identity):
-            replace = True
+        with _cache.entry_lock(entry_dir):
+            cached_meta = entry_metadata(entry_dir, "robot.so")
+            if cached_meta is not None and unusable():
+                replace = True
         if cached_meta is not None and not replace:
             # Identical build already in the store (e.g. a codegen edit whose
             # emitted bytes are unchanged) — generation-only reuse, no nvcc.
@@ -769,11 +793,22 @@ def warm_robot(
             _build_notice_end(name, time.monotonic() - t_build, cache_dir, untracked_inputs)
             check_build_inputs()
             write_build_inputs(gen_dir, identity)  # published with the entry
+            meta = dict(meta, numerics=identity["numerics"], content_key=content_key,
+                        library_sha256=library_sha256(gen_dir / "robot.so"))
+            atomic_write_text(gen_dir / "meta.json", json.dumps(meta, indent=2))
+            if replace and not (force_rebuild or untracked_inputs):
+                # Another process may have repaired the entry during this compile. Keep its library.
+                replace = entry_metadata(entry_dir, "robot.so") is None or unusable()
             meta = publish_entry(gen_dir, entry_dir, "robot.so", force=replace)
+            if (gen_dir / "meta.json").exists() and unusable():
+                # The entry adopted appeared after that look and is not this build.
+                meta = publish_entry(gen_dir, entry_dir, "robot.so", force=True)
     finally:
         _shutil.rmtree(gen_dir, ignore_errors=True)  # no-op when published
 
     if not untracked_inputs:
+        # The sources this request generates hashed to this entry: say so in the entry, then point at it.
+        _cache.record_request(entry_dir, input_key)
         keymap_record(cache_dir, input_key, content_key)
     return bind_registration(content_key, so_path, meta)
 
@@ -839,22 +874,26 @@ def get_robot(name: str, cache_dir: str | Path | None = None, *,
                               _profile_overlay=_profile_overlay, **register_opts)
     cache_key = entry["cache_key"]
     so_path = store_dir(root, cache_key) / "robot.so"
-    if not so_path.exists():
-        raise RuntimeError(
-            f"Robot {name!r} is registered but its compiled library is missing from "
-            f"the cache ({so_path}). Rebuild it with grid_rbd.register_robot("
-            f"name={name!r}, urdf_path=..., force_rebuild=True); grid_rbd.gc_cache() "
-            f"lists and removes other dangling cache entries."
-        )
-    # Load-compatibility (2026-09-24): the manifest is a name -> content-key
-    # binding with no validation of its own; before this check a pre-identity
-    # entry loaded and died on an undefined symbol. No GPU detectable -> the
-    # arch is taken from the entry (the runtime fails on its own terms then).
-    identity = _cache.load_identity(detect_cuda_arch() or int(entry.get("cuda_arch", 0)))
-    reasons = load_incompat_reasons(so_path.parent, identity)
-    if reasons:
-        raise StaleRobotError(name, reasons)
-    handle = RobotHandle(name, str(so_path), entry)
+    # Keep the checked library in place through the load, even during a
+    # force rebuild. A compiler-free deployment may have a read-only store.
+    with _cache.entry_lock(so_path.parent, read_only=True):
+        if not so_path.exists():
+            raise RuntimeError(
+                f"Robot {name!r} is registered but its compiled library is missing from "
+                f"the cache ({so_path}). Rebuild it with grid_rbd.register_robot("
+                f"name={name!r}, urdf_path=..., force_rebuild=True); grid_rbd.gc_cache() "
+                f"lists and removes other dangling cache entries."
+            )
+        # Load-compatibility (2026-09-24): the manifest is a name -> content-key
+        # binding with no validation of its own; before this check a pre-identity
+        # entry loaded and died on an undefined symbol. No GPU detectable -> the
+        # arch is taken from the entry (the runtime fails on its own terms then).
+        identity = _cache.load_identity(detect_cuda_arch() or int(entry.get("cuda_arch", 0)))
+        reasons = (load_incompat_reasons(so_path.parent, identity) or library_reasons(so_path.parent)
+                   or _cache.registration_reasons(entry, so_path.parent))
+        if reasons:
+            raise StaleRobotError(name, reasons)
+        handle = RobotHandle(name, str(so_path), entry)
     handle.output_convention = output_convention
     if _profile_overlay:
         handle.apply_profile_overlay(_profile_overlay)  # E6 (no-op until tuned); jax/torch override
@@ -1083,6 +1122,11 @@ def load_robot(
             stem = "inline"
         else:
             up = Path(urdf_path).expanduser()
+            if not up.exists():   # the explanation register_robot gives, before the read below fails bare
+                raise FileNotFoundError(
+                    f"URDF file not found: {up.resolve()}. Check the urdf_path= argument "
+                    f"(a relative path is resolved against the current directory), "
+                    f"or pass the model text as urdf_string=.")
             urdf_bytes = up.read_bytes()
             stem = up.stem or "robot"
         digest = hashlib.sha256(urdf_bytes).hexdigest()[:12]

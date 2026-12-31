@@ -22,7 +22,8 @@ which compiled every mjx twin and never timed one.
 So: default this suite to pin-only. Correctness coverage is unchanged, because there was
 no mjx coverage to lose.
 
-OPTING BACK IN. Wave B adds real mjx coverage. A test that genuinely exercises mjx must
+OPTING BACK IN. test_cuda_mujoco_gradient.py and test_cuda_mujoco_frame_gradients.py launch
+mjx kernels. A test that genuinely exercises mjx must
 pass `enable_mujoco_kernels=True` EXPLICITLY to its own `gen_all_code` call -- an explicit
 argument always beats the env var, so such a test is self-contained and unaffected by this
 file. Do not rely on the env default for mjx coverage; a test that silently generated a

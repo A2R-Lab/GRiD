@@ -24,7 +24,7 @@ from grid_codegen.helpers._code_generation_helpers import gen_host_wrapper
 from grid_codegen.kernel_sigs import HostSpec, kernel_definition
 
 from ._integrator import _integrator_type_token, _max_stages_in_use
-from grid_codegen.helpers._code_generation_helpers import _gen_mjx_build_R_lines, gen_workspace_cast_expr, gen_workspace_repoint_line, wrap_host_single_call_timing
+from grid_codegen.helpers._code_generation_helpers import _WORKSPACE_SLOT_EXPR, _gen_mjx_build_R_lines, gen_workspace_cast_expr, gen_workspace_repoint_line, wrap_host_single_call_timing
 
 
 # Per-integrator Butcher coefficients used by the multi-stage gradient.
@@ -1450,8 +1450,10 @@ def gen_integrator_gradient_kernel(self, compute_x_kp1=False, single_call_timing
             self.gen_kernel_load_inputs("q_qd_u",str(input_count),stride="stride_q_qd_u")
             _emit_mjx_input_convert()
             self.gen_add_code_line("// compute — the orchestration inner owns its FD-grad s_temp pool placement")
-            _emit_spill_pointers("k * GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()")
-            _emit_device_call("k * GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()", "d_f_ext_k")
+            # The arena holds one slice per block, not per state: the host caps the
+            # grid at the fitted slot count and each block strides over its states.
+            _emit_spill_pointers(_WORKSPACE_SLOT_EXPR)
+            _emit_device_call(_WORKSPACE_SLOT_EXPR, "d_f_ext_k")
             self.gen_add_sync()
             self.gen_kernel_save_result("dAB",str(2 * n * 3 * n),stride=str(2 * n * 3 * n), sync=not compute_x_kp1)
             if compute_x_kp1:
@@ -1459,13 +1461,15 @@ def gen_integrator_gradient_kernel(self, compute_x_kp1=False, single_call_timing
             self.gen_add_end_control_flow()
         else:
             self.gen_kernel_load_inputs("q_qd_u",str(input_count))
-            _emit_mjx_input_convert()
             _emit_spill_pointers("0")
             self.gen_add_code_line("// compute with NUM_TIMESTEPS as NUM_REPS for timing")
             self.gen_add_code_line("for (int rep = 0; rep < NUM_TIMESTEPS; rep++){", True)
-            self.gen_anti_licm_input_reload("q_qd_u", str(input_count), feedback_from="dAB")
+            self.gen_anti_licm_input_reload("q_qd_u", str(input_count), feedback_from="dAB", feedback_count=2 * n * 3 * n)
+            # On EVERY repetition: each one reloads the raw inputs, so a conversion
+            # ahead of the loop is undone before the device call reads them.
+            _emit_mjx_input_convert()
             _emit_device_call("0")
-            self.gen_anti_licm_output_write("dAB")
+            self.gen_anti_licm_output_write("dAB", 2 * n * 3 * n)
             self.gen_add_end_control_flow()
             self.gen_kernel_save_result("dAB",str(2 * n * 3 * n), sync=not compute_x_kp1)
             if compute_x_kp1:
@@ -1532,14 +1536,13 @@ def gen_integrator_gradient_host(self, mode=0, compute_x_kp1=False):
         self.gen_add_code_lines([
             "// start code with memory transfer",
             "gpuErrchk(cudaMemcpyAsync(hd_data->d_q_qd_u,hd_data->h_q_qd_u,stride_q_qd_u*" +
-                ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));",
+                ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyHostToDevice,streams[0]));",
             "gpuErrchkKernel();",
         ])
     self.gen_add_code_line("// then call the kernel")
     func_call_code = [func_call_start + func_call_end, "gpuErrchkKernel();"]
     if single_call_timing:
         wrap_host_single_call_timing(func_call_code)
-    self.gen_add_code_line("gpuErrchk(grid_check_dynamic_shared_memory_bytes(\"" + base_name + "\", INTEGRATOR_DU_DYNAMIC_SHARED_MEM_BYTES<T, RESOURCE_TIER>()));")
     if not single_call_timing:
         self.gen_add_workspace_slot_count()
     workspace_bytes = ("GRID_WORKSPACE_BYTES_PER_TIMESTEP<T>()" if single_call_timing
@@ -1554,13 +1557,13 @@ def gen_integrator_gradient_host(self, mode=0, compute_x_kp1=False):
         self.gen_add_code_lines([
             "// finally transfer the result back",
             "gpuErrchk(cudaMemcpy(hd_data->h_dAB,hd_data->d_dAB,2*NUM_JOINTS*3*NUM_JOINTS*" +
-                ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyDeviceToHost));",
+                ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyDeviceToHost));",
             "gpuErrchkKernel();",
         ])
         if compute_x_kp1:
             self.gen_add_code_lines([
                 "gpuErrchk(cudaMemcpy(hd_data->h_x_kp1,hd_data->d_x_kp1,(NUM_POS + NUM_VEL)*" +
-                    ("num_timesteps*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyDeviceToHost));",
+                    ("size_t(num_timesteps)*" if not single_call_timing else "") + "sizeof(T),cudaMemcpyDeviceToHost));",
                 "gpuErrchkKernel();",
             ])
     if single_call_timing:

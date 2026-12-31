@@ -59,16 +59,84 @@ struct GridMirrorRetarget {
     GridMirrorRetarget &operator=(const GridMirrorRetarget &) = delete;
 };
 
+// The error this host thread has not reported yet: one held by grid_rbd_allow_smem or the
+// runtime's last error. Both are cleared. The FFI and Torch adapters read only these; the
+// generated wrappers' sticky slot belongs to the C ABI on this thread.
+// Errors of other libraries never show up here: nvcc links this .so its own static copy of
+// the CUDA runtime, and that copy holds the record.
+inline thread_local cudaError_t grid_rbd_held_error = cudaSuccess;
+static inline cudaError_t grid_rbd_thread_error() {
+    const cudaError_t held = grid_rbd_held_error, last = cudaGetLastError();
+    grid_rbd_held_error = cudaSuccess;
+    return held != cudaSuccess ? held : last;
+}
+// The same, and the sticky slot of the generated host wrappers (C ABI).
+static inline cudaError_t grid_rbd_take_error() {
+    const cudaError_t mine = grid_rbd_thread_error(), recorded = grid_consume_last_error();
+    return mine != cudaSuccess ? mine : recorded;
+}
+// Opt a kernel in to `bytes` of dynamic shared memory. A successful cudaFuncSetAttribute
+// clears the runtime's last error (seen on CUDA 13.2), so an input copy that failed before
+// it is held here until the call reports it.
+template <typename KernelPtr>
+static inline cudaError_t grid_rbd_allow_smem(KernelPtr kernel, size_t bytes) {
+    const cudaError_t pending = cudaPeekAtLastError();
+    if (grid_rbd_held_error == cudaSuccess) grid_rbd_held_error = pending;
+    return cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)bytes);
+}
+// A void dispatch helper reports a failed opt-in through its caller's normal
+// post-launch check. Never submit the kernel on an unsuccessful opt-in.
+template <typename KernelPtr>
+static inline bool grid_rbd_prepare_plant(KernelPtr kernel, size_t bytes) {
+    const cudaError_t err = grid_rbd_allow_smem(kernel, bytes);
+    if (grid_rbd_held_error == cudaSuccess) grid_rbd_held_error = err;
+    return grid_rbd_held_error == cudaSuccess;
+}
+// The return code of a failed C-ABI call. Every error record is cleared, or the next
+// healthy call would report this failure.
+static inline int grid_rbd_fail(int rc) { (void)grid_rbd_take_error(); return rc; }
+// cudaError_t -> return code: 0, 100+e, or 2000+e for e >= 100 (100+701 would read as
+// launch error 601, because launch errors are 200+e).
+static inline int grid_rbd_rc(cudaError_t e) {
+    return e == cudaSuccess ? 0 : grid_rbd_fail(((int)e < 100 ? 100 : 2000) + (int)e);
+}
+// The text of a refused launch on the JAX and PyTorch surfaces. `smem` is the shared memory per
+// block that the launch asked for (0: the call site does not say). The text keeps the words
+// "launch failed": test/benchmarks/autotune_ffi.py recognises an unlaunchable kernel by them.
+// A remedy is named only where it holds for every robot: no thread count changes a kernel's
+// shared-memory request or the stack that the driver reserves for it.
+#include <string>
+static inline std::string grid_rbd_launch_refusal(const char *ksym, cudaError_t e, size_t smem) {
+    std::string m = std::string(ksym) + " launch failed: " + cudaGetErrorName(e);
+    size_t limit = 0;
+    if (smem > 0 && grid::grid_get_max_dynamic_shared_memory_bytes(&limit) == cudaSuccess && smem > limit)
+        m += ": the kernel needs " + std::to_string(smem) + " bytes of shared memory per block and this GPU allows "
+             + std::to_string(limit) + ". Nothing was computed. set_threads_per_block(n) does not change the request, "
+             "which the kernel's resource tier and the precision fix when the robot is built; where every tier asks "
+             "for more than the limit, this algorithm does not fit this GPU at this precision";
+    else if (e == cudaErrorMemoryAllocation)
+        m += ": the driver could not reserve memory for the launch, usually the kernel's thread stacks, which it "
+             "sizes for every thread the GPU can run and not for the block, so set_threads_per_block(n) does not "
+             "help. Free device memory and call again";
+    if (std::string(ksym) == "plant_step_gradient" && e == cudaErrorInvalidConfiguration)
+        m += ". Try integrator_gradient if its tier fits this GPU";
+    return m;
+}
+static inline size_t grid_rbd_smem_asked() { return 0; }
+static inline size_t grid_rbd_smem_asked(size_t bytes) { return bytes; }
+// After the copy back to the caller: a copy that failed must fail THIS call.
+static inline int grid_rbd_copy_consume() { return grid_rbd_rc(grid_rbd_take_error()); }
+
 // Sync + consume the NO_EXIT sticky error slot (see the comment in
-// grid_rbd_sync_consume). Returns 0 on success, 100+cudaError_t on failure.
+// grid_rbd_sync_consume). Returns 0 on success, grid_rbd_rc(e) on failure.
 static inline int grid_rbd_sync_consume() {
     cudaError_t e = cudaDeviceSynchronize();
     // NO_EXIT builds: a LAUNCH-time failure inside a generated host wrapper is
     // recorded in the sticky slot (the stream stays empty, so the sync above
     // returns success — the silent stale-buffer class). Consume it here so the
     // caller gets a loud rc instead of plausible garbage.
-    if (e == cudaSuccess) e = grid_consume_last_error();
-    return (e != cudaSuccess) ? 100 + (int)e : 0;
+    if (e == cudaSuccess) e = grid_rbd_take_error();
+    return grid_rbd_rc(e);
 }
 
 // ─── runtime contexts (W04-B B1, K1+K5; codex constraints C1-C3, 2026-09-24) ─────
@@ -205,7 +273,7 @@ struct GridCtxRef {
     GridCtx *g_ctx = (ctxptr); grid::gridData<T> *g_data = g_ctx->data; grid::robotModel<T> *g_robot = g_ctx->robot; \
     cudaStream_t *g_streams = g_ctx->streams; PlantBuffers &g_plant = *g_ctx->plant; \
     (void)g_ctx; (void)g_data; (void)g_robot; (void)g_streams; (void)g_plant
-#define GRID_RBD_CTX_OR_RETURN(id) GridCtxRef _cref(id); if (!_cref.ctx) return _cref.rc; GRID_RBD_CTX_LOCALS(_cref.ctx)
+#define GRID_RBD_CTX_OR_RETURN(id) grid::grid_last_smem_refusal() = {}; GridCtxRef _cref(id); if (!_cref.ctx) return _cref.rc; GRID_RBD_CTX_LOCALS(_cref.ctx)
 // Mutators (B2): exclusive admission — every admitted call has completed its
 // submission and no new one is admitted until the mutator returns.
 #define GRID_RBD_CTX_MUT_OR_RETURN(id) GridCtxRef _cref(id, /*exclusive=*/true); if (!_cref.ctx) return _cref.rc; GRID_RBD_CTX_LOCALS(_cref.ctx)
@@ -361,12 +429,12 @@ static inline void pack_q_qd_u(GridCtx *ctx, const T* q, const T* qd, const T* u
     const int stride = 3 * num_joints;
     const int pad = num_joints - num_vel;
     for (int t = 0; t < batch; ++t) {
-        T* row = &g_data->h_q_qd_u[t * stride];
-        std::memcpy(&row[0], &q[t * num_joints], num_joints * sizeof(T));
-        std::memcpy(&row[num_joints], &qd[t * num_vel], num_vel * sizeof(T));
+        T* row = &g_data->h_q_qd_u[(size_t)t * stride];
+        std::memcpy(&row[0], &q[(size_t)t * num_joints], num_joints * sizeof(T));
+        std::memcpy(&row[num_joints], &qd[(size_t)t * num_vel], num_vel * sizeof(T));
         if (pad > 0) std::memset(&row[num_joints + num_vel], 0, pad * sizeof(T));
         if (u) {
-            std::memcpy(&row[2 * num_joints], &u[t * num_vel], num_vel * sizeof(T));
+            std::memcpy(&row[2 * num_joints], &u[(size_t)t * num_vel], num_vel * sizeof(T));
             if (pad > 0) std::memset(&row[2 * num_joints + num_vel], 0, pad * sizeof(T));
         }
     }
@@ -379,8 +447,8 @@ static inline void pack_qdd(GridCtx *ctx, const T* qdd, int batch)
     GRID_RBD_CTX_LOCALS(ctx);
     const int nj = grid::NUM_JOINTS, nv = grid::NUM_VEL;
     for (int t = 0; t < batch; ++t) {
-        std::memcpy(&g_data->h_qdd[t * nj], &qdd[t * nv], nv * sizeof(T));
-        if (nj > nv) std::memset(&g_data->h_qdd[t * nj + nv], 0, (nj - nv) * sizeof(T));
+        std::memcpy(&g_data->h_qdd[(size_t)t * nj], &qdd[(size_t)t * nv], nv * sizeof(T));
+        if (nj > nv) std::memset(&g_data->h_qdd[(size_t)t * nj + nv], 0, (nj - nv) * sizeof(T));
     }
 }
 
@@ -389,7 +457,7 @@ static inline void pack_qdd(GridCtx *ctx, const T* qdd, int batch)
 static inline void unpack_rows(T* dst, const T* src, int batch, int width, int pitch)
 {
     for (int t = 0; t < batch; ++t)
-        std::memcpy(&dst[t * width], &src[t * pitch], width * sizeof(T));
+        std::memcpy(&dst[(size_t)t * width], &src[(size_t)t * pitch], width * sizeof(T));
 }
 
 // ─── external-force helper ───────────────────────────────────────────────────
@@ -403,7 +471,8 @@ static inline void unpack_rows(T* dst, const T* src, int batch, int width, int p
 //
 // apply_f_ext(g_ctx) copies the user's wrench into the device buffer; reset_f_ext(g_ctx)
 // re-zeroes it after the launch so a later no-f_ext call sees a clean buffer
-// (the singleton is shared across calls). batch must be <= kMaxBatch.
+// (the singleton is shared across calls). A failed reset is put in `e` when the call has no
+// error yet, so this call reports it and not the next one. batch must be <= kMaxBatch.
 
 static inline int apply_f_ext(GridCtx *ctx, const T* f_ext, int batch) {
     GRID_RBD_CTX_LOCALS(ctx);
@@ -411,16 +480,17 @@ static inline int apply_f_ext(GridCtx *ctx, const T* f_ext, int batch) {
     const size_t n = (size_t)6 * grid::NUM_BODIES * batch;
     std::memcpy(g_data->h_f_ext, f_ext, n * sizeof(T));
     if (cudaMemcpy(g_data->d_f_ext, g_data->h_f_ext, n * sizeof(T),
-                   cudaMemcpyHostToDevice) != cudaSuccess) return 5;
+                   cudaMemcpyHostToDevice) != cudaSuccess) return grid_rbd_fail(5);
     return 0;
 }
 
-static inline void reset_f_ext(GridCtx *ctx, const T* f_ext, int batch) {
+static inline void reset_f_ext(GridCtx *ctx, const T* f_ext, int batch, cudaError_t &e) {
     GRID_RBD_CTX_LOCALS(ctx);
     if (!f_ext) return;
     const size_t n = (size_t)6 * grid::NUM_BODIES * batch;
     std::memset(g_data->h_f_ext, 0, n * sizeof(T));
-    cudaMemset(g_data->d_f_ext, 0, n * sizeof(T));
+    const cudaError_t reset = cudaMemset(g_data->d_f_ext, 0, n * sizeof(T));
+    if (e == cudaSuccess) e = reset;
 }
 
 // Force-producing kernels use the context output buffer on the default stream.
@@ -431,7 +501,9 @@ public:
         : device_(device), bytes_(static_cast<size_t>(batch) * 6 * grid::NUM_BODIES * sizeof(T)) {}
     GridForceOutput(const GridForceOutput&) = delete;
     GridForceOutput& operator=(const GridForceOutput&) = delete;
-    ~GridForceOutput() { if (device_) cudaMemset(device_, 0, bytes_); }
+    ~GridForceOutput() {   // the call has failed already: do not leave a second error for the next one
+        if (device_ && cudaMemset(device_, 0, bytes_) != cudaSuccess) (void)cudaGetLastError();
+    }
     cudaError_t clear() {
         cudaError_t result = cudaMemset(device_, 0, bytes_);
         if (result == cudaSuccess) device_ = nullptr;

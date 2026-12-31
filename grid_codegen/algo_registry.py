@@ -27,7 +27,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
-from .algorithms._idsva_so import idsva_so_body_frame_tot_span
 
 
 @dataclass(frozen=True)
@@ -476,7 +475,6 @@ class ArenaCtx:
     fdsva_fdg_inline: int      # gen_fdsva_so_fd_gradient_inline_temp_mem_size()
     fdsva_fdg_inline_spilled: int  # ..._spilled()
     idsva_world_cold: int      # gen_idsva_so_world_cold_floats()
-    idsva_bf_tot_span: int     # idsva_so_body_frame_tot_span(NB) — body backward-accumulation region (ex t/p scratch)
     idgrad_selective_shared: int   # id_gradient_temp_layout()["selective_shared_count"] (sparse da_df band)
     has_spherical: bool
 
@@ -577,6 +575,7 @@ def arena_ctx_from_codegen(gen, xi=None, xhom=None, rt=None) -> ArenaCtx:
     derived values so gen_add_constants_helpers can pass its EXACT locals (matters when
     called with include_base_inertia=True, where the derived XI would differ). Kept in
     this module (not the generator) as the table's adapter."""
+    from .helpers._topology_helpers import _helpers_sincos_temp_floor
     robot = gen.robot
     n = robot.get_num_pos()
     return ArenaCtx(
@@ -610,7 +609,8 @@ def arena_ctx_from_codegen(gen, xi=None, xhom=None, rt=None) -> ArenaCtx:
         idgrad_inner=gen.gen_inverse_dynamics_gradient_inner_temp_mem_size(),
         aba_inner=gen.gen_aba_inner_temp_mem_size(),
         crba_inner=gen.gen_crba_inner_temp_mem_size(),
-        ee_inner=gen.gen_end_effector_pose_inner_temp_mem_size(),
+        # The transform loader and pose inner reuse one slot, in that order.
+        ee_inner=max(_helpers_sincos_temp_floor(gen), gen.gen_end_effector_pose_inner_temp_mem_size()),
         eeg_inner=gen.gen_end_effector_pose_gradient_inner_temp_mem_size(),
         d2ee_inner=gen.gen_end_effector_pose_hessian_inner_temp_mem_size(),
         d2ee_out=gen.gen_end_effector_pose_hessian_output_count(),
@@ -620,7 +620,6 @@ def arena_ctx_from_codegen(gen, xi=None, xhom=None, rt=None) -> ArenaCtx:
         fdsva_fdg_inline=gen.gen_fdsva_so_fd_gradient_inline_temp_mem_size(),
         fdsva_fdg_inline_spilled=gen.gen_fdsva_so_fd_gradient_inline_temp_mem_size_spilled(),
         idsva_world_cold=gen.gen_idsva_so_world_cold_floats(),
-        idsva_bf_tot_span=idsva_so_body_frame_tot_span(robot.get_num_bodies()),
         idgrad_selective_shared=gen.gen_inverse_dynamics_gradient_temp_layout()["selective_shared_count"],
         has_spherical=bool(gen.robot.robot_has_spherical()),
     )
@@ -678,7 +677,7 @@ _ARENA_FULL_FNS: dict[str, Callable[[ArenaCtx], int]] = {
     "end_effector_pose_hessian":
         lambda c: c.n + 6*c.nv*c.n_leaf + c.d2ee_out + c.d2ee_inner + c.XHom,
     "osc_inertia":
-        lambda c: c.osc_XI + c.XHom + c.nv*c.nv + c.minv_F + 6*c.nv + c.nv*6 + 72 + c.osc_temp,
+        lambda c: c.osc_XI + c.XHom + c.nv*c.nv + c.minv_F + 6*c.nv + c.nv*6 + 72 + c.osc_temp + c.rt,
     # ── Integrators (s_temp domain) ──
     "integrator":
         lambda c: (3*c.n + c.nv + 3*c.nv + 3*(c.n + c.nv) + (c.n + c.nv) + c.XI + c.rt
@@ -778,9 +777,12 @@ _ARENA_RUNG_FNS: dict[str, tuple[Callable[[ArenaCtx], int], ...]] = {
         lambda c: c.fdsva_base + c.fdsva_temp_spilled,                      # workspace_temp_spill
         lambda c: (c.fdsva_base - 2*c.nv*c.nv) + c.fdsva_temp_spilled,      # spill_df_du
         lambda c: (c.fdsva_base - 2*c.nv*c.nv - c.nv*c.nv) + c.fdsva_temp_spilled,  # spill_Minv
-        lambda c: c.fdsva_base,                                             # pool_global
+        # + c.rt: with the pool in the workspace the kernel still carves the 36*NJ band in which
+        # load_update_XImats rebuilds Xfixed under runtime_transform (shared_memory_rules found the
+        # launch 36*NJ scalars short of the layout at this rung, and at the three below).
+        lambda c: c.fdsva_base + c.rt,                                      # pool_global
     ),
-    # ── 3.5 idsva_so dispatch ladders. Body ladder (5-rung) is FIXED-BASE only —
+    # ── 3.5 idsva_so dispatch ladders. Body ladder (4-rung) is FIXED-BASE only —
     # the generator composes/asserts it just on fixed base (floating body uses a
     # picker-dependent single-value override kept in-gen). World ladder (4-rung) is
     # composed on all bases. rung[0] == the respective full arena. ──
@@ -788,14 +790,13 @@ _ARENA_RUNG_FNS: dict[str, tuple[Callable[[ArenaCtx], int], ...]] = {
         lambda c: (3*c.n) + c.idsva_body_inner + c.XI + 4*c.nv**3 + c.rt,   # full: output + s_temp + BC in smem
         lambda c: (3*c.n) + c.idsva_body_inner + c.XI + c.rt,               # global_output: 4nv³ output -> ws
         lambda c: (3*c.n) + c.idsva_body_inner + c.XI + c.rt - 36*c.NB,     # output_bc: + BC(36NB) -> ws
-        lambda c: (3*c.n) + c.idsva_body_inner + c.XI + c.rt - c.idsva_bf_tot_span,  # output_tp: + IC/BC/f totals -> ws
-        lambda c: (3*c.n) + c.XI,                                           # output_temp: whole s_temp -> ws (no rt)
+        lambda c: (3*c.n) + c.XI + c.rt,                                    # output_temp: whole s_temp -> ws (the rt band stays)
     ),
     "idsva_so_world_frame": (
         lambda c: (3*c.n) + c.idsva_world_inner + c.XI + c.rt + 4*c.nv**3,  # full: output + s_temp in smem
         lambda c: (3*c.n) + c.idsva_world_inner + c.XI + c.rt,              # global_output: 4nv³ output -> ws
         lambda c: (3*c.n) + c.idsva_world_inner + c.XI + c.rt - c.idsva_world_cold,  # output_cold: + cold quad -> ws
-        lambda c: (3*c.n) + c.XI,                                           # output_temp: whole s_temp -> ws (no rt)
+        lambda c: (3*c.n) + c.XI + c.rt,                                    # output_temp: whole s_temp -> ws (the rt band stays)
     ),
     # ── 3.5c core-gradient + aba ladders ──
     "inverse_dynamics_gradient": (
@@ -849,8 +850,8 @@ _ARENA_RUNG_FNS: dict[str, tuple[Callable[[ArenaCtx], int], ...]] = {
     ),
     # ── 3.5e kinematics ladders (XmatsHom domain; degenerate 3rd rung == 2nd) ──
     "osc_inertia": (
-        lambda c: c.osc_XI + c.XHom + c.nv*c.nv + c.minv_F + 6*c.nv + c.nv*6 + 72 + c.osc_temp,  # full: s_F in smem
-        lambda c: c.osc_XI + c.XHom + c.nv*c.nv + 6*c.nv + c.nv*6 + 72 + c.osc_temp,             # spill_F: s_F -> ws
+        lambda c: c.osc_XI + c.XHom + c.nv*c.nv + c.minv_F + 6*c.nv + c.nv*6 + 72 + c.osc_temp + c.rt,  # full: s_F in smem
+        lambda c: c.osc_XI + c.XHom + c.nv*c.nv + 6*c.nv + c.nv*6 + 72 + c.osc_temp + c.rt,             # spill_F: s_F -> ws
     ),
     "end_effector_pose_gradient": (
         lambda c: c.n + 6*c.n*c.n_leaf + c.eeg_inner + c.XHom,   # full: inner + output in smem
