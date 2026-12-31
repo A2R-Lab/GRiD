@@ -297,11 +297,25 @@ the release freeze. It is contributor evidence, never release evidence; do not
 copy it into the release branch. Review this removal explicitly in the promotion
 diff. Historical primary and secondary receipts remain subject to their policies.
 
-For 0.8.0 and later, merge each dependency change into its upstream
-main branch before selecting GRiD's gitlinks. Verify that every pin is
-reachable from upstream main and that a fresh recursive checkout works
-without credentials. Keep those exact pins through recording and publication.
-Changing a pinned correctness dependency requires new evidence.
+Merge each dependency change into its upstream `main` before recording.
+Update the release branch from GRiD's `main` and pin every submodule
+to the current commit of its public `main`. In a clean recursive checkout
+without credentials, compare each pinned commit with the public tip.
+
+```sh
+git submodule status --recursive
+git submodule foreach --recursive '
+    tip=$(git ls-remote --exit-code origin refs/heads/main) &&
+    test "$sha1" = "${tip%%[[:space:]]*}" &&
+    test "$(git rev-parse HEAD)" = "$sha1" &&
+    test -z "$(git status --porcelain)"
+'
+```
+
+Stop on a missing submodule, a mismatch or a dirty checkout. Keep these
+exact pins through recording and publication. Changing a pinned correctness
+dependency requires new evidence. Merge the signed release into GRiD's
+protected `main` and verify the receipt there before tagging.
 
 Before the full GPU run, check Pinocchio's C++ extension in the same
 interpreter that will record the tests. From the repository root, run
