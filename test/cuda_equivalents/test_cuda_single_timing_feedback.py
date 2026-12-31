@@ -209,7 +209,10 @@ def test_each_repetition_matches_the_batched_kernel(kernels, robot, family):
     k = kernels(robot)
     body, used = k.body(family), k.used(family)
     slots, *more = map(int, re.findall(r"\)\[rep % \((\d+)\)\] = static_cast<T>\(rep\);", body))
-    staged = re.search(rf"\bd_\w+\[ind\] = s_{re.search(r'fb1 = .*?d_(\w+)', body)[1]}\[ind\];" if "fb1" in body else "$", body)
+    staged = True
+    if "fb1" in body:
+        output = re.search(r"fb1 = .*?d_(\w+)", body)[1]
+        staged = re.search(rf"\bd_\w+\[ind\] = s_{output}\[ind\];", body) is not None
     repetitions = sorted({0, 1, 2, 3, 4, used - 1, used, used + 1, 133, 1024, 1030})
     counts = sorted({n for m in repetitions for n in range(max(1, m - 2), m + 2)})
     result = dict(zip(counts, k.state0(family, counts)))

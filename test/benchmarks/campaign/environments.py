@@ -81,8 +81,7 @@ def check_environment(name, python, lock):
 def check_wheel(wheel, lock, installed=None):
     if not wheel.is_file():
         return [f'{wheel} is missing']
-    with wheel.open('rb') as stream:
-        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+    digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
     if digest != lock['sha256']:
         return [f"{wheel.name} is {digest}, the lock names {lock['sha256']}"]
     if installed is None:

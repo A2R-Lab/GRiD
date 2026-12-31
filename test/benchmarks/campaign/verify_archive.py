@@ -513,8 +513,11 @@ def check_inputs(lock, folders):
         for file, digest in files.items():
             path = folders[name] / file
             need(path.is_file(), f'{path} is missing')
+            actual = hashlib.sha256()
             with path.open('rb') as stream:
-                need(hashlib.file_digest(stream, 'sha256').hexdigest() == digest, f'{path} differs from archive.lock.json')
+                for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                    actual.update(chunk)
+            need(actual.hexdigest() == digest, f'{path} differs from archive.lock.json')
 
 
 def main():

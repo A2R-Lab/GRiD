@@ -96,8 +96,9 @@ def test_frameworks_keep_the_same_public_parameters_and_abi_coverage():
     from grid_rbd.torch import TorchRobotHandle
 
     def declared(cls):
+        members = ((name, inspect.getattr_static(cls, name)) for name in dir(cls))
         return {name: inspect.signature(fn.fget if isinstance(fn, property) else fn)
-                for name, fn in inspect.getmembers_static(cls) if not name.startswith('_')
+                for name, fn in members if not name.startswith('_')
                 and (isinstance(fn, property) or inspect.isfunction(fn))}
 
     jax, torch = declared(JaxRobotHandle), declared(TorchRobotHandle)
