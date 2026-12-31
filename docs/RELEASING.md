@@ -297,11 +297,36 @@ the release freeze. It is contributor evidence, never release evidence; do not
 copy it into the release branch. Review this removal explicitly in the promotion
 diff. Historical primary and secondary receipts remain subject to their policies.
 
+For 0.8.0 and later, merge each dependency change into its upstream
+main branch before selecting GRiD's gitlinks. Verify that every pin is
+reachable from upstream main and that a fresh recursive checkout works
+without credentials. Keep those exact pins through recording and publication.
+Changing a pinned correctness dependency requires new evidence.
+
+Before the full GPU run, check Pinocchio's C++ extension in the same
+interpreter that will record the tests. From the repository root, run
+
+```sh
+PYTHONPATH="$PWD/external" .venv/bin/python -c 'from RBDReference.equivalents.pin_so_ext import load; print(load().__file__)'
+```
+
+The first call can compile the extension. A successful Python import of
+Pinocchio alone does not check native discovery. The extension looks for
+`cmeel.prefix` under the interpreter's `sysconfig` purelib and platlib
+directories. If the build fails, check that the same installation provides
+`include/pinocchio`, `lib/pkgconfig/pinocchio.pc` and Eigen. An environment
+that shares dependencies through a `.pth` file also needs access to the
+matching native prefix. Verify the loaded extension comes from this
+checkout before starting the full run.
+
 Set the agreed version in `pyproject.toml` before freezing. Run the CPU/docs/artifact
 gates, `make release-check`, and focused GPU/sanitizer checks, then commit all
 correctness inputs. Coordinate
 other projects' quiet timing before starting `test/run_validation.py --full`. After
-recording, commit only the generated evidence and use `--finalize` to verify its
+recording, commit only the signed `gpu-proof.json`, the generated
+`test/gpu-proof-header-keys.json` and the refreshed
+`docs/source/user_guide/getting_started/receipt_tiers.inc`.
+Use `--finalize` to verify the receipt's
 signature, complete scope and release policy on the clean descendant. No carried
 shards, policy bypass or tolerance relaxation: a release receipt is one fresh full
 pass at the release tip, verified under `test/gpu-proof-policy-release.yaml`.
@@ -554,10 +579,11 @@ ordinary push. Its jobs, in order:
 1. `receipt` (tags `v*` only; skipped on a `workflow_dispatch` rehearsal) checks
    out the tagged commit with submodules, installs the pinned `pytest-gpu-proof` from
    `install/requirements-dev.txt`, and runs
-   `gpu-proof verify --receipt gpu-proof.json --repo . --policy test/gpu-proof-policy-release.yaml --expected-skips test/gpu-proof-expected-skips.txt`.
-   A tag whose committed receipt is not a fresh release-policy receipt at that exact
-   commit (carried shards, stale fingerprints, missing scope) fails here and nothing is
-   built.
+   `python test/receipt_integrity.py --release "${GITHUB_REF_NAME#v}"`.
+   Run it locally with the stable version before pushing. It checks existing
+   historical receipts and enforces fresh signed evidence for each required
+   hardware tier. The recorded source must be an ancestor of the tag with
+   the same correctness fingerprint. A failure blocks the build.
 2. `build` (CPython 3.10 / 3.11 / 3.12 / 3.13) refuses a tag that does not equal
    `v<pyproject version>`; builds the sdist and the wheel from that sdist under
    `SOURCE_DATE_EPOCH`, repacks the sdist in reproducible PAX format with
