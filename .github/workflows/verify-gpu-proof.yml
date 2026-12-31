@@ -70,6 +70,8 @@ jobs:
         run: python test/receipt_integrity.py --verify-all
 
   cpu-lane:
+    # Keep the required status names stable when the framework matrix expands.
+    name: cpu-lane (${{ matrix.python }}${{ matrix.frameworks && ', frameworks' || '' }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
