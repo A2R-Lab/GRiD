@@ -297,13 +297,23 @@ the release freeze. It is contributor evidence, never release evidence; do not
 copy it into the release branch. Review this removal explicitly in the promotion
 diff. Historical primary and secondary receipts remain subject to their policies.
 
-Merge each dependency change into its upstream `main` before recording.
-Update the release branch from GRiD's `main` and pin every submodule
-to the current commit of its public `main`. In a clean recursive checkout
-without credentials, compare each pinned commit with the public tip.
+Merge each dependency change into its upstream `main`. Pin every submodule
+to the current commit of its public `main` and refresh the everyday receipt
+as needed for branch protection. Merge the release changes into GRiD's
+`main` through a pull request before collecting the final release receipt.
+
+Start with a fresh anonymous recursive checkout of GRiD's public `main`.
+Run these checks immediately before recording. They fail on a missing
+submodule, a dirty checkout or any mismatch with a public `main` tip.
 
 ```sh
-git submodule status --recursive
+set -eu
+test "$(git branch --show-current)" = main
+tip=$(git ls-remote --exit-code origin refs/heads/main)
+test "$(git rev-parse HEAD)" = "${tip%%[[:space:]]*}"
+test -z "$(git status --porcelain --ignore-submodules=none)"
+modules=$(git submodule status --recursive)
+if printf '%s\n' "$modules" | grep -q '^[^ ]'; then exit 1; fi
 git submodule foreach --recursive '
     tip=$(git ls-remote --exit-code origin refs/heads/main) &&
     test "$sha1" = "${tip%%[[:space:]]*}" &&
@@ -312,10 +322,11 @@ git submodule foreach --recursive '
 '
 ```
 
-Stop on a missing submodule, a mismatch or a dirty checkout. Keep these
-exact pins through recording and publication. Changing a pinned correctness
-dependency requires new evidence. Merge the signed release into GRiD's
-protected `main` and verify the receipt there before tagging.
+Keep these exact pins through publication. If a correctness input changes,
+merge it and repeat the recording. After recording, create a `release/`
+branch from the tested commit for the evidence commit described below.
+Merge it through a pull request. Verify the release policy on public
+`main` and check that only evidence changed before tagging.
 
 Before the full GPU run, check Pinocchio's C++ extension in the same
 interpreter that will record the tests. From the repository root, run
